@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ADAPTER_ERROR_IDS, adapterErrorMessage } from './runtime/error-registry.js';
 
+const UWS_ARCHIVE_PREFIX = 'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/';
+
 /**
  * The `npm install` argument for the adapter's pinned uWebSockets.js, derived
  * from its own optionalDependencies - a single source of truth, so a pin bump
@@ -16,6 +18,9 @@ import { ADAPTER_ERROR_IDS, adapterErrorMessage } from './runtime/error-registry
 export function uwsInstallSpec(pkg) {
 	const spec = pkg && pkg.optionalDependencies && pkg.optionalDependencies['uWebSockets.js'];
 	if (typeof spec !== 'string' || !spec) return null;
+	// A bundled release declares the accepted version; its install spec is the
+	// release archive that version was accepted from.
+	if (/^\d+\.\d+\.\d+$/.test(spec)) return UWS_ARCHIVE_PREFIX + 'v' + spec + '.tar.gz';
 	if (/^https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz$/.test(spec)) {
 		return spec;
 	}
@@ -28,6 +33,40 @@ export function uwsInstallSpec(pkg) {
 }
 
 /**
+ * The next step when the native payload cannot be used. A bundle that fails
+ * its check is restored by reinstalling the adapter. An install without the
+ * bundle (a git or linked install, or a package manager that drops bundled
+ * dependencies) needs the accepted archive next to the adapter, where the
+ * loader finds it and checks it file by file.
+ *
+ * @param {{ optionalDependencies?: Record<string, string>, bundleDependencies?: string[] } | undefined} pkg
+ * @param {unknown} [cause] the loader error, when there is one
+ * @returns {string[]} one instruction per line
+ */
+export function uwsRecovery(pkg, cause) {
+	const installHint = uwsInstallSpec(pkg);
+	const bundled = Array.isArray(pkg?.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js');
+	const code = /** @type {{ code?: unknown, payloadSource?: unknown, sourceCheckout?: unknown, adapterRoot?: unknown } | null} */ (cause !== null && typeof cause === 'object' ? cause : null);
+	if (code?.code === 'ERR_UWS_MISSING' && code.sourceCheckout === true) {
+		return ['This svelte-adapter-uws is a source checkout without its dependencies. Run npm ci in ' + String(code.adapterRoot) + '.'];
+	}
+	const withoutBundle = code?.code === 'ERR_UWS_MISSING' || code?.payloadSource === 'resolved';
+	const ref = installHint?.match(/(v\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)?.[1];
+	if (bundled && !withoutBundle) {
+		return ['Reinstall svelte-adapter-uws to restore its accepted native bundle' + (ref ? ' (' + ref + ')' : '') + '.'];
+	}
+	if (installHint === null) {
+		return ['Reinstall svelte-adapter-uws so its package metadata is available, then use the exact native-addon command from Version compatibility.'];
+	}
+	if (!bundled) return ['npm install ' + installHint];
+	return [
+		'This install has no native bundle (a git or linked install, or yarn berry). Install the accepted payload next to the adapter:',
+		'  npm install ' + installHint,
+		'With yarn berry, add "resolutions": { "uWebSockets.js": "' + installHint + '" } to package.json and run yarn install.'
+	];
+}
+
+/**
  * Build the "uWebSockets.js failed to load" error message with the exact
  * recovery spec and the native loader's original diagnostic.
  *
@@ -37,14 +76,7 @@ export function uwsInstallSpec(pkg) {
  * @returns {string}
  */
 export function uwsLoadErrorMessage(pkg, cause) {
-	const installHint = uwsInstallSpec(pkg);
-	const bundled = Array.isArray(pkg?.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js');
-	const ref = installHint?.match(/(v\d+\.\d+\.\d+)(?:\.tar\.gz)?$/)?.[1];
-	const recovery = bundled
-		? '  Reinstall svelte-adapter-uws to restore its accepted native bundle' + (ref ? ' (' + ref + ')' : '') + '.\n'
-		: installHint === null
-			? '  Reinstall svelte-adapter-uws so its package metadata is available, then use the exact native-addon command from Version compatibility.\n'
-			: '  npm install ' + installHint + '\n';
+	const recovery = uwsRecovery(pkg, cause).map((line) => '  ' + line + '\n').join('');
 	const detail = cause instanceof Error && cause.message
 		? '\nNative loader cause: ' + cause.message
 		: '';
@@ -53,7 +85,8 @@ export function uwsLoadErrorMessage(pkg, cause) {
 		recovery + '\n' +
 		'The prebuilt Linux addon requires glibc >= 2.38; musl-based distributions ' +
 		'are unsupported. The installed addon must also include a binary for this ' +
-		'Node ABI and CPU architecture. Verify it with `npm ls uWebSockets.js`.' +
+		'Node ABI and CPU architecture. Check the install with svelte-adapter-uws-preflight ' +
+		'(npm exec, pnpm exec, yarn or bunx).' +
 		detail)
 	);
 }

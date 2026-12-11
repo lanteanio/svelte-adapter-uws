@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,5 +108,93 @@ describe('package-local native integrity', () => {
 		expect(result.status).toBe(changed ? 1 : 0);
 		expect(JSON.parse(result.stdout)).toEqual(changed ? { code: 'ERR_UWS_INTEGRITY' } : { accepted: true });
 		expect(existsSync(badMarker)).toBe(false); expect(existsSync(shadowMarker)).toBe(false);
+	});
+});
+
+describe('the payload the generated server loads', () => {
+	// Every copy carries the same accepted bytes and records which file ran, so a
+	// load proves its own location; a changed copy records that it ran at all.
+	const entry = 'require("node:fs").writeFileSync(process.env.NATIVE_LOADED_MARKER, __filename);module.exports={accepted:true};\n';
+	const changedEntry = 'require("node:fs").writeFileSync(process.env.NATIVE_BAD_MARKER, __filename);module.exports={};\n';
+	const manifest = '{"name":"uWebSockets.js","version":"20.69.0","main":"uws.js"}\n';
+
+	/** @param {{ bundle: 'valid' | 'changed' | 'absent', installed: 'valid' | 'changed' | 'absent' }} layout */
+	function load(layout) {
+		const root = mkdtempSync(join(tmpdir(), 'native-payload-')); temporary.push(root);
+		const adapter = join(root, 'node_modules/svelte-adapter-uws');
+		for (const dir of [join(adapter, 'src/internal'), join(adapter, 'scripts'), join(root, 'build')]) mkdirSync(dir, { recursive: true });
+		writeFileSync(join(adapter, 'scripts/uws-accepted.json'), JSON.stringify({ files: { 'package.json': digest(manifest), 'uws.js': digest(entry) } }));
+		for (const file of ['src/native-integrity.js', 'src/internal/native.js']) writeFileSync(join(adapter, file), readFileSync(fileURLToPath(new URL('../' + file, import.meta.url))));
+		writeFileSync(join(adapter, 'package.json'), JSON.stringify({ name: 'svelte-adapter-uws', type: 'module', exports: { './internal/native': './src/internal/native.js' } }));
+		const copies = { bundle: join(adapter, 'node_modules/uWebSockets.js'), installed: join(root, 'node_modules/uWebSockets.js') };
+		for (const [where, state] of Object.entries(layout)) {
+			if (state === 'absent') continue;
+			mkdirSync(copies[where], { recursive: true });
+			writeFileSync(join(copies[where], 'package.json'), manifest);
+			writeFileSync(join(copies[where], 'uws.js'), state === 'valid' ? entry : changedEntry);
+		}
+		const run = join(root, 'build/index.mjs');
+		writeFileSync(run, 'try { await import("svelte-adapter-uws/internal/native"); } catch (error) { console.log(JSON.stringify({ code: error.code, payloadSource: error.payloadSource, message: error.message })); process.exitCode = 1; }');
+		const loaded = join(root, 'loaded.marker'), bad = join(root, 'bad.marker');
+		const result = spawnSync(process.execPath, [run], { cwd: dirname(run), encoding: 'utf8', env: { ...process.env, NATIVE_LOADED_MARKER: loaded, NATIVE_BAD_MARKER: bad } });
+		return {
+			status: result.status,
+			error: result.stdout ? JSON.parse(result.stdout) : null,
+			loaded: existsSync(loaded) ? readFileSync(loaded, 'utf8') : null,
+			ranChanged: existsSync(bad),
+			copies
+		};
+	}
+
+	it('loads the bundle when it is present and passes, even with another copy installed', () => {
+		const run = load({ bundle: 'valid', installed: 'valid' });
+		expect(run.status).toBe(0);
+		expect(run.loaded).toBe(join(run.copies.bundle, 'uws.js'));
+	});
+
+	it('refuses a bundle that fails the check without falling back to an installed copy', () => {
+		const run = load({ bundle: 'changed', installed: 'valid' });
+		expect(run.status).toBe(1);
+		expect(run.error.code).toBe('ERR_UWS_INTEGRITY');
+		expect(run.error.payloadSource).toBeUndefined();
+		expect(run.error.message).toContain('The bundled uWebSockets.js failed integrity verification: a payload file changed: uws.js');
+		expect(run.loaded).toBe(null);
+		expect(run.ranChanged).toBe(false);
+	});
+
+	it('loads the installed copy when there is no bundle and every file passes the check', () => {
+		const run = load({ bundle: 'absent', installed: 'valid' });
+		expect(run.status).toBe(0);
+		expect(run.loaded).toBe(join(run.copies.installed, 'uws.js'));
+	});
+
+	it('refuses an installed copy that fails the check and names its path', () => {
+		const run = load({ bundle: 'absent', installed: 'changed' });
+		expect(run.status).toBe(1);
+		expect(run.error.code).toBe('ERR_UWS_INTEGRITY');
+		expect(run.error.payloadSource).toBe('resolved');
+		expect(run.error.message).toContain('The uWebSockets.js at ' + run.copies.installed + ' failed integrity verification: a payload file changed: uws.js');
+		expect(run.loaded).toBe(null);
+		expect(run.ranChanged).toBe(false);
+	});
+
+	it('reports a missing payload when there is neither a bundle nor an installed copy', () => {
+		const run = load({ bundle: 'absent', installed: 'absent' });
+		expect(run.status).toBe(1);
+		expect(run.error.code).toBe('ERR_UWS_MISSING');
+		expect(run.loaded).toBe(null);
+	});
+
+	it('marks a source checkout outside node_modules that has no payload of its own', () => {
+		const root = mkdtempSync(join(tmpdir(), 'native-checkout-')); temporary.push(root);
+		const checkout = join(root, 'svelte-adapter-uws');
+		for (const dir of [join(checkout, 'src/internal'), join(checkout, 'scripts')]) mkdirSync(dir, { recursive: true });
+		writeFileSync(join(checkout, 'scripts/uws-accepted.json'), JSON.stringify({ files: { 'package.json': digest(manifest), 'uws.js': digest(entry) } }));
+		for (const file of ['src/native-integrity.js', 'src/internal/native.js']) writeFileSync(join(checkout, file), readFileSync(fileURLToPath(new URL('../' + file, import.meta.url))));
+		writeFileSync(join(checkout, 'package.json'), JSON.stringify({ name: 'svelte-adapter-uws', type: 'module' }));
+		const target = pathToFileURL(join(checkout, 'src/internal/native.js')).href;
+		const result = spawnSync(process.execPath, ['--input-type=module', '-e', 'try { await import(' + JSON.stringify(target) + '); } catch (error) { console.log(JSON.stringify({ code: error.code, sourceCheckout: error.sourceCheckout, adapterRoot: error.adapterRoot })); }'], { encoding: 'utf8' });
+		const error = JSON.parse(result.stdout);
+		expect(error).toEqual({ code: 'ERR_UWS_MISSING', sourceCheckout: true, adapterRoot: realpathSync(checkout) });
 	});
 });

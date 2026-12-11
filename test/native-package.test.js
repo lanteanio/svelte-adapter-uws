@@ -6,7 +6,7 @@ import { nativePackageArchiveEntries } from '../scripts/native-package-archive.j
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const native = { 'package.json': '{"name":"uWebSockets.js","version":"20.69.0"}\n', 'uws.js': 'module.exports = {};\n' };
-const accepted = { package: 'https://example.test/', ref: 'native', integrity: 'sha512-accepted', files: Object.fromEntries(Object.entries(native).map(([name, value]) => [name, hash(value)])) };
+const accepted = { package: 'https://example.test/', ref: 'v1.2.3', integrity: 'sha512-accepted', files: Object.fromEntries(Object.entries(native).map(([name, value]) => [name, hash(value)])) };
 
 function checksum(header) { header.fill(32, 148, 156); header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii'); }
 function tar(entries) {
@@ -21,7 +21,7 @@ function tar(entries) {
 }
 function files() {
 	return [
-		{ path: 'package/package.json', body: JSON.stringify({ bundleDependencies: ['uWebSockets.js'], optionalDependencies: { 'uWebSockets.js': 'https://example.test/native.tar.gz' } }) },
+		{ path: 'package/package.json', body: JSON.stringify({ bundleDependencies: ['uWebSockets.js'], optionalDependencies: { 'uWebSockets.js': '1.2.3' } }) },
 		{ path: 'package/scripts/uws-accepted.json', body: JSON.stringify(accepted) },
 		...Object.entries(native).map(([name, body]) => ({ path: 'package/node_modules/uWebSockets.js/' + name, body }))
 	];
@@ -40,7 +40,7 @@ describe('native publication archive', () => {
 	it('requires the declaration and matching accepted metadata in the archive', () => {
 		const declaration = files(); declaration[0].body = '{}'; expect(() => verifyNativePackage(archive(declaration), accepted)).toThrow(/declaration/);
 		const aliasDeclaration = files();
-		aliasDeclaration[0].body = JSON.stringify({ bundleDependencies: ['uWebSockets.js'], bundledDependencies: ['other'], optionalDependencies: { 'uWebSockets.js': 'https://example.test/native.tar.gz' } });
+		aliasDeclaration[0].body = JSON.stringify({ bundleDependencies: ['uWebSockets.js'], bundledDependencies: ['other'], optionalDependencies: { 'uWebSockets.js': '1.2.3' } });
 		expect(() => verifyNativePackage(archive(aliasDeclaration), accepted)).toThrow(/declaration/);
 		const metadata = files(); metadata[1].body = '{}'; expect(() => verifyNativePackage(archive(metadata), accepted)).toThrow(/acceptance metadata/);
 	});

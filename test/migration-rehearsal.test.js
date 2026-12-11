@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import {
 	cpSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -15,6 +16,7 @@ import { verifyNativePackage } from '../scripts/check-native-package.js';
 import { readAcceptedNativeManifest } from '../src/native-integrity.js';
 import { hasUWS } from './helpers/real-runtime.js';
 import { runNpm } from './helpers/run-npm.js';
+import { nativeIdentity } from '../scripts/install-tuple.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/migration-0.5', import.meta.url));
@@ -140,7 +142,7 @@ describe('0.5 to 0.6 executable migration route', () => {
 		expect(era, 'the compatibility manifest no longer records the baseline era').toBeTruthy();
 		expect(lock['uwebsockets']).toBe(era.uwebsockets);
 		expect(candidate.adapter_version).toBe(currentPackage.version);
-		expect(candidate.uwebsockets).toBe(currentPackage.optionalDependencies['uWebSockets.js']);
+		expect(candidate.uwebsockets).toBe(nativeIdentity(currentPackage));
 
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-'));
 		try {
@@ -180,6 +182,29 @@ describe('0.5 to 0.6 executable migration route', () => {
 			rmSync(temp, { recursive: true, force: true });
 		}
 	}, 180000);
+
+	// npm ls is the verification step consumers and sibling CI run; a plain
+	// install of the exact packed tarball must pass it with no problem at all.
+	itUWS('passes npm ls --all and npm ls uWebSockets.js after a plain install of the packed tarball', () => {
+		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-npm-ls-'));
+		try {
+			const consumer = path.join(temp, 'consumer');
+			mkdirSync(consumer);
+			writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'npm-ls-consumer', version: '1.0.0', private: true }));
+			const npm = (args) => runNpm(args, { cwd: consumer, encoding: 'utf8', timeout: 300000 });
+			npm(['install', tarball, '--no-audit', '--no-fund']);
+			expect(existsSync(path.join(consumer, 'node_modules', 'svelte-adapter-uws', 'node_modules', 'uWebSockets.js', 'uws.js'))).toBe(true);
+			expect(existsSync(path.join(consumer, 'node_modules', 'uWebSockets.js'))).toBe(false);
+			// execFileSync throws on a non-zero exit, with npm's report attached.
+			npm(['ls', '--all']);
+			npm(['ls', 'uWebSockets.js']);
+			const listed = JSON.parse(npm(['ls', '--all', '--json']));
+			expect(listed.problems ?? []).toEqual([]);
+			expect(listed.dependencies['svelte-adapter-uws'].dependencies['uWebSockets.js'].version).toBe(currentPackage.optionalDependencies['uWebSockets.js']);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	}, 300000);
 
 	itUWS('boots the fresh packed consumer and proves the documented edits on the wire', async () => {
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-wire-'));

@@ -20,6 +20,7 @@ import { parseFragment } from "parse5";
 import {
 	bundlesNative,
 	fetchPackuments,
+	nativeIdentity,
 	QUALIFIED_TUPLE_FILE,
 	resolveInstallTuple,
 	validateInstallTuple,
@@ -626,7 +627,7 @@ export function validateCompatibility(rows, pkg, facts = {}) {
 				current.channel + ": Node floor disagrees with package.json",
 			);
 		if (
-			current.uwebsockets !== pkg.optionalDependencies?.["uWebSockets.js"]
+			current.uwebsockets !== nativeIdentity(pkg)
 		) {
 			errors.push(
 				current.channel +
@@ -1775,7 +1776,7 @@ export function renderCompatibility(rows, pkg) {
 				") | Node " +
 				cell(tuple.requires.node) +
 				"; uWS " +
-				cell(uwsRefFromSpec(pkg.optionalDependencies?.["uWebSockets.js"])) +
+				cell(uwsRefFromSpec(nativeIdentity(pkg))) +
 				" |",
 		);
 	}

@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { acceptedSpec, digestFile, hashTree, refOf, compare } from '../scripts/check-uws-binaries.js';
+import { acceptedSpec, acceptedVersion, digestFile, hashTree, refOf, compare } from '../scripts/check-uws-binaries.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8');
 const pkg = JSON.parse(read('package.json'));
@@ -56,7 +56,7 @@ describe('comparing the installed tree against the accepted one', () => {
 		files: { 'uws.js': 'aaa', 'uws_linux_x64_137.node': 'bbb' }
 	};
 	const matching = {
-		spec: acceptedSpec(base), integrity: base.integrity, files: { ...base.files }
+		spec: acceptedVersion(base), resolved: acceptedSpec(base), integrity: base.integrity, files: { ...base.files }
 	};
 
 	it('passes an identical tree', () => {
@@ -81,9 +81,21 @@ describe('comparing the installed tree against the accepted one', () => {
 	it('catches a pin bumped without re-accepting the tree it resolves to', () => {
 		const problems = compare(base, {
 			...matching,
-			spec: base.package + 'v20.70.0.tar.gz'
+			spec: '20.70.0'
 		});
 		expect(problems[0]).toContain('A pin bump is a re-acceptance');
+	});
+
+	it('refuses the archive URL as the manifest spec, which a bundled copy cannot satisfy', () => {
+		const problems = compare(base, { ...matching, spec: acceptedSpec(base) });
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('accepted is 20.69.0');
+	});
+
+	it('catches a lockfile entry that resolves anywhere but the accepted archive', () => {
+		const problems = compare(base, { ...matching, resolved: 'https://registry.npmjs.org/uwebsockets.js/-/uwebsockets.js-20.69.0.tgz' });
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('The lockfile entry must name the accepted archive');
 	});
 
 	it('catches archive integrity nobody accepted', () => {
@@ -92,23 +104,26 @@ describe('comparing the installed tree against the accepted one', () => {
 	});
 
 	it('still reports the pin and integrity when nothing is installed', () => {
-		expect(compare(base, { spec: matching.spec, integrity: base.integrity, files: null })).toEqual([]);
-		expect(compare(base, { spec: 'other#v1', integrity: base.integrity, files: null })).toHaveLength(1);
+		expect(compare(base, { spec: matching.spec, resolved: matching.resolved, integrity: base.integrity, files: null })).toEqual([]);
+		expect(compare(base, { spec: 'other#v1', resolved: matching.resolved, integrity: base.integrity, files: null })).toHaveLength(1);
 	});
 });
 
 describe('the accepted record in this repository', () => {
-	it('locks the HTTPS archive by npm integrity', () => {
+	it('locks the declared version to the accepted HTTPS archive by npm integrity', () => {
 		const spec = pkg.optionalDependencies['uWebSockets.js'];
 		const locked = lock.packages['node_modules/uWebSockets.js'];
-		expect(spec).toMatch(/^https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz$/);
-		expect(locked.resolved).toBe(spec);
+		expect(spec).toMatch(/^\d+\.\d+\.\d+$/);
+		expect(lock.packages[''].optionalDependencies['uWebSockets.js']).toBe(spec);
+		expect(locked.version).toBe(spec);
+		expect(locked.resolved).toMatch(/^https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz$/);
+		expect(locked.resolved).toBe(acceptedSpec(accepted));
 		expect(locked.integrity).toMatch(/^sha512-/);
 		expect(accepted.integrity).toBe(locked.integrity);
 	});
 
-	it('accepts the pin the manifest actually declares', () => {
-		expect(acceptedSpec(accepted)).toBe(pkg.optionalDependencies['uWebSockets.js']);
+	it('accepts the version the manifest actually declares', () => {
+		expect(acceptedVersion(accepted)).toBe(pkg.optionalDependencies['uWebSockets.js']);
 	});
 
 	// The record is not itself an install spec, on purpose: the pin guard scans

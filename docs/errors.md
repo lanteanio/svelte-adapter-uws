@@ -292,7 +292,7 @@ searchable log prefix is:
 - **Cause:** The optional native addon is absent or has no binary for the active Node ABI, CPU, OS, or libc.
 - **Consequence:** The adapter cannot install or start, and there is no JavaScript transport fallback.
 - **Automatic recovery:** None. Package installation and process startup stop at this failure.
-- **Next action:** Reinstall svelte-adapter-uws to restore its accepted native bundle and verify the active OS, CPU, Node ABI, and documented Linux libc floor.
+- **Next action:** Reinstall svelte-adapter-uws to restore its accepted native bundle; an install without the bundle needs the accepted uWebSockets.js archive next to the adapter. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.
 - **Operator shortlink:** `https://svti.me/native-load`
 - **Runtime help:** `docs/errors.md#adapter-err-native-load`
 - **Runtime sources:** [src/uws-load-hint.js](../src/uws-load-hint.js)

@@ -16,6 +16,7 @@ import {
 	resolveInstallTuple,
 	siblingMember,
 	tupleGraphErrors,
+	nativeIdentity,
 	validateInstallTuple,
 	validateInstallTupleAgainstRegistry,
 	validateTrainRecords
@@ -527,7 +528,7 @@ describe('complete offline dry-run train release lifecycle', () => {
 				'schema_version,owner,current,channel,dist_tag,adapter_version,provenance,adapter,realtime,extensions,node,uwebsockets,train,wire_protocol,procedure,sveltekit',
 				'2,svelte-adapter-uws,false,legacy,,,,0.4.x,0.4.x,0.4.x,,,0.4,,,',
 				STABLE_ROW_CSV,
-				'2,svelte-adapter-uws,true,prerelease,next,' + VERSIONS.adapter + ',workspace,0.9.0-train,0.9.0-train,0.9.0-train,>=22.0.0,' + NATIVE_SPEC + ',0.9,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.4 3.4.1',
+				'2,svelte-adapter-uws,true,prerelease,next,' + VERSIONS.adapter + ',workspace,0.9.0-train,0.9.0-train,0.9.0-train,>=22.0.0,' + nativeIdentity(REPO_PKG) + ',0.9,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.4 3.4.1',
 				''
 			].join('\n');
 			writeFileSync(join(adapterDir, 'package.json'), JSON.stringify(adapterPkg, null, '\t') + '\n');

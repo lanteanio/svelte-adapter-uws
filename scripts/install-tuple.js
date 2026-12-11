@@ -41,6 +41,18 @@ export const QUALIFIED_TUPLE_FILE = 'tuple.json';
  */
 export const WITHDRAWN_FILE = 'withdrawn.json';
 
+const NATIVE_ARCHIVE_PREFIX = 'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/';
+
+/**
+ * The native acquisition identity an adapter manifest declares. A bundled
+ * release names the exact accepted version, which maps to the release archive
+ * that version was accepted from; older releases name the archive or git spec.
+ */
+export function nativeIdentity(manifest) {
+	const spec = manifest?.optionalDependencies?.[NATIVE];
+	return typeof spec === 'string' && /^\d+\.\d+\.\d+$/.test(spec) ? NATIVE_ARCHIVE_PREFIX + 'v' + spec + '.tar.gz' : spec;
+}
+
 /** Whether the adapter manifest carries its native dependency inside its tarball. */
 export function bundlesNative(manifest) {
 	const bundled = manifest?.bundleDependencies ?? manifest?.bundledDependencies;
@@ -481,7 +493,7 @@ export function ownTupleRecord(pkg) {
 		adapter: pkg.version,
 		...(pkg.installTuple?.siblings ? { siblings: pkg.installTuple.siblings } : {}),
 		...(positiveInt(pkg.installTuple?.wireProtocol) ? { wireProtocol: pkg.installTuple.wireProtocol } : {}),
-		native: pkg.optionalDependencies?.[NATIVE],
+		native: nativeIdentity(pkg),
 		...(bundlesNative(pkg) ? { bundledNative: true } : {}),
 		node: pkg.engines?.node,
 		requires: pkg.installTuple?.requires,
@@ -831,7 +843,7 @@ export function tupleForVersion(adapterPackument, version, records) {
 				adapter: version,
 				wireProtocol: own.wireProtocol,
 				siblings: record ? record.siblings : null,
-				native: manifest.optionalDependencies?.[NATIVE],
+				native: nativeIdentity(manifest),
 				...(bundlesNative(manifest) ? { bundledNative: true } : {}),
 				node: manifest.engines?.node,
 				requires: own.requires,
@@ -844,7 +856,7 @@ export function tupleForVersion(adapterPackument, version, records) {
 			schemaVersion: 1,
 			adapter: version,
 			siblings: own.siblings,
-			native: manifest.optionalDependencies?.[NATIVE],
+			native: nativeIdentity(manifest),
 			...(bundlesNative(manifest) ? { bundledNative: true } : {}),
 			node: manifest.engines?.node,
 			requires: own.requires,
@@ -1101,7 +1113,7 @@ export function validateInstallTupleAgainstRegistry(pkg, packuments, readReport,
 		const adapterManifest = packuments[ADAPTER]?.versions?.[record.adapter];
 		if (!adapterManifest) { errors.push(where + ': not published'); continue; }
 		if (bundlesNative(adapterManifest) !== (record.bundledNative === true)) errors.push(where + ': bundledNative is not what that adapter declares');
-		if (adapterManifest.optionalDependencies?.[NATIVE] !== record.native) errors.push(where + ': native is not what that adapter declares');
+		if (nativeIdentity(adapterManifest) !== record.native) errors.push(where + ': native is not what that adapter declares');
 		if ((adapterManifest.engines?.node ?? '') !== record.node) errors.push(where + ': node is not that adapter\'s engines range');
 		if ((adapterManifest.bin?.[PREFLIGHT_BIN] ? PREFLIGHT_BIN : null) !== record.preflight) errors.push(where + ': preflight disagrees with the published bin');
 		if (record.wireProtocol !== undefined && adapterManifest.installTuple?.wireProtocol !== undefined &&

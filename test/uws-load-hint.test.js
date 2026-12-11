@@ -3,11 +3,51 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writ
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { uwsInstallSpec, uwsLoadErrorMessage, readAdapterPackageJson } from '../src/uws-load-hint.js';
+import { uwsInstallSpec, uwsLoadErrorMessage, uwsRecovery, readAdapterPackageJson } from '../src/uws-load-hint.js';
 import { pinnedRef, scanText, scanTree } from '../scripts/check-uws-pin.js';
+import { nativeIdentity } from '../scripts/install-tuple.js';
 
 const githubSpec = (ref) => 'github:uNetworking/' + 'uWebSockets.js#' + ref;
 const archiveSpec = (ref) => 'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/' + ref + '.tar.gz';
+
+describe('uwsRecovery', () => {
+	const bundled = { optionalDependencies: { 'uWebSockets.js': '20.69.0' }, bundleDependencies: ['uWebSockets.js'] };
+	const archive = archiveSpec('v20.69.0');
+
+	it('maps the declared version to the archive it was accepted from, as the tuple scripts do', () => {
+		expect(uwsInstallSpec(bundled)).toBe(archive);
+		expect(nativeIdentity(bundled)).toBe(archive);
+		expect(uwsInstallSpec(readAdapterPackageJson())).toBe(nativeIdentity(readAdapterPackageJson()));
+	});
+
+	it('sends a bundle that fails its check back to a reinstall', () => {
+		const cause = Object.assign(new Error('The bundled uWebSockets.js failed integrity verification: a payload file changed: uws.js'), { code: 'ERR_UWS_INTEGRITY' });
+		expect(uwsRecovery(bundled, cause)).toEqual(['Reinstall svelte-adapter-uws to restore its accepted native bundle (v20.69.0).']);
+	});
+
+	it('names the archive and the yarn berry line for an install without the bundle', () => {
+		for (const cause of [
+			Object.assign(new Error('svelte-adapter-uws has no native bundle, and no uWebSockets.js resolves from it.'), { code: 'ERR_UWS_MISSING' }),
+			Object.assign(new Error('The uWebSockets.js at /app/node_modules/uWebSockets.js failed integrity verification: a payload file changed: uws.js'), { code: 'ERR_UWS_INTEGRITY', payloadSource: 'resolved' })
+		]) {
+			const lines = uwsRecovery(bundled, cause);
+			expect(lines.join('\n')).toContain('npm install ' + archive);
+			expect(lines.join('\n')).toContain('"resolutions": { "uWebSockets.js": "' + archive + '" }');
+			const message = uwsLoadErrorMessage(bundled, cause);
+			expect(message).toContain(cause.message);
+			expect(message).toContain('svelte-adapter-uws-preflight');
+		}
+	});
+
+	it('sends a source checkout without its dependencies to npm ci in that checkout', () => {
+		const cause = Object.assign(new Error('svelte-adapter-uws has no native bundle, and no uWebSockets.js resolves from it.'), { code: 'ERR_UWS_MISSING', sourceCheckout: true, adapterRoot: '/src/svelte-adapter-uws' });
+		expect(uwsRecovery(bundled, cause)).toEqual(['This svelte-adapter-uws is a source checkout without its dependencies. Run npm ci in /src/svelte-adapter-uws.']);
+	});
+
+	it('keeps the plain install line for an unbundled historical manifest', () => {
+		expect(uwsRecovery({ optionalDependencies: { 'uWebSockets.js': archive } })).toEqual(['npm install ' + archive]);
+	});
+});
 
 describe('uwsLoadErrorMessage', () => {
 	it('keeps the pinned native version in bundle recovery guidance', () => {
@@ -24,10 +64,12 @@ describe('uwsLoadErrorMessage', () => {
 		// unchecked install outside the accepted package-local payload.
 		expect(msg).toContain(version);
 		expect(msg).toContain('accepted native bundle');
-		expect(msg).not.toContain('npm install ' + spec);
+		expect(msg).not.toContain('npm install ' + uwsInstallSpec(pkg));
 		// The HTTPS archive path does not require a Git client.
 		expect(msg).not.toMatch(/\bgit\b/i);
-		expect(msg).toContain('npm ls uWebSockets.js');
+		// The verification step runs the real payload check under every package manager.
+		expect(msg).toContain('svelte-adapter-uws-preflight');
+		expect(msg).not.toContain('npm ls');
 	});
 
 	it('pins one HTTPS archive in the manifest and lockfile', () => {
@@ -37,7 +79,9 @@ describe('uwsLoadErrorMessage', () => {
 		);
 		const pinned = archiveSpec('v20.69.0');
 		expect(uwsInstallSpec(pkg)).toBe(pinned);
-		expect(pkg.optionalDependencies['uWebSockets.js']).toBe(pinned);
+		expect(pkg.optionalDependencies['uWebSockets.js']).toBe('20.69.0');
+		expect(lock.packages[''].optionalDependencies['uWebSockets.js']).toBe('20.69.0');
+		expect(nativeIdentity(pkg)).toBe(pinned);
 		expect(lock.packages['node_modules/uWebSockets.js'].resolved).toBe(pinned);
 		expect(lock.packages['node_modules/uWebSockets.js'].integrity).toMatch(/^sha512-/);
 		expect(pkg.scripts.postinstall).toBe('node scripts/check-native-install.js');
@@ -53,7 +97,8 @@ describe('uwsLoadErrorMessage', () => {
 
 	it('reads the real optionalDependencies pin from the adapter package.json', () => {
 		const pkg = readAdapterPackageJson();
-		expect(pkg?.optionalDependencies?.['uWebSockets.js']).toContain('uWebSockets.js');
+		expect(pkg?.optionalDependencies?.['uWebSockets.js']).toMatch(/^\d+\.\d+\.\d+$/);
+		expect(uwsInstallSpec(pkg)).toContain('/uWebSockets.js/archive/refs/tags/v' + pkg?.optionalDependencies?.['uWebSockets.js'] + '.tar.gz');
 	});
 
 	it('fails closed instead of recommending moving HEAD when the spec is absent', () => {
@@ -197,8 +242,8 @@ describe('check-uws-pin over a tree', () => {
 		const base = mkdtempSync(join(tmpdir(), 'uws-pin-tree-'));
 		try {
 			const pkg = readAdapterPackageJson();
-			const pinned = pkg.optionalDependencies['uWebSockets.js'];
-			pkg.optionalDependencies['uWebSockets.js'] = archiveSpec(ref);
+			const pinned = uwsInstallSpec(pkg);
+			pkg.optionalDependencies['uWebSockets.js'] = ref.replace(/^v/, '');
 			mkdirSync(join(base, 'docs'));
 			cpSync(join(repo, 'docs', 'qualification'), join(base, 'docs', 'qualification'), { recursive: true });
 			cpSync(join(repo, 'docs', 'release-manifest.md'), join(base, 'docs', 'release-manifest.md'));

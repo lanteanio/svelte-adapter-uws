@@ -46,6 +46,7 @@ import {
 	migrationBaselineException,
 	scanTextWithOffsets,
 } from "../scripts/check-uws-pin.js";
+import { nativeIdentity } from "../scripts/install-tuple.js";
 
 const read = (relative) =>
 	readFileSync(new URL("../" + relative, import.meta.url), "utf8");
@@ -376,7 +377,7 @@ describe("ecosystem compatibility manifest", () => {
 		const command = (manifest) => renderCompatibility(rows, manifest).split("\n").find(line => line.startsWith("npm install svelte-adapter-uws@" + pkg.version));
 		expect(command(pkg)).toBe("npm install svelte-adapter-uws@" + pkg.version);
 		const unbundled = { ...pkg, bundleDependencies: [] };
-		expect(command(unbundled)).toBe("npm install svelte-adapter-uws@" + pkg.version + " " + pkg.optionalDependencies["uWebSockets.js"]);
+		expect(command(unbundled)).toBe("npm install svelte-adapter-uws@" + pkg.version + " " + nativeIdentity(pkg));
 		const stable = trainRecords.records.find(record => record.adapter.startsWith("0.5."));
 		expect(renderCompatibility(rows, pkg)).toContain("npm install svelte-adapter-uws@" + stable.adapter + " " + stable.native);
 	});
@@ -497,16 +498,14 @@ describe("ecosystem compatibility manifest", () => {
 		const stable = rows.find((row) => row.channel === "stable");
 		const current = rows.find((row) => row.current === "true");
 		expect(stable.uwebsockets).toBe(nativeSpec("v20.69.0"));
-		expect(current.uwebsockets).toBe(
-			pkg.optionalDependencies["uWebSockets.js"],
-		);
+		expect(current.uwebsockets).toBe(nativeIdentity(pkg));
 		expect(validateCompatibility(rows, pkg)).toEqual([]);
 
 		const copiedCurrentPin = rows.map((row) =>
 			row.channel === "stable"
 				? {
 						...row,
-						uwebsockets: pkg.optionalDependencies["uWebSockets.js"],
+						uwebsockets: nativeIdentity(pkg),
 					}
 				: row,
 		);

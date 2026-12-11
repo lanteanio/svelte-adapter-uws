@@ -9,8 +9,8 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, platformVerdict } from './doctor.js';
-import { readAdapterPackageJson, uwsInstallSpec } from '../src/uws-load-hint.js';
-import { verifyNativeIntegrity } from '../src/native-integrity.js';
+import { readAdapterPackageJson, uwsInstallSpec, uwsRecovery } from '../src/uws-load-hint.js';
+import { resolveNativePayload } from '../src/native-integrity.js';
 
 const require = createRequire(import.meta.url);
 
@@ -37,7 +37,8 @@ export function evaluatePreflight({
 	arch,
 	libc,
 	nativeVersion,
-	nativeError
+	nativeError,
+	nativeCause
 }) {
 	const results = [];
 	const floor = String(pkg.engines?.node || '>=0').match(/\d+(?:\.\d+){0,2}/)?.[0] || '0';
@@ -60,10 +61,8 @@ export function evaluatePreflight({
 
 	const spec = uwsInstallSpec(pkg) || '';
 	const expected = versionFromSpec(spec);
-	const bundles = pkg.bundleDependencies === true || (Array.isArray(pkg.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js'));
-	const recovery = bundles
-		? 'reinstall svelte-adapter-uws to restore its accepted native bundle'
-		: 'install the matched archive and rerun: npm install ' + spec;
+	const steps = uwsRecovery(pkg, nativeCause).map((line) => line.trim()).join(' ');
+	const recovery = steps.charAt(0).toLowerCase() + steps.slice(1);
 	if (nativeError !== null || nativeVersion === null) {
 		results.push({
 			name: 'uWebSockets.js', status: 'fail',
@@ -84,13 +83,14 @@ export function evaluatePreflight({
 
 function probeNative() {
 	try {
-		const verified = verifyNativeIntegrity();
+		const verified = resolveNativePayload();
 		require(verified.entry);
-		return { nativeVersion: String(verified.version), nativeError: null };
+		return { nativeVersion: String(verified.version), nativeError: null, nativeCause: null };
 	} catch (error) {
 		return {
 			nativeVersion: null,
-			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0]
+			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0],
+			nativeCause: error
 		};
 	}
 }
@@ -108,7 +108,8 @@ export async function runPreflight({
 	const results = evaluatePreflight({
 		pkg, nodeVersion, platform, arch, libc,
 		nativeVersion: native.nativeVersion,
-		nativeError: native.nativeError
+		nativeError: native.nativeError,
+		nativeCause: native.nativeCause
 	});
 	log('preflight: ' + pkg.name + '@' + pkg.version + ' | Node ' + nodeVersion +
 		' | ABI ' + process.versions.modules + ' | ' + platform + '/' + arch);

@@ -1,11 +1,12 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const nativeDirectory = fileURLToPath(new URL('../node_modules/uWebSockets.js', import.meta.url));
 const acceptedPath = new URL('../scripts/uws-accepted.json', import.meta.url);
 const OPEN_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
+const BUNDLED_SUBJECT = 'The bundled uWebSockets.js failed integrity verification: ';
 
 /** Read trusted package metadata without evaluating the native dependency. */
 export function readAcceptedNativeManifest() {
@@ -13,7 +14,7 @@ export function readAcceptedNativeManifest() {
 }
 
 function integrityError(message, cause) {
-	return Object.assign(new Error('The bundled uWebSockets.js failed integrity verification: ' + message, { cause }), {
+	return Object.assign(new Error(BUNDLED_SUBJECT + message, { cause }), {
 		code: 'ERR_UWS_INTEGRITY'
 	});
 }
@@ -67,5 +68,82 @@ export function verifyNativeIntegrity(directory = nativeDirectory, accepted) {
 	} catch (cause) {
 		if (cause?.code === 'ERR_UWS_INTEGRITY') throw cause;
 		throw integrityError('the accepted payload could not be read. Reinstall the adapter package.', cause);
+	}
+}
+
+/**
+ * Find the payload the adapter loads and verify it before anything evaluates.
+ * The package-local bundle is used whenever it exists, and a bundle that fails
+ * the check is refused without looking further. An install that has no bundle
+ * (a git or linked install, or a package manager that drops bundled
+ * dependencies) loads the uWebSockets.js that resolves from this package
+ * instead, under the same per-file check against the accepted record.
+ *
+ * @param {{ bundled?: string, resolveInstalled?: () => string | null, accepted?: { files: Record<string, string> } }} [options]
+ * @returns {{ directory: string, entry: string, version: string, source: 'bundle' | 'resolved' }}
+ */
+export function resolveNativePayload({ bundled = nativeDirectory, resolveInstalled = resolveInstalledPayload, accepted } = {}) {
+	if (pathPresent(bundled)) return { ...verifyNativeIntegrity(bundled, accepted), source: 'bundle' };
+	const directory = resolveInstalled();
+	if (directory === null) {
+		const root = packageRoot();
+		throw Object.assign(new Error('svelte-adapter-uws has no native bundle, and no uWebSockets.js resolves from it.'), {
+			code: 'ERR_UWS_MISSING',
+			adapterRoot: root,
+			// A package outside any node_modules is a source checkout (a linked or
+			// directory install): its own install provides the payload.
+			sourceCheckout: !root.split(sep).includes('node_modules')
+		});
+	}
+	try {
+		return { ...verifyNativeIntegrity(directory, accepted), source: 'resolved' };
+	} catch (error) {
+		if (error?.code !== 'ERR_UWS_INTEGRITY') throw error;
+		const reason = error.message.slice(BUNDLED_SUBJECT.length).replace(/ Reinstall the adapter package\.$/, '');
+		throw Object.assign(new Error('The uWebSockets.js at ' + directory + ' failed integrity verification: ' + reason, { cause: error.cause }), {
+			code: 'ERR_UWS_INTEGRITY',
+			payloadSource: 'resolved',
+			payloadPath: directory
+		});
+	}
+}
+
+/** The real path of this package, as Node module lookup sees it. */
+function packageRoot() {
+	return realpathSync(fileURLToPath(new URL('..', import.meta.url)));
+}
+
+/** @param {string} path */
+function pathPresent(path) {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (error) {
+		return error?.code !== 'ENOENT';
+	}
+}
+
+/**
+ * The uWebSockets.js that Node module lookup reaches from this package: the
+ * first node_modules/uWebSockets.js among the ancestors of its real path,
+ * found on disk without requiring anything.
+ *
+ * @returns {string | null} the real directory, or null when none exists
+ */
+function resolveInstalledPayload() {
+	let directory = packageRoot();
+	for (;;) {
+		const candidate = join(directory, 'node_modules', 'uWebSockets.js');
+		if (basename(directory) !== 'node_modules' && pathPresent(candidate)) {
+			try {
+				return realpathSync(candidate);
+			} catch {
+				// A dangling link: the check that follows refuses it by this path.
+				return candidate;
+			}
+		}
+		const parent = dirname(directory);
+		if (parent === directory) return null;
+		directory = parent;
 	}
 }

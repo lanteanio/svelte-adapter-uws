@@ -41,8 +41,8 @@ export function verifyNativePackage(tgz, record = accepted) {
 		native.set(name, digest);
 	}
 	if (JSON.stringify(manifest?.bundleDependencies) !== JSON.stringify(['uWebSockets.js']) || manifest?.bundledDependencies !== undefined) throw new Error('The native bundle declaration differs.');
-	const spec = record.package?.endsWith('/') ? record.package + record.ref + '.tar.gz' : record.package + '#' + record.ref;
-	if (manifest?.optionalDependencies?.['uWebSockets.js'] !== spec) throw new Error('The native acquisition identity differs.');
+	// The packed manifest declares the accepted version; the bundle is its only payload source.
+	if (manifest?.optionalDependencies?.['uWebSockets.js'] !== String(record.ref).replace(/^v/, '')) throw new Error('The native acquisition identity differs.');
 	if (JSON.stringify(metadata) !== JSON.stringify(record)) throw new Error('The packed native acceptance metadata differs.');
 	if (native.size !== Object.keys(record.files).length) throw new Error('The complete accepted native payload is missing.');
 	return { files: native.size };

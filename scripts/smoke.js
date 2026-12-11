@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
-import { verifyNativeIntegrity } from '../src/native-integrity.js';
+import { resolveNativePayload } from '../src/native-integrity.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -27,7 +27,7 @@ function readJson(path) {
 
 function versions() {
 	const adapter = readJson(join(root, 'package.json')).version;
-	const native = verifyNativeIntegrity().version;
+	const native = resolveNativePayload().version;
 	return { adapter, native, node: process.version };
 }
 

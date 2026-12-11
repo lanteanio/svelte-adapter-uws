@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { requiredMode } from './require-uws.js';
-import { verifyNativeIntegrity } from '../src/native-integrity.js';
+import { resolveNativePayload } from '../src/native-integrity.js';
 import { uwsInstallSpec } from '../src/uws-load-hint.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -276,7 +276,7 @@ async function main() {
 	let error = null;
 	try {
 		const req = createRequire(import.meta.url);
-		const verified = verifyNativeIntegrity();
+		const verified = resolveNativePayload();
 		req(verified.entry);
 		version = verified.version;
 	} catch (e) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Validate and render the packaged documentation-path entry surface. */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { uwsInstallSpec } from '../src/uws-load-hint.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
@@ -115,7 +116,7 @@ function headingAnchors(readme) {
 
 export function governedNativeRefs(pkg, compatibilityCsv = '') {
 	const refs = new Set();
-	const pinned = uwsRefFromSpec(pkg?.optionalDependencies?.['uWebSockets.js']);
+	const pinned = uwsRefFromSpec(uwsInstallSpec(pkg));
 	if (pinned) refs.add(pinned);
 	for (const match of compatibilityCsv.matchAll(/(?:github:uNetworking\/uWebSockets\.js#|uWebSockets\.js\/archive\/refs\/tags\/)(v\d+\.\d+\.\d+)/g)) refs.add(match[1]);
 	return [...refs];

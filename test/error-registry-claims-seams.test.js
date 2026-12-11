@@ -20,6 +20,7 @@ import { GAP_CONFIRM_MS, recordOriginStream, takeConfirmedGaps } from '../src/ru
 import { runMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../src/runtime/utils/hook-boundary.js';
 import { formatOperationalDiagnostic, viteHandlerFailureDiagnostic } from '../src/runtime/utils/operational-diagnostic.js';
 import { verifyNativeInstall } from '../scripts/check-native-install.js';
+import { uwsInstallSpec } from '../src/uws-load-hint.js';
 import { containMetricInstrument, mirrorRegistry, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
 import { createPosture } from '../src/runtime/utils/pressure.js';
 import { resolveWaitingRoom } from '../src/runtime/utils/upgrade-admission.js';
@@ -796,7 +797,7 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 		// The pinned version, read from package.json here so the hint can never
 		// drift from the actual pin without this failing.
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-		const pinned = pkg.optionalDependencies['uWebSockets.js'];
+		const pinned = uwsInstallSpec(pkg);
 		expect(typeof pinned).toBe('string');
 		const versionMatch = pinned.match(/(v\d+\.\d+\.\d+)/);
 		expect(versionMatch).toBeTruthy();

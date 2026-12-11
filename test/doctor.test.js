@@ -189,7 +189,7 @@ for (const fixtureCase of [
 	{
 		name: 'missing package-local payload',
 		withPayload: false,
-		detail: 'The bundled uWebSockets.js failed integrity verification: the accepted payload could not be read.',
+		detail: 'svelte-adapter-uws has no native bundle, and no uWebSockets.js resolves from it.',
 		absent: 'doctor native module loading refused'
 	}
 ]) describe('the doctor honours the switch with ' + fixtureCase.name, () => {

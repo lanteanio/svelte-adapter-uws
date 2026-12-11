@@ -22,6 +22,7 @@ import { valid } from 'semver';
 import {
 	ADAPTER,
 	NATIVE,
+	nativeIdentity,
 	PREFLIGHT_BIN,
 	PUBLISH_ORDER,
 	SIBLINGS,
@@ -585,7 +586,7 @@ export function buildTrainRecordFromRegistry({ packuments, adapterVersion, sibli
 			'svelte-adapter-uws-extensions': siblings['svelte-adapter-uws-extensions']
 		},
 		wireProtocol: tuple.wireProtocol,
-		native: adapterManifest.optionalDependencies?.[NATIVE],
+		native: nativeIdentity(adapterManifest),
 		...(bundlesNative(adapterManifest) ? { bundledNative: true } : {}),
 		node: adapterManifest.engines?.node,
 		requires: tuple.requires,

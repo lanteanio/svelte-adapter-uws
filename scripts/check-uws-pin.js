@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Guard that every live reference to uWebSockets.js names the SAME tag as the
- * `optionalDependencies` pin in package.json. The addon is a GitHub-hosted
+ * pin in package.json (the accepted version in `optionalDependencies`). The addon is a GitHub-hosted
  * native build pinned by tag, so an install line, a doc snippet or a test
  * harness naming an older tag hands someone a different binary than the one the
  * adapter is built and tested against - and because the dependency is optional,
@@ -512,7 +512,7 @@ export function scanTree(base = root, listFiles = trackedFiles) {
 		const acceptedSpec = accepted.package.endsWith('/')
 			? accepted.package + accepted.ref + '.tar.gz'
 			: accepted.package + '#' + accepted.ref;
-		if (acceptedSpec === pkg.optionalDependencies['uWebSockets.js']) {
+		if (acceptedSpec === uwsInstallSpec(pkg)) {
 			authenticatedBinaryPackage = accepted.package;
 		}
 	} catch {

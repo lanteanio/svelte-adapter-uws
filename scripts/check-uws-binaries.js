@@ -105,6 +105,16 @@ export function refOf(spec) {
 	return hash === -1 ? null : spec.slice(hash + 1);
 }
 
+/**
+ * The version the manifest declares for the accepted archive. A bundled
+ * release names the version, which a bundled copy satisfies for every
+ * package manager's dependency check; the lockfile resolves it to the archive.
+ * @param {{ ref: string }} accepted
+ */
+export function acceptedVersion(accepted) {
+	return String(accepted.ref).replace(/^v/, '');
+}
+
 export function acceptedSpec(accepted) {
 	return accepted.package.endsWith('/')
 		? accepted.package + accepted.ref + '.tar.gz'
@@ -121,17 +131,24 @@ export function acceptedSpec(accepted) {
  * it, which is the one repair that must never be made here.
  *
  * @param {{ package: string, ref: string, integrity: string, upstreamSourceCommit: string, files: Record<string, string> }} accepted
- * @param {{ spec: string | undefined, integrity: string | null, files: Record<string, string> | null }} actual
+ * @param {{ spec: string | undefined, resolved?: string | null, integrity: string | null, files: Record<string, string> | null }} actual
  * @returns {string[]}
  */
 export function compare(accepted, actual) {
 	const problems = [];
 	const expectedSpec = acceptedSpec(accepted);
+	const expectedVersion = acceptedVersion(accepted);
 
-	if (actual.spec !== expectedSpec) {
+	if (actual.spec !== expectedVersion) {
 		problems.push(
-			`the manifest pin is ${actual.spec}, accepted is ${expectedSpec}. A pin bump is a ` +
-			're-acceptance: install it, review what changed, then re-run with --update.'
+			`the manifest declares uWebSockets.js ${actual.spec}, accepted is ${expectedVersion} (${expectedSpec}). ` +
+			'A pin bump is a re-acceptance: install it, review what changed, then re-run with --update.'
+		);
+	}
+	if (actual.resolved !== undefined && actual.resolved !== expectedSpec) {
+		problems.push(
+			`the lockfile resolves uWebSockets.js to ${actual.resolved}, accepted is ${expectedSpec}. ` +
+			'The lockfile entry must name the accepted archive.'
 		);
 	}
 	if (actual.integrity !== accepted.integrity) {
@@ -187,6 +204,7 @@ function main() {
 	const spec = pkg.optionalDependencies && pkg.optionalDependencies['uWebSockets.js'];
 	const lockEntry = lock.packages && lock.packages[LOCK_KEY];
 	const integrity = lockEntry && lockEntry.integrity || null;
+	const resolved = lockEntry && lockEntry.resolved || null;
 	const installed = installedState();
 
 	report(`check-uws-binaries: ${pkg.name}@${pkg.version}`);
@@ -207,20 +225,20 @@ function main() {
 			console.error('  Widen the walk deliberately before accepting a tree it cannot describe.');
 			process.exit(1);
 		}
-		const ref = refOf(spec);
-		if (ref === null || integrity === null) {
-			console.error('\ncheck-uws-binaries --update FAILED: manifest or lockfile has no exact archive integrity.');
+		const ref = refOf(resolved);
+		if (ref === null || integrity === null || spec !== ref.replace(/^v/, '')) {
+			console.error('\ncheck-uws-binaries --update FAILED: the lockfile must resolve the declared version to an exact archive with integrity.');
 			process.exit(1);
 		}
 		const accepted = {
-			package: String(spec).slice(0, -`${ref}.tar.gz`.length),
+			package: String(resolved).slice(0, -`${ref}.tar.gz`.length),
 			ref,
 			integrity,
 			upstreamSourceCommit: installed.sourceCommit,
 			files: installed.files
 		};
 		writeFileSync(ACCEPTED, JSON.stringify(accepted, null, '\t') + '\n');
-		report(`  accepted ${Object.keys(installed.files).length} file(s) of ${spec}`);
+		report(`  accepted ${Object.keys(installed.files).length} file(s) of ${resolved}`);
 		report(`  integrity ${integrity}, upstream source ${installed.sourceCommit}`);
 		report('  Review the diff: it is the record of which binaries changed.');
 		return;
@@ -234,7 +252,7 @@ function main() {
 		const message = 'uWebSockets.js is not installed, so the accepted binaries were not verified.';
 		if (required) {
 			console.error(`\ncheck-uws-binaries FAILED: ${message}`);
-			console.error(`  npm install ${String(spec).replace(/^github:/, '')}`);
+			console.error('  npm ci (the lockfile resolves it to ' + acceptedSpec(accepted) + ')');
 			process.exit(1);
 		}
 		report(`  SKIPPED - ${message}`);
@@ -242,7 +260,7 @@ function main() {
 		return;
 	}
 
-	const problems = compare(accepted, { spec, integrity, files: installed.files });
+	const problems = compare(accepted, { spec, resolved, integrity, files: installed.files });
 	if (installed.sourceCommit !== accepted.upstreamSourceCommit) {
 		problems.push(
 			`the package names upstream source commit ${installed.sourceCommit}, accepted is ` +
