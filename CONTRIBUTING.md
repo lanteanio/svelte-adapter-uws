@@ -109,9 +109,11 @@ If it will not load:
 - The supported Node majors are the ABIs with published binaries in the pinned
   archive, currently Node 22, 24 and 26. `engines` alone cannot guarantee an ABI
   binary exists.
-- The exact HTTPS archive lives in `optionalDependencies` in `package.json`.
-  Every generated install command and runtime recovery hint is derived from
-  that pin, so no Git client or SSH credential is required.
+- `package.json` declares the accepted version in `optionalDependencies`, and
+  the lockfile resolves it to the exact HTTPS archive that
+  `scripts/uws-accepted.json` records. Every generated install command and
+  runtime recovery hint names that archive, so no Git client or SSH credential
+  is required.
 
 Without the addon you can still work on the client, the plugins' pure logic,
 the simulator and anything in `src/runtime/utils/**` - the pure suites run
@@ -262,7 +264,7 @@ and has no config:
 - **check-slugs** - every `svti.me/<slug>` short link referenced from `src/`,
   `README.md` or `MIGRATION.md` is registered in `scripts/known-slugs.txt`.
 - **check-uws-pin** - every copy-pasteable uWebSockets.js HTTPS tag archive in
-  a tracked file names the tag `optionalDependencies` pins, so no document hands
+  a tracked file names the tag `package.json` pins, so no document hands
   a reader a version the tree is not tested against. Legacy Git specs remain
   detectable during migration. Prose about a past version is not matched,
   `CHANGELOG.md` is skipped, and a lockfile is reported rather than enforced.

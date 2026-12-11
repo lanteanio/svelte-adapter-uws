@@ -8,25 +8,49 @@ binaries. The publication gate checks every bundled file against
 `scripts/uws-accepted.json` before the exact tarball is retained and hashed.
 
 Generated servers load `svelte-adapter-uws/internal/native`, which checks the
-package-local accepted file set before loading it. It does not resolve an addon
-provided by the consuming application. The check also runs when installation
-scripts were disabled. An absent, changed, extra or linked payload entry refuses
-the load; a client-only install bypass skips the eager platform check but does not
-disable runtime integrity verification.
+accepted file set before loading anything. The package-local bundle is used
+whenever it exists, and a bundle that fails the check refuses the load without
+looking further. An install without the bundle (a package manager that drops
+bundled dependencies, or a linked checkout) loads the uWebSockets.js that Node
+module lookup reaches from the adapter, under the same per-file check; a copy that
+fails it refuses the load and the error names its path. The check also runs when
+installation scripts were disabled. An absent, changed, extra or linked payload
+entry refuses the load; a client-only install bypass skips the eager platform check
+but does not disable runtime integrity verification.
 
-Install a bundled release through its adapter package; do not add the development
-acquisition URL as a separate dependency. Generated servers use the adapter
-package at runtime, so retain it in production dependencies when pruning or
+Install a bundled release through its adapter package. Generated servers use the
+adapter package at runtime, so retain it in production dependencies when pruning or
 relocating a deployment. The build output uses a portable package import; no
 build-host path is embedded. Copy the production node_modules tree with the
 built server, as in the documented Docker deployment.
 
-The source dependency URL and lock remain the acquisition record for development.
-To update the payload, install the deliberate new pin, review its source and
-binary changes, and regenerate `scripts/uws-accepted.json` with
+`scripts/uws-accepted.json` and the lockfile remain the acquisition record for
+development: the record names the archive, its npm integrity and a SHA-256 per
+file, and the lockfile resolves the declared version to that archive.
+
+To update the payload, declare the deliberate new version, let the lockfile resolve
+it to that release archive, review its source and binary changes, and regenerate `scripts/uws-accepted.json` with
 `node scripts/check-uws-binaries.js --update`. Keep the resulting accepted record
 and native pin together. Pack with the native dependency installed, then run
 `node scripts/check-native-package.js <tarball>` on the exact publication file.
+
+## Package managers
+
+`package.json` declares the accepted uWebSockets.js version, 20.69.0, which the
+bundled copy satisfies. That version is not published on the npm registry, so a
+package manager that resolves it there instead of using the bundle needs the
+accepted archive named for it.
+
+| Package manager | What the install needs |
+| --- | --- |
+| npm 10 and 11 | Nothing. The bundle is kept, `npm ls --all` and `npm ls uWebSockets.js` pass, and `npm ci` from the application lockfile installs the same payload. |
+| pnpm 12 | Approve the adapter install check with `pnpm approve-builds`. Until then the install ends with `ERR_PNPM_IGNORED_BUILDS`; the bundle is in place either way. |
+| bun | Nothing. bun reports a 404 for `uWebSockets.js@20.69.0` and keeps the bundle. |
+| yarn 1, and yarn 2 and later with either linker | Add `"resolutions": { "uWebSockets.js": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz" }` to the application package.json. Without it the install stops at that 404. With it, yarn 1 and the PnP linker keep the bundle, and the node-modules linker installs the archive next to the adapter, which loads it after the same check. |
+
+`svelte-adapter-uws-preflight` runs the same check under every package manager
+(`npm exec`, `pnpm exec`, `yarn` or `bunx`). A linked source checkout loads
+its own dependencies: run `npm ci` in the checkout.
 
 ## Request body budgets
 

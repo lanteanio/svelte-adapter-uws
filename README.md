@@ -256,10 +256,10 @@ the sidecar file.
 Use the matched commands in [Version compatibility](#version-compatibility). Bundled releases include their accepted native addon; keep the adapter in production dependencies.
 
 > **Note:** This release includes the accepted uWebSockets.js files in the
-> adapter package. Its postinstall check verifies those bytes before loading
-> the platform binary. Do not install the development acquisition URL as an
-> additional dependency. An incompatible binary fails with the original loader
-> cause instead of surfacing later during a build.
+> adapter package, and its postinstall check verifies them before loading the
+> platform binary. npm and bun need nothing more; pnpm asks you to approve that
+> check, and yarn needs one `resolutions` line ([package managers](docs/native-security.md#package-managers)).
+> An incompatible binary fails with the original loader cause instead of surfacing later during a build.
 >
 > **Docker:** Use `node:22-trixie-slim` or another glibc >= 2.38 image. Bookworm-based images and Alpine won't work. See [Deploying with Docker](#deploying-with-docker).
 
@@ -3852,9 +3852,9 @@ uWebSockets.js is a native C++ addon bundled with this adapter from an exact
 GitHub HTTPS tag archive, not resolved independently from npm. It ships prebuilt
 binaries and has no source build fallback.
 
-Reinstall `svelte-adapter-uws` if native integrity verification refuses the
-bundled payload. The adapter's postinstall import preserves the native loader
-cause, so use that message to identify an unsupported Node ABI, CPU, OS, or libc.
+Reinstall `svelte-adapter-uws` if native integrity verification refuses the bundled payload. An install without the bundle loads the
+accepted archive installed next to the adapter after the same check, and the error names the step for your case ([package managers](docs/native-security.md#package-managers)).
+The adapter's postinstall import preserves the native loader cause, so use that message to identify an unsupported Node ABI, CPU, OS, or libc.
 
 **On Windows:** The published native binary supports x64, not arm64. Changing
 compiler tooling cannot add a missing prebuilt target.

@@ -555,9 +555,10 @@ never carries unpublished sibling versions, sibling commit SHAs, or historical
   that lie inside `requires`: every one of them, and no others.
 
 The remaining adapter facts are never repeated: its version, Node engine, peer
-ranges, the uWebSockets.js development acquisition spec in
-`optionalDependencies` (a `github:` spec stays `github:`, a tag archive stays an
-archive), its native bundle declaration, and the `svelte-adapter-uws-preflight`
+ranges, the uWebSockets.js spec in `optionalDependencies` (a bundled release
+declares the accepted version, which maps to its release archive; a historical
+`github:` spec stays `github:`, a tag archive stays an archive), its native
+bundle declaration, and the `svelte-adapter-uws-preflight`
 binary all come from the same manifest.
 
 Historical and post-publish three-package pairings live in the dev-side record
