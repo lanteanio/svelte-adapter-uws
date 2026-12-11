@@ -62,7 +62,10 @@ function installTarget(target, tarballs) {
 		rmSync(join(directory, 'node_modules', ...name.split('/')), { recursive: true, force: true });
 	}
 	const args = [
-		'install', '--prefix', directory, '--no-save', '--package-lock=false', '--ignore-scripts',
+		// --no-save leaves package.json and the lockfile unwritten. npm 10 crashes
+		// in its peer-set resolution on some trees when the lockfile is ignored
+		// as well (--package-lock=false), so the lockfile stays readable.
+		'install', '--prefix', directory, '--no-save', '--ignore-scripts',
 		'--no-audit', '--no-fund', '--loglevel=error', ...target.packages.map((name) => tarballs[name])
 	];
 	const options = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
