@@ -12,7 +12,7 @@ class Room extends Set {
 	}
 }
 
-const empty = Object.freeze([]);
+const empty = /* @__PURE__ */ Object.freeze([]);
 
 /**
  * Index logical subscriptions, including tracked plugin joins made through
