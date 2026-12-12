@@ -169,7 +169,7 @@ export function createEntityIdRegistry() {
 function isXY(d) {
 	if (d === null || typeof d !== 'object') return false;
 	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;
+	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y)) || 'toJSON' in d) return false;
 	for (const k in d) {
 		if (k !== 'x' && k !== 'y') return false;
 	}

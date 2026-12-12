@@ -74,7 +74,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, writeValue, readValue } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -760,7 +760,7 @@ function isKeptValue(v) {
 function isXY(d) {
 	if (d === null || typeof d !== 'object') return false;
 	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;
+	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y)) || 'toJSON' in d) return false;
 	for (const k in d) {
 		if (k !== 'x' && k !== 'y') return false;
 	}
@@ -947,7 +947,7 @@ function sameFieldSlice(buf, start, len, b) {
  * numeric, literal (pre-serialized), and removed field slices. Read-only over
  * dictionary state so a throw in `writeValue` leaves every dictionary untouched.
  *
- * @param {any} prev
+ * @param {any} baseline
  * @param {string[] | null | undefined} lastNum
  * @param {Record<string, any>} s
  * @param {number} valueNodes
@@ -955,8 +955,10 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {string[]} numBuf
  * @param {string[]} litBuf
  * @param {string[]} remBuf
+ * @param {boolean} [jsonState]
  */
-function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf) {
+function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
+	if (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');
 	const prev = baseline?.state;
 	let unmatched = baseline?.count ?? 0;
 	let fields = 0;
@@ -966,7 +968,10 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 	for (const k in s) {
 		if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
 		const v = s[k];
-		if (!isKeptValue(v)) continue;
+		if (!isKeptValue(v)) {
+			if (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');
+			continue;
+		}
 		fields++;
 		if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {
 			const old = prev[k];
@@ -1004,7 +1009,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 		litOffsets = new Array(litCount + 1);
 		litOffsets[0] = 0;
 		for (let i = 0; i < litCount; i++) {
-			writeValue(lw, s[litBuf[litStart + i]]);
+			writeValue(lw, s[litBuf[litStart + i]], jsonState);
 			litOffsets[i + 1] = lw.len;
 		}
 		litBytes = lw.take();
@@ -1488,7 +1493,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					let planned = false;
 					try {
 						try {
-							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf);
+							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, true);
 							planned = true;
 						} catch {
 							planned = false;
@@ -1572,7 +1577,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const nodes = w.valueNodes;
 					try {
 						writeAckHeader(w, ACK_SUB_VALUE, data.id, t, idDelta, tDelta, dict);
-						writeValue(w, s === undefined ? null : s);
+						writeValue(w, s === undefined ? null : s, true);
 						dict.lastAckId = data.id;
 						dict.lastAckT = t;
 						return w.take();

@@ -139,19 +139,32 @@ function readArray(r, count, depth) {
 const INT_LIMIT = 0x10000000000000; // 2^52
 
 /**
+ * The enclosing state must use JSON when a serializer needs its enclosing
+ * key or JSON would unbox a primitive. Leave the actual call to stringify.
+ * @param {object} value
+ */
+export function stateNeedsJSON(value) {
+	if ('toJSON' in value) return true;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Object.prototype || proto === null || Array.isArray(value)) return false;
+	const tag = Object.prototype.toString.call(value);
+	return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]' || tag === '[object BigInt]';
+}
+
+/**
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
- * @param {boolean} [rejectBigInt] Preserve JSON refusal for cell states.
+ * @param {boolean} [jsonState] Decline values that need the enclosing state serialized as JSON.
  */
-export function writeValue(w, v, rejectBigInt = false) {
+export function writeValue(w, v, jsonState = false) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, v, 0, rejectBigInt);
+	writeNode(w, v, 0, jsonState);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} rejectBigInt */
-function writeNode(w, v, depth, rejectBigInt) {
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState */
+function writeNode(w, v, depth, jsonState) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -189,6 +202,9 @@ function writeNode(w, v, depth, rejectBigInt) {
 		w.bytes(bytes);
 		return;
 	}
+	if (jsonState && (t === 'object' || t === 'function') && stateNeedsJSON(v)) {
+		throw new TypeError('wire-value: state requires JSON serialization');
+	}
 	if (v instanceof Uint8Array || (ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === '[object Uint8Array]')) {
 		if (v.byteLength > MAX_VALUE_BYTES) throw new CompactValueLimitError('wire-value: byte slice limit exceeded');
 		w.u8(TAG_BYTES);
@@ -204,7 +220,7 @@ function writeNode(w, v, depth, rejectBigInt) {
 			w.u8(TAG_ARRAY);
 			w.varint(v.length);
 		}
-		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1, rejectBigInt);
+		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1, jsonState);
 		return;
 	}
 	if (t === 'object') {
@@ -218,6 +234,7 @@ function writeNode(w, v, depth, rejectBigInt) {
 			const val = v[keys[i]];
 			const vt = typeof val;
 			if (val !== undefined && vt !== 'function' && vt !== 'symbol') kept++;
+			else if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
 		}
 		reserveChildren(w, kept, depth);
 		w.u8(TAG_OBJECT);
@@ -228,11 +245,11 @@ function writeNode(w, v, depth, rejectBigInt) {
 			const vt = typeof val;
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
 			w.str(key);
-			writeNode(w, val, depth + 1, rejectBigInt);
+			writeNode(w, val, depth + 1, jsonState);
 		}
 		return;
 	}
-	if (rejectBigInt && t === 'bigint') throw new TypeError('wire-value: bigint has no JSON representation');
+	if (jsonState && t === 'bigint') throw new TypeError('wire-value: bigint has no JSON representation');
 	// function / symbol / bigint at a value position: JSON would drop bigint by
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
