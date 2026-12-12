@@ -30,7 +30,8 @@ function nativeRequire() {
 		return app;
 	} catch (error) {
 		// An omitted dev or optional dependency can leave only the default.
-		if (error.code !== 'MODULE_NOT_FOUND') throw error;
+		if (error.code !== 'MODULE_NOT_FOUND' || pkg.dependencies?.[addon] ||
+			existsSync(join(root, 'node_modules', addon))) throw error;
 		return adapter;
 	}
 }

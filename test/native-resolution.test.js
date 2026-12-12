@@ -7,7 +7,7 @@ import pkg from '../package.json' with { type: 'json' };
 
 // Run the same import the generated server uses, from outside the application.
 // Keep both copies installed so the result identifies which one ran.
-function start({ declared, broken = false }) {
+function start({ declared, broken = false, missingEntry = false }) {
 	const base = mkdtempSync(join(tmpdir(), 'native-resolution-'));
 	try {
 		const app = join(base, 'app');
@@ -25,7 +25,7 @@ function start({ declared, broken = false }) {
 			const directory = join(location, 'node_modules/uWebSockets.js');
 			mkdirSync(directory, { recursive: true });
 			writeFileSync(join(directory, 'package.json'), JSON.stringify({
-				name: 'uWebSockets.js', version: label, exports: { require: './index.js' }
+				name: 'uWebSockets.js', version: label, exports: { require: location === app && missingEntry ? './missing.js' : './index.js' }
 			}));
 			writeFileSync(join(directory, 'index.js'), location === app && broken
 				? 'throw new Error("custom native load failure");'
@@ -50,6 +50,12 @@ describe('native transport selection', () => {
 		const run = start({ declared: false });
 		expect(run.status, run.stderr).toBe(0);
 		expect(run.stdout.trim()).toBe('default');
+	});
+
+	it('reports a missing entry point in a required application dependency', () => {
+		const run = start({ declared: true, missingEntry: true });
+		expect(run.status).toBe(1);
+		expect(run.stderr).toContain('missing.js');
 	});
 
 	it('surfaces a broken application choice without silently loading the default', () => {
