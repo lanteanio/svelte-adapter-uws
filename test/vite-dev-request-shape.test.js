@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import { variantOut } from './fixture/variants.js';
 import { authRequestBody } from '../src/vite-request-body.js';
+import { nativeBefore } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { nodeBuiltins, bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
@@ -423,6 +424,7 @@ async function withHeldTimers(runtimeUrl, ms, run) {
 const REFUSALS = [
 	['a method other than POST', 'GET /__ws/auth', {}, 405],
 	['a preflight', 'OPTIONS /__ws/auth', { origin: 'https://other.example', 'access-control-request-method': 'POST' }, 405],
+	['a Host containing a backslash', 'POST /__ws/auth', { 'x-requested-with': 'XMLHttpRequest', host: 'a\\other' }, 400],
 	['a Host that is not an authority', 'POST /__ws/auth', { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' }, 400],
 	['a target with a fragment', 'POST /__ws/auth#x', { 'x-requested-with': 'XMLHttpRequest' }, 400]
 ];
@@ -438,8 +440,9 @@ const REFUSALS = [
  * @param {string} line
  * @param {Record<string, string>} extra
  * @param {number} status
+ * @param {boolean} parserRefusal The native parser closes before the adapter can drain a body.
  */
-async function expectRefusalWaits(port, line, extra, status) {
+async function expectRefusal(port, line, extra, status, parserRefusal = false) {
 	for (const framing of ['content-length: 5', 'transfer-encoding: chunked', null, `content-length: ${8 * 1024 * 1024 + 1}`]) {
 		const conn = await wire(port);
 		try {
@@ -447,7 +450,7 @@ async function expectRefusalWaits(port, line, extra, status) {
 			const head = line + ' HTTP/1.1\r\n' + Object.entries(fields).map(([k, v]) => k + ': ' + v + '\r\n').join('') +
 				(framing === null ? '' : framing + '\r\n') + '\r\n';
 			const past = framing !== null && framing.endsWith(String(8 * 1024 * 1024 + 1));
-			if (framing !== null && !past) {
+			if (!parserRefusal && framing !== null && !past) {
 				// A body still on its way: only part of it is sent, and nothing
 				// is answered until the rest has come.
 				const chunked = framing.startsWith('transfer');
@@ -461,7 +464,7 @@ async function expectRefusalWaits(port, line, extra, status) {
 			await until(() => conn.text.includes('\r\n\r\n'));
 			expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
 			const connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());
-			if (past) {
+			if (parserRefusal || past) {
 				expect(connection, String(framing)).toEqual(['connection: close']);
 				await until(() => conn.closed);
 			} else {
@@ -498,7 +501,7 @@ for (const surface of SAME_ORIGIN_SURFACES) {
 
 		it('answers a refused origin once a body still coming has arrived', async () => {
 			for (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {
-				await expectRefusalWaits(server.port, 'POST /__ws/auth', extra, 403);
+				await expectRefusal(server.port, 'POST /__ws/auth', extra, 403);
 			}
 		});
 	});
@@ -628,8 +631,9 @@ for (const surface of SURFACES) {
 			} finally { conn.socket.destroy(); }
 		});
 
-		it.each(REFUSALS)('answers a refusal of %s once a body still coming has arrived', async (_case, line, extra, status) => {
-			await expectRefusalWaits(server.port, line, extra, status);
+		it.each(REFUSALS)('answers a refusal of %s with and without a body', async (_case, line, extra, status) => {
+			const parserRefusal = surface.label === 'production' && extra.host === 'a/other?' && !nativeBefore('20.72.0');
+			await expectRefusal(server.port, line, extra, status, parserRefusal);
 		});
 
 		it('drops the implicit 204, with its connection, once the rest of an ignored body stops coming', async () => {

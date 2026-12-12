@@ -3942,7 +3942,7 @@ When you use `on('todos', 'created')`, you get the payload wrapped in `{ data }`
 
 ### "WebSocket works locally but not behind nginx/Caddy"
 
-Your reverse proxy needs to forward WebSocket upgrade requests. The uWS server accepts HTTP/1.1 requests; an HTTP/1.0 request receives `505 HTTP Version Not Supported`. Set `proxy_http_version 1.1` for both the app and WebSocket locations, including on [nginx versions before 1.29.7](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_http_version), which defaulted to HTTP/1.0 upstream. Here's a complete nginx config that handles both:
+Your reverse proxy needs to forward WebSocket upgrade requests. The uWS server expects HTTP/1.1. Its parser rejects HTTP/1.0 before routing (`400 Bad Request` on uWebSockets.js v20.70.0 and newer, `505 HTTP Version Not Supported` on v20.69.0). Set `proxy_http_version 1.1` for both the app and WebSocket locations, including on [nginx versions before 1.29.7](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_http_version), which defaulted to HTTP/1.0 upstream. Here's a complete nginx config that handles both:
 
 ```nginx
 server {

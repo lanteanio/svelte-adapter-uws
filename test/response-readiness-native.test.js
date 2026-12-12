@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { hasUWS } from './helpers/real-runtime.js';
+import { http10Status } from './helpers/native-parser.js';
 
 const run = promisify(execFile);
 
@@ -39,6 +40,6 @@ console.log('READINESS_RESULT ' + JSON.stringify(results));
 		expect(raw.slice(0, split)).toMatch(/^HTTP\/1\.1 200/);
 		expect(raw.slice(0, split)).toMatch(/content-length: 65536/i);
 		expect(raw.slice(split + 4, split + 4 + 65536)).toBe('c'.repeat(65536));
-		expect(raw.slice(split + 4 + 65536)).toMatch(/^HTTP\/1\.1 505/);
+		expect(raw.slice(split + 4 + 65536).split(' ', 2)).toEqual(['HTTP/1.1', String(http10Status())]);
 	}
 }, 90000);

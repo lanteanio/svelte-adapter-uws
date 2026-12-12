@@ -5,6 +5,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { http10Status, nativeBefore } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
 
@@ -600,12 +601,9 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		} finally { conn.socket.destroy(); }
 	});
 
-	// The pinned uWebSockets answers an HTTP/1.0 request 505 in its parser,
-	// before any route runs, so no lane holds an answer for one and none
-	// drains its body.
-	it('leaves an HTTP/1.0 request to the 505 the parser answers', async () => {
+	it('rejects an HTTP/1.0 request in the native parser before reading the body', async () => {
 		const result = await raw(`POST /body-budget/small HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: ${SMALL + 1}\r\n\r\n`, [], 3000);
-		expect(result.status).toBe(505);
+		expect(result.status).toBe(http10Status());
 		expect(result.closed).toBe(true);
 	});
 
@@ -1000,10 +998,14 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		});
 	});
 
-	// Refusals decided before any body reader exists wait for a body still
-	// coming, read and discard it, and keep the connection.
+	// A backslash reaches the adapter on every supported version. The URL
+	// parser would turn it into a path separator without the Host check.
+	// A space is refused by the native parser itself from v20.70.0.
+	const hostChecks = (name, line, extra = '') => ['bad host', 'a\\other'].map(host => [
+		name + ' (' + host + ')', line + ' HTTP/1.1\r\nHost: ' + host + '\r\n' + extra, 400, host
+	]);
 	const refusals = [
-		['the SSR lane Host check', 'POST /body-budget/large/x HTTP/1.1\r\nHost: bad host\r\n', 400],
+		...hostChecks('the SSR lane Host check', 'POST /body-budget/large/x'),
 		['the request target check', 'POST /body-budget/a#b HTTP/1.1\r\nHost: 127.0.0.1\r\n', 400],
 		['the forbidden method check', 'TRACE /body-budget/x HTTP/1.1\r\nHost: 127.0.0.1\r\n', 405],
 		['the repeated header check', 'POST /body-budget/x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400],
@@ -1014,14 +1016,14 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		['the decoded admin prefix check', 'POST /%5f%5frealtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\n', 400],
 		...(process.platform === 'win32' ? [['the reserved file name check', 'POST /body-budget/a:b HTTP/1.1\r\nHost: 127.0.0.1\r\n', 400]] : []),
 		['the auth lane origin check', 'POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://elsewhere.test\r\n', 403],
-		['the auth lane Host check', 'POST /__ws/auth HTTP/1.1\r\nHost: bad host\r\nSec-Fetch-Site: same-origin\r\n', 400],
+		...hostChecks('the auth lane Host check', 'POST /__ws/auth', 'Sec-Fetch-Site: same-origin\r\n'),
 		['the auth lane repeated header check', 'POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400],
 		['the auth lane method check', 'PUT /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1\r\n', 405],
 		// uWebSockets routes the request line as sent, so a lower-case post
 		// reaches the auth path's refusal rather than its POST route.
 		['the auth lane, for a request line spelling post', 'post /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n', 405],
 		...['POST', 'GET', 'HEAD'].flatMap(method => [
-			[`the admin lane Host check for ${method}`, `${method} /__realtime/body HTTP/1.1\r\nHost: bad host\r\n`, 400],
+			...hostChecks(`the admin lane Host check for ${method}`, `${method} /__realtime/body`),
 			[`the admin lane URL check for ${method}`, `${method} /__realtime/body HTTP/1.1\r\nHost: [1:2:3]\r\n`, 400],
 			[`the admin lane path check for ${method}`, `${method} /__realtime/../x HTTP/1.1\r\nHost: 127.0.0.1\r\n`, 400]
 		]),
@@ -1029,7 +1031,17 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		['the admin lane repeated header check', 'POST /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400],
 		['the admin lane method check', 'TRACE /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\n', 405]
 	];
-	it.each(refusals)('answers a refusal by %s once a body still coming has arrived', async (_lane, head, status) => {
+	it.each(refusals)('answers a refusal by %s with and without a body', async (_lane, head, status, host) => {
+		if (host === 'bad host' && !nativeBefore('20.70.0')) {
+			for (const framing of ['Transfer-Encoding: chunked\r\n', 'Content-Length: 100\r\n', '', `Content-Length: ${DRAIN_ALLOWANCE + 1}\r\n`]) {
+				const result = await raw(head + framing + '\r\n', [], 3000);
+				expect(result.status, framing).toBe(status);
+				expect(result.text, framing).toMatch(/\r\nconnection: close\r\n/i);
+				expect(result.closed, framing).toBe(true);
+			}
+			return;
+		}
+		// Adapter refusals drain the body and keep the connection.
 		for (const [framing, payload] of [
 			['Transfer-Encoding: chunked\r\n', Buffer.concat([chunked(Buffer.alloc(16 * KiB)), Buffer.from('0\r\n\r\n')])],
 			['Content-Length: 100\r\n', Buffer.alloc(100, 49)]
