@@ -160,6 +160,14 @@ export class BitWriter {
 	}
 }
 
+/** Share a bit buffer only for the lifetime of a borrowed frame writer. */
+export function bitWriterFor(scratch) {
+	if (!scratch) return new BitWriter();
+	const writer = scratch.bits ??= new BitWriter();
+	writer.reset();
+	return writer;
+}
+
 /**
  * Reads bits most-significant first from a byte buffer, symmetric to
  * {@link BitWriter}. A read past the end throws a RangeError (a dropped frame).

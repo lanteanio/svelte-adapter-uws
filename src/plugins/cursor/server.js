@@ -50,6 +50,7 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
@@ -1762,6 +1763,7 @@ export function createCursorWireCodec(options = {}) {
 	const baseCodec = {
 		capability: CURSOR_CAPABILITY,
 		schemaVersion: CURSOR_SCHEMA_VERSION,
+		[FRAME_ENCODER]: encodeCursor,
 		encode: encodeCursor
 	};
 	return options.binary === false

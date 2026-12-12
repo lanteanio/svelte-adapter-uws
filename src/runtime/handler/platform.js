@@ -14,7 +14,7 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
-import { BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame, wrapHoistedBatchEnvelope } from '../wire.js';
+import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame, wrapHoistedBatchEnvelope } from '../wire.js';
 import { sendControl } from './control-egress.js';
 import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, withEnvelopeEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -1033,28 +1033,41 @@ export const platform = {
 						try { deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }
 						if (counters.closedWsAborts === abortsBefore) delivered = true;
 					} else {
-						const payload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
-						if (payload === RELAY_CODEC_FAILED) {
-							poisonWireState(ws, ud, wire.capability);
-							/** @type {{ connections: number }} */ (relayReport).connections++;
-							sendJsonFallback(ws, wantsEpoch);
-							continue;
+						// Native send consumes the frame synchronously. A shared, relayed,
+						// deferred or application-owned send always gets independent bytes.
+						const encoder = relayReport === null && !deliveryAuthorization.armed ? wire[FRAME_ENCODER] : null;
+						const scratch = encoder && encoder === wire.encode ? borrowFrameWriter() : null;
+						try {
+							const payload = scratch
+								? encoder(event, data, state, scratch)
+								: relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
+							if (payload === RELAY_CODEC_FAILED) {
+								poisonWireState(ws, ud, wire.capability);
+								/** @type {{ connections: number }} */ (relayReport).connections++;
+								sendJsonFallback(ws, wantsEpoch);
+								continue;
+							}
+							if (payload == null) { sendJsonFallback(ws, wantsEpoch); continue; }
+							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
+							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+							const id = ensureWireId(ws, ud, topic);
+							if (id === -1) {
+								poisonWireState(ws, ud, wire.capability);
+								sendJsonFallback(ws, wantsEpoch);
+								continue;
+							}
+							// Encoding and wire-id announcement can call back into the app.
+							// If a policy was installed meanwhile, give it an owned frame.
+							const io = scratch && !deliveryAuthorization.armed && !Object.hasOwn(ws, 'send') ? scratch : undefined;
+							const frame = wantsEpoch
+								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload, io)
+								: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload, io);
+							let result;
+							try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); delivered = true; } catch { counters.closedWsAborts++; continue; }
+							if (result === 2) poisonWireState(ws, ud, wire.capability);
+						} finally {
+							if (scratch) scratch.release();
 						}
-						if (payload == null) { sendJsonFallback(ws, wantsEpoch); continue; }
-						if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-						const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
-						const id = ensureWireId(ws, ud, topic);
-						if (id === -1) {
-							poisonWireState(ws, ud, wire.capability);
-							sendJsonFallback(ws, wantsEpoch);
-							continue;
-						}
-						const frame = wantsEpoch
-							? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload)
-							: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload);
-						let result;
-						try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); delivered = true; } catch { counters.closedWsAborts++; continue; }
-						if (result === 2) poisonWireState(ws, ud, wire.capability);
 					}
 				}
 				if (relayReport !== null && relayReport.failure !== null) {

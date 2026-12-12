@@ -79,7 +79,7 @@
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
 import { CompactValueLimitError, writeValue, readValue } from '../../runtime/wire-value.js';
-import { BitWriter, BitReader } from '../../runtime/wire-bits.js';
+import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
 import {
 	KeyEncodeDict,
@@ -1065,9 +1065,10 @@ export function canEncodeSmooth(event, data) {
  * @param {any} data - the same value the JSON envelope would carry
  * @param {SmoothEncodeDict} [state] - per-connection dictionary; without one
  *   every frame declines to JSON (the smooth wire is dictionary-only).
+ * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodeSmooth(event, data, state) {
+export function encodeSmooth(event, data, state, scratch) {
 	const dict = state != null && state.schemaVersion === SMOOTH_SCHEMA_VERSION ? state : null;
 	if (!dict) return null;
 	try {
@@ -1078,7 +1079,7 @@ export function encodeSmooth(event, data, state) {
 				if (!(dict.maxEntries >= 1)) return null;
 				const s = data.data;
 				if (isXY(s)) {
-					const w = new ByteWriter(24);
+					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
 					dict.writeKey(w, data.key);
@@ -1113,12 +1114,12 @@ export function encodeSmooth(event, data, state) {
 							return null;
 						}
 						dict.fields.beginFrame();
-						const w = new ByteWriter(32);
+						const w = scratch ?? new ByteWriter(32);
 						w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
 						writeDeltaStamp(w, dict);
-						const bw = new BitWriter();
+						const bw = bitWriterFor(scratch);
 						const hasBits = writeDeltaBody(w, bw, dict, data.key, s, plan, numBuf, litBuf, remBuf);
-						if (hasBits) w.bytes(bw.finish());
+						if (hasBits) bw.appendTo(w);
 						return w.take();
 					} finally {
 						if (reuse) {
@@ -1137,7 +1138,7 @@ export function encodeSmooth(event, data, state) {
 				// state untouched. Does not join the delta chain (baseline frozen).
 				const json = JSON.stringify(s);
 				if (typeof json !== 'string') return null;
-				const w = new ByteWriter(32 + json.length);
+				const w = scratch ?? new ByteWriter(32 + json.length);
 				w.u8(OP_STATE);
 				writeDeltaStamp(w, dict);
 				dict.writeKey(w, data.key);
@@ -1201,11 +1202,11 @@ export function encodeSmooth(event, data, state) {
 					// that op's byte-aligned head; every entity's numeric values ride
 					// ONE trailing bit block in entry order.
 					dict.fields.beginFrame();
-					const w = new ByteWriter(64);
+					const w = scratch ?? new ByteWriter(64);
 					w.u8(OP_UPDATE_BATCH);
 					writeDeltaStamp(w, dict);
 					w.varint(u.length);
-					const bw = new BitWriter();
+					const bw = bitWriterFor(scratch);
 					let anyBits = false;
 					for (let i = 0; i < u.length; i++) {
 						const e = u[i];
@@ -1224,7 +1225,7 @@ export function encodeSmooth(event, data, state) {
 						}
 						if (writeDeltaBody(w, bw, dict, e.key, e.data, p, numBuf, litBuf, remBuf)) anyBits = true;
 					}
-					if (anyBits) w.bytes(bw.finish());
+					if (anyBits) bw.appendTo(w);
 					return w.take();
 				} finally {
 					if (reuse) {
@@ -1253,7 +1254,7 @@ export function encodeSmooth(event, data, state) {
 				if (!Number.isSafeInteger(t)) return null;
 				const s = data.state;
 				if (isXY(s)) {
-					const w = new ByteWriter(24);
+					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_ACK);
 					w.varint(data.id);
 					w.varint(t);
@@ -1264,7 +1265,7 @@ export function encodeSmooth(event, data, state) {
 				}
 				const json = JSON.stringify(s === undefined ? null : s);
 				if (typeof json !== 'string') return null;
-				const w = new ByteWriter(24 + json.length);
+				const w = scratch ?? new ByteWriter(24 + json.length);
 				w.u8(OP_ACK);
 				w.varint(data.id);
 				w.varint(t);
@@ -1274,7 +1275,7 @@ export function encodeSmooth(event, data, state) {
 			}
 			case 'remove': {
 				if (!data || typeof data.key !== 'string') return null;
-				const w = new ByteWriter(16);
+				const w = scratch ?? new ByteWriter(16);
 				w.u8(OP_REMOVE);
 				dict.writeKey(w, data.key);
 				// A departed entity leaves the delta chain: a re-appearing key is

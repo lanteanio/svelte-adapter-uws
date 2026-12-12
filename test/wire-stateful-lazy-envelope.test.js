@@ -7,7 +7,7 @@
 // after the stamp is skipped and reported as wire.json-fallback.unserializable,
 // never thrown at a caller whose frame has already gone out.
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
@@ -128,6 +128,68 @@ for (const surface of ['production', 'testing']) {
 			for (const peer of peers) peer.client.close();
 			await expect.poll(() => connections.size).toBe(0);
 		}
+
+		if (surface === 'production') {
+			it('keeps in-place frames local to synchronous sends when a codec installs a policy', async () => {
+				const built = fileURLToPath(new URL('./fixture/build/', import.meta.url));
+				const { borrowFrameWriter } = await import(pathToFileURL(path.join(built, 'wire.js')).href);
+				const { deliveryAuthorization } = await import(pathToFileURL(path.join(built, 'handler/delivery-authorization.js')).href);
+				const topic = 'policy-' + ++serial;
+				const peer = await connect([topic], [SMOOTH_CAPABILITY]);
+				let allow;
+				const pending = new Promise(resolve => { allow = resolve; });
+				let stamp = 0;
+				const codec = createSmoothWireCodec({ timeSource() {
+					if (++stamp === 2) platform.authorizeDelivery(() => pending);
+					return stamp;
+				} });
+				const writer = borrowFrameWriter();
+				const inPlace = vi.spyOn(writer, 'allocate');
+				writer.release();
+				try {
+					for (const x of [1, 2, 3]) {
+						platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
+					}
+					expect(inPlace).toHaveBeenCalledOnce();
+					expect(deliveryAuthorization.holding).toBe(1);
+					const next = borrowFrameWriter();
+					try { next.bytes(new Uint8Array(64)); } finally { next.release(); }
+					allow(true);
+					await barrier(peer);
+					const dict = new SmoothDecodeDict();
+					expect(peer.binaryFrames.map(f => decodeSmooth(f.payload, dict)?.data?.data?.x)).toEqual([1, 2, 3]);
+				} finally {
+					allow(true);
+					inPlace.mockRestore();
+					deliveryAuthorization.reset();
+					await closeAll(peer);
+				}
+			});
+		}
+
+		it('preserves frames retained by a send wrapper across stateful publishes', async () => {
+			const topic = 'retained-' + ++serial;
+			const codec = createSmoothWireCodec({ timeSource: () => 5000 });
+			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
+			const frames = [];
+			const send = peer.socket.send;
+			peer.socket.send = function (payload, binary, compress) {
+				if (binary) frames.push(payload);
+				return send.call(this, payload, binary, compress);
+			};
+			try {
+				for (const x of [1, 2, 3]) {
+					platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
+				}
+				await barrier(peer);
+				const dict = new SmoothDecodeDict();
+				const received = frames.map(frame => decodeSmooth(parseBinaryFrame(frame).payload, dict)?.data?.data?.x);
+				expect(received).toEqual([1, 2, 3]);
+			} finally {
+				peer.socket.send = send;
+				await closeAll(peer);
+			}
+		});
 
 		it('serializes a stateful publish once before the stamp, whoever is connected', async () => {
 			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });

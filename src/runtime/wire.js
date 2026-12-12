@@ -302,6 +302,51 @@ export class ByteReader {
 	}
 }
 
+// The handler and its server plugins can be built as separate module graphs.
+// A codec opts in by recording its encoder under this key. Replacing the
+// encoder (for example with an application wrapper) opts out again.
+export const FRAME_ENCODER = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.frame-encoder.v1');
+
+// Two fixed bytes, two safe-integer varints and an optional u32 epoch.
+const FRAME_HEADROOM = 2 + 8 + 8 + 5;
+let reusableWriter;
+let writerBusy = false;
+
+/** Only the synchronous, single-recipient native send can borrow this buffer. */
+export function borrowFrameWriter() {
+	if (writerBusy || activeFrameIO !== FRAME_IO) return null;
+	reusableWriter ??= new FrameWriter(128);
+	writerBusy = true;
+	reusableWriter.len = FRAME_HEADROOM;
+	reusableWriter.valueNodes = 0;
+	return reusableWriter;
+}
+
+class FrameWriter extends ByteWriter {
+	// The codec returns a borrowed view. The frame builder then requests a
+	// larger view ending at the same byte, leaving room for its exact header.
+	take() {
+		return this._buf.subarray(FRAME_HEADROOM, this.len);
+	}
+
+	allocate(length) {
+		return this._buf.subarray(this.len - length, this.len);
+	}
+
+	copy(target, source, offset) {
+		if (source.buffer !== target.buffer || source.byteOffset !== target.byteOffset + offset) {
+			throw new Error('wire: expected an in-place frame payload');
+		}
+	}
+
+	release() {
+		// An occasional large frame must not permanently raise the worker's
+		// resident scratch capacity.
+		if (this._buf.length > 65536 || this.bits?.bytes.length > 65536) reusableWriter = undefined;
+		writerBusy = false;
+	}
+}
+
 function lengthOfVarint(value) {
 	if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('wire: invalid varint value');
 	let length = 1;

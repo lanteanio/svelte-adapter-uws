@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	ByteWriter,
+	borrowFrameWriter,
 	ByteReader,
 	buildBinaryFrame,
 	buildBinaryGenerationFrame,
@@ -24,6 +25,33 @@ import {
 	CURSOR_CAPABILITY,
 	CURSOR_SCHEMA_VERSION
 } from '../src/plugins/cursor/codec.js';
+
+describe('in-place frame assembly', () => {
+	it('prepends every header layout without overwriting borrowed bytes during reentry', () => {
+		const max = Number.MAX_SAFE_INTEGER;
+		for (const [schema, topic, seq, epoch] of [
+			[1, 2, 0], [1 | WIRE_FLAG_NO_SEQ, 2, 0], [1, max, max], [1, max, max, 0xffffffff]
+		]) {
+			const writer = borrowFrameWriter();
+			try {
+				writer.str('x'.repeat(256));
+				const payload = writer.take();
+				const frame = epoch === undefined
+					? buildBinaryFrame(schema, topic, seq, payload, writer)
+					: buildBinaryGenerationFrame(schema, topic, seq, epoch, payload, writer);
+				expect(frame.buffer).toBe(payload.buffer);
+				expect(borrowFrameWriter()).toBeNull();
+				const parsed = parseBinaryFrame(frame);
+				expect(parsed.topicId).toBe(topic);
+				expect(parsed.seq).toBe(seq);
+				expect(parsed.epoch).toBe(epoch);
+				expect(new ByteReader(parsed.payload).str()).toBe('x'.repeat(256));
+			} finally {
+				writer.release();
+			}
+		}
+	});
+});
 
 describe('ByteWriter / ByteReader', () => {
 	it('round-trips unsigned varints across byte boundaries', () => {

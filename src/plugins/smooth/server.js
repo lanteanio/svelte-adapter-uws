@@ -53,6 +53,7 @@
  * @module svelte-adapter-uws/plugins/smooth/server
  */
 
+import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { createSharedRandom } from './random.js';
 import {
 	SMOOTH_CAPABILITY,
@@ -1047,6 +1048,7 @@ export function createSmoothWireCodec(options = {}) {
 		capability: SMOOTH_CAPABILITY,
 		schemaVersion: SMOOTH_SCHEMA_VERSION,
 		canEncode: canEncodeSmooth,
+		[FRAME_ENCODER]: encodeSmooth,
 		encode: encodeSmooth,
 		state: {
 			onAttach(ws) {

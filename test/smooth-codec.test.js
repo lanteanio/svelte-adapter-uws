@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ByteWriter } from '../src/runtime/wire.js';
+import { ByteWriter, borrowFrameWriter } from '../src/runtime/wire.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.js';
 import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
@@ -23,6 +23,27 @@ function scriptedTime(values) {
 	let i = 0;
 	return () => values[Math.min(i++, values.length - 1)];
 }
+
+it('can reuse byte and bit buffers without changing smooth deltas or retained codec outputs', () => {
+	const normal = new SmoothEncodeDict(() => 1234);
+	const borrowed = new SmoothEncodeDict(() => 1234);
+	const frames = [];
+	const copies = [];
+	for (let index = 0; index < 20; index++) {
+		const data = { key: 'p', data: { x: index / 3, y: index, label: 'p' } };
+		const owned = encodeSmooth('update', data, normal);
+		frames.push(owned);
+		copies.push(owned.slice());
+		const scratch = borrowFrameWriter();
+		try {
+			const view = encodeSmooth('update', data, borrowed, scratch);
+			expect(view).toEqual(owned);
+		} finally {
+			scratch.release();
+		}
+	}
+	expect(frames).toEqual(copies);
+});
 
 describe('smooth wire constants', () => {
 	it('pins the negotiated capability, topic prefix, and schema version', () => {

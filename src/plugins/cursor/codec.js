@@ -93,7 +93,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { BitWriter, BitReader } from '../../runtime/wire-bits.js';
+import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
 import {
 	KeyEncodeDict,
@@ -380,9 +380,10 @@ const CURSOR_COLLECTION_MAX = DEFAULT_MAX_ENTRIES;
  * @param {CursorEncodeDict} [state] - per-connection dictionary for the
  *   schemaVersion-2 wire; omit (or pass a non-dictionary value) for the
  *   full-string schemaVersion-1 wire.
+ * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodeCursor(event, data, state) {
+export function encodeCursor(event, data, state, scratch) {
 	const sv = state != null ? state.schemaVersion : 0;
 	const dict = (sv === CURSOR_SCHEMA_VERSION_DICT || sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM) ? state : null;
 	const stamped = sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM;
@@ -396,7 +397,7 @@ export function encodeCursor(event, data, state) {
 				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
-				const w = new ByteWriter(dict ? 24 : 26);
+				const w = scratch ?? new ByteWriter(dict ? 24 : 26);
 				w.u8(OP_UPDATE);
 				if (stamped) writeStamp(w, dict);
 				writeKeyRef(w, data.key, dict);
@@ -404,10 +405,10 @@ export function encodeCursor(event, data, state) {
 					// The streamed value is the float32-narrowed position, so the
 					// decoded value is exactly what the f32 wire would deliver.
 					const s = slotsFor(dict, data.key);
-					const bw = new BitWriter();
+					const bw = bitWriterFor(scratch);
 					writeStreamValue(bw, s.x, Math.fround(data.data.x));
 					writeStreamValue(bw, s.y, Math.fround(data.data.y));
-					w.bytes(bw.finish());
+					bw.appendTo(w);
 				} else {
 					w.f32(data.data.x);
 					w.f32(data.data.y);
@@ -429,7 +430,7 @@ export function encodeCursor(event, data, state) {
 						if (!(distinct.size <= dict.maxEntries)) return null;
 					}
 				}
-				const w = new ByteWriter(16 + data.length * (dict ? 16 : 25));
+				const w = scratch ?? new ByteWriter(16 + data.length * (dict ? 16 : 25));
 				w.u8(OP_BULK);
 				if (stamped) writeStamp(w, dict);
 				w.varint(data.length);
@@ -437,14 +438,14 @@ export function encodeCursor(event, data, state) {
 					// Byte-aligned keyrefs first, then every position in entry order
 					// as one trailing bit block.
 					for (let i = 0; i < data.length; i++) writeKeyRef(w, data[i].key, dict);
-					const bw = new BitWriter();
+					const bw = bitWriterFor(scratch);
 					for (let i = 0; i < data.length; i++) {
 						const e = data[i];
 						const s = slotsFor(dict, e.key);
 						writeStreamValue(bw, s.x, Math.fround(e.data.x));
 						writeStreamValue(bw, s.y, Math.fround(e.data.y));
 					}
-					w.bytes(bw.finish());
+					bw.appendTo(w);
 					return w.take();
 				}
 				for (let i = 0; i < data.length; i++) {
@@ -457,7 +458,7 @@ export function encodeCursor(event, data, state) {
 			}
 			case 'remove': {
 				if (!data || typeof data.key !== 'string') return null;
-				const w = new ByteWriter(dict ? 16 : 18);
+				const w = scratch ?? new ByteWriter(dict ? 16 : 18);
 				w.u8(OP_REMOVE);
 				writeKeyRef(w, data.key, dict);
 				// A departed cursor leaves the value-stream chain: a re-appearing
@@ -472,7 +473,7 @@ export function encodeCursor(event, data, state) {
 				// Serialize before interning the key so a non-serializable `user`
 				// returns null without having mutated the dict.
 				const userJson = JSON.stringify(data.user ?? null);
-				const w = new ByteWriter(32);
+				const w = scratch ?? new ByteWriter(32);
 				w.u8(OP_JOIN);
 				writeKeyRef(w, data.key, dict);
 				w.str(userJson);
@@ -489,7 +490,7 @@ export function encodeCursor(event, data, state) {
 					if (!e || typeof e.key !== 'string') return null;
 					userJsons[i] = JSON.stringify(e.user ?? null);
 				}
-				const w = new ByteWriter(16 + data.length * 24);
+				const w = scratch ?? new ByteWriter(16 + data.length * 24);
 				w.u8(OP_CATALOG);
 				w.varint(data.length);
 				for (let i = 0; i < data.length; i++) {
