@@ -104,6 +104,12 @@ adapter({
 });
 ```
 
+**`websocket.adminAuthAcknowledged`** (default `false`) silences the startup warning
+when the adapter mounts your `admin(request)` handler under `websocket.adminPath`
+(default `/__realtime`). Set it to `true` only after verifying that your handler
+authenticates and authorizes requests. The flag changes logging only. To
+disable the automatic mount, set `websocket.adminPath` to `false`.
+
 ### Backpressure and connection limits
 
 These options control how the server handles misbehaving or slow WebSocket clients. `websocket.idleTimeout` accepts whole seconds from 8 through 960 inclusive, or `0` to disable the idle timeout and automatic ping. Its default is 120 seconds.
@@ -597,41 +603,54 @@ base URL instead of a repository-relative link it cannot resolve.
 
 #### Layered admission: upgrade-path + message-path
 
-`upgradeAdmission` operates at the WebSocket handshake. It sheds connection attempts before TLS work and before any per-request CPU is spent. That is the right primitive when the threat is "too many clients are trying to connect" - a connection flood, a thundering herd after a deploy, a runaway client retry loop.
-
-It is NOT the right primitive when the threat is "established connections are sending too many RPCs" - a chatty client, an abusive presence ping loop, a misbehaving game tick. Those calls have already passed the handshake; the connection is open; you want to shed at the message dispatch layer instead.
-
-For that second layer, [`svelte-adapter-uws-extensions`](https://github.com/lanteanio/svelte-adapter-uws-extensions) ships `createAdmissionControl`, an opt-in message-path admission wrapper that runs against already-accepted connections. The two stack naturally:
+Use `websocket.upgradeAdmission` to limit handshakes and live sockets.
+On established connections, `websocket.messageAdmission` limits calls to
+application and plugin `message` hooks, binary `0x03` ingress and JSON `game`
+publishes. Protocol controls such as unsubscribe and recovery stay available
+under load. Both gates can run together.
 
 ```js
-// Production wiring sketch
-import { createAdmissionControl } from "svelte-adapter-uws-extensions/admission";
-
-const messageAdmission = createAdmissionControl({
-  /* RPC concurrency, per-key buckets, ... */
-});
-
-// In hooks.ws.js
-export function message(ws, ctx) {
-  messageAdmission.run(ws, ctx, async () => {
-    // ... your message handler ...
-  });
-}
-
-// In vite.config.ts - inside sveltekit({ adapter: ... })
 adapter({
   websocket: {
-    upgradeAdmission: {
-      maxConcurrent: 1000,
-      maxConnections: 50000,
-      perTickBudget: 64,
-      maxDeferred: 1024,
-    }, // connection-attempt and live-socket layer
-  },
+    upgradeAdmission: { maxConcurrent: 1000, maxConnections: 50000 },
+    messageAdmission: {
+      perConnectionRate: 30,
+      globalConcurrent: 100,
+      maxQueue: 50
+    }
+  }
 });
 ```
 
-The two layers do not share state, configuration, or call sites. They cannot drift apart because the WebSocket lifecycle enforces the ordering: a connection that fails `upgradeAdmission` never reaches the message handler at all, so `createAdmissionControl` only ever sees connections that were already admitted at the handshake. The layering is a structural property, not a runtime one.
+All settings below belong to `websocket.messageAdmission`. Use safe integers.
+A zero limit disables that limit. Each worker tracks its own connections, so
+`global` covers only the connections on that worker.
+
+| Key | Default | Scope and effect |
+| --- | --- | --- |
+| `perConnectionRate` | `0` | Frames per connection per window |
+| `globalRate` | `0` | Frames per worker per window |
+| `perConnectionBytesRate` | `0` | Incoming frame bytes per connection per window |
+| `globalBytesRate` | `0` | Incoming frame bytes per worker per window |
+| `rateWindowMs` | `1000` | Positive refill period in milliseconds for all four rates |
+| `perConnectionConcurrent` | `0` | Application messages in progress on one connection |
+| `globalConcurrent` | `0` | Application messages in progress across one worker |
+| `maxQueue` | `0` | Messages waiting for concurrency slots in the worker's shared queue. A positive value requires at least one concurrency limit. |
+
+Each rate is a token bucket that starts full and refills continuously. A frame
+must fit every enabled bucket. A byte limit smaller than a single frame will
+always refuse that frame. Rate refusals are immediate. Only concurrency limits
+can put a frame in the queue.
+
+A refused frame receives `{ type: 'message-overloaded', reason, scope, retryAfterMs? }`.
+The `scope` is `'connection'` or `'global'`. A `'rate_limit'` refusal includes
+`retryAfterMs` as a retry hint. The other reasons are `'concurrency_limit'`
+when queueing is disabled and `'queue_full'` when no waiting slot remains.
+
+For a distributed rate limit shared across workers or instances, see
+[`svelte-adapter-uws-extensions`](https://github.com/lanteanio/svelte-adapter-uws-extensions).
+Its `createAdmissionControl` wrapper also lets an application gate individual
+calls inside a handler.
 
 #### Publish-egress budget (`websocket.egress`)
 
