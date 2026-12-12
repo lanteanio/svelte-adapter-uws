@@ -1194,8 +1194,13 @@ export interface WebSocketOptions {
 	 *   the upgrade path only.
 	 * - `upgrade_duration_seconds{outcome}` - admit/reject/abort/error decision
 	 *   duration (histogram with explicit seconds-valued buckets).
-	 * - `upgrade_inflight` - upgrades between admission and open (gauge,
-	 *   sampled once per pressure interval).
+	 * - `upgrade_inflight` - live upgrades between admission and open (gauge).
+	 * - `upgrade_max_concurrent`, `upgrade_per_tick_budget` - configured
+	 *   per-worker limits (gauges, zero disables the corresponding limit).
+	 * - `upgrade_admission_saturated` - 1 after an over_capacity refusal
+	 *   until a concurrent handshake slot opens, otherwise 0 (gauge).
+	 * - `upgrade_admission_recoveries_total` - one increment when that
+	 *   worker regains a slot, regardless of how many upgrades it refused.
 	 * - `upgrade_deferred_depth` - callbacks retained by the bounded pacing
 	 *   queue (gauge).
 	 * - `upgrade_deferred_oldest_age_seconds` - live age of the oldest retained

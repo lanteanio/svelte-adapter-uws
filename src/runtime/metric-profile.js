@@ -5,7 +5,7 @@ export const METRIC_SOURCE_GROUPS = Object.freeze(Object.fromEntries(Object.entr
 	http: ['http_requests_total', 'http_request_duration_seconds'],
 	upgrade: ['upgrade_admitted_total', 'upgrade_rejected_total', 'upgrade_duration_seconds'],
 	'upgrade-rate-limit': ['upgrade_rate_map_evicted_total'],
-	'upgrade-admission': ['upgrade_inflight', 'ws_connection_headroom'],
+	'upgrade-admission': ['upgrade_inflight', 'upgrade_max_concurrent', 'upgrade_per_tick_budget', 'upgrade_admission_saturated', 'upgrade_admission_recoveries_total', 'ws_connection_headroom'],
 	'upgrade-pacing': ['upgrade_deferred_depth', 'upgrade_deferred_oldest_age_seconds', 'upgrade_deferred_rejected_total'],
 	'waiting-room': ['waiting_room_queue_depth'],
 	'protection-posture': ['protection_posture_transitions_total', 'protection_posture_state'],

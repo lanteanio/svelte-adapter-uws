@@ -101,6 +101,20 @@ export function createUpgradeAdmission(opts) {
 		? Math.max(1, Math.floor(maxConcurrent * cursorFraction))
 		: 0;
 	let inFlight = 0;
+	let saturated = false;
+	let recoveries = 0;
+	let flightObserver = null;
+	function notifyFlight() {
+		if (flightObserver !== null) flightObserver(inFlight, saturated, recoveries);
+	}
+	function releaseFlight() {
+		inFlight--;
+		if (saturated) {
+			saturated = false;
+			recoveries++;
+		}
+		notifyFlight();
+	}
 	let cursorInFlight = 0;
 	let connectionPermits = 0;
 	let perTickCount = 0;
@@ -167,9 +181,22 @@ export function createUpgradeAdmission(opts) {
 		tryAcquire() {
 			if (maxConcurrent > 0 && inFlight >= maxConcurrent) return false;
 			inFlight++;
+			notifyFlight();
 			return true;
 		},
-		release() { inFlight--; },
+		release: releaseFlight,
+		// Count an episode only after a real over_capacity refusal. Simply
+		// filling the last slot (especially a sole slot) is normal traffic.
+		noteCapacityRejection() {
+			if (saturated || !maxConcurrent || inFlight < maxConcurrent) return;
+			saturated = true;
+			notifyFlight();
+		},
+		/** @param {(count: number, full: boolean, recovered: number) => void} observer */
+		setFlightObserver(observer) {
+			flightObserver = observer;
+			notifyFlight();
+		},
 		/**
 		 * Reserve one whole-lifetime connection permit. The reservation includes
 		 * the upgrade window, preventing concurrent handshakes from overshooting
@@ -205,6 +232,7 @@ export function createUpgradeAdmission(opts) {
 			if (cursorInFlight >= cursorMaxConcurrent) return false;
 			inFlight++;
 			cursorInFlight++;
+			notifyFlight();
 			return true;
 		},
 		/**
@@ -213,11 +241,12 @@ export function createUpgradeAdmission(opts) {
 		 * two in step so the cursor lane cannot leak across an aborted or
 		 * timed-out cursor upgrade.
 		 */
-		releaseCursorInFlight() { inFlight--; cursorInFlight--; },
+		releaseCursorInFlight() { cursorInFlight--; releaseFlight(); },
 		/** Live snapshot, primarily for tests / introspection. */
 		get inFlight() { return inFlight; },
 		/** Configured concurrent-upgrade ceiling (`0` when the gate is open). */
 		get maxConcurrent() { return maxConcurrent; },
+		get perTickBudget() { return perTickBudget; },
 		/** Configured reserved-or-live connection ceiling (`0` when disabled). */
 		get maxConnections() { return maxConnections; },
 		/** Effective finite deferred-callback ceiling (`0` when pacing is off). */

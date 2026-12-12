@@ -1050,6 +1050,16 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	admissionmetrics: {
+		out: 'build-admission-metrics',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 1000,
+			upgradeAdmission: { maxConcurrent: 2, perTickBudget: 1 }
+		}
+	},
+
 	// Deliberately omits `websocket.metrics`: the app registers its single
 	// shared metrics registry at runtime inside `init({ platform })` via
 	// `platform.setMetrics(registry)`, avoiding any standalone metrics chunk

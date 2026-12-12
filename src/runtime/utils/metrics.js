@@ -623,6 +623,39 @@ export function containMetricInstrument(instrument) {
 }
 
 /**
+ * Register first, attach only once all registry factories have succeeded.
+ * The controller retains the recovery count even before late registration.
+ *
+ * @param {any} registry
+ * @param {ReturnType<typeof import('./upgrade-admission.js').createUpgradeAdmission>} admission
+ */
+export function registerAdmissionMetrics(registry, admission) {
+	const count = containMetricInstrument(registry.gauge('upgrade_inflight', 'Upgrades currently between admission and open'));
+	const limit = containMetricInstrument(registry.gauge('upgrade_max_concurrent', 'Configured concurrent upgrade limit (zero disables the limit)'));
+	const budget = containMetricInstrument(registry.gauge('upgrade_per_tick_budget', 'Configured upgrade handoffs per tick (zero disables pacing)'));
+	const saturated = containMetricInstrument(registry.gauge('upgrade_admission_saturated', 'Workers awaiting a free upgrade slot after an over-capacity refusal'));
+	const recoveries = containMetricInstrument(registry.counter('upgrade_admission_recoveries_total', 'Concurrent upgrade capacity recoveries after a refusal'));
+	return () => {
+		limit?.set(admission.maxConcurrent);
+		budget?.set(admission.perTickBudget);
+		let lastFull;
+		let lastTotal = 0;
+		admission.setFlightObserver((value, full, total) => {
+			count?.set(value);
+			if (lastFull !== full) {
+				lastFull = full;
+				saturated?.set(full ? 1 : 0);
+			}
+			if (total !== lastTotal) {
+				const delta = total - lastTotal;
+				lastTotal = total;
+				recoveries?.inc(undefined, delta);
+			}
+		});
+	};
+}
+
+/**
  * Validate a runtime-attached metrics registry before binding adapter
  * instruments onto it. Accepts both plain objects and callable registries
  * (matching the platform contract's `object` requirement), requiring `counter`

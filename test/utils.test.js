@@ -2970,6 +2970,24 @@ describe('createUpgradeAdmission', () => {
 	});
 
 	describe('maxConcurrent', () => {
+		it('ends a single rejection episode when a cursor releases its shared slot', () => {
+			const a = createUpgradeAdmission({ maxConcurrent: 2, cursorLane: { fraction: 0.5 } });
+			const snapshots = [];
+			a.setFlightObserver((...values) => snapshots.push(values));
+			expect(a.tryAcquireCursor()).toBe(true);
+			expect(a.tryAcquire()).toBe(true);
+			for (let i = 0; i < 10; i++) {
+				expect(a.tryAcquire()).toBe(false);
+				a.noteCapacityRejection();
+			}
+			a.releaseCursorInFlight();
+			a.release();
+			expect(snapshots).toEqual([
+				[0, false, 0], [1, false, 0], [2, false, 0], [2, true, 0],
+				[1, false, 1], [0, false, 1]
+			]);
+		});
+
 		it('rejects once inFlight reaches the cap', () => {
 			const a = createUpgradeAdmission({ maxConcurrent: 2 });
 			expect(a.tryAcquire()).toBe(true);

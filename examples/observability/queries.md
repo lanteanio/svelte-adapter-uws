@@ -21,6 +21,10 @@ Import `dashboard.v1.json` for a compact Grafana view of these target-preserving
 | `upgrade_duration_seconds` | histogram | seconds | `histogram_quantile(0.95, sum without (outcome) (rate(upgrade_duration_seconds_bucket{adapter="svelte-adapter-uws"}[5m])))` | Per-worker quantity; the snapshot has already summed it across workers. (not always registered) |
 | `upgrade_rate_map_evicted_total` | counter | count | `rate(upgrade_rate_map_evicted_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. |
 | `upgrade_inflight` | gauge | count | `upgrade_inflight{adapter="svelte-adapter-uws"}` | Per-worker quantity; the snapshot has already summed it across workers. |
+| `upgrade_max_concurrent` | gauge | count | `upgrade_max_concurrent{adapter="svelte-adapter-uws"}` | Per-worker quantity; the snapshot has already summed it across workers. |
+| `upgrade_per_tick_budget` | gauge | count | `upgrade_per_tick_budget{adapter="svelte-adapter-uws"}` | Per-worker quantity; the snapshot has already summed it across workers. |
+| `upgrade_admission_saturated` | gauge | count | `upgrade_admission_saturated{adapter="svelte-adapter-uws"}` | Per-worker quantity; the snapshot has already summed it across workers. |
+| `upgrade_admission_recoveries_total` | counter | count | `rate(upgrade_admission_recoveries_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. |
 | `upgrade_deferred_depth` | gauge | count | `upgrade_deferred_depth{adapter="svelte-adapter-uws"}` | Per-worker quantity; the snapshot has already summed it across workers. |
 | `upgrade_deferred_oldest_age_seconds` | gauge | seconds | `upgrade_deferred_oldest_age_seconds{adapter="svelte-adapter-uws"}` | The snapshot reports the worst worker. |
 | `upgrade_deferred_rejected_total` | counter | count | `rate(upgrade_deferred_rejected_total{adapter="svelte-adapter-uws"}[5m])` | Per-worker quantity; the snapshot has already summed it across workers. |

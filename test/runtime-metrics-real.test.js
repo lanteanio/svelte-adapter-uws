@@ -7,11 +7,55 @@
 // verifies both `/metrics` and `/runtime-metrics` observe every refusal on the
 // single shared registry while the metrics module evaluated EXACTLY ONCE.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
 import { hasUWS, startRealRuntime, rawUpgrade } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
+
+describeUWS('live upgrade gauges on a built server', () => {
+	it('reports one recovery per refusal episode, including an aborted handshake', async () => {
+		const server = await startRealRuntime({ variant: 'admissionmetrics' });
+		const { WebSocket } = await import('ws');
+		const read = async () => (await (await fetch(server.httpUrl + '/runtime-metrics')).json()).series;
+		const held = [];
+		try {
+			for (const abort of [false, true]) {
+				const pair = Array.from({ length: 2 }, () => {
+					const ws = new WebSocket('ws://127.0.0.1:' + server.port + '/ws?hold=1');
+					ws.on('error', () => {});
+					held.push(ws);
+					return ws;
+				});
+				await vi.waitFor(async () => expect((await read()).upgrade_inflight).toBe(2), { timeout: 5000 });
+				const attempts = await Promise.all(Array.from({ length: 100 }, () => rawUpgrade(server.port)));
+				expect(attempts.every(r => r.status === '503')).toBe(true);
+				const full = await read();
+				expect(full.upgrade_max_concurrent).toBe(2);
+				expect(full.upgrade_per_tick_budget).toBe(1);
+				expect(full.upgrade_admission_saturated).toBe(1);
+				expect(full['upgrade_rejected_total{reason="over_capacity"}']).toBe(abort ? 200 : 100);
+				if (abort) {
+					pair[0].terminate();
+					await vi.waitFor(async () => expect((await read()).upgrade_inflight).toBe(1), { timeout: 5000 });
+				}
+				await (await fetch(server.httpUrl + '/runtime-metrics?release=1')).text();
+				await vi.waitFor(async () => {
+					const idle = await read();
+					expect(idle.upgrade_inflight).toBe(0);
+					expect(idle.upgrade_deferred_depth).toBe(0);
+					expect(idle.upgrade_admission_saturated).toBe(0);
+					expect(idle.upgrade_admission_recoveries_total).toBe(abort ? 2 : 1);
+					expect(idle.upgrade_max_concurrent).toBe(2);
+					expect(idle.upgrade_per_tick_budget).toBe(1);
+				}, { timeout: 5000 });
+			}
+		} finally {
+			for (const ws of held) ws.terminate();
+			await server.stop();
+		}
+	}, 400000);
+});
 
 /**
  * Send a raw HTTP/1.1 WebSocket upgrade to a specific target path and keep the

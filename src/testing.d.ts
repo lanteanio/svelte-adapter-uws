@@ -129,7 +129,10 @@ export interface TestServerOptions<UserData = unknown> {
 	 * `upgrade_admitted_total` and `upgrade_rejected_total` with reasons
 	 * `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
 	 * `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` and `deferred_overflow`, plus the
-	 * pacing-queue trio `upgrade_deferred_depth`,
+	 * live `upgrade_inflight`, `upgrade_max_concurrent`,
+	 * `upgrade_per_tick_budget`, `upgrade_admission_saturated`,
+	 * `upgrade_admission_recoveries_total` and the pacing-queue trio
+	 * `upgrade_deferred_depth`,
 	 * `upgrade_deferred_oldest_age_seconds` (event-driven here) and
 	 * `upgrade_deferred_rejected_total`. When `maxConnections` is enabled,
 	 * the harness also emits the event-driven `ws_connection_headroom` gauge.

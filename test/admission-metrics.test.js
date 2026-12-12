@@ -3,7 +3,7 @@
 // the `metrics` option, asserting that admitted and rejected upgrades land on
 // `upgrade_admitted_total` / `upgrade_rejected_total{reason}` with the right
 // reason per branch. The harness mirrors the production counters at the
-// branches it mirrors; the sampled gauges (posture state, in-flight, waiting
+// branches it mirrors; the sampled gauges (posture state, waiting
 // room depth) ride the production pressure sampler and have no driver here.
 // The posture transition counter is unit-covered in
 // protection-posture-unit.test.js (the harness never ticks its posture).
@@ -110,6 +110,37 @@ describeUWS('admission metrics on createTestServer', () => {
 
 		for (const r of results) r.ws?.close();
 	});
+
+	it('reports saturation and one recovery for a burst across late registry attachment', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const metrics = recordingRegistry();
+		const pending = [];
+		server = await createTestServer({
+			upgradeAdmission: { maxConcurrent: 2, perTickBudget: 1 },
+			handler: { upgrade: () => new Promise(resolve => pending.push(resolve)) }
+		});
+		const held = [attemptUpgrade(server.wsUrl), attemptUpgrade(server.wsUrl)];
+		try {
+			await vi.waitFor(() => expect(pending).toHaveLength(2));
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(503);
+			server.platform.setMetrics(metrics);
+			expect(metrics.gaugeValue('upgrade_max_concurrent')).toBe(2);
+			expect(metrics.gaugeValue('upgrade_per_tick_budget')).toBe(1);
+			expect(metrics.gaugeValue('upgrade_inflight')).toBe(2);
+			expect(metrics.gaugeValue('upgrade_admission_saturated')).toBe(1);
+			const shed = await Promise.all(Array.from({ length: 99 }, () => attemptUpgrade(server.wsUrl)));
+			expect(shed.every(r => r.status === 503)).toBe(true);
+			expect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(100);
+			expect(metrics.counterTotal('upgrade_admission_recoveries_total')).toBe(0);
+		} finally {
+			for (const resolve of pending) resolve({});
+			for (const r of await Promise.all(held)) r.ws?.close();
+		}
+		expect(metrics.gaugeValue('upgrade_inflight')).toBe(0);
+		expect(metrics.gaugeValue('upgrade_deferred_depth')).toBe(0);
+		expect(metrics.gaugeValue('upgrade_admission_saturated')).toBe(0);
+		expect(metrics.counterTotal('upgrade_admission_recoveries_total')).toBe(1);
+	}, 15000);
 
 	it('counts gate sheds as over_capacity and accounts for every attempt', async () => {
 		const { createTestServer } = await import('../src/testing.js');

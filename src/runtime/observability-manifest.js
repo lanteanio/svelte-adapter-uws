@@ -199,6 +199,10 @@ const SIGNAL_DEFINITIONS = [
 	{ name: 'upgrade_duration_seconds', type: 'histogram', labels: ['outcome'], unit: 'seconds', scope: 'worker', aggregate: 'sum', buckets: UPGRADE_DURATION_BUCKETS, optional: true, help: 'WebSocket upgrade decision duration in seconds' },
 	{ name: 'upgrade_rate_map_evicted_total', type: 'counter', labels: ['door'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Rate-limit entries evicted at the map cap' },
 	{ name: 'upgrade_inflight', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Upgrades currently between admission and open' },
+	{ name: 'upgrade_max_concurrent', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Configured concurrent upgrade limit (zero disables the limit)' },
+	{ name: 'upgrade_per_tick_budget', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Configured upgrade handoffs per tick (zero disables pacing)' },
+	{ name: 'upgrade_admission_saturated', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Workers awaiting a free upgrade slot after an over-capacity refusal' },
+	{ name: 'upgrade_admission_recoveries_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Concurrent upgrade capacity recoveries after a refusal' },
 	{ name: 'upgrade_deferred_depth', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Upgrade callbacks waiting in the bounded pacing queue' },
 	// The oldest callback anywhere is the cluster's honest wait figure; summing
 	// ages across workers would describe nothing a client experiences.

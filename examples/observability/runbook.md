@@ -623,6 +623,13 @@ threshold nobody could justify.
   backends and deployment SLOs determine the actionable threshold.
 - `upgrade_inflight` - transient by nature; a sustained value shows up as
   saturation or a waiting-room backlog first.
+- `upgrade_max_concurrent` - configured limit for the in-flight chart.
+  Zero disables this gate.
+- `upgrade_per_tick_budget` - configured pacing budget. Zero disables pacing.
+- `upgrade_admission_saturated` - count of workers still full after an
+  `over_capacity` refusal. Use it to interpret the rejection alert.
+- `upgrade_admission_recoveries_total` - a free slot after one or more
+  refusals ends an episode. A recovery alone requires no intervention.
 - `upgrade_deferred_depth` - the pacing queue's instantaneous depth is bounded
   by the configured `maxDeferred` and drains within ticks; sustained pressure
   is visible as queue age and as `deferred_overflow` rejections instead.

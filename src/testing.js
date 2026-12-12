@@ -1,3 +1,4 @@
+import { registerAdmissionMetrics } from './runtime/utils/metrics.js';
 import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -690,6 +691,7 @@ export async function createTestServer(options = {}) {
 	let gUpgradeDeferredOldestAgeT;
 
 	function bindMetricsT(registry) {
+		let attachAdmissionMetrics;
 		const prev = {
 			mUpgradeAdmittedT,
 			mUpgradeRejectedT,
@@ -709,6 +711,7 @@ export async function createTestServer(options = {}) {
 				return;
 			}
 			mUpgradeAdmittedT = containMetricInstrument(METRICS_T?.counter('upgrade_admitted_total', 'WebSocket upgrades accepted'));
+			attachAdmissionMetrics = registerAdmissionMetrics(METRICS_T, admission);
 			mUpgradeRejectedT = containMetricInstrument(METRICS_T?.counter('upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']));
 			mUpgradeDeferredRejectedT = containMetricInstrument(METRICS_T?.counter(
 				'upgrade_deferred_rejected_total',
@@ -757,6 +760,7 @@ export async function createTestServer(options = {}) {
 		}
 		mirrorTx.commit();
 		preAttachUpgradeAdmittedT.flush(mUpgradeAdmittedT);
+		attachAdmissionMetrics();
 		preAttachUpgradeRejectedT.flush(mUpgradeRejectedT);
 		preAttachUpgradeDeferredRejectedT.flush(mUpgradeDeferredRejectedT);
 		preAttachMessageAdmissionRejectedT.flush(mMessageAdmissionRejectedT);
@@ -4171,6 +4175,7 @@ export async function createTestServer(options = {}) {
 			if (!handshakeAcquired) {
 				if (refuseWebSocketFraming(res, req, true)) return;
 				const reason = recordAdmissionRefusal(activePostureT, isCursor ? 'cursor_lane' : 'over_capacity');
+				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejectedT?.inc({ reason });
 				serveUpgradeRefusal();
 				return;

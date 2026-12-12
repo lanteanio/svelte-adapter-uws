@@ -44,6 +44,7 @@ import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
 import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
+import { registerAdmissionMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
@@ -1022,9 +1023,7 @@ if (WS_ENABLED) {
 			const gPostureState = containMetricInstrument(METRICS?.gauge(
 				'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
 			));
-			const gUpgradeInflight = containMetricInstrument(METRICS?.gauge(
-				'upgrade_inflight', 'Upgrades currently between admission and open'
-			));
+			const attachAdmissionMetrics = registerAdmissionMetrics(METRICS, admission);
 			const gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
 				'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
 			));
@@ -1165,6 +1164,7 @@ if (WS_ENABLED) {
 			preAttachUpgradeRejected.flush(mUpgradeRejected);
 			preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
 			preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
+			attachAdmissionMetrics();
 			if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
 				admission.setDeferredObserver((depth, oldestAgeMs) => {
 					gUpgradeDeferredDepth?.set(depth);
@@ -1192,7 +1192,6 @@ if (WS_ENABLED) {
 			counters.metricsSampleHook = (telemetry) => {
 				const lvl = postureLevel();
 				gPostureState?.set(lvl === 'siege' ? 2 : lvl === 'elevated' ? 1 : 0);
-				gUpgradeInflight?.set(admission.inFlight);
 				gUpgradeDeferredDepth?.set(admission.deferredDepth);
 				gUpgradeDeferredOldestAge?.set(admission.deferredOldestAgeMs / 1000);
 				gQueueDepth?.set(queueDepthProbe !== null ? queueDepthProbe() : 0);
@@ -2101,6 +2100,7 @@ if (WS_ENABLED) {
 				// Count the over-capacity reject (and only this one) so the
 				// posture's rolling reject rate reflects true gate pressure.
 				const reason = recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
+				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');

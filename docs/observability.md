@@ -102,7 +102,7 @@ not an adapter option or a way to hide a failed sampler. See the
 | `http` | `http_requests_total`, `http_request_duration_seconds` |
 | `upgrade` | `upgrade_admitted_total`, `upgrade_rejected_total`, `upgrade_duration_seconds` |
 | `upgrade-rate-limit` | `upgrade_rate_map_evicted_total` |
-| `upgrade-admission` | `upgrade_inflight`, `ws_connection_headroom` |
+| `upgrade-admission` | `upgrade_inflight`, `upgrade_max_concurrent`, `upgrade_per_tick_budget`, `upgrade_admission_saturated`, `upgrade_admission_recoveries_total`, `ws_connection_headroom` |
 | `upgrade-pacing` | `upgrade_deferred_depth`, `upgrade_deferred_oldest_age_seconds`, `upgrade_deferred_rejected_total` |
 | `waiting-room` | `waiting_room_queue_depth` |
 | `protection-posture` | `protection_posture_transitions_total`, `protection_posture_state` |
@@ -134,6 +134,10 @@ not an adapter option or a way to hide a failed sampler. See the
 | `upgrade_duration_seconds` | histogram | seconds | worker | sum | operational | `registry_histogram_zero` | `zero_when_registered` | outcome=admitted/rejected/aborted/error | 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 | - |
 | `upgrade_rate_map_evicted_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | door=auth/upgrade | - | - |
 | `upgrade_inflight` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
+| `upgrade_max_concurrent` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
+| `upgrade_per_tick_budget` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
+| `upgrade_admission_saturated` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
+| `upgrade_admission_recoveries_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | - | - | - |
 | `upgrade_deferred_depth` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
 | `upgrade_deferred_oldest_age_seconds` | gauge | seconds | worker | max | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
 | `upgrade_deferred_rejected_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | - | - | - |
