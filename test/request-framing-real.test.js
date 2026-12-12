@@ -297,15 +297,19 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			await expectRefusedAndClosed(['GET /test.txt HTTP/1.1', 'Transfer-Encoding: xchunked']);
 		}, 30000);
 
-		for (const path of ['/test.txt', '/prerendered/caf%C3%A9/', '/healthz']) {
+		for (const path of ['/test.txt', '/prerendered/caf%C3%A9', '/healthz']) {
 			it('refuses ambiguous framing and closes on ' + path, async () => {
 				const request = 'GET ' + path + ' HTTP/1.1';
 				const plain = await probe(port, [request]);
-				expect(plain.statuses[0]).toBe(path.startsWith('/prerendered/') ? '308' : '200');
+				expect(plain.statuses[0]).toBe('200');
 				expect(plain.closedByServer).toBe(false);
-				await expectRefusedAndClosed([request, 'Transfer-Encoding:'], '');
+				const renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());
+				const before = await renders();
+				const follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\r\nHost: localhost\r\n\r\n';
+				await expectRefusedAndClosed([request, 'Transfer-Encoding:'], follower);
 				await expectRefusedAndClosed([request, 'Content-Length: 2', 'Content-Length: 3'], 'AA');
-				await expectRefusedAndClosed([request, 'Content-Length:', 'Content-Length: 2'], 'AA');
+				await expectRefusedAndClosed([request, 'Content-Length:', 'Content-Length: 2'], 'AA' + follower);
+				expect(await renders(), 'the follower never ran application code').toBe(before);
 			});
 		}
 
