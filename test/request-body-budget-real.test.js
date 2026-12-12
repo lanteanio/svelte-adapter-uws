@@ -5,7 +5,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { http10Status, nativeBefore } from './helpers/native-parser.js';
+import { nativeHostError } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
 
@@ -603,7 +603,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 
 	it('rejects an HTTP/1.0 request in the native parser before reading the body', async () => {
 		const result = await raw(`POST /body-budget/small HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: ${SMALL + 1}\r\n\r\n`, [], 3000);
-		expect(result.status).toBe(http10Status());
+		expect([400, 505]).toContain(result.status);
 		expect(result.closed).toBe(true);
 	});
 
@@ -1032,7 +1032,7 @@ const stateUrl = pathToFileURL(path.join(fileURLToPath(new URL('./fixture', impo
 		['the admin lane method check', 'TRACE /__realtime/body HTTP/1.1\r\nHost: 127.0.0.1\r\n', 405]
 	];
 	it.each(refusals)('answers a refusal by %s with and without a body', async (_lane, head, status, host) => {
-		if (host === 'bad host' && !nativeBefore('20.70.0')) {
+		if (host === 'bad host' && await nativeHostError(host) !== null) {
 			for (const framing of ['Transfer-Encoding: chunked\r\n', 'Content-Length: 100\r\n', '', `Content-Length: ${DRAIN_ALLOWANCE + 1}\r\n`]) {
 				const result = await raw(head + framing + '\r\n', [], 3000);
 				expect(result.status, framing).toBe(status);

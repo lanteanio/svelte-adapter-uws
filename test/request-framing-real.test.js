@@ -505,8 +505,10 @@ describeUWS('the test server mirrors the framing refusal', () => {
 			const result = await probe(mirror.port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
 			expect(result.statuses, name).toEqual(['400']);
 			expect(result.closedByServer, name).toBe(true);
-			// Only refusals written by send400 reach the adapter counter.
-			if (result.raw.endsWith('\r\n\r\nBad Request')) adapterRefusals++;
+			// The native parser rejects Transfer-Encoding with a length before
+			// the JS handler runs. A repeated length still reaches the handler,
+			// even when the parser itself finishes the refusal on the wire.
+			if (!framing.some(line => /^transfer-encoding:/i.test(line))) adapterRefusals++;
 			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(adapterRefusals);
 		}
 	}

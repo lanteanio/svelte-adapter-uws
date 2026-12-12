@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import { variantOut } from './fixture/variants.js';
 import { authRequestBody } from '../src/vite-request-body.js';
-import { nativeBefore } from './helpers/native-parser.js';
+import { nativeHostError } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { nodeBuiltins, bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
@@ -632,7 +632,7 @@ for (const surface of SURFACES) {
 		});
 
 		it.each(REFUSALS)('answers a refusal of %s with and without a body', async (_case, line, extra, status) => {
-			const parserRefusal = surface.label === 'production' && extra.host === 'a/other?' && !nativeBefore('20.72.0');
+			const parserRefusal = surface.label === 'production' && extra.host === 'a/other?' && await nativeHostError(extra.host) !== null;
 			await expectRefusal(server.port, line, extra, status, parserRefusal);
 		});
 
