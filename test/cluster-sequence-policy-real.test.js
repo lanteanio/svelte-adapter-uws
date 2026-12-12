@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -24,16 +25,28 @@ const PROBE_TOPIC = 'sequence-policy:room';
 
 describeReal('real clustered sequence-authority policy', () => {
 	let child = null;
+	let client = null;
 
 	beforeAll(() => {
 		expect(buildFixtureOnce('default'), 'default fixture failed to build').toBe(true);
 	}, 400000);
 
-	afterEach(() => {
-		if (child && !child.killed) {
-			try { child.kill('SIGKILL'); } catch {}
+	afterEach(async () => {
+		try {
+			if (client && client.readyState !== WebSocket.CLOSED) {
+				const closed = once(client, 'close', { signal: AbortSignal.timeout(5000) });
+				client.close();
+				await closed;
+			}
+		} finally {
+			client = null;
+			if (child && child.exitCode === null && child.signalCode === null) {
+				const exited = once(child, 'close', { signal: AbortSignal.timeout(5000) });
+				child.kill('SIGKILL');
+				await exited;
+			}
+			child = null;
 		}
-		child = null;
 	});
 
 	async function boot(totalWorkers) {
@@ -65,7 +78,7 @@ describeReal('real clustered sequence-authority policy', () => {
 		});
 		expect(ready, `cluster did not listen\n${output}`).toBe(true);
 
-		const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+		const ws = client = new WebSocket(`ws://127.0.0.1:${port}/ws`);
 		await new Promise((resolve, reject) => {
 			ws.once('open', resolve);
 			ws.once('error', reject);
@@ -162,7 +175,6 @@ describeReal('real clustered sequence-authority policy', () => {
 					ws.send(JSON.stringify({ type: 'plugin-cluster-probe', entry, nonce: wanted }));
 				});
 			},
-			close() { ws.close(); }
 		};
 	}
 
@@ -180,7 +192,6 @@ describeReal('real clustered sequence-authority policy', () => {
 			expect((await server.probe('publish', { seq, relay: false })).error, String(seq))
 				.toBe(CLUSTER_SEQUENCE_ERROR);
 		}
-		server.close();
 	}, 60_000);
 
 	it('allows unsequenced or externally ordered fan-out, and rejects repeated numeric batch seqs', async () => {
@@ -205,7 +216,6 @@ describeReal('real clustered sequence-authority policy', () => {
 		// A valid unsequenced empty batch is still the no-op it always was.
 		expect(await server.probe('wire-batch-empty', { seq: false }))
 			.toMatchObject({ ok: true, result: false });
-		server.close();
 	}, 60_000);
 
 	it('refuses a per-entry seq on both batch lanes unless the batch renounces the counter and the relay', async () => {
@@ -249,7 +259,6 @@ describeReal('real clustered sequence-authority policy', () => {
 					.toEqual([1, 2]);
 			}
 		}
-		server.close();
 	}, 60_000);
 
 	it('refuses an entry drawing the per-worker counter on both batch lanes, before anything fans out', async () => {
@@ -282,7 +291,6 @@ describeReal('real clustered sequence-authority policy', () => {
 			expect((await refused.settled(0)).map((frame) => frame.data.n), `${entry}: a refused batch fans out nothing`)
 				.toEqual([1, 2]);
 		}
-		server.close();
 	}, 60_000);
 
 	it('takes both per-entry forms on one worker, so neither refusal is blanket', async () => {
@@ -297,7 +305,6 @@ describeReal('real clustered sequence-authority policy', () => {
 		]) {
 			expect((await server.probe(entry, { seq: false })).ok, entry).toBe(true);
 		}
-		server.close();
 	}, 60_000);
 
 	it('every lane reads the seq option exactly once, so a stateful accessor cannot split judge and stamp', async () => {
@@ -314,7 +321,6 @@ describeReal('real clustered sequence-authority policy', () => {
 			expect(result.ok, `${entry}: ${result.error}`).toBe(true);
 			expect(result.seqReads, entry).toBe(1);
 		}
-		server.close();
 	}, 60_000);
 
 	it('bundled plugins declare their own sequence authority and keep working in a cluster', async () => {
@@ -334,14 +340,12 @@ describeReal('real clustered sequence-authority policy', () => {
 		const replay = await server.pluginProbe('replay-create');
 		expect(replay.ok).toBe(false);
 		expect(replay.error).toContain('per-worker');
-		server.close();
 	}, 60_000);
 
 	it('the in-memory replay buffer stays available with exactly one worker', async () => {
 		const server = await boot(1);
 		const replay = await server.pluginProbe('replay-create');
 		expect(replay).toMatchObject({ ok: true, seq: 0 });
-		server.close();
 	}, 60_000);
 
 	it('keeps the implicit in-memory counter available with exactly one worker', async () => {
@@ -349,6 +353,5 @@ describeReal('real clustered sequence-authority policy', () => {
 		for (const entry of ['publish', 'wire', 'wire-batch', 'batch', 'loop-batch']) {
 			expect((await server.probe(entry, undefined)).ok, entry).toBe(true);
 		}
-		server.close();
 	}, 60_000);
 });
