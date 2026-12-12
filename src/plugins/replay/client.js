@@ -105,7 +105,7 @@ export function onReplay(topic, options) {
 	const since = options.since;
 	// The generation `since` was read in. Sent with every request, including
 	// the ones a reconnect reissues, so a server whose sequence restarted in
-	// between answers with a truncated end instead of a foreign history.
+	// between answers with a rehydrate marker instead of a foreign history.
 	const epoch = options.epoch;
 
 	// Unique ID for this request, used to correlate responses on the shared
@@ -220,10 +220,10 @@ export function onReplay(topic, options) {
 				return;
 			}
 
-			if (event.event === 'end') {
-				// If the server's buffer was overwritten before we connected, signal
-				// truncation so the app can show a warning or reload all data.
-				if (d != null && d.truncated && !truncated) {
+			if (event.event === 'end' || event.event === 'rehydrate') {
+				// Both a trimmed history and a changed generation invalidate
+				// the view. Preserve the store's existing reload signal.
+				if ((event.event === 'rehydrate' || d?.truncated) && !truncated) {
 					truncated = true;
 					output.set({ topic, event: 'truncated', data: null });
 				}

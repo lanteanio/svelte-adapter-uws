@@ -1608,7 +1608,7 @@ described below.
 | `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
 | `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
-| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
+| `rehydrate` | `{reqId?, epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
 | `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
 
 A client SHOULD treat `truncated` in either form - the event, or an `end` that
@@ -1625,7 +1625,8 @@ acknowledgement for that topic arrives later on the same connection (for example
 after a `RATE_LIMITED` subscribe retry or delayed subscribe), the client MAY
 reissue the `replay` request once with a fresh `reqId`. Not every backend emits every event: the in-memory
 backend signals truncation inline on `end`, its authorized replay handler emits
-`denied` on refusal, and it never emits `rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,
+`denied` on refusal, and an epoch mismatch produces `rehydrate` with the current generation.
+Clustered backends emit the standalone `truncated`, `denied`,
 and `rehydrate` forms, and the server sends `denied` for a `resume` key it
 refuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after
 it, ahead of the frame that answers a topic's resume - its `subscribed`,

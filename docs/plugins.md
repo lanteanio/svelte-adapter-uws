@@ -290,7 +290,7 @@ replay.clearTopic(topic); // reset one topic
 
 Sequence numbers alone cannot tell a restarted sequence from the old one. When a topic is evicted (`maxTopics`), cleared, or the process restarts, its sequence starts again at 1, and once it catches up past a client's cursor a plain `since(topic, cursor)` returns a contiguous run from a different history. `currentEpoch(topic)` names the generation: an opaque integer, compared only for equality, that changes whenever the topic's sequence restarts. A cursor is the pair `(seq, epoch)`, read together in the same `load()`:
 
-- `onReplay(topic, { since, epoch })` sends the epoch with every replay request, and `replay.replay(..., reqId, epoch)` answers a stale one with no messages and a truncated end marker, which the store surfaces as a `truncated` event.
+- `onReplay(topic, { since, epoch })` sends the epoch with every replay request, and `replay.replay(..., reqId, epoch)` answers a stale one with a terminal `rehydrate` marker carrying the current epoch. The store surfaces this as a `truncated` event so applications can reload. A trimmed history in the same generation still ends with `truncated: true`.
 - `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
 - Without an epoch, both behave exactly as before.
 

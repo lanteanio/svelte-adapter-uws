@@ -439,8 +439,8 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * receive only their own responses and don't see each other's events.
 	 *
 	 * Pass `msg.epoch` as the sixth: when the client's cursor was read in a
-	 * generation that is no longer current, nothing is replayed and the end
-	 * marker carries `truncated: true`, which `onReplay()` surfaces as a
+	 * generation that is no longer current, the terminal `rehydrate` marker
+	 * carries the current epoch, which `onReplay()` surfaces as a
 	 * `truncated` event. A request without an epoch is replayed as before.
 	 * On a topic numbered by the caller a stale epoch is answered the same
 	 * way. Otherwise, while the topic holds messages, the end marker is

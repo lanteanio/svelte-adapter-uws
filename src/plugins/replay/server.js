@@ -404,7 +404,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   server code (such as a `resume` hook) once access has already been
  *   established. Sends each missed message to `__replay:{topic}` with the
  *   sequence number embedded, then an end marker. An `epoch` that is not the
- *   topic's current generation sends no messages and a truncated end marker.
+ *   topic's current generation sends a terminal rehydrate with the current epoch.
  * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => Promise<string | null>} handleReplay -
  *   Authorize a client-initiated replay request fail-closed and serve the
  *   buffered history. Waits for any in-flight subscribe on `(ws, topic)` to
@@ -1087,7 +1087,7 @@ export function createReplay(options = {}) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
 				// splice a foreign history onto its view, so report the gap.
-				platform.send(ws, TOPIC_PREFIX + topic, 'end', reqId != null ? { reqId, truncated: true } : { truncated: true });
+				platform.send(ws, TOPIC_PREFIX + topic, 'rehydrate', reqId != null ? { reqId, epoch: effectiveEpoch } : { epoch: effectiveEpoch });
 				return;
 			}
 			if (!state) {

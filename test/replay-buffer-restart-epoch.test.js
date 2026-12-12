@@ -80,10 +80,10 @@ describe('a replacement replay buffer on createTestServer', () => {
 		second.replay(sockets[0], topic, 3, server.platform, 'r1', oldEpoch);
 		await until(() => client.frames.some((f) => f.topic === '__replay:' + topic && f.data?.reqId === 'r1'), 'the replay answer');
 		const answer = client.frames.filter((f) => f.topic === '__replay:' + topic);
-		expect(answer).toEqual([{ topic: '__replay:' + topic, event: 'end', data: { reqId: 'r1', truncated: true } }]);
+		expect(answer).toEqual([{ topic: '__replay:' + topic, event: 'rehydrate', data: { reqId: 'r1', epoch: newEpoch } }]);
 	});
 
-	it('answers an old cursor as truncated before the replacement published, and pins the new epoch', async () => {
+	it('rehydrates an old cursor before the replacement published, and pins the new epoch', async () => {
 		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
 		const topic = topicName('vacant');
 		const client = await connect(server.wsUrl, topic);
@@ -95,11 +95,12 @@ describe('a replacement replay buffer on createTestServer', () => {
 		const second = createReplay({ size: 10 });
 		second.replay(sockets[0], topic, 3, server.platform, 'r2', oldEpoch);
 		await until(() => client.frames.some((f) => f.topic === '__replay:' + topic), 'the replay answer');
-		expect(client.frames.find((f) => f.topic === '__replay:' + topic).data).toEqual({ reqId: 'r2', truncated: true });
+		const answer = client.frames.find((f) => f.topic === '__replay:' + topic);
 		// A subscriber arriving now and the first publish agree on the new epoch.
 		const late = await connect(server.wsUrl, topic);
 		clients.push(late);
 		expect(late.ack.epoch).not.toBe(oldEpoch);
+		expect(answer).toMatchObject({ event: 'rehydrate', data: { reqId: 'r2', epoch: late.ack.epoch } });
 		publish(second, server.platform, topic, 1);
 		expect(second.currentEpoch(topic)).toBe(late.ack.epoch);
 	});

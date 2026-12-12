@@ -140,6 +140,21 @@ describe('replay truncation through the actual client socket', () => {
 		expect(requests).toEqual([]);
 		expect(events).toEqual([]);
 	});
+	it('reports a matching rehydrate as a terminal reload and keeps live delivery', async () => {
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1, epoch: 10 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		const { reqId } = requests[0];
+		send('rehydrate', { reqId: 'other', epoch: 11 });
+		send('msg', { reqId, event: 'put', data: 5 });
+		send('rehydrate', { reqId, epoch: 11 });
+		send('msg', { reqId, event: 'put', data: 7 });
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 6 }));
+		await waitFor(() => events.some(event => event.data === 6));
+		expect(events.map(e => e.data)).toEqual([5, null, 6]);
+		expect(events[1].event).toBe('truncated');
+	});
+
 	for (const form of ['standalone', 'inline', 'both']) {
 		it('reports ' + form + ' truncation once, then delivers replay and live messages', async () => {
 			const events = [];

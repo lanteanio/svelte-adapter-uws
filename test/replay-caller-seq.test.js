@@ -634,13 +634,14 @@ describe('replay.publish with a caller seq', () => {
 			expect(replay.read('feed', 25)).toMatchObject({ complete: false });
 		});
 
-		it('honours a given epoch: a stale one is truncated with nothing replayed', () => {
+		it('honours a given epoch: a stale one rehydrates with nothing replayed', () => {
 			for (const seq of [5, 9]) replay.publish(platform, 'feed', 'e', seq, { seq });
 			const current = replay.currentEpoch('feed');
 			replay.replay({}, 'feed', 5, platform, null, current);
 			replay.replay({}, 'feed', 5, platform, null, current + 1);
 			expect(msgs()).toEqual([9]);
-			expect(ends()).toEqual([null, { truncated: true }]);
+			expect(ends()).toEqual([null]);
+			expect(platform.sent.at(-1)).toMatchObject({ event: 'rehydrate', data: { epoch: replay.currentEpoch('feed') } });
 		});
 
 		it('leaves a buffer-numbered topic answering a cursor past its seq as before', () => {
@@ -655,7 +656,8 @@ describe('replay.publish with a caller seq', () => {
 			replay.clearTopic('feed');
 			replay.replay({}, 'feed', 8, platform);
 			replay.replay({}, 'feed', 8, platform, null, before);
-			expect(ends()).toEqual([null, { truncated: true }]);
+			expect(ends()).toEqual([null]);
+			expect(platform.sent.at(-1)).toMatchObject({ event: 'rehydrate', data: { epoch: replay.currentEpoch('feed') } });
 			expect(replay.read('feed', 8)).toMatchObject({ complete: false });
 		});
 	});
