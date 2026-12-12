@@ -192,7 +192,11 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 
 ## Version compatibility
 
-The three ecosystem packages move together. Bump them as a group:
+The adapter runtime requires Node `>=22.0.0` and a matching native binary.
+For a new project with `sv create` and SvelteKit 3, use Node 22.17 or later
+on 22.x, or Node 24 or later on a [supported major](#adding-the-adapter).
+
+Upgrade the three ecosystem packages together.
 
 <!-- compatibility:start -->
 Use the same release line for the adapter, svelte-realtime and
@@ -238,7 +242,8 @@ different concrete package versions.
 
 ### Starting from scratch
 
-If you don't have a SvelteKit project yet:
+Before running `sv create`, use Node 22.17 or later on 22.x, or Node 24 or
+later. SvelteKit 3 requires the newer version even during installation.
 
 ```bash
 npx sv create my-app
@@ -271,7 +276,7 @@ The supported set is exactly what the pinned addon ships prebuilt binaries for -
 | darwin   | x64, arm64 |                                                   |
 | win32    | x64        | no arm64 binary is published                      |
 
-Node is `>=22.0.0`, and the same "no source build to fall back on" applies to the Node ABI: the pinned addon ships one binary per ABI it targets, currently three (Node 22, 24 and 26). `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository pins 22.23.4 in `.nvmrc` for local development, the Windows suite and specialized CI jobs. The Linux suite tracks the latest patches of Node 22, 24 and 26; setup-node logs each leg's exact release for reproducing failures.
+The adapter runtime requires Node `>=22.0.0`. The pinned addon ships binaries for Node 22, 24 and 26. `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository pins 22.23.4 in `.nvmrc` for local development, the Windows suite and specialized CI jobs. The Linux suite tracks the latest patches of Node 22, 24 and 26; setup-node logs each leg's exact release for reproducing failures.
 
 For an intentional client-only installation, set
 `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` to skip the postinstall import. A
