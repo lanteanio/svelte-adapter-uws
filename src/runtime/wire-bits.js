@@ -38,8 +38,11 @@ const floatWords = /* @__PURE__ */ (() => {
 export function f64ToWords(v, out = { hi: 0, lo: 0 }) {
 	const { floats, words, high, low } = floatWords;
 	floats[0] = v;
-	out.hi = words[high];
-	out.lo = words[low];
+	// A setter on the output can start another conversion.
+	const hi = words[high];
+	const lo = words[low];
+	out.hi = hi;
+	out.lo = lo;
 	return out;
 }
 

@@ -74,6 +74,15 @@ describe('wire-bits', () => {
 		}
 	});
 
+	it('snapshots both words before an output setter can reuse the float buffer', () => {
+		const pair = {};
+		f64ToWords(1.1, {
+			set hi(word) { pair.hi = word; f64ToWords(1); },
+			set lo(word) { pair.lo = word; }
+		});
+		expect(wordsToF64(pair.hi, pair.lo)).toBe(1.1);
+	});
+
 	it('counts leading and trailing zero bits of a 64-bit word', () => {
 		expect(clz64(0, 0)).toBe(64);
 		expect(ctz64(0, 0)).toBe(64);
