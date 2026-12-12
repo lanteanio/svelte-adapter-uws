@@ -789,20 +789,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				const shared = await waitForRender(existing, state);
 				if (state.aborted) return;
 				if (shared) {
-					// Each request gets an independent body reader over the owned bytes.
-					await writeResponse(
-						res,
-						new Response(streamOwnedBytes(shared.body), {
-							status: shared.status,
-							statusText: shared.statusText,
-							headers: shared.headers
-						}),
-						state,
-						respAcceptEncoding,
-						headOnly,
-						url,
-						requestId
-					);
+					await writeResponse(res, shared.response, state, respAcceptEncoding, headOnly, url, requestId, shared);
 					return;
 				}
 				// The leader's answer was not shareable: render our own.
@@ -939,14 +926,13 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				note(shareable);
 				// A server that is stopping aborts every request signal without
 				// a disconnect: such an answer is not handed on either.
-				settle(shareable && read.complete && !state.signal?.aborted ? /** @type {SharedResponse} */ ({
-					status: response.status,
-					statusText: response.statusText,
-					headers: /** @type {[string, string][]} */ ([...response.headers]),
-					body: read.bytes
-				}) : null);
+				// Headers and bytes are owned by this render. Waiters negotiate
+				// independently but share each coding, including a failed size win.
+				const shared = shareable && read.complete && !state.signal?.aborted
+					? { response: own, body: read.bytes } : null;
+				settle(shared);
 				release();
-				await writeResponse(res, own, state, respAcceptEncoding, headOnly, url, requestId);
+				await writeResponse(res, own, state, respAcceptEncoding, headOnly, url, requestId, shared);
 			} catch (err) {
 				// A render that failed before its answer was judged is no public
 				// answer: waiting for its key would only cost a second render.
@@ -1426,8 +1412,9 @@ function closeAtCheckPhase(res, state) {
  *   body never does
  * @param {string} [target] the request target and
  * @param {string} [requestId] the request id, for a length mismatch report
+ * @param {SharedResponse | null} [shared] complete GET render owned by the dedup entry
  */
-export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '') {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '', shared = null) {
 	assertResponseStatus(response.status);
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
@@ -1498,8 +1485,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		throw new TypeError('Response with status ' + response.status + ' cannot have a body');
 	}
 
-	const reader = response.body.getReader();
-	const cancel = () => { reader.cancel().catch(() => {}); };
+	const reader = shared ? null : response.body.getReader();
+	const cancel = reader ? () => { reader.cancel().catch(() => {}); } : null;
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
@@ -1507,7 +1494,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	let framed = null;
 	try {
 		// Read first chunk - if it's also the last, write headers + body in one cork
-		const first = await reader.read();
+		const first = reader ? await reader.read() : { done: false, value: shared.body };
 		if (first.done || state.aborted) {
 			if (!state.aborted) {
 				let close = answerBody(state);
@@ -1536,8 +1523,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		}
 
 		const firstBytes = responseChunkBytes(first.value);
-		const second = await readReady(reader);
-		if (second.done || state.aborted) {
+		const second = reader ? await readReady(reader) : null;
+		if (!second || second.done || state.aborted) {
 			// Single-chunk response (common for SSR) - one cork, one syscall
 			if (!state.aborted) {
 				let close = answerBody(state);
@@ -1562,9 +1549,13 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 						// refusal, and `gzip;q=1, br;q=0.5` prefers gzip.
 						const chosen = negotiateEncoding(acceptEncoding, true, true);
 						if (chosen !== '') {
-							const compressed = chosen === 'br'
-								? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-								: gzipSync(body, { level: 6 });
+							let compressed = shared?.[chosen];
+							if (compressed === undefined) {
+								compressed = chosen === 'br'
+									? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+									: gzipSync(body, { level: 6 });
+								if (shared) shared[chosen] = compressed.byteLength < body.byteLength ? compressed : body;
+							}
 							if (compressed.byteLength < body.byteLength) {
 								body = compressed;
 								encoding = chosen;
@@ -1720,8 +1711,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				await closeAtCheckPhase(res, state);
 			}
 		}
-		reader.cancel().catch(() => {});
-		reader.releaseLock();
+		reader?.cancel().catch(() => {});
+		reader?.releaseLock();
 		if (failure !== null) throw failure;
 	}
 }

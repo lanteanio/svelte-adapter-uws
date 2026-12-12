@@ -60,6 +60,7 @@ function createRecorder(opts = {}) {
 			return res;
 		},
 		end(/** @type {Uint8Array | string | undefined} */ chunk) {
+			rec.endedWith = chunk;
 			if (chunk !== undefined) rec.chunks.push(Buffer.from(chunk));
 			rec.body = Buffer.concat(rec.chunks);
 			rec.ended = true;
@@ -125,7 +126,7 @@ function singleChunkResponse(payload, headers, status = 200) {
 }
 
 describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () => {
-	/** @type {(res: any, response: Response, state: any, acceptEncoding?: string, headOnly?: boolean, target?: string, requestId?: string) => Promise<void>} */
+	/** @type {(res: any, response: Response, state: any, acceptEncoding?: string, headOnly?: boolean, target?: string, requestId?: string, shared?: object) => Promise<void>} */
 	let writeResponse;
 	/** @type {(value: string) => string} */
 	let weakenStrongEtag;
@@ -364,6 +365,30 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 				);
 				expect(headerOf(rec, 'content-encoding')).toBeUndefined();
 				expect(headerOf(rec, 'etag')).toBe('"random-bytes"');
+			}
+		});
+
+		it('shares one body per coding across waiters without reading the stream again', async () => {
+			const body = Buffer.from(html);
+			const response = new Response(streamOwnedBytes(body), {
+				headers: { 'content-type': 'text/html', etag: '"shared"' }
+			});
+			const shared = { response, body };
+			const encodings = ['br', 'gzip', '', 'gzip', 'br', 'br;q=0, gzip;q=0'];
+			const writes = await Promise.all(encodings.map(async encoding => {
+				const rec = createRecorder();
+				await writeResponse(rec.res, response, { aborted: false }, encoding, false, '/', '', shared);
+				return rec;
+			}));
+			expect(response.bodyUsed).toBe(false);
+			expect(writes[0].endedWith).toBe(writes[4].endedWith);
+			expect(writes[1].endedWith).toBe(writes[3].endedWith);
+			expect(brotliDecompressSync(writes[0].body)).toEqual(body);
+			expect(gunzipSync(writes[1].body)).toEqual(body);
+			for (const i of [2, 5]) {
+				expect(writes[i].body).toEqual(body);
+				expect(headerOf(writes[i], 'content-encoding')).toBeUndefined();
+				expect(headerOf(writes[i], 'etag')).toBe('"shared"');
 			}
 		});
 

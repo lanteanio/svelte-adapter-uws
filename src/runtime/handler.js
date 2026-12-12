@@ -629,7 +629,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 // on public (non-personalized) pages.
 
 /**
- * @typedef {{ status: number, statusText: string, headers: [string, string][], body: Uint8Array }} SharedResponse
+ * @typedef {{ response: Response, body: Uint8Array, br?: Uint8Array, gzip?: Uint8Array }} SharedResponse
  */
 
 
