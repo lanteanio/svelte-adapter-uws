@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildFixture } from './build-fixture.js';
 import { DEV_PORT, PROD_PORT } from './ports.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -65,7 +66,13 @@ function startServer(script, port) {
 }
 
 export default async function globalSetup() {
+	buildFixture();
 	const devProc = await startServer('dev-server.js', DEV_PORT);
-	const prodProc = await startServer('prod-server.js', PROD_PORT);
-	globalThis.__e2eServers = [devProc, prodProc];
+	try {
+		const prodProc = await startServer('prod-server.js', PROD_PORT);
+		globalThis.__e2eServers = [devProc, prodProc];
+	} catch (error) {
+		devProc.stdin.end();
+		throw error;
+	}
 }

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The envelope prefix cache evicts by topic and event pair count. Raw socket
+  publishes reuse the original publish function captured on the connection.
+
 - A stateful codec that declines a publish can use native JSON fan-out.
   This path reports the native result to `publishOutcomeHook`. Client
   topic metadata is refreshed when the codec registry changes.
@@ -35,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data flow and prototype writes without requiring source hashes.
 
 ### Fixed
+
+- Coalesced relay refusals now increment the `coalesced` metric series.
+  A refused frame does not establish local subscriber delivery.
+- Invalid compression limits and cluster worker counts report bounds and
+  types without including the rejected setting.
+- Browser tests build each fixture before starting the server readiness timer.
 
 - Smooth clients wait for sync before sending input, including after a
   reconnect or resync. They keep the newest 256 unsent commands in order.

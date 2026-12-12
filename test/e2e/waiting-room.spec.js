@@ -19,7 +19,8 @@
 // these states are unreachable there.
 
 import { test, expect } from '@playwright/test';
-import { execSync, spawn } from 'node:child_process';
+import { buildFixture } from './build-fixture.js';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -120,9 +121,8 @@ test.beforeAll(async () => {
 	// Two vite builds dominate this hook; give it a real budget.
 	test.setTimeout(360000);
 	// Keep both variants' generated Kit modules separate from the live dev server.
-	const buildEnv = { ...process.env, FIXTURE_TEST_BUILD: '1' };
-	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...buildEnv, FIXTURE_VARIANT: 'waitingdefault' } });
-	execSync('npx vite build', { cwd: fixtureDir, stdio: 'pipe', env: { ...buildEnv, FIXTURE_VARIANT: 'waitingoff' } });
+	buildFixture('waitingdefault');
+	buildFixture('waitingoff');
 	roomPort = await pickFreePort();
 	roomServer = await startVariantServer(roomPort, 'build-waiting-default');
 	offPort = await pickFreePort();
