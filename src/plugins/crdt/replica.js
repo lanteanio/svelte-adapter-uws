@@ -148,17 +148,43 @@ function pendingBytesOf(doc) {
 	return ps + pd;
 }
 
+/** Encode the integrated history without merging the retained V2 buffers. @param {Y.Doc} doc */
+function encodeIntegrated(doc) {
+	const store = doc.store;
+	const { pendingStructs, pendingDs } = store;
+	if (!pendingStructs && !pendingDs) return Y.encodeStateAsUpdate(doc);
+	store.pendingStructs = null;
+	store.pendingDs = null;
+	try {
+		return Y.encodeStateAsUpdate(doc);
+	} finally {
+		store.pendingStructs = pendingStructs;
+		store.pendingDs = pendingDs;
+	}
+}
+
 /**
- * Measure a replica's exact canonical encoded snapshot bytes plus any retained
- * unintegrated pending structures (`pendingStructs` + `pendingDs`).
+ * Measure the integrated prefix and the exact snapshot with a single history
+ * encode. Keep Yjs's V1 merge order and empty target vector for the pending
+ * tail so the snapshot also works for persistence and replica reconstruction.
  * @param {Y.Doc} doc
- * @returns {{ encoded: Uint8Array, encodedBytes: number, pendingBytes: number, totalBytes: number }}
  */
 function measureDocument(doc) {
-	const encoded = Y.encodeStateAsUpdate(doc);
+	const integrated = encodeIntegrated(doc);
+	const { pendingStructs, pendingDs } = doc.store;
+	let encoded = integrated;
+	if (pendingStructs || pendingDs) {
+		const updates = [integrated];
+		if (pendingDs) updates.push(Y.convertUpdateFormatV2ToV1(pendingDs));
+		if (pendingStructs) {
+			const tail = Y.diffUpdateV2(pendingStructs.update, new Uint8Array([0]));
+			updates.push(Y.convertUpdateFormatV2ToV1(tail));
+		}
+		encoded = Y.mergeUpdates(updates);
+	}
 	const encodedBytes = encoded.byteLength;
 	const pendingBytes = pendingBytesOf(doc);
-	return { encoded, encodedBytes, pendingBytes, totalBytes: encodedBytes + pendingBytes };
+	return { encoded, integratedBytes: integrated.byteLength, encodedBytes, pendingBytes, totalBytes: encodedBytes + pendingBytes };
 }
 
 /** @param {Uint8Array | null | undefined} left @param {Uint8Array | null | undefined} right */
@@ -2115,6 +2141,7 @@ export function createCrdtAuthority(options = {}) {
 					rec.encodedBytes = loaded.encodedBytes;
 					rec.docBytes = loaded.totalBytes;
 					rec.docBytesBound = loaded.totalBytes;
+					if (loaded.pendingBytes) measurePendingBase(rec, loaded.integratedBytes);
 					rec.docBytesExact = true;
 				}
 				rec.loaded = true;
@@ -2273,37 +2300,25 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
-	 * Measure the integrated history alone, with both pending buffers set
-	 * aside for one encode, and the fixed charge of those buffers. Leaves
-	 * `pendingBaseBytesBound` null when a buffer does not convert, which keeps
-	 * later updates on exact staging.
+	 * Retain the integrated history size and fixed charge while pending
+	 * buffers stay untouched. Reuse an existing snapshot measurement after
+	 * load or a partial fill so the next unrelated edit needs no encode.
 	 * @param {TopicRecord} rec
+	 * @param {number} [integrated]
 	 */
-	function measurePendingBase(rec) {
+	function measurePendingBase(rec, integrated) {
 		const store = rec.doc.store;
-		const structs = store.pendingStructs;
-		const deletes = store.pendingDs;
 		rec.pendingBaseBytesBound = null;
 		rec.pendingBaseExact = false;
-		let integrated;
-		let charge;
 		try {
-			store.pendingStructs = null;
-			store.pendingDs = null;
-			try {
-				integrated = Y.encodeStateAsUpdate(rec.doc).byteLength;
-			} finally {
-				store.pendingStructs = structs;
-				store.pendingDs = deletes;
-			}
-			charge = pendingChargeOf(structs?.update ?? null, deletes, store);
+			const charge = pendingChargeOf(store.pendingStructs?.update ?? null, store.pendingDs, store);
+			if (charge < 0) return;
+			rec.pendingBaseBytesBound = integrated ?? encodeIntegrated(rec.doc).byteLength;
+			rec.pendingBaseExact = true;
+			rec.pendingChargeBytes = charge;
 		} catch {
-			return;
+			// A buffer that cannot be priced stays on exact staging.
 		}
-		if (charge < 0) return;
-		rec.pendingBaseBytesBound = integrated;
-		rec.pendingBaseExact = true;
-		rec.pendingChargeBytes = charge;
 	}
 
 	/**
@@ -2617,9 +2632,8 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytes = next.totalBytes;
 			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
-			// A second history encode is only needed if a later admission can
-			// use the separate integrated-state bound (as on a cold load).
-			rec.pendingBaseBytesBound = null;
+			if (next.pendingBytes) measurePendingBase(rec, next.integratedBytes);
+			else rec.pendingBaseBytesBound = null;
 			recordAdmission(topic, rec, next.encoded);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {

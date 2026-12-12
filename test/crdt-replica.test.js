@@ -2278,6 +2278,63 @@ describe('document and update byte budgets', () => {
 		}
 	});
 
+	it('keeps ordinary edits direct after a partial fill and after reloading the same snapshot', async () => {
+		const editor = docWith({ title: 'notes' });
+		const first = new Y.Doc();
+		const second = new Y.Doc();
+		const third = new Y.Doc();
+		const reference = new Y.Doc();
+		const initial = Y.encodeStateAsUpdate(editor);
+		Y.applyUpdate(reference, initial);
+		const firstText = first.getText('notes');
+		const fill = captureUpdate(first, () => firstText.insert(0, 'first'));
+		const tail = captureUpdate(first, () => firstText.insert(firstText.length, '!'));
+		const secondText = second.getText('notes');
+		secondText.insert(0, 'second');
+		const pending = captureUpdate(second, () => secondText.insert(secondText.length, '!'));
+		const thirdText = third.getText('notes');
+		thirdText.insert(0, 'third');
+		const deletion = captureUpdate(third, () => thirdText.delete(0, 1));
+		let stored;
+		const authority = createCrdtAuthority({
+			persist: { load: async () => initial, store: async (_, bytes) => { stored = bytes; } },
+			snapshotEvery: 4
+		});
+		const restored = createCrdtAuthority({ persist: { load: async () => stored } });
+		try {
+			await authority.acquire('t');
+			for (const frame of [tail, pending, deletion]) {
+				expect(authority.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				Y.applyUpdate(reference, frame);
+			}
+			const beforeFill = Y.encodeStateAsUpdate.mock.calls.length;
+			expect(authority.admitUpdate('t', fill)).toMatchObject({ ok: true, applied: true });
+			// One snapshot to stage the change, one to measure and persist the result.
+			expect(Y.encodeStateAsUpdate.mock.calls.length - beforeFill).toBeLessThanOrEqual(2);
+			Y.applyUpdate(reference, fill);
+			expect(reference.store.pendingStructs).not.toBeNull();
+			expect(reference.store.pendingDs).not.toBeNull();
+			await tick();
+			expect(stored).toEqual(Y.encodeStateAsUpdate(reference));
+			await restored.acquire('t');
+			const edit = captureUpdate(editor, () => editor.getMap('root').set('author', 'team'));
+			Y.applyUpdate(reference, edit);
+			const snapshot = Y.encodeStateAsUpdate(reference);
+			const exact = snapshot.byteLength + reference.store.pendingStructs.update.byteLength + reference.store.pendingDs.byteLength;
+			for (const replica of [authority, restored]) {
+				const before = Y.encodeStateAsUpdate.mock.calls.length;
+				const result = replica.admitUpdate('t', edit);
+				expect(result).toMatchObject({ ok: true, applied: true });
+				expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(before);
+				expect(result.documentBytes).toBeGreaterThanOrEqual(exact);
+				expect(replica.documentBytes('t')).toBe(exact);
+				expect(replica.diff('t')).toEqual(snapshot);
+			}
+		} finally {
+			for (const replica of [authority, restored, editor, first, second, third, reference]) replica.destroy();
+		}
+	});
+
 	// One frame that leaves pending state behind (a struct past its client's
 	// clock, a struct anchored on a client the replica has never seen, or a
 	// delete of a range nobody has written yet) must not push every later
