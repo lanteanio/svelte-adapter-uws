@@ -24,6 +24,8 @@ function assertScratchClean(dict) {
 	expect(dict._singlePlan.litBytes).toBeNull();
 	expect(dict._singlePlan.litOffsets).toBeNull();
 	for (const slot of dict._planPool) {
+		expect(slot.key).toBe('');
+		expect(slot.state).toBeNull();
 		expect(slot.litBytes).toBeNull();
 		expect(slot.litOffsets).toBeNull();
 		expect(slot.json).toBeNull();
@@ -31,6 +33,34 @@ function assertScratchClean(dict) {
 }
 
 describe('smooth codec zero-allocation planDelta', () => {
+	it.each([2, 3])('uses each planned key and state once across both passes of a %i-row batch', (count) => {
+		const enc = new SmoothEncodeDict(makeClock());
+		const dec = new SmoothDecodeDict();
+		const expected = [
+			{ key: 'a', data: { x: 1, y: 2 } },
+			{ key: 'b', data: { x: 3, y: 4, hp: 5 } },
+			{ key: 'c', data: 6 }
+		].slice(0, count);
+		const updates = expected.map(({ key, data }) => {
+			let keyReads = 0;
+			let dataReads = 0;
+			return {
+				get key() { return ++keyReads === 1 ? key : 'b'; },
+				get data() { return ++dataReads === 1 ? data : null; }
+			};
+		});
+		const frame = encodeSmooth('update-batch', { updates }, enc);
+		expect(frame).not.toBeNull();
+		expect(decodeSmooth(frame, dec).data.updates).toEqual(expected);
+		assertScratchClean(enc);
+		const duplicate = [...expected, { key: 'a', remove: true }];
+		expect(encodeSmooth('update-batch', { updates: duplicate }, enc)).toBeNull();
+		assertScratchClean(enc);
+		const retry = encodeSmooth('update-batch', { updates: expected }, enc);
+		expect(decodeSmooth(retry, dec).data.updates).toEqual(expected);
+		assertScratchClean(enc);
+	});
+
 	it('skips the baseline scan only when all visible fields survive', () => {
 		const enc = new SmoothEncodeDict(makeClock());
 		const dec = new SmoothDecodeDict();

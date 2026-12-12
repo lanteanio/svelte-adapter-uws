@@ -919,6 +919,8 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 function createPlanSlot() {
 	return {
 		sub: 0,
+		key: '',
+		state: /** @type {any} */ (null),
 		fieldCount: 0,
 		same: false,
 		numStart: 0,
@@ -1330,22 +1332,23 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				// the per-entity path, which has per-entity fallback. One entry per
 				// key (the decoder applies entries in order against shared per-key
 				// state); a duplicate rejects the batch.
-				const u = data && Array.isArray(data.updates) ? data.updates : null;
-				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX || !(u.length <= dict.maxEntries)) return null;
+				const u = data?.updates;
+				const count = Array.isArray(u) ? u.length : 0;
+				if (count === 0 || count > UPDATE_BATCH_MAX || !(count <= dict.maxEntries)) return null;
 				const reuse = !dict._planning && dict._numBuf !== undefined;
 				const numBuf = reuse ? dict._numBuf : [];
 				const litBuf = reuse ? dict._litBuf : [];
 				const remBuf = reuse ? dict._remBuf : [];
 				// A pair needs one string comparison. Filling and clearing a Set
 				// for it would allocate a new hash table on every tick.
-				const seen = u.length > 2 ? (reuse ? dict._seen : new Set()) : null;
+				const seen = count > 2 ? (reuse ? dict._seen : new Set()) : null;
 				let firstKey;
-				const plans = reuse ? dict._planPool : new Array(u.length);
+				const plans = reuse ? dict._planPool : new Array(count);
 				if (reuse) dict._planning = true;
 				let plannedCount = 0;
 				try {
 					let valueNodes = 0;
-					for (let i = 0; i < u.length; i++) {
+					for (let i = 0; i < count; i++) {
 						const e = u[i];
 						const key = e?.key;
 						if (typeof key !== 'string') return null;
@@ -1353,12 +1356,14 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							if (seen.has(key)) return null;
 							seen.add(key);
 						} else if (i === 0) firstKey = key;
-						else if (i > 1 || firstKey === key) return null;
+						else if (firstKey === key) return null;
 						let slot = plans[i];
 						if (slot === undefined) {
 							slot = createPlanSlot();
 							plans[i] = slot;
 						}
+						// Pin getter results across validation, planning and assembly.
+						slot.key = key;
 						plannedCount = i + 1;
 						if (e.remove === true) {
 							slot.sub = OP_REMOVE;
@@ -1379,12 +1384,13 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 								}
 							}
 						}
+						slot.state = s;
 						if (isXY(s)) {
 							slot.sub = OP_XY;
 							continue;
 						}
 						if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
-							planDelta(dict, e.key, s, valueNodes, slot, numBuf, litBuf, remBuf);
+							planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);
 							valueNodes = slot.valueNodes;
 							slot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;
 							continue;
@@ -1397,7 +1403,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					// Pin every already-interned key in this batch to the current frame
 					// clock before any allocation runs so a new key in Pass 2 can never
 					// evict a later key in the same batch whose delta was planned in Pass 1.
-					for (let i = 0; i < u.length; i++) dict.touch(u[i].key);
+					for (let i = 0; i < count; i++) dict.touch(plans[i].key);
 					// Assembly: shared stamp, then per entry a sub-op byte + keyref +
 					// that op's byte-aligned head; every entity's numeric values ride
 					// ONE trailing bit block in entry order.
@@ -1405,39 +1411,39 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const w = scratch ?? new ByteWriter(64);
 					w.u8(OP_UPDATE_BATCH);
 					writeDeltaStamp(w, dict);
-					w.varint(u.length);
+					w.varint(count);
 					const bw = bitWriterFor(scratch);
 					let anyBits = false;
-					for (let i = 0; i < u.length; i++) {
-						const e = u[i];
+					for (let i = 0; i < count; i++) {
 						const p = plans[i];
+						const key = p.key;
 						w.u8(p.sub);
 						if (p.sub === OP_REMOVE) {
-							dict.writeKey(w, e.key);
-							dict.baseline.delete(e.key);
-							dict.slots.delete(e.key);
-							dict.lastNum.delete(e.key);
+							dict.writeKey(w, key);
+							dict.baseline.delete(key);
+							dict.slots.delete(key);
+							dict.lastNum.delete(key);
 							continue;
 						}
 						if (p.sub === OP_STATE_BINARY) {
-							dict.writeKey(w, e.key);
+							dict.writeKey(w, key);
 							const bin = /** @type {Uint8Array} */ (p.bin);
 							w.varint(bin.byteLength);
 							w.bytes(bin);
 							continue;
 						}
 						if (p.sub === OP_XY) {
-							dict.writeKey(w, e.key);
-							w.f32(e.data.x);
-							w.f32(e.data.y);
+							dict.writeKey(w, key);
+							w.f32(p.state.x);
+							w.f32(p.state.y);
 							continue;
 						}
 						if (p.sub === OP_STATE) {
-							dict.writeKey(w, e.key);
+							dict.writeKey(w, key);
 							w.str(/** @type {string} */ (p.json));
 							continue;
 						}
-						if (writeDeltaBody(w, bw, dict, e.key, e.data, p, numBuf, litBuf, remBuf)) anyBits = true;
+						if (writeDeltaBody(w, bw, dict, key, p.state, p, numBuf, litBuf, remBuf)) anyBits = true;
 					}
 					if (anyBits) bw.appendTo(w);
 					return w.take();
@@ -1449,6 +1455,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						if (remBuf.length) remBuf.length = 0;
 						for (let i = 0; i < plannedCount; i++) {
 							const slot = plans[i];
+							slot.key = '';
+							slot.state = null;
 							slot.litBytes = null;
 							slot.litOffsets = null;
 							slot.json = null;
