@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A stateful codec that declines a publish can use native JSON fan-out.
+  This path reports the native result to `publishOutcomeHook`. Client
+  topic metadata is refreshed when the codec registry changes.
 - The provisional datagram specification defines redundant command batches
   and self-contained acknowledgements. This is a specification change only.
 - Shared binary egress charges count the encoded topic id. When a stateless
