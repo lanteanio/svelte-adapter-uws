@@ -47,6 +47,7 @@ it('reports the expected factory option without echoing its rejected contents', 
 		[{ warmup: { paths: [marker] } }, /warmup\.paths.*entry/],
 		[{ warmup: object }, /warmup must be true, false/],
 		[{ readinessCheckPath: marker }, /readinessCheckPath.*starting/],
+		[{ staticLastModified: marker }, /staticLastModified must be a boolean/],
 		[{ staticDotfiles: marker }, /staticDotfiles must be a boolean/],
 		[{ websocket: { upgradeAdmission: { waitingRoom: { renderer: object } } } }, /waitingRoom\.renderer must be a module path string/],
 		[{ websocket: { handler: object } }, /websocket\.handler must be a path string/],
@@ -861,6 +862,7 @@ describe('an unknown top-level adapter option is reported with the closest docum
 			staticHeaders: {},
 			staticCacheControl: [],
 			staticDotfiles: false,
+			staticLastModified: true,
 			bodyLimits: [],
 			websocket: true
 		})).toEqual([]);
@@ -876,7 +878,7 @@ describe('an unknown top-level adapter option is reported with the closest docum
 		// declaration and holds the set equal to it.
 		expect([...KNOWN_ADAPTER_OPTION_KEYS].sort()).toEqual([
 			'bodyLimits', 'envPrefix', 'healthCheckPath', 'out', 'precompress', 'readinessCheckPath',
-			'staticCacheControl', 'staticDotfiles', 'staticHeaders', 'tracing', 'warmup', 'websocket'
+			'staticCacheControl', 'staticDotfiles', 'staticHeaders', 'staticLastModified', 'tracing', 'warmup', 'websocket'
 		]);
 	});
 });

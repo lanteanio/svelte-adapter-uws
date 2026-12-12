@@ -276,6 +276,14 @@ export interface AdapterOptions {
 	staticCacheControl?: StaticCacheControlRule[];
 
 	/**
+	 * Send Last-Modified for mutable static and prerendered files with a
+	 * representable file time. Set false to ignore date preconditions and
+	 * use only entity tags for revalidation.
+	 * @default true
+	 */
+	staticLastModified?: boolean;
+
+	/**
 	 * Serve dotfiles from the static/prerendered output. Off by default: a
 	 * path with a dot segment (`.env`, `a/.hidden/b`) is left out of the
 	 * static index and responds 404, as `adapter-node`'s dotfile default

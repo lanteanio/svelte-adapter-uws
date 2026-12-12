@@ -23,6 +23,7 @@ const directConfig = variant.configStyle === 'consolidated'
 			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
 			staticDotfiles: variant.staticDotfiles,
+			staticLastModified: variant.staticLastModified,
 			websocket: variant.handler
 				? { ...variant.websocket, handler: variant.handler }
 				: variant.websocket

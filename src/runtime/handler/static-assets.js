@@ -1,6 +1,7 @@
 // Substituted by the adapter's build step; free identifiers until then.
 /* global PRECOMPRESS */
 /* global STATIC_DOTFILES */
+/* global STATIC_LAST_MODIFIED */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -342,7 +343,6 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
 		const buffer = fs.readFileSync(resolvedPath);
-		const stat = fs.statSync(resolvedPath);
 
 		/** @type {[string, string][]} */
 		const headers = [
@@ -361,7 +361,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			etag = 'W/"' + createHash('sha256').update(buffer).digest('base64url') + '"';
 			// A future or pre-1900 file time cannot supply an HTTP date. Keep
 			// the ETag, but omit Last-Modified and ignore date preconditions.
-			lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
+			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(fs.statSync(resolvedPath).mtimeMs, now());
 			if (lastModifiedMs !== undefined) {
 				lastModified = new Date(lastModifiedMs).toUTCString(); // determinism-allow: formats a held file time
 			}

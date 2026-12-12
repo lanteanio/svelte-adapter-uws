@@ -113,7 +113,7 @@ export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
  */
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
-	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'websocket',
+	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
 	'warmup', 'bodyLimits'
 ]);
 
@@ -717,6 +717,11 @@ export default function (opts = {}) {
 	const staticHeadersResult = normalizeStaticHeaders(opts.staticHeaders);
 	const bodyLimits = normalizeBodyLimits(opts.bodyLimits);
 	const staticCacheControl = normalizeStaticCacheControl(opts.staticCacheControl);
+
+	if (opts.staticLastModified !== undefined && typeof opts.staticLastModified !== 'boolean') {
+		throw new Error('staticLastModified must be a boolean.');
+	}
+	const staticLastModified = opts.staticLastModified ?? true;
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
 		throw new Error(
@@ -1379,6 +1384,7 @@ export default function (opts = {}) {
 					STATIC_HEADERS: `JSON.parse(${JSON.stringify(JSON.stringify(staticHeadersResult.headers)).replace(/\//g, '\\u002f')})`,
 					STATIC_CACHE_CONTROL: serializeRuntimeLiteral(staticCacheControl),
 					STATIC_DOTFILES: serializeRuntimeLiteral(staticDotfiles),
+					STATIC_LAST_MODIFIED: serializeRuntimeLiteral(staticLastModified),
 					METRICS_REGISTRY: './server/metrics-registry.js',
 					WAITING_ROOM_RENDERER: './server/waiting-room-renderer.js',
 					PRIMARY_INIT: './server/primary-init.js',

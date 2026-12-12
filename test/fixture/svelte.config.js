@@ -35,6 +35,7 @@ export default {
 			tracing: variant.tracing,
 			precompress: variant.precompress,
 			staticDotfiles: variant.staticDotfiles,
+			staticLastModified: variant.staticLastModified,
 			staticHeaders: variant.staticHeaders,
 			bodyLimits: variant.bodyLimits,
 			warmup: variant.warmup,
