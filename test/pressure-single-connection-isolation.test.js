@@ -383,6 +383,9 @@ describe('transient sample retention: failed PSI, cpu.stat, and RSS samples reta
 		// 5 hot PSI ticks escalate posture to elevated.
 		for (let i = 0; i < 5; i++) vi.advanceTimersByTime(1000);
 		expect(posture.level).toBe('elevated');
+		// The fifth window ran at normal. Its reason stays PSI while the
+		// live posture already governs the next admission.
+		expect(pressureSnapshot).toMatchObject({ reason: 'PSI', baseReason: 'PSI', protection: 'elevated' });
 		expect(pressureSnapshot.psi.cpuSome10).toBe(90);
 		expect(pressureSnapshot.stale).toBe(false);
 		expect(gaugeValues.at(-1)).toBe(90);
@@ -394,6 +397,7 @@ describe('transient sample retention: failed PSI, cpu.stat, and RSS samples reta
 			expect(pressureSnapshot.stale).toBe(true);
 			expect(pressureSnapshot.psi.cpuSome10).toBe(90);
 			expect(counters.lastBasePressureReason).toBe('PSI');
+			expect(pressureSnapshot).toMatchObject({ reason: 'CAPACITY', baseReason: 'PSI', protection: 'elevated' });
 			expect(posture.level).toBe('elevated');
 			expect(Number.isNaN(gaugeValues.at(-1))).toBe(true);
 		}
@@ -406,11 +410,15 @@ describe('transient sample retention: failed PSI, cpu.stat, and RSS samples reta
 		expect(pressureSnapshot.stale).toBe(false);
 		expect(pressureSnapshot.psi.cpuSome10).toBe(2);
 		expect(counters.lastBasePressureReason).toBe('NONE');
+		expect(pressureSnapshot).toMatchObject({ reason: 'CAPACITY', baseReason: 'NONE', protection: 'elevated' });
 		expect(gaugeValues.at(-1)).toBe(2);
 		expect(posture.level).toBe('elevated');
 
 		for (let i = 0; i < 9; i++) vi.advanceTimersByTime(1000);
 		expect(posture.level).toBe('normal');
+		expect(pressureSnapshot).toMatchObject({ reason: 'CAPACITY', baseReason: 'NONE', protection: 'normal' });
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot).toMatchObject({ reason: 'NONE', baseReason: 'NONE', protection: 'normal' });
 	});
 
 	it('retains cpu.stat throttle across EMFILE ticks, keeps posture elevated, and clears cleanly when quota is removed', () => {

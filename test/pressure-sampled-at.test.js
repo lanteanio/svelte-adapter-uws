@@ -27,6 +27,8 @@ describe('surfaces that never sample say so permanently', () => {
 		// sampledAt is what distinguishes them from a measured idle worker.
 		expect(dev.pressure.sampledAt).toBe(null);
 		expect(dev.pressure.memoryMB).toBe(0);
+		expect(dev.pressure).toMatchObject({ baseReason: 'NONE', protection: 'normal' });
+		expect(dev.introspect().pressure).toMatchObject({ baseReason: 'NONE', protection: 'normal' });
 		expect(dev.introspect().pressure.sampledAt).toBe(null);
 	});
 });

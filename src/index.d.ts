@@ -2907,6 +2907,13 @@ export interface PressureSnapshot {
 	 * (kernel stall time) appear only on hosts exposing those sources.
 	 */
 	readonly reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
+	/** Highest-priority sampled signal before protection applies `CAPACITY`. */
+	readonly baseReason: Exclude<PressureSnapshot['reason'], 'CAPACITY'>;
+	/**
+	 * Live posture, including a transition triggered by the last sample.
+	 * `reason` uses the level that applied during that sample window.
+	 */
+	readonly protection: 'normal' | 'elevated' | 'siege';
 	/**
 	 * Service cgroup v2 stall-time readings (avg10 percentages), or `null`
 	 * while those files are unavailable. Host-wide PSI is not substituted.
@@ -4145,7 +4152,9 @@ export interface Platform {
 			/** `true` when any kernel or RSS sample retained its last valid reading across a transient read error. */
 			stale: boolean;
 			active: boolean;
-			reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
+			reason: PressureSnapshot['reason'];
+			baseReason: PressureSnapshot['baseReason'];
+			protection: PressureSnapshot['protection'];
 			value: number;
 			subscriberRatio: number;
 			publishRate: number;

@@ -2270,7 +2270,7 @@ export const platform = {
 	 *   protection: 'normal' | 'elevated' | 'siege',
 	 *   maxPayloadLength: number,
 	 *   versions: { adapter: string | null, protocolRevision: number | null, realtime: string | null, extensions: string | null },
-	 *   pressure: { sampledAt: number | null, stale: boolean, active: boolean, reason: string, value: number, subscriberRatio: number, publishRate: number, memoryMB: number, maxBufferedBytes: number, backpressuredConnections: number, droppedFrames: number, droppedBytes: number, egress: { deliveries: number, bytes: number, refusedTopic: number, refusedTenant: number } },
+	 *   pressure: { sampledAt: number | null, stale: boolean, active: boolean, reason: string, baseReason: string, protection: string, value: number, subscriberRatio: number, publishRate: number, memoryMB: number, maxBufferedBytes: number, backpressuredConnections: number, droppedFrames: number, droppedBytes: number, egress: { deliveries: number, bytes: number, refusedTopic: number, refusedTenant: number } },
 	 *   assertions: Record<string, number>,
 	 *   diagnostics: { retained: number, recent: Array<{ diagnosticId: string, kind: string, observedAt: number, complete: boolean, affectedStreamCount: number, evidenceTruncated: boolean }> }
 	 * }}
@@ -2290,6 +2290,8 @@ export const platform = {
 				stale: p.stale === true,
 				active: p.active,
 				reason: p.reason,
+				baseReason: p.baseReason,
+				protection: p.protection,
 				value: p.value,
 				subscriberRatio: p.subscriberRatio,
 				publishRate: p.publishRate,

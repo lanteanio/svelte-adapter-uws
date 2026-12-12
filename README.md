@@ -1725,7 +1725,16 @@ Set a **string** to relocate the route (defense-in-depth, or to avoid colliding 
 
 ### `platform.pressure` and `platform.onPressure(cb)`
 
-Worker-local backpressure signal. The adapter samples once per second (configurable) and reports the most urgent active stress as a single `reason` enum, so user code can degrade with intent instead of generic panic.
+The adapter samples pressure on each worker once per second by default.
+Use `baseReason` to tell CPU or memory pressure from high publish rates or
+subscriber counts. `reason` includes the protection policy for the completed
+window. For example, after a publish burst subsides, `baseReason` can be
+`NONE` while `reason` stays `CAPACITY` during recovery. `onPressure` still
+fires on changes to `reason`.
+
+`protection` is the live level, just like `platform.protection`. A sample can
+change that level for the next admission, so it can already be `elevated`
+while `reason` still describes a window that ran at `normal`.
 
 ```js
 platform.pressure;
@@ -1737,6 +1746,8 @@ platform.pressure;
 //   publishRate: 240,             // platform.publish() calls/sec, last sample
 //   memoryMB: 128,                // process.memoryUsage().rss in MB
 //   reason: 'NONE',               // 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY'
+//   baseReason: 'NONE',           // sampled reason before the protection policy
+//   protection: 'normal',         // 'normal' | 'elevated' | 'siege'
 //   maxBufferedBytes: 0,          // worst per-connection outbound queue seen this tick (vs maxBackpressure)
 //   backpressuredConnections: 0   // sampled connections holding a notable (>64 KB) outbound queue
 // }

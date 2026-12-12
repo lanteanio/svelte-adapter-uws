@@ -249,7 +249,9 @@ describeUWS('protection posture coupling on createTestServer', () => {
 			});
 			// CAPACITY layers in once the posture is engaged and no higher-urgency
 			// reason (MEMORY) is active on an idle worker.
-			expect(server.platform.pressure.reason).toBe('CAPACITY');
+			const fields = { reason: 'CAPACITY', baseReason: 'NONE', protection: 'elevated' };
+			expect(server.platform.pressure).toMatchObject(fields);
+			expect(server.platform.introspect().pressure).toMatchObject(fields);
 		});
 	});
 

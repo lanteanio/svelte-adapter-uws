@@ -616,7 +616,9 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
  *   subscriberRatio: number,
  *   publishRate: number,
  *   memoryMB: number,
- *   reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CAPACITY',
+ *   reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY',
+ *   baseReason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI',
+ *   protection: 'normal' | 'elevated' | 'siege',
  *   topPublishers: TopicPublishRate[]
  * }} PressureSnapshot
  */
