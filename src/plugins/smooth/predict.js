@@ -541,15 +541,27 @@ export function createPredictor(options) {
 		 * into this predictor's own issued id space - a server-side entity
 		 * that outlived a previous view reports that view's watermark, which
 		 * must never block this stream's acknowledgements.
+		 * Commands held for this sync have never reached the authority.
+		 * Preserve their predictions and replay them without local events.
 		 * @param {any} state @param {number} ackedId
+		 * @param {number} [firstUnsent] First queued command id
 		 */
-		sync(state, ackedId) {
+		sync(state, ackedId, firstUnsent = nextId) {
 			base = state;
 			predicted = state;
 			const watermark = typeof ackedId === 'number' && ackedId >= 0 ? ackedId : 0;
-			lastAckedId = Math.min(watermark, nextId - 1);
-			pending = [];
+			lastAckedId = Math.min(watermark, firstUnsent - 1);
+			while (head < pending.length && pending[head].id < firstUnsent) head++;
+			pending = pending.slice(head);
 			head = 0;
+			try {
+				for (const entry of pending) predicted = runApply(predicted, entry, false);
+			} catch {
+				// A failed correction still leaves the wire inputs ready to send.
+				reportStoreFailure();
+				predicted = base;
+				pending = [];
+			}
 			errorOffset.x = 0;
 			errorOffset.y = 0;
 			errAtMono = -1;

@@ -6,7 +6,8 @@
 // are driven through the singleton connection's mocked socket, the same
 // harness shape as cursor-handle.test.js.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 class MockWebSocket {
 	static CONNECTING = 0;
@@ -195,8 +196,10 @@ describe('sync lifecycle', () => {
 		ch.command({ dx: 1 });
 		expect(keys).toEqual([null]);
 		await flush();
-		ch.command({ dx: 1 });
+		// The queued input replays against the newly learned basis and key.
 		expect(keys).toEqual([null, 'me']);
+		ch.command({ dx: 1 });
+		expect(keys).toEqual([null, 'me', 'me']);
 		ch.destroy();
 	});
 
@@ -217,6 +220,119 @@ describe('sync lifecycle', () => {
 		await flush();
 		expect(t.syncs).toBe(2);
 		ch.destroy();
+	});
+});
+
+describe('commands during sync', () => {
+	function heldTransport() {
+		const t = makeTransport();
+		const replies = [];
+		t.sync = () => {
+			const pending = Promise.withResolvers();
+			replies.push(pending);
+			return pending.promise;
+		};
+		return { t, replies, reply: { topic: t.name, you: 'me', states: [{ key: 'me', state: { x: 10, y: 0 } }] } };
+	}
+
+	it('holds the headless flush and rebases queued inputs without repeating local events', async () => {
+		const { t, replies, reply } = heldTransport();
+		const ch = makeChannel(t, { apply: fireApply });
+		try {
+			const events = [];
+			ch.onEvent(e => events.push(e.key));
+			ch.command({ dx: 1, fire: true });
+			ch.command({ dx: 2 });
+			await flush(45);
+			expect(ch.predicted.x).toBe(3);
+			expect(t.sent).toEqual([]);
+			replies[0].resolve({ ...reply, ack: 50 });
+			await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+			expect(ch.predicted.x).toBe(13);
+			expect(events).toEqual(['1:0']);
+			expect(t.sent).toEqual([[{ id: 1, cmd: { dx: 1, fire: true } }, { id: 2, cmd: { dx: 2 } }]]);
+			MockWebSocket._last.emit({ topic: wire(t), event: 'ack', data: { id: 2, state: { x: 12, y: 0 } } });
+			expect(ch.predicted.x).toBe(12);
+		} finally { ch.destroy(); }
+	});
+
+	it('sends a held command even if local replay against the catalog throws', async () => {
+		const { t, replies, reply } = heldTransport();
+		const ch = makeChannel(t, {
+			mode: 'pull',
+			apply(state, cmd, ctx) {
+				if (!ctx.firstTime) throw new Error('cannot replay');
+				return applyMove(state, cmd);
+			}
+		});
+		try {
+			ch.command({ dx: 1 });
+			await flush();
+			replies[0].resolve(reply);
+			await flush();
+			ch.sample();
+			expect(t.sent).toEqual([[{ id: 1, cmd: { dx: 1 } }]]);
+			expect(ch.predicted.x).toBe(10);
+		} finally { ch.destroy(); }
+	});
+
+	it('requires the current socket reply even if an old resync settles after reconnect', async () => {
+		const { t, replies, reply } = heldTransport();
+		const ch = makeChannel(t, { mode: 'pull', cmdRate: 0 });
+		try {
+			await flush();
+			replies[0].resolve(reply);
+			await flush();
+			ch.command({ dx: 1 });
+			ch.sample();
+			expect(t.sent).toHaveLength(1);
+			ch.resync();
+			ch.command({ dx: 2 });
+			ch.sample();
+			await flush();
+			expect(t.sent).toHaveLength(1);
+			clientModule.connect().close();
+			clientModule.connect({ url: 'ws://localhost:5173/ws' });
+			await flush();
+			expect(replies).toHaveLength(3);
+			replies[1].resolve({ ...reply, you: 'old' });
+			await flush();
+			ch.command({ dx: 3 });
+			ch.sample();
+			expect(ch.self).toBe('me');
+			expect(t.sent).toHaveLength(1);
+			replies[2].resolve(reply);
+			await flush();
+			ch.sample();
+			expect(t.sent[1]).toEqual([{ id: 2, cmd: { dx: 2 } }, { id: 3, cmd: { dx: 3 } }]);
+			expect(ch.predicted.x).toBe(15);
+		} finally { ch.destroy(); }
+	});
+
+	it('retains the newest 256 inputs across a failed sync and retries in issue order', async () => {
+		const { t, replies, reply } = heldTransport();
+		let mono = 100;
+		setRuntimeEnv({ clock: { monotonic: () => mono } });
+		const ch = makeChannel(t, { mode: 'pull', cmdRate: 0 });
+		try {
+			await flush();
+			for (let i = 1; i <= 300; i++) ch.command({ dx: i });
+			replies[0].reject(new Error('offline'));
+			await flush();
+			ch.sample();
+			expect(t.sent).toEqual([]);
+			expect(replies).toHaveLength(1);
+			mono += 1000;
+			ch.sample();
+			await flush();
+			replies[1].resolve(reply);
+			await flush();
+			ch.sample();
+			expect(t.sent).toEqual([Array.from({ length: 256 }, (_, i) => ({ id: i + 45, cmd: { dx: i + 45 } }))]);
+		} finally {
+			ch.destroy();
+			resetRuntimeEnv();
+		}
 	});
 });
 

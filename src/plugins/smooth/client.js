@@ -623,6 +623,10 @@ export function createSmoothChannel(options) {
 		return { own, bulk };
 	}
 
+	// Commands belong to a socket whose sync established an entity. Neither
+	// an ingress binding nor a reply from the previous socket establishes it.
+	let binding = 0;
+	let synced = false;
 	let syncInFlight = false;
 	let lastSyncAttemptMono = -Infinity;
 	// Whether the topic advertised lag compensation on its sync reply. Gates the
@@ -643,16 +647,21 @@ export function createSmoothChannel(options) {
 	 * @param {'fresh' | 'soft'} [mode]
 	 */
 	function resync(mode) {
-		if (destroyed || syncInFlight) return;
+		if (destroyed || syncInFlight || prevStatus !== 'open') return;
+		const current = binding;
+		if (flushTimer !== null) {
+			clearTimer(flushTimer);
+			flushTimer = null;
+		}
+		synced = false;
 		const soft = mode === 'soft';
 		syncInFlight = true;
 		lastSyncAttemptMono = monotonicNow();
 		const sendMono = lastSyncAttemptMono;
 		Promise.resolve()
-			.then(() => transport.sync())
+			.then(() => !destroyed && current === binding ? transport.sync() : null)
 			.then((reply) => {
-				syncInFlight = false;
-				if (destroyed || reply === null || typeof reply !== 'object') return;
+				if (destroyed || current !== binding || reply === null || typeof reply !== 'object') return;
 				const recvMono = monotonicNow();
 				if (tapUnsub === null && typeof reply.topic === 'string') {
 					// First successful sync names the wire topic; the tap binds
@@ -677,40 +686,19 @@ export function createSmoothChannel(options) {
 				const states = Array.isArray(reply.states) ? reply.states : [];
 				const ack = typeof reply.ack === 'number' ? reply.ack : 0;
 
-				if (soft) {
-					// Light resume: top up the clock and reconcile the roster onto
-					// the still-valid rings without clearing or resetting anything,
-					// so no remote entity pops. Absent-entity removal is deliberately
-					// skipped (a cells-mode catalog is not a full roster; a real
-					// remove or the TTL sweep clears a genuine departure).
-					if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
-					const { own, bulk } = applyCatalog(states);
-					if (bulk.length > 0) smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
-					predictor.sync(own === undefined ? options.initial : own, ack);
-					lastFrameAt = recvMono;
-					if (wasOverflowed) notifyOverflow(false);
-					dirty = true;
-					if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
-					return;
-				}
-
-				// Fresh resume: capture where each remote entity was last drawn
-				// BEFORE the rebuild, but only when the world was briefly absent (a
-				// quick reconnect / a manual resync while frames were flowing). After
-				// a blackout longer than snapGapMs, snap - easing across a blackout
-				// would smear entities over the whole gap, the same call the local
-				// predictor makes on a wide ack gap.
+				// Soft resume keeps the roster and interpolation rings on the live
+				// socket. A fresh binding may use another machine's clock. Capture
+				// a recent rendering for easing, then reset before seeding it.
 				let easeFrom = null;
-				if (resumeEaseMs > 0 && merged.size > 0 && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
-					easeFrom = smoother.renderedSnapshot();
+				if (!soft) {
+					if (resumeEaseMs > 0 && merged.size > 0 && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
+						easeFrom = smoother.renderedSnapshot();
+					}
+					merged.clear();
+					cellOf.clear();
+					smoother.reset();
+					hasSampled = false;
 				}
-				merged.clear();
-				cellOf.clear();
-				// Reset BEFORE seeding: a resync may follow a reconnect onto a
-				// different machine, so the old offset estimate and ring axis
-				// must not survive into the new seed.
-				smoother.reset();
-				hasSampled = false;
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
 				if (bulk.length > 0) {
@@ -719,7 +707,7 @@ export function createSmoothChannel(options) {
 				// Arm the ease AFTER the rings exist so each entity eases toward the
 				// position the new basis renders, not a guess made before the rebuild.
 				if (easeFrom !== null) smoother.armResumeEase(easeFrom, resumeEaseMs);
-				predictor.sync(own === undefined ? options.initial : own, ack);
+				predictor.sync(own === undefined ? options.initial : own, ack, outQueue[0]?.id);
 				lastFrameAt = recvMono;
 				if (wasOverflowed) notifyOverflow(false);
 				dirty = true;
@@ -728,11 +716,16 @@ export function createSmoothChannel(options) {
 				// ingress binding if the first announce (sent on connect) raced ahead
 				// of that lazy load; a no-op once the binding is already live.
 				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
+				synced = current === binding;
 			})
 			.catch(() => {
-				// A failed sync (offline, server restarting) leaves the channel
-				// on its current basis; the next 'open' or overflow retries.
+				// A failed sync leaves the channel on its current basis. Retry
+				// when there is input to deliver or the connection reopens.
+			})
+			.finally(() => {
+				if (destroyed || current !== binding) return;
 				syncInFlight = false;
+				if (outQueue.length > 0) scheduleFlush();
 			});
 	}
 
@@ -743,6 +736,10 @@ export function createSmoothChannel(options) {
 
 	function flush(monoNow) {
 		if (outQueue.length === 0) return;
+		if (!synced) {
+			if (!syncInFlight && monoNow - lastSyncAttemptMono >= 1000) resync();
+			return;
+		}
 		if (monoNow - lastFlushMono < minFlushMs) return;
 		lastFlushMono = monoNow;
 		if (flushTimer !== null) {
@@ -765,13 +762,13 @@ export function createSmoothChannel(options) {
 	}
 
 	function scheduleFlush() {
-		if (pullMode || raf !== null || flushTimer !== null || destroyed) return;
+		if (pullMode || raf !== null || flushTimer !== null || destroyed || syncInFlight || prevStatus !== 'open') return;
 		flushTimer = setTimer(() => {
 			flushTimer = null;
 			const mono = monotonicNow();
 			flush(mono);
 			if (outQueue.length > 0) scheduleFlush();
-		}, Math.max(minFlushMs, 16));
+		}, synced ? Math.max(minFlushMs, 16) : 1000);
 	}
 
 	function stepFrame(mono) {
@@ -864,15 +861,19 @@ export function createSmoothChannel(options) {
 	// followed 'suspended' is a socket-survived refocus - take the light resume
 	// path; any other 'open' (first connect, reconnect on a new socket) rebuilds.
 	const statusUnsub = status.subscribe((s) => {
-		if (s === 'open') resync(prevStatus === 'suspended' ? 'soft' : 'fresh');
+		const previous = prevStatus;
 		prevStatus = s;
+		binding++;
+		synced = false;
+		syncInFlight = false;
+		if (s === 'open') resync(previous === 'suspended' ? 'soft' : 'fresh');
 	});
 	const clockSyncUnsub = subscribeClockSync(smoother.clock);
 
 	return {
 		/**
 		 * Submit one command: predicted locally this frame, transmitted on
-		 * the next flush, reconciled when its acknowledgement returns.
+		 * the next flush after sync, reconciled when its acknowledgement returns.
 		 * @param {any} cmd
 		 * @returns {number} the command id
 		 */
@@ -890,7 +891,12 @@ export function createSmoothChannel(options) {
 			// the callback would reverse them and force a reconciliation snap.
 			// The wire view packs only the transmit copy - the predictor replays
 			// the original object.
-			outQueue.push({ id, cmd: wireCommand === null ? cmd : wireCommand.pack(cmd) });
+			// A slow or unreachable authority cannot grow this volatile queue
+			// forever. Keep the newest inputs, in order, even after prediction
+			// has stopped tracking the acknowledgement window.
+			const packed = wireCommand === null ? cmd : wireCommand.pack(cmd);
+			if (outQueue.length >= 256) outQueue.shift();
+			outQueue.push({ id, cmd: packed });
 			scheduleFlush();
 			dirty = true;
 			// Deliver the discrete events `apply` emitted on this optimistic

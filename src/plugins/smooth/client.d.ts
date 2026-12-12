@@ -251,8 +251,10 @@ export interface SmoothChannelEvent<Data = any> {
 }
 
 export interface SmoothChannel<State = any, Command = any> {
-	/** Submit one command: predicted locally this frame, transmitted on the
-	 * next flush, reconciled when its acknowledgement returns. */
+	/** Predict locally this frame. Transmission waits for a successful sync
+	 * on initial open, reconnect and resync. The next flush sends the newest
+	 * 256 queued commands in issue order. Older unsent inputs are discarded.
+	 * The server acknowledgement reconciles the prediction. */
 	command(cmd: Command): number;
 	/** Fire a shot: a fire-and-forget, non-predicted command the server resolves
 	 * against the rewound world (lag compensation). Stamps the shooter's
