@@ -3455,10 +3455,11 @@ export interface Platform {
 	 * exclusion cannot be installed on an entry that did not carry one, and a
 	 * seq cannot be rewritten after its entry was read.
 	 *
-	 * What it does NOT freeze is a payload's own fields: replacing those
-	 * reaches every subscriber, because each path holds the same object rather
-	 * than a copy of it. Do not mutate a payload from inside one that has been
-	 * handed to a publish.
+	 * Treat the `updates` array passed to `encode` and its payload objects as
+	 * read-only. Subscribers with no excluded entries can share this array.
+	 * The fallback and relay paths use the same positions to pair data with
+	 * sequence numbers. To reorder updates for encoding, sort a copy. The
+	 * adapter does not freeze payload fields, even in a filtered array.
 	 *
 	 * `jitterMs` is not supported on `publishWireBatch()` and is ignored across
 	 * all surfaces; use `publish()`, `batch()`, or `publishBatched()` for
