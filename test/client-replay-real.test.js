@@ -217,6 +217,27 @@ describe('replay truncation through the actual client socket', () => {
 		]);
 	});
 
+	it('requests replay again only after an opted-in subscription retry succeeds', async () => {
+		await client.ready();
+		connection.close();
+		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, retryDenied: ['INTERNAL_ERROR'] });
+		const events = [];
+		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
+		await waitFor(() => requests.length === 1);
+		const subscriptions = () => frames.filter(f => f.type === 'subscribe' || f.type === 'subscribe-batch');
+		peer.send(JSON.stringify({ type: 'subscribe-denied', topic: 'chat', ref: subscriptions()[0].ref, reason: 'INTERNAL_ERROR' }));
+		send('denied', { code: 'FORBIDDEN', reqId: requests[0].reqId });
+		await waitFor(() => subscriptions().length === 2);
+		expect(requests).toHaveLength(1);
+		peer.send(JSON.stringify({ type: 'subscribed', topic: 'chat', ref: subscriptions()[1].ref }));
+		await waitFor(() => requests.length === 2);
+		expect(requests[1].reqId).not.toBe(requests[0].reqId);
+		send('end', { reqId: requests[1].reqId });
+		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'live' }));
+		await waitFor(() => events.some(event => event.data === 'live'));
+		expect(events.map(e => e.event)).toEqual(['denied', 'put']);
+	});
+
 	it('stays fail-closed and does not retry when subscribe-denied is permanent', async () => {
 		const events = [];
 		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));

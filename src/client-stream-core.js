@@ -13,7 +13,7 @@ import { createAuthPreflight, createUrlResolver, validateConnectOptions } from '
  * @param {(connection: any, getSocket: () => any) => void} prepare
  */
 export function connectStreamCore(options, openSocket, helloCaps, prepare) {
-	validateConnectOptions(options);
+	const retryInternalError = validateConnectOptions(options);
 	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length) {
 		console.warn(
 			'[ws] connect() was called with options, but the connection already exists ' +
@@ -37,7 +37,7 @@ export function connectStreamCore(options, openSocket, helloCaps, prepare) {
 	const createsConnection = !singleton || singletonClosed;
 	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
 	const preflight = createsConnection ? createAuthPreflight(options) : null;
-	return ensureTransportConnection(options, resolver, preflight, openTrackedSocket, helloCaps, (connection) => {
+	return ensureTransportConnection(options, resolver, preflight, retryInternalError, openTrackedSocket, helloCaps, (connection) => {
 		prepare(connection, () => socket);
 	});
 }

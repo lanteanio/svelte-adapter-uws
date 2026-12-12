@@ -156,6 +156,7 @@ const UNAVAILABLE_DIAG = 'url provider unavailable';
 
 /**
  * Validate `connect()` options before reading or mutating the singleton.
+ * Return a snapshot of the subscription retry opt-in.
  * @param {import('./client.js').ConnectOptions} options
  */
 export function validateConnectOptions(options) {
@@ -167,6 +168,14 @@ export function validateConnectOptions(options) {
 	if (url !== undefined && resolveUrl !== undefined) bad('connect: url and resolveUrl cannot both be set');
 	if (typeof refreshOnUnauthorized !== 'boolean') bad('refreshOnUnauthorized must be a boolean');
 	if (refreshOnUnauthorized && !resolveUrl) bad('refreshOnUnauthorized requires resolveUrl');
+	const reasons = Object.hasOwn(options, 'retryDenied') ? options.retryDenied : undefined;
+	if (reasons === undefined) return false;
+	if (Array.isArray(reasons)) {
+		const count = reasons.length;
+		if (count === 0) return false;
+		if (count === 1 && Object.hasOwn(reasons, 0) && reasons[0] === 'INTERNAL_ERROR') return true;
+	}
+	throw new TypeError("connect: retryDenied must be [] or ['INTERNAL_ERROR']");
 }
 
 /**

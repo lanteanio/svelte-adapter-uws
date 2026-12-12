@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delivery result. Only `storage-rejected` permits a local fallback.
 - Replay buffers expose a frozen `features` record. Check
   `replay.features?.callerSeq === true` on the provider handling the write.
+- `connect({ retryDenied: ['INTERNAL_ERROR'] })` retries temporary
+  subscription failures up to three times. By default only `RATE_LIMITED`
+  retries. Permission denials remain final and every denial reaches `denials`.
 - The client preserves game input ids. Lease deadlines use a monotonic
   clock. Cursor workers honor drain notices, terminal close codes and
   liveness. Cursor decoding commits only complete frames.

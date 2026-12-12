@@ -110,6 +110,15 @@ export type ConnectOptions = ({
 	path?: string;
 
 	/**
+	 * Opt into retrying temporary subscription hook failures with
+	 * `['INTERNAL_ERROR']`. The default retries only `RATE_LIMITED`.
+	 * One jittered backoff per topic allows three retries for internal
+	 * errors and six for rate limits. Every denial still reaches `denials`.
+	 * Permission denials and other custom reasons are final.
+	 */
+	retryDenied?: readonly [] | readonly ['INTERNAL_ERROR'];
+
+	/**
 	 * Base delay in ms before reconnecting after a disconnect.
 	 * The actual delay grows as `base * 2.2^attempt` with a +/- 25%
 	 * jitter, capped at `maxReconnectInterval`.
@@ -381,6 +390,7 @@ export type SubscribeDenialReason =
 	| 'UNAUTHENTICATED'
 	| 'FORBIDDEN'
 	| 'INVALID_TOPIC'
+	| 'INTERNAL_ERROR'
 	| 'RATE_LIMITED';
 
 /**

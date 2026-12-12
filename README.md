@@ -1061,7 +1061,7 @@ The epoch is strictly additive. An old client omits it (and an old server omits 
 When the client subscribes, it includes a numeric `ref` so the server can ack with the result:
 
 - `{"type":"subscribed", topic, ref, epoch}` - subscription accepted. `epoch` is the current generation of the topic's seq space (see [Detecting a reset seq space](#detecting-a-reset-seq-space-per-topic-epoch)); old clients ignore it.
-- `{"type":"subscribe-denied", topic, ref, reason}` - subscription rejected. `reason` is one of the canonical codes `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`, `'RATE_LIMITED'`, or any custom string the server's `subscribe` hook returned.
+- `{"type":"subscribe-denied", topic, ref, reason}` - subscription rejected. `reason` is one of the canonical codes `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`, `'RATE_LIMITED'`, `'INTERNAL_ERROR'`, or any custom string the server's `subscribe` hook returned.
 
 The denial is surfaced on the client through the `denials` store. Show it as a banner, route to a login page, anything you like:
 
@@ -1088,7 +1088,24 @@ export function subscribe(ws, topic, { platform }) {
 }
 ```
 
-> **`'RATE_LIMITED'` is the one retryable reason.** The stock client re-asks for a topic denied that way on a jittered exponential backoff (a few attempts, then it stops and leaves the denial on `denials`), because the framework emits it for bounds that clear on their own - see [Capacity model](#capacity-model). Every retry re-runs your hook, so if you return it as your own throttle, expect the client to come back a handful of times before giving up; return `'FORBIDDEN'` (or a custom string) for a refusal you want the client to accept immediately.
+The client automatically retries only `RATE_LIMITED` by default (see
+[Capacity model](#capacity-model)). If a temporary database or session-store
+failure can make `subscribe` or `subscribeBatch` throw, opt into retries
+before creating any stores with `connect({ retryDenied: ['INTERNAL_ERROR'] })`.
+Omitting `retryDenied` or passing `[]` keeps the default. Any other list
+throws a `TypeError`.
+
+Each retry runs authorization again. A topic can retry `INTERNAL_ERROR` on
+its first three retry attempts and `RATE_LIMITED` on its first six. The two
+reasons share a counter. The first retry group waits 250 to 500 ms, then the
+delay range doubles at each step. Topics at the same step retry together,
+including their recovery offsets after reconnect. Every denial still reaches
+`denials`, even if a later attempt succeeds.
+
+`FORBIDDEN`, `UNAUTHENTICATED`, `INVALID_TOPIC` and custom reasons are final.
+Reserve `INTERNAL_ERROR` for failures you want to retry if you enable this
+option. Releasing the last listener, closing the socket or receiving a final
+decision cancels pending retries. A new connection starts fresh.
 
 Old clients that send `subscribe` without a `ref` get no ack frame (silent allow / silent deny, as before), with one exception: a subscribe that carries `recover` while the server has a resume hook is asking for history, the one reply a client must correlate, so sending it without a `ref` is refused with `{"type":"error","code":"RECOVER_REQUIRES_REF","topic":...}` instead of dying silently on some later gate (`topic` is `null` when a `subscribe-batch` frame is refused whole). The bundled client stamps a `ref` on every path, so only hand-rolled clients ever see it - and a hand-rolled client replaying an offset with no way to hear the answer is a bug worth failing loudly. Old servers that ignore `ref` don't break new clients - they just don't emit acks; the client sees no entry in `denials` and treats the subscription as active.
 

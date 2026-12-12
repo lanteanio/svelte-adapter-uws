@@ -31,6 +31,14 @@ const url = 'wss://example.test/ws';
 const resolveUrl = () => url;
 connect();
 connect({ path: '/ws' });
+connect({ retryDenied: [] });
+connectCore({ retryDenied: ['INTERNAL_ERROR'] as const });
+// @ts-expect-error Permission decisions are final.
+connect({ retryDenied: ['FORBIDDEN'] });
+// @ts-expect-error The built-in rate-limit policy is not configurable.
+connect({ retryDenied: ['RATE_LIMITED'] });
+// @ts-expect-error Duplicate entries are invalid.
+connect({ retryDenied: ['INTERNAL_ERROR', 'INTERNAL_ERROR'] });
 connect({ url, refreshOnUnauthorized: false });
 connect({ url: undefined, resolveUrl });
 const provider: ConnectOptions = {

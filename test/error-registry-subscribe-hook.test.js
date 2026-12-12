@@ -2,7 +2,7 @@
 //
 // The entry's load-bearing promise is the DISTINCTION: a throwing hook denies
 // with INTERNAL_ERROR while a refusing hook denies with FORBIDDEN, so the
-// reason on the wire tells the client whether it is looking at a defect or at
+// reason on the wire tells the client whether it is looking at a hook failure or at
 // a permissions decision. A prose pass cannot check that; only reaching both
 // conditions through the real runtime and comparing the frames can.
 //
@@ -96,10 +96,8 @@ describeUWS('ADAPTER-ERR-SUBSCRIBE-HOOK', () => {
 	});
 
 	it('runs the hook again on retry, exactly as the entry says recovery works', async () => {
-		// automaticRecovery: "None. The client may retry the subscribe, which
-		// runs the hook again." A runtime that cached the first INTERNAL_ERROR
-		// verdict would make that sentence false in the direction that strands a
-		// client after the hook is fixed.
+		// The client can retry a transient failure. The server must rerun the
+		// check even when the previous result was INTERNAL_ERROR.
 		const before = events.length;
 		client.send({ type: 'subscribe', topic: 'hook-throw:retry', ref: 104 });
 		const first = await client.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 104);
@@ -108,7 +106,9 @@ describeUWS('ADAPTER-ERR-SUBSCRIBE-HOOK', () => {
 		expect(first?.parsed.reason).toBe('INTERNAL_ERROR');
 		expect(second?.parsed.reason).toBe('INTERNAL_ERROR');
 		expect(emittedAfter(before).filter((r) => r.event === 'subscribe.hook-failed').length).toBe(2);
-		expect(entry.automaticRecovery).toMatch(/^None\./);
+		expect(entry.automaticRecovery).toMatch(/^None by default\./);
+		expect(entry.automaticRecovery).toContain("retryDenied: ['INTERNAL_ERROR']");
+		expect(entry.automaticRecovery).toContain('up to three times');
 		expect(entry.automaticRecovery).toMatch(/runs the hook again/);
 	});
 
@@ -118,6 +118,7 @@ describeUWS('ADAPTER-ERR-SUBSCRIBE-HOOK', () => {
 		// the failure it describes.
 		expect(entry.consequence).toContain('INTERNAL_ERROR');
 		expect(entry.consequence).toContain('FORBIDDEN');
-		expect(entry.nextAction).toMatch(/defect, not a permissions decision/);
+		expect(entry.nextAction).toContain('the authorization check failed');
+		expect(entry.nextAction).toContain('A permission decision returns FORBIDDEN or UNAUTHENTICATED');
 	});
 });

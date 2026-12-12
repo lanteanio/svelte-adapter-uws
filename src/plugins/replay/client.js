@@ -302,7 +302,7 @@ export function onReplay(topic, options) {
 								retriedAfterSubscribe = true;
 								scheduleReplay(connection);
 							}
-						} else if (ack.type === 'subscribe-denied' && ack.reason !== 'RATE_LIMITED') {
+						} else if (ack.type === 'subscribe-denied' && !ack.retrying) {
 							subscribeDenied = true;
 							awaitingSubscribeRetry = false;
 							subscribedWhilePending = false;

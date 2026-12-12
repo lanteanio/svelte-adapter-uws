@@ -201,12 +201,13 @@ function refreshWireEntry(entry) {
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {boolean} [retryInternalError]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, retryInternalError = false) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -226,15 +227,16 @@ export function ensureConnection(options, explicit = false, urlResolver = null, 
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} urlResolver
  * @param {any} authPreflight
+ * @param {boolean} retryInternalError
  * @param {(url: string) => WebSocket | StreamSocket} openSocket
  * @param {() => string[]} helloCaps
  * @param {(connection: any) => void} prepare
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureTransportConnection(options, urlResolver, authPreflight, openSocket, helloCaps, prepare) {
+export function ensureTransportConnection(options, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps, prepare) {
 	if (!singleton || singletonClosed) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight, openSocket, helloCaps);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps);
 		singletonCreatedBy = 'explicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -615,13 +617,14 @@ export { classifyCloseCode };
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {boolean} [retryInternalError]
  * @param {(url: string) => WebSocket | StreamSocket} [openTransport]
  * @param {() => string[]} [helloCaps]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
+function createConnection(options, urlResolver, authPreflight, retryInternalError, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -816,6 +819,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	let receiver = frames;
 	const link = {
 		debug,
+		retryInternalError,
 		socket: () => ws,
 		generation: () => connectionGeneration,
 		denials: denialsStore,

@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as client from '../src/client.js';
+import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
+import { hasUWS } from './helpers/real-runtime.js';
+import { createTestServer } from '../src/testing.js';
+
+let connection;
+afterEach(() => {
+	connection?.close();
+	connection = null;
+	resetRuntimeEnv();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+describe('subscription retry policy', () => {
+	let socket;
+	class Socket {
+		constructor() { this.readyState = 0; this.requests = []; socket = this; }
+		open() { this.readyState = 1; this.onopen(); }
+		close(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
+		send(text) {
+			const frame = JSON.parse(text);
+			if (frame.type === 'subscribe' || frame.type === 'subscribe-batch') this.requests.push(frame);
+		}
+		receive(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
+		deny(topic, reason = 'INTERNAL_ERROR', ref = this.requests.at(-1).ref) {
+			this.receive({ type: 'subscribe-denied', topic, reason, ref });
+		}
+	}
+
+	beforeEach(() => {
+		socket = null;
+		vi.useFakeTimers();
+		vi.stubGlobal('WebSocket', Socket);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		setRuntimeEnv({ rng: { float: () => 0.5 } });
+	});
+
+	async function start(topics, options = { retryDenied: ['INTERNAL_ERROR'] }) {
+		connection = client.connect({ url: 'ws://localhost/ws', reconnectInterval: 5, maxReconnectInterval: 5, ...options });
+		socket.open();
+		for (const topic of topics) connection.subscribe(topic);
+		await vi.advanceTimersByTimeAsync(0);
+	}
+
+	it('validates before opening or reusing the singleton', async () => {
+		const invalid = [null, true, 'INTERNAL_ERROR', {}, [false], Array(1), ['internal_error'],
+			['RATE_LIMITED'], ['FORBIDDEN'], ['UNAUTHENTICATED'], ['INVALID_TOPIC'], ['other'],
+			['INTERNAL_ERROR', 'FORBIDDEN'], ['INTERNAL_ERROR', 'INTERNAL_ERROR']];
+		for (const retryDenied of invalid) {
+			expect(() => client.connect({ retryDenied })).toThrow(TypeError);
+		}
+		expect(socket).toBeNull();
+		await start(['chat']);
+		expect(() => client.connectCore({ retryDenied: ['FORBIDDEN'] })).toThrow(TypeError);
+		expect(client.connect()).toBe(connection);
+	});
+
+	it.each([{}, { retryDenied: [] }])('keeps internal errors final without opt-in (%j)', async options => {
+		await start(['feed', 'limited'], options);
+		socket.deny('feed');
+		socket.deny('limited', 'RATE_LIMITED');
+		await vi.advanceTimersByTimeAsync(30000);
+		expect(socket.requests.slice(1).map(r => r.topics)).toEqual([['limited']]);
+	});
+
+	it('requires an explicit opt-in on the connection options', async () => {
+		const options = Object.create({ retryDenied: ['INTERNAL_ERROR'] });
+		options.url = 'ws://localhost/ws';
+		connection = client.connect(options);
+		socket.open();
+		connection.subscribe('feed');
+		await vi.advanceTimersByTimeAsync(0);
+		socket.deny('feed');
+		await vi.advanceTimersByTimeAsync(30000);
+		expect(socket.requests).toHaveLength(1);
+	});
+
+	it('snapshots the policy, backs off for three retries and surfaces every denial', async () => {
+		const reasons = ['INTERNAL_ERROR'];
+		let reads = 0;
+		connection = client.connect({ url: 'ws://localhost/ws', get retryDenied() { reads++; return reasons; } });
+		reasons[0] = 'FORBIDDEN';
+		expect(reads).toBe(1);
+		socket.open();
+		connection.subscribe('feed');
+		await vi.advanceTimersByTimeAsync(0);
+		const denials = [];
+		const stop = connection.denials.subscribe(value => { if (value) denials.push(value); });
+		for (const delay of [375, 750, 1500]) {
+			const before = socket.requests.length;
+			socket.deny('feed');
+			await vi.advanceTimersByTimeAsync(delay - 1);
+			expect(socket.requests).toHaveLength(before);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(socket.requests).toHaveLength(before + 1);
+		}
+		socket.deny('feed');
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(socket.requests).toHaveLength(4);
+		expect(denials).toEqual(socket.requests.map(({ ref }) => ({ topic: 'feed', reason: 'INTERNAL_ERROR', ref })));
+		stop();
+	});
+
+	it('keeps terminal decisions final across a partial batch and unrelated retries', async () => {
+		const final = ['FORBIDDEN', 'UNAUTHENTICATED', 'INVALID_TOPIC', 'BATCH_OVERFLOW', 'app-specific'];
+		await start([...final, 'retry', 'later', 'outstanding']);
+		const first = socket.requests[0].ref;
+		for (const reason of final) socket.deny(reason, reason);
+		socket.deny('retry');
+		socket.deny('outstanding');
+		await vi.advanceTimersByTimeAsync(375);
+		expect(socket.requests[1].topics).toEqual(['retry', 'outstanding']);
+		socket.deny('retry', 'FORBIDDEN');
+		socket.deny('later', 'RATE_LIMITED', first);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(socket.requests.slice(2).map(r => r.topics)).toEqual([['later']]);
+	});
+
+	it('shares the retry budget when the reason changes and ignores old references', async () => {
+		await start(['feed']);
+		for (const reason of ['INTERNAL_ERROR', 'RATE_LIMITED', 'INTERNAL_ERROR', 'INTERNAL_ERROR']) {
+			socket.deny('feed', reason);
+			await vi.advanceTimersByTimeAsync(60000);
+		}
+		expect(socket.requests).toHaveLength(4);
+		connection.unsubscribe('feed');
+		connection.subscribe('feed');
+		await vi.advanceTimersByTimeAsync(0);
+		socket.deny('feed', 'INTERNAL_ERROR', socket.requests[0].ref);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(socket.requests).toHaveLength(5);
+		socket.deny('feed');
+		await vi.advanceTimersByTimeAsync(375);
+		expect(socket.requests).toHaveLength(6);
+	});
+
+	it('cancels retries before the timer and during flow control', async () => {
+		await start(['drop', 'accept', 'stop', 'managed', 'ok']);
+		socket.receive({ type: 'lease-ok' });
+		socket.receive({ type: 'lease', count: 0, ttlMs: 60000 });
+		const { topics, ref } = socket.requests[0];
+		for (const topic of topics) socket.deny(topic);
+		connection.unsubscribe('drop');
+		socket.receive({ type: 'subscribed', topic: 'accept', ref });
+		await vi.advanceTimersByTimeAsync(500);
+		socket.deny('stop', 'FORBIDDEN', ref);
+		client.setTopicManaged('managed');
+		socket.receive({ type: 'lease', count: 10, ttlMs: 60000 });
+		expect(socket.requests.slice(1).map(r => r.topics)).toEqual([['ok']]);
+		connection.unsubscribe('managed');
+	});
+
+	it('preserves offsets on reconnect and discards retries on socket change or close', async () => {
+		await start(['feed']);
+		socket.receive({ type: 'subscribed', topic: 'feed', ref: socket.requests[0].ref, epoch: 7 });
+		socket.receive({ topic: 'feed', event: 'row', data: 1, seq: 11, epoch: 7 });
+		socket.close(1006);
+		await vi.advanceTimersByTimeAsync(5);
+		socket.open();
+		socket.deny('feed');
+		await vi.advanceTimersByTimeAsync(375);
+		expect(socket.requests[1].recover.feed).toEqual({ offset: 11, epoch: 7 });
+		socket.deny('feed');
+		socket.close(1006);
+		await vi.advanceTimersByTimeAsync(5);
+		socket.open();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(socket.requests).toHaveLength(1);
+		socket.deny('feed');
+		connection.close();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(socket.requests).toHaveLength(1);
+	});
+});
+
+it.runIf(hasUWS).each(['subscribe', 'subscribeBatch'])('recovers a temporary %s failure and receives live data', async hook => {
+	const topics = hook === 'subscribe' ? ['feed'] : ['feed', 'other'];
+	const calls = [];
+	const server = await createTestServer({
+		handler: {
+			async [hook](_ws, input) {
+				calls.push(input);
+				if (calls.length === 1) throw new Error('temporarily unavailable');
+			}
+		}
+	});
+	try {
+		connection = client.connect({ url: server.wsUrl, retryDenied: ['INTERNAL_ERROR'] });
+		await client.ready();
+		const denied = [];
+		const received = [];
+		const stop = connection.denials.subscribe(d => { if (d) denied.push(d); });
+		const release = topics.map(topic => connection.on(topic).subscribe(event => { if (event) received.push(event); }));
+		await expect.poll(() => denied.map(d => d.reason), { timeout: 5000 }).toEqual(topics.map(() => 'INTERNAL_ERROR'));
+		await expect.poll(() => topics.every(t => server.platform.subscribers(t) === 1), { timeout: 5000 }).toBe(true);
+		expect(calls).toEqual([0, 1].map(() => hook === 'subscribe' ? 'feed' : topics));
+		for (const topic of topics) server.platform.publish(topic, 'put', 1);
+		await expect.poll(() => received.map(e => e.topic)).toEqual(topics);
+		for (const off of release) off();
+		stop();
+	} finally {
+		connection?.close();
+		await server.close();
+	}
+});

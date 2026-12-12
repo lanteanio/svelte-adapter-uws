@@ -8,7 +8,7 @@ import { createAuthPreflight, createUrlResolver, validateConnectOptions } from '
  * @param {import('./client.js').ConnectOptions} [options]
  */
 export function connectCore(options = {}) {
-	validateConnectOptions(options);
+	const retryInternalError = validateConnectOptions(options);
 	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length) {
 		console.warn(
 			'[ws] connect() was called with options, but the connection already exists ' +
@@ -20,5 +20,5 @@ export function connectCore(options = {}) {
 	const createsConnection = !singleton || singletonClosed;
 	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
 	const preflight = createsConnection ? createAuthPreflight(options) : null;
-	return ensureConnection(options, true, resolver, preflight);
+	return ensureConnection(options, true, resolver, preflight, retryInternalError);
 }

@@ -225,7 +225,7 @@ export const status = {
  * Readable store of the latest subscribe-denied response from the server.
  * Each entry is `{ topic, reason, ref }` where `reason` is one of the
  * built-in codes (`'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
- * `'RATE_LIMITED'`) or any custom string the server's `subscribe` hook
+ * `'RATE_LIMITED'`, `'INTERNAL_ERROR'`) or any custom string the server's `subscribe` hook
  * returned. The store stays at `null` until the first denial.
  *
  * @type {import('svelte/store').Readable<{ topic: string, reason: string, ref: number | string } | null>}
