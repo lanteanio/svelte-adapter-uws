@@ -41,11 +41,13 @@ export function envelopePrefix(topic, event) {
 	let byTopic = envelopePrefixCache.get(event);
 	const hit = byTopic?.get(topic);
 	if (hit !== undefined) return hit;
-	const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
 	// Let the periodic sweep make space. Replacing an entry on every
 	// miss turns a scan larger than the cache into all writes and no hits.
-	if (totalSize >= ENVELOPE_CACHE_MAX) return prefix;
+	if (totalSize >= ENVELOPE_CACHE_MAX) return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+	// Join once on admission so the hot table retains one flat string per
+	// pair. Building a rope here retains its intermediate strings as well.
+	const prefix = ['{"topic":', esc(topic), ',"event":', esc(event), ',"data":'].join('');
 	if (byTopic === undefined) {
 		byTopic = new Map();
 		envelopePrefixCache.set(event, byTopic);
