@@ -9,7 +9,7 @@
 // cohort upgrades remain intact across both `createTestServer` and the real built
 // production runtime.
 
-import { describe, it, expect, afterEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Worker, MessageChannel } from 'node:worker_threads';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -268,6 +268,30 @@ describeUWS('prefix-registered sharedTopics cohort enrollment (createTestServer)
 		expect(JSON.parse(dec.decode(parseBinaryFrame(b.frames.binary[0]).payload))).toEqual({ event: 'snap', data: { tick: 1 } });
 	});
 
+	it('keeps a promoted binary cohort bound to its registered capability', async () => {
+		server = await createTestServer({});
+		const topic = 'bound:cell';
+		const codec = makeSharedCodec({ sharedPrefix: 'bound:' });
+		const other = makeSharedCodec({ capability: 'other.shared:1', encode: () => Uint8Array.of(9) });
+		server.platform.registerWireCodec(codec);
+		const member = await connectClient(server.wsUrl, { topics: [topic] });
+		const outsider = await connectClient(server.wsUrl, { caps: [other.capability], topics: ['other:room'] });
+		clients.push(member, outsider);
+		expect(member.frames.wireIds).toHaveLength(1);
+		// With no JSON cohort, a mismatched publish still needs a JSON preflight.
+		expect(() => server.platform.publishWire(topic, 'tick', 1n, other)).toThrow(TypeError);
+		expect(() => server.platform.publishWireBatch(topic, 'tick', [{ data: 0 }, { data: 1n }], other)).toThrow(TypeError);
+		server.platform.publishWire(topic, 'tick', 1, other);
+		server.platform.publishWireBatch(topic, 'tick', [{ data: 2 }], other);
+		server.platform.publishWire(topic, 'tick', 3, codec);
+		await until(() => member.frames.binary.length + member.frames.json.length >= 3, 'all three deliveries');
+		expect(member.frames.json.map(({ data, seq }) => [data, seq])).toEqual([[1, 1], [2, 2]]);
+		expect(member.frames.binary).toHaveLength(1);
+		const frame = parseBinaryFrame(member.frames.binary[0]);
+		expect(frame.topicId).toBe(member.frames.wireIds[0].id);
+		expect(frame.seq).toBe(3);
+	});
+
 	it('preserves post-subscribe registration fallback without stranding an earlier subscriber', async () => {
 		server = await createTestServer({});
 		const codec = makeSharedCodec();
@@ -439,6 +463,11 @@ const { pathToFileURL } = require('node:url');
 				});
 				return;
 			}
+			if (req.cmd === 'registerPrefix') {
+				platform.registerWireCodec(req.prefix, cellCodec);
+				control.postMessage({ id: req.id, ok: true });
+				return;
+			}
 			if (req.cmd === 'publishCell') {
 				let walks = 0;
 				const origIter = wsConnections[Symbol.iterator].bind(wsConnections);
@@ -447,7 +476,8 @@ const { pathToFileURL } = require('node:url');
 					return origIter();
 				};
 				try {
-					platform.publishWire(req.topic, 'update', req.data, cellCodec, { seq: false });
+					const codec = req.other ? { ...cellCodec, capability: req.other, encode: () => Uint8Array.of(42) } : cellCodec;
+					platform.publishWire(req.topic, 'update', req.data, codec, { seq: false });
 				} finally {
 					delete wsConnections[Symbol.iterator];
 				}
@@ -491,7 +521,7 @@ describeUWS('built-runtime prefix-registered sharedTopics cohort enrollment', ()
 	let control = null;
 	const clients = [];
 
-	afterAll(async () => {
+	afterEach(async () => {
 		for (const c of clients) c.close();
 		clients.length = 0;
 		if (control && worker) {
@@ -515,7 +545,7 @@ describeUWS('built-runtime prefix-registered sharedTopics cohort enrollment', ()
 		}
 	}, 20_000);
 
-	it('pre-registers __smoothcell: topics on platform.subscribe so the first publishWire walks 0 connections in production', async () => {
+	async function startWorker() {
 		expect(buildFixtureOnce('default')).toBe(true);
 		const port = await freePort();
 		const buildDir = path.join(fixtureDir, 'build');
@@ -554,7 +584,11 @@ describeUWS('built-runtime prefix-registered sharedTopics cohort enrollment', ()
 			control.postMessage({ id, cmd, ...params });
 		});
 
-		const wsUrl = `ws://127.0.0.1:${port}/ws`;
+		return { rpc, wsUrl: `ws://127.0.0.1:${port}/ws` };
+	}
+
+	it('pre-registers __smoothcell: topics on platform.subscribe so the first publishWire walks 0 connections in production', async () => {
+		const { rpc, wsUrl } = await startWorker();
 		const c1 = await connectClient(wsUrl, { caps: [CELL_CAPABILITY], topics: ['barrier:1'] });
 		const c2 = await connectClient(wsUrl, { caps: [CELL_CAPABILITY], topics: ['barrier:2'] });
 		const c3 = await connectClient(wsUrl, { caps: [], topics: ['barrier:3'] });
@@ -636,5 +670,42 @@ describeUWS('built-runtime prefix-registered sharedTopics cohort enrollment', ()
 			expect(batchPub.walks, `first publishWire after production wire subscribe-batch (${batchTopics[i]}) must perform 0 walks`).toBe(0);
 		}
 		await until(() => c1.frames.binary.length === 4 && c2.frames.binary.length === 4 && c3.frames.json.length === 4, 'production wire subscribe-batch fan-out');
+	}, REAL_TEST_BUDGET_MS);
+
+	it('keeps early subscribers on late registration and binds the binary cohort to its announced codec', async () => {
+		const { rpc, wsUrl } = await startWorker();
+		const c1 = await connectClient(wsUrl, { caps: [CELL_CAPABILITY] });
+		const c2 = await connectClient(wsUrl, { caps: [CELL_CAPABILITY] });
+		const c3 = await connectClient(wsUrl, { caps: [CAP], topics: ['other:room'] });
+		clients.push(c1, c2, c3);
+
+		// Register after the first subscription. A later subscriber cannot
+		// activate the cohort until the existing member has joined too.
+		const late = 'latecell:room';
+		c1.send({ type: 'subscribe', topic: late, ref: 103 });
+		await until(() => c1.frames.acks.some(a => a.ref === 103 && a.type === 'subscribed'), 'early subscription');
+		await rpc('registerPrefix', { prefix: 'latecell:' });
+		c2.send({ type: 'subscribe', topic: late, ref: 104 });
+		await until(() => c2.frames.acks.some(a => a.ref === 104 && a.type === 'subscribed'), 'late subscription');
+		expect((await rpc('hasShared', { topics: [late] })).present).toEqual([false]);
+		const data = { key: 'p', data: { x: 4, y: 8 }, t: 100 };
+		const promoted = await rpc('publishCell', { topic: late, data });
+		expect(promoted.walks).toBe(1);
+		await until(() => c1.frames.binary.length === 1 && c2.frames.binary.length === 1, 'both subscribers receive the first frame');
+		for (const c of [c1, c2]) {
+			const frame = parseBinaryFrame(c.frames.binary[0]);
+			expect(frame.topicId).toBe(c.frames.wireIds.find(w => w.topic === late).id);
+			expect(decodeCell(frame.payload, frame.schemaVersion)).toEqual({ event: 'update', data: { key: 'p', data: data.data }, t: 100 });
+		}
+
+		// Another capability exists elsewhere on the worker, but the topic
+		// has no subscribers who negotiated that codec.
+		await rpc('publishCell', { topic: late, data, other: CAP });
+		await rpc('publishCell', { topic: late, data });
+		await until(() => [c1, c2].every(c => c.frames.binary.length + c.frames.json.length >= 3), 'both publishes');
+		for (const c of [c1, c2]) {
+			expect(c.frames.json).toEqual([{ topic: late, event: 'update', data }]);
+			expect(c.frames.binary).toHaveLength(2);
+		}
 	}, REAL_TEST_BUDGET_MS);
 });

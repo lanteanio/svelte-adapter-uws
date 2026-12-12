@@ -3580,9 +3580,12 @@ export interface Platform {
 	 * A no-op for a codec with no string capability.
 	 *
 	 * Stateless `shared: true` codecs may also declare `sharedPrefix` /
-	 * `sharedPrefixes` (or pass `(prefix, wire)`) so subscriptions to matching
-	 * topics enroll into their binary/JSON cohort immediately in O(1) instead of
-	 * scanning live connections on the first `publishWire`.
+	 * `sharedPrefixes` (or pass `(prefix, wire)`). The longest matching prefix
+	 * wins among up to 128 distinct prefixes per worker. Register before the
+	 * first subscription to enroll matching clients as they join. Late or
+	 * excess registrations use ordinary enrollment on the first shared publish.
+	 * An existing binary cohort retains its capability. Shared publishes with
+	 * another capability use JSON.
 	 */
 	registerWireCodec(wire: {
 		capability: string;

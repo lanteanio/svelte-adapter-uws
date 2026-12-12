@@ -767,7 +767,7 @@ export const platform = {
 						if (shared) {
 							sharedEntry = sharedTopics.get(topic);
 							if (sharedEntry !== undefined) {
-								needEnvelope = sharedJsonCohortRefs(topic) > 0;
+								needEnvelope = sharedEntry.capability !== wire.capability || sharedJsonCohortRefs(topic) > 0;
 							}
 						} else if (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
 							needEnvelope = false;
@@ -1032,7 +1032,8 @@ export const platform = {
 			if (shared && payload != null) {
 				if (sharedEntry === undefined) sharedEntry = sharedTopics.get(topic);
 				if (sharedEntry !== undefined) {
-					sharedAdmitted = true;
+					// Only the announced codec can use this existing binary cohort.
+					sharedAdmitted = sharedEntry.capability === wire.capability;
 				} else if (app.numSubscribers(topic) > 0) {
 					if (sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) {
 						sharedAdmitted = true;
@@ -1379,7 +1380,7 @@ export const platform = {
 					const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 					const skipBody = batchCanSkip && encodedPayload != null && capCounts.has(wire.capability) && (entryShared
-						? (sharedTopics.get(topic) !== undefined && sharedJsonCohortRefs(topic) === 0)
+						? (sharedTopics.get(topic)?.capability === wire.capability && sharedJsonCohortRefs(topic) === 0)
 						: (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size));
 					prepared[i] = {
 						body: skipBody

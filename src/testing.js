@@ -2278,7 +2278,7 @@ export async function createTestServer(options = {}) {
 							if (shared) {
 								sharedEntry = sharedTopicsT.get(topic);
 								if (sharedEntry !== undefined) {
-									needEnvelope = sharedWireIds.jsonRefs(topic) > 0;
+									needEnvelope = sharedEntry.capability !== wire.capability || sharedWireIds.jsonRefs(topic) > 0;
 								}
 							} else if (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
 								needEnvelope = false;
@@ -2441,7 +2441,8 @@ export async function createTestServer(options = {}) {
 				if (shared && payload != null) {
 					if (sharedEntry === undefined) sharedEntry = sharedTopicsT.get(topic);
 					if (sharedEntry !== undefined) {
-						sharedAdmitted = true;
+						// Only the announced codec can use this existing binary cohort.
+						sharedAdmitted = sharedEntry.capability === wire.capability;
 					} else if (app.numSubscribers(topic) > 0) {
 						if (sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.cohortRefs)) {
 							sharedAdmitted = true;
@@ -2678,7 +2679,7 @@ export async function createTestServer(options = {}) {
 						const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 						const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 						const skipBody = batchCanSkip && encodedPayload != null && capCountsT.has(wire.capability) && (entryShared
-							? (sharedTopicsT.get(topic) !== undefined && sharedWireIds.jsonRefs(topic) === 0)
+							? (sharedTopicsT.get(topic)?.capability === wire.capability && sharedWireIds.jsonRefs(topic) === 0)
 							: (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size));
 						prepared[i] = {
 							body: skipBody
