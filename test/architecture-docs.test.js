@@ -73,7 +73,6 @@ describe('ecosystem architecture documentation', () => {
 			'[`PROTOCOL.md`](../PROTOCOL.md)',
 			'[`protocol.schema.json`](../protocol.schema.json)',
 			'[`docs/compatibility.v2.csv`](./compatibility.v2.csv)',
-			'[`release-manifest.md`](./release-manifest.md)',
 			'[`observability.md`](./observability.md)'
 		]) {
 			expect(architecture).toContain(authority);
@@ -106,7 +105,6 @@ describe('ecosystem architecture documentation', () => {
 
 	it('routes exact release evidence to the release procedure and manifest', () => {
 		expect(architecture).toContain('[`releasing.md`](./releasing.md)');
-		expect(architecture).toContain('[release manifest](./release-manifest.md)');
 		expect(prose).toContain('Use the [compatibility manifest](./compatibility.v2.csv) for supported release lines and the native tuple');
 		expect(architecture).toContain('[coordinated release runbook](./operations/v1/coordinated-release.md)');
 	});

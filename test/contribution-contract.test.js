@@ -129,7 +129,7 @@ describe('public contribution contract', () => {
 			'Proposing the change'
 		]);
 		const packed = new Set(packageFiles());
-		for (const relative of ['CONTRIBUTING.md', 'docs/releasing.md', 'docs/release-manifest.md', 'SECURITY.md']) {
+		for (const relative of ['CONTRIBUTING.md', 'docs/releasing.md', 'SECURITY.md']) {
 			expect(packed.has(relative), relative).toBe(true);
 		}
 	});
@@ -342,8 +342,7 @@ describe('public contribution contract', () => {
 		for (const stage of [
 			'node scripts/check-links.js',
 			'node scripts/check-entry-points.js',
-			'node scripts/generate-api-docs.js --check',
-			'node scripts/check-migration-freshness.js'
+			'node scripts/generate-api-docs.js --check'
 		]) {
 			expect(stages).toContain(stage);
 		}

@@ -161,8 +161,7 @@ whole system.
 | Core-owned machine-readable frame schema | [`protocol.schema.json`](../protocol.schema.json) |
 | Conformance examples | [`test-vectors/`](../test-vectors/README.md) |
 | Supported release lines and native tuple | [`docs/compatibility.v2.csv`](./compatibility.v2.csv) |
-| Adapter release facts and ecosystem resolution | `installTuple` (schema v2) in [`package.json`](../package.json), resolved with dev-side train records per dist-tag as [releasing.md](./releasing.md#install-tuples) describes |
-| Published adapter identities and candidate evidence | [`release-manifest.md`](./release-manifest.md) and [`releasing.md`](./releasing.md) |
+| Adapter release facts and ecosystem resolution | `installTuple` (schema v2) in [`package.json`](../package.json), as [releasing.md](./releasing.md#install-tuples) describes |
 | Adapter observability names and aggregation | [`observability.md`](./observability.md) |
 | Tenancy: namespace, budget, and attribution ownership | [`docs/tenancy.md`](./tenancy.md) |
 | Cross-package responsibility decisions | This document |
@@ -353,9 +352,7 @@ and promote in dependency order:
 4. The application and browser fixtures against the complete tuple.
 
 Use the [compatibility manifest](./compatibility.v2.csv) for supported release
-lines and the native tuple. Exact candidate Git heads, tags, packed artifacts,
-digests, and registry identities belong to the release workflow and
-[release manifest](./release-manifest.md). Follow the
+lines and the native tuple. Follow the
 [ordered ecosystem migration](./migrations/ecosystem-0.5-to-0.6.md). On
 rollback, restore dependants before dependencies unless the whole tuple is
 replaced atomically. A breaking client/server cutover follows the

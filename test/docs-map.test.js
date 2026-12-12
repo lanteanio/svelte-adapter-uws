@@ -11,10 +11,6 @@ const VECTORS = read('test-vectors/README.md');
 const PACKAGE = JSON.parse(read('package.json'));
 const PACKAGED_RELEASE_HISTORY = './CHANGELOG.md';
 const VECTORS_RELEASE_HISTORY = '../CHANGELOG.md';
-// Derived from the newest CHANGELOG heading so a version bump cannot leave a
-// stale hardcoded route in this suite.
-const NEWEST_RELEASE = /^## \[([^\]]+)\] - \d{4}-\d{2}-\d{2}$/m.exec(read('CHANGELOG.md'))[1];
-const CURRENT_RELEASE = './docs/releases/' + NEWEST_RELEASE + '.md';
 const DOCS_SITE = 'https://svelte-realtime.dev/';
 const OFFICIAL_LINKS = '**Official links:** [GitHub owner](https://github.com/lanteanio) | [Documentation](' + DOCS_SITE + ') | [Live demo](https://svelte-realtime-demo.lantean.io/) | `svti.me` is the ecosystem-owned runtime-help redirect domain.';
 const EXPECTED_MAP_SOURCE = [
@@ -28,13 +24,12 @@ const EXPECTED_MAP_SOURCE = [
 	'[compatibility manifest](./docs/compatibility.v2.csv) |',
 	'[protocol conformance](./docs/protocol-conformance.md) |',
 	'[protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |',
-	'[current release](' + CURRENT_RELEASE + ') |',
 	'[release history](' + PACKAGED_RELEASE_HISTORY + ')'
 ].join('\n');
 const OWNERSHIP_HEADING = '**Documentation ownership (`docs-ownership-v1`):**';
 const OWNERSHIP_HEADER_CELLS = ['Ownership key', 'Documentation surface', 'Canonical owner'];
 const EXPECTED_TOP_CONTRACT = EXPECTED_MAP_SOURCE + '\n\n' + OWNERSHIP_HEADING;
-const EXPECTED_MAP_TEXT = 'Documentation: documentation site | migration guide | wire protocol | observability contract | privacy integration contract | operations pack v1 | capacity kit v1 | translation contract | compatibility manifest | protocol conformance | protocol schema | test vectors | current release | release history';
+const EXPECTED_MAP_TEXT = 'Documentation: documentation site | migration guide | wire protocol | observability contract | privacy integration contract | operations pack v1 | capacity kit v1 | translation contract | compatibility manifest | protocol conformance | protocol schema | test vectors | release history';
 const EXPECTED_RELATED_MARKDOWN = '- [svelte-realtime.dev](' + DOCS_SITE + ') - Canonical long-form ecosystem guides, searchable reference, and hosted deployment walkthroughs.';
 const EXPECTED_RELATED_TEXT = 'svelte-realtime.dev - Canonical long-form ecosystem guides, searchable reference, and hosted deployment walkthroughs.';
 // All six declared owners. The local operations pack owns the versioned
@@ -594,7 +589,6 @@ describe('documentation map', () => {
 			'./docs/compatibility.v2.csv',
 			'./protocol.schema.json',
 			'./test-vectors/README.md',
-			CURRENT_RELEASE,
 			PACKAGED_RELEASE_HISTORY
 		]) {
 			expect(README).toContain(`](${target})`);
@@ -1456,7 +1450,6 @@ describe('documentation map', () => {
 	it('ships a stable release history and current versioned release route', () => {
 		expect(PACKAGE.files).toContain('CHANGELOG.md');
 		expect(README).toContain('](' + PACKAGED_RELEASE_HISTORY + ')');
-		expect(README).toContain('](' + CURRENT_RELEASE + ')');
 	});
 
 	it('gives companion docs a route back to their parent and release history', () => {
@@ -1464,7 +1457,6 @@ describe('documentation map', () => {
 			expect(document).toContain('](./README.md)');
 		}
 		expect(MIGRATION).toContain('](' + PACKAGED_RELEASE_HISTORY + ')');
-		expect(MIGRATION).toContain('](' + CURRENT_RELEASE + ')');
 		expect(PROTOCOL).toContain('](' + PACKAGED_RELEASE_HISTORY + ')');
 		expect(VECTORS).toContain('](../README.md)');
 		expect(VECTORS).toContain('](../PROTOCOL.md)');

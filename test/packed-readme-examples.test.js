@@ -43,6 +43,15 @@ describe('packed README examples', () => {
 		execFileSync(tar, [
 			'-xzf', tarball, '-C', installed, '--strip-components=1'
 		], { encoding: 'utf8', timeout: 120000 });
+		const workflow = readFileSync(path.join(root, '.github/workflows/cross-repo-heads.yml'), 'utf8');
+		const heads = new Set(workflow.match(/[a-f0-9]{40}/g));
+		const files = packed[0].files.map(({ path }) => path);
+		expect(files).toContain('docs/compatibility.v2.csv');
+		expect(files.some(file => file.startsWith('docs/qualification/') || file === 'docs/train-records.json')).toBe(false);
+		for (const file of files) {
+			const content = readFileSync(path.join(installed, file), 'utf8');
+			for (const sha of content.match(/[a-f0-9]{40}/g) ?? []) expect(heads.has(sha), file).toBe(false);
+		}
 		for (const [document, source] of Object.entries(sources)) {
 			expect(readFileSync(path.join(installed, document), 'utf8').replace(/\r\n/g, '\n'), document).toBe(source.replace(/\r\n/g, '\n'));
 		}

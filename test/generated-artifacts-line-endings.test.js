@@ -13,7 +13,7 @@
 // these guards stay.
 //
 // The cases below reach five of the seven. The other two - check-entry-points
-// and check-uws-pin - normalise at the read inside `main()`, so there is no
+// - normalise at the read inside `main()`, so there is no
 // exported comparison to hand a CRLF string to; what pins those is the chain
 // itself running green against a fully-CRLF tree.
 //
@@ -27,12 +27,6 @@ import { fileURLToPath } from 'node:url';
 import { generatedContentMatches } from '../scripts/generate-error-reference.js';
 import { validateReadme } from '../scripts/check-documentation-contract.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
-import {
-	COMPATIBILITY_START,
-	COMPATIBILITY_END,
-	normalizeGeneratedText,
-	replaceCompatibilityBlock
-} from '../scripts/check-compatibility.js';
 import { RELATED_PROJECTS_END, validateRelatedProjects } from '../scripts/check-related-projects.js';
 
 const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
@@ -63,20 +57,6 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		const drifted = 'line one\nline three\n';
 		expect(generatedContentMatches(asCrlf(drifted), generated)).toBe(false);
 		expect(generatedContentMatches(asLf(drifted), generated)).toBe(false);
-	});
-
-	it('does not report a CRLF README as stale when its compatibility block is current', () => {
-		// The exact shape of the reported defect: the rendered block is LF and the
-		// file around it is CRLF, so splicing one into the other differs in nothing
-		// but line endings.
-		const crlfReadme = asCrlf(readme);
-		const block = readme.slice(
-			readme.indexOf(COMPATIBILITY_START),
-			readme.indexOf(COMPATIBILITY_END) + COMPATIBILITY_END.length
-		);
-		const spliced = replaceCompatibilityBlock(crlfReadme, asLf(block));
-		expect(spliced).not.toBe(crlfReadme);
-		expect(normalizeGeneratedText(spliced)).toBe(normalizeGeneratedText(crlfReadme));
 	});
 
 	it('reaches the same documentation-contract verdict in either form', () => {
@@ -125,22 +105,6 @@ describe('generated artifacts survive a CRLF checkout', () => {
 			'; regenerate it from sibling manifest descriptions']);
 		expect(staleOnly(asLf(drifted))).toEqual([stale +
 			'; regenerate it from sibling manifest descriptions']);
-	});
-
-	it('reaches the same verdict for a working copy in either form', () => {
-		// The property that actually matters, stated over the real README rather
-		// than a literal: what these gates decide must not depend on how the tree
-		// was checked out. An assertion that the working copy IS LF would be the
-		// same coupling wearing the opposite sign - and would fail on precisely
-		// the clean Windows checkout this exists to support.
-		const block = readme.slice(
-			readme.indexOf(COMPATIBILITY_START),
-			readme.indexOf(COMPATIBILITY_END) + COMPATIBILITY_END.length
-		);
-		const verdict = (source) => normalizeGeneratedText(
-			replaceCompatibilityBlock(source, asLf(block))
-		) === normalizeGeneratedText(source);
-		expect(verdict(asCrlf(readme))).toBe(verdict(asLf(readme)));
 	});
 
 	it('the checkout attribute that removes the CRLF class stays in force', () => {

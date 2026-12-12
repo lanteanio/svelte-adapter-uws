@@ -246,7 +246,6 @@ describe('the owned documentation surface', () => {
 	it('includes tracked, packaged, policy, observability, vector, and historical docs', () => {
 		expect(documentationFiles()).toEqual(expect.arrayContaining([
 			'CHANGELOG.md',
-			'docs/release-manifest.md',
 			'docs/releasing.md',
 			'SECURITY.md',
 			'examples/observability/queries.md',
