@@ -54,6 +54,7 @@ if (aliasRootBuild) {
 	});
 	await builder.buildApp();
 } else if (process.argv.includes('--fallback')) {
+	await import('./packed-modules.mjs');
 	const handler = new URL('./src/socket.js', import.meta.url);
 	const original = readFileSync(handler);
 	try {
