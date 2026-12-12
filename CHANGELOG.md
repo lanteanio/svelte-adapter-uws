@@ -145,6 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also
   update the channel when the server skips binary encoding.
+- A shared stateless wire codec can skip JSON on its first publish when all
+  subscribers accept the binary announcement. A client that needs JSON
+  still causes serialization before any data frame is stamped.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression

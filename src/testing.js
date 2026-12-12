@@ -19,7 +19,7 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
-import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
+import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
@@ -1495,6 +1495,34 @@ export async function createTestServer(options = {}) {
 			json: topic + '\0json'
 		};
 	}
+	/**
+	 * Establish membership before deciding whether a cold publish needs JSON.
+	 * A refused wire-id moves the subscriber to the JSON cohort. A full table
+	 * stays on the regular admission path so it only scans for a slot once.
+	 * @param {string} topic
+	 * @param {string} capability
+	 */
+	function promoteSharedTopicT(topic, capability) {
+		const entry = createSharedTopicEntryT(topic, capability);
+		sharedTopicsT.set(topic, entry);
+		for (const ws of wsConnections) {
+			if (isClosePending(ws)) continue;
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			const subs = ud[WS_SUBSCRIPTIONS];
+			if (!subs || !subs.has(topic)) continue;
+			joinCohortT(ws, ud, topic, entry);
+		}
+		return entry;
+	}
+
+	function prepareSharedTopicT(topic, capability, mayPromote = true) {
+		const entry = sharedTopicsT.get(topic);
+		if (entry !== undefined || sharedTopicsT.size >= MAX_SHARED_TOPICS || !mayPromote) return entry;
+		if (app.numSubscribers(topic) === 0 || !sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.cohortRefs)) return undefined;
+		return promoteSharedTopicT(topic, capability);
+	}
+
 	function resolveSharedTopicOnSubscribeT(topic) {
 		let entry = sharedTopicsT.get(topic);
 		if (entry !== undefined) return entry;
@@ -2272,7 +2300,7 @@ export async function createTestServer(options = {}) {
 					if (!wire.state) {
 						if (payload != null) {
 							if (shared) {
-								sharedEntry = sharedTopicsT.get(topic);
+								sharedEntry = prepareSharedTopicT(topic, wire.capability);
 								if (sharedEntry !== undefined) {
 									needEnvelope = sharedEntry.capability !== wire.capability || sharedWireIds.jsonRefs(topic) > 0;
 								}
@@ -2477,18 +2505,7 @@ export async function createTestServer(options = {}) {
 
 				}
 				if (shared) {
-					if (sharedEntry === undefined) {
-						sharedEntry = createSharedTopicEntryT(topic, wire.capability);
-						sharedTopicsT.set(topic, sharedEntry);
-						for (const ws of wsConnections) {
-							if (isClosePending(ws)) continue;
-							let ud;
-							try { ud = ws.getUserData(); } catch { continue; }
-							const subs = ud[WS_SUBSCRIPTIONS];
-							if (!subs || !subs.has(topic)) continue;
-							joinCohortT(ws, ud, topic, sharedEntry);
-						}
-					}
+					if (sharedEntry === undefined) sharedEntry = promoteSharedTopicT(topic, wire.capability);
 					const hasJsonCohort = sharedWireIds.jsonRefs(topic) > 0;
 					// A JSON reader that joined during the call finds no envelope
 					// when the value has no JSON form, as production.
@@ -2604,6 +2621,7 @@ export async function createTestServer(options = {}) {
 				if (!wire || !wire.state) {
 					const statelessDatas = new Array(count);
 					const statelessExcludes = new Array(count);
+					let mayPromote = true;
 					// Per-entry seqs validated before the first publish fans out,
 					// as production does: whole batch or nothing.
 					let statelessSeqs = null;
@@ -2612,6 +2630,7 @@ export async function createTestServer(options = {}) {
 						const entry = entries[i];
 						statelessDatas[i] = entry.data;
 						statelessExcludes[i] = entry.excludeWs;
+						if (statelessExcludes[i]) mayPromote = false;
 						// One table for the entry lane on every surface
 						// (resolveEntrySeq): explicit number/bigint, counter true,
 						// no-seq false/null, inherit undefined, refuse the rest.
@@ -2675,7 +2694,7 @@ export async function createTestServer(options = {}) {
 						const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 						const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 						const skipBody = batchCanSkip && encodedPayload != null && capCountsT.has(wire.capability) && (entryShared
-							? (sharedTopicsT.get(topic)?.capability === wire.capability && sharedWireIds.jsonRefs(topic) === 0)
+							? (prepareSharedTopicT(topic, wire.capability, mayPromote)?.capability === wire.capability && sharedWireIds.jsonRefs(topic) === 0)
 							: (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size));
 						prepared[i] = {
 							body: skipBody

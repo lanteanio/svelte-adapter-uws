@@ -47,7 +47,7 @@ const RELAY_RECEIVE = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull } from './shared-wire-id.js';
+import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, MAX_SHARED_TOPICS } from './shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
@@ -351,6 +351,34 @@ function requestSocket(ws, event, data, options, topic) {
 		}
 		if (entry.status !== 2) bumpOutUserData(userData, payload);
 	});
+}
+
+/**
+ * Establish membership before deciding whether a cold publish needs JSON.
+ * A refused wire-id moves the subscriber to the JSON cohort. A full table
+ * stays on the regular admission path so it only scans for a slot once.
+ * @param {string} topic
+ * @param {string} capability
+ */
+function promoteSharedTopic(topic, capability) {
+	const entry = createSharedTopicEntry(topic, capability);
+	sharedTopics.set(topic, entry);
+	for (const ws of topicSubscribers.members(topic)) {
+		if (isClosePending(ws)) continue;
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		const subs = ud[WS_SUBSCRIPTIONS];
+		if (!subs || !subs.has(topic)) continue;
+		joinSharedCohort(ws, ud, topic, entry);
+	}
+	return entry;
+}
+
+function prepareSharedTopic(topic, capability, mayPromote = true) {
+	const entry = sharedTopics.get(topic);
+	if (entry !== undefined || sharedTopics.size >= MAX_SHARED_TOPICS || !mayPromote) return entry;
+	if (app.numSubscribers(topic) === 0 || !sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) return undefined;
+	return promoteSharedTopic(topic, capability);
 }
 
 /**
@@ -765,7 +793,7 @@ export const platform = {
 				if (!wire.state) {
 					if (payload != null) {
 						if (shared) {
-							sharedEntry = sharedTopics.get(topic);
+							sharedEntry = prepareSharedTopic(topic, wire.capability);
 							if (sharedEntry !== undefined) {
 								needEnvelope = sharedEntry.capability !== wire.capability || sharedJsonCohortRefs(topic) > 0;
 							}
@@ -1085,18 +1113,7 @@ export const platform = {
 			}
 
 			if (shared) {
-				if (sharedEntry === undefined) {
-					sharedEntry = createSharedTopicEntry(topic, wire.capability);
-					sharedTopics.set(topic, sharedEntry);
-					for (const ws of topicSubscribers.members(topic)) {
-						if (isClosePending(ws)) continue;
-						let ud;
-						try { ud = ws.getUserData(); } catch { continue; }
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || !subs.has(topic)) continue;
-						joinSharedCohort(ws, ud, topic, sharedEntry);
-					}
-				}
+				if (sharedEntry === undefined) sharedEntry = promoteSharedTopic(topic, wire.capability);
 				const hasJsonCohort = sharedJsonCohortRefs(topic) > 0;
 				// A JSON reader that joined during the call finds no envelope when
 				// the value has no JSON form; the JSON cohort publishes below are
@@ -1303,12 +1320,14 @@ export const platform = {
 				// entries already delivered for a batch that never went out whole.
 				const datas = new Array(count);
 				const excludes = new Array(count);
+				let mayPromote = true;
 				let entrySeqs = null;
 				let sawExplicitEntrySeq = false;
 				for (let i = 0; i < count; i++) {
 					const entry = entries[i];
 					datas[i] = entry.data;
 					excludes[i] = entry.excludeWs;
+					if (excludes[i]) mayPromote = false;
 					// The entry lane speaks the same table as the options lane -
 					// resolveEntrySeq is the ONE spelling of it for every surface:
 					// number and bigint are the explicit authority, true is the
@@ -1380,7 +1399,7 @@ export const platform = {
 					const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 					const skipBody = batchCanSkip && encodedPayload != null && capCounts.has(wire.capability) && (entryShared
-						? (sharedTopics.get(topic)?.capability === wire.capability && sharedJsonCohortRefs(topic) === 0)
+						? (prepareSharedTopic(topic, wire.capability, mayPromote)?.capability === wire.capability && sharedJsonCohortRefs(topic) === 0)
 						: (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size));
 					prepared[i] = {
 						body: skipBody

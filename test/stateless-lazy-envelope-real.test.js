@@ -76,6 +76,53 @@ for (const surface of ['production', 'testing']) {
 			expect(await target.client.waitFor((f) => f?.event === event, 2000)).not.toBeNull();
 		}
 
+		it.each([false, true])('skips outer JSON on the first shared cell delivery, batch %s', async (batch) => {
+			const codec = createCellWireCodec();
+			const topic = 'cell-first-' + ++serial;
+			const bin = await connect([topic], [CELL_CAPABILITY]);
+			const unrelated = await connect([topic + '-other']);
+			let serialized = 0;
+			const data = { key: 'p', t: 4, data: { x: 1, y: 2 } };
+			Object.defineProperty(data, 'toJSON', { value() { serialized++; return data; } });
+			try {
+				if (batch) platform.publishWireBatch(topic, 'update', [{ data }, { data }], codec);
+				else platform.publishWire(topic, 'update', data, codec);
+				await barrier(bin);
+				expect(bin.binaryFrames).toHaveLength(batch ? 2 : 1);
+				expect(serialized).toBe(0);
+			} finally {
+				bin.client.close();
+				unrelated.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it.each(['mixed', 'refused'])('preflights the first shared fallback with %s readers', async (mode) => {
+			const topic = 'fallback-first-' + ++serial;
+			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const bin = await connect([topic], [codec.capability]);
+			const peer = await connect([topic], mode === 'mixed' ? [] : [codec.capability]);
+			const send = peer.socket.send;
+			if (mode === 'refused') peer.socket.send = function (payload, binary, compress) {
+				if (!binary && typeof payload === 'string' && payload.includes('"type":"wire-id"')) return 2;
+				return send.call(this, payload, binary, compress);
+			};
+			try {
+				expect(() => platform.publishWireBatch(topic, 'tick', [{ data: 1 }, { data: 2n }], codec)).toThrow(TypeError);
+				expect(() => platform.publishWire(topic, 'tick', 2n, codec)).toThrow(TypeError);
+				platform.publishWire(topic, 'tick', 1, codec);
+				await barrier(bin);
+				expect(bin.binaryFrames).toHaveLength(1);
+				expect(bin.binaryFrames[0].seq).toBe(1);
+				expect(await peer.client.waitFor(f => f?.topic === topic && f.event === 'tick', 2000)).toMatchObject({ parsed: { data: 1, seq: 1 } });
+			} finally {
+				peer.socket.send = send;
+				bin.client.close();
+				peer.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
 		function trackedUpdate(key, state, t) {
 			let outerCalls = 0;
 			let innerCalls = 0;
