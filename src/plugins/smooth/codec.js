@@ -1336,7 +1336,10 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				const numBuf = reuse ? dict._numBuf : [];
 				const litBuf = reuse ? dict._litBuf : [];
 				const remBuf = reuse ? dict._remBuf : [];
-				const seen = reuse ? dict._seen : new Set();
+				// A pair needs one string comparison. Filling and clearing a Set
+				// for it would allocate a new hash table on every tick.
+				const seen = u.length > 2 ? (reuse ? dict._seen : new Set()) : null;
+				let firstKey;
 				const plans = reuse ? dict._planPool : new Array(u.length);
 				if (reuse) dict._planning = true;
 				let plannedCount = 0;
@@ -1344,9 +1347,13 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					let valueNodes = 0;
 					for (let i = 0; i < u.length; i++) {
 						const e = u[i];
-						if (!e || typeof e.key !== 'string') return null;
-						if (seen.has(e.key)) return null;
-						seen.add(e.key);
+						const key = e?.key;
+						if (typeof key !== 'string') return null;
+						if (seen !== null) {
+							if (seen.has(key)) return null;
+							seen.add(key);
+						} else if (i === 0) firstKey = key;
+						else if (i > 1 || firstKey === key) return null;
 						let slot = plans[i];
 						if (slot === undefined) {
 							slot = createPlanSlot();
@@ -1436,10 +1443,10 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					return w.take();
 				} finally {
 					if (reuse) {
-						seen.clear();
-						numBuf.length = 0;
-						litBuf.length = 0;
-						remBuf.length = 0;
+						if (seen !== null) seen.clear();
+						if (numBuf.length) numBuf.length = 0;
+						if (litBuf.length) litBuf.length = 0;
+						if (remBuf.length) remBuf.length = 0;
 						for (let i = 0; i < plannedCount; i++) {
 							const slot = plans[i];
 							slot.litBytes = null;
