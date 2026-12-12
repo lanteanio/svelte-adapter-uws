@@ -4,7 +4,7 @@
 // server's own updates: a handler dependency edited on the new server has to
 // reload the handler once Vite has invalidated it.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -90,6 +90,14 @@ async function state() {
 	return { ws: message.value, http: http.value, same: message.id === http.id };
 }
 
+const output = fixtureIndex < 0 ? mkdtempSync(resolve(fixture, 'build-coordinator-')) : null;
+function checkWatchedFiles() {
+	if (!output) return;
+	const watched = new Set(Object.keys(server.watcher.getWatched()).map(file => resolve(file)));
+	assert.ok(watched.has(resolve(fixture, 'src')), 'The coordinator must watch source edits');
+	assert.ok(!watched.has(output), 'Inline startup must ignore generated adapter output');
+}
+
 try {
 	mkdirSync(routeDir);
 	writeFileSync(dependency, valueSource('first'));
@@ -102,10 +110,15 @@ try {
 	await new Promise((done, reject) => reservation.close(error => error ? reject(error) : done()));
 	// One plugin instance across the restart, as an inline configuration has.
 	const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' }, resolve(fixture, 'vite.config.js'), fixture);
-	server = await createServer({ ...loaded.config, configFile: false, root: fixture, plugins: [...loaded.config.plugins, holder], server: { host: '127.0.0.1', port, strictPort: true } });
+	server = await createServer({
+		...loaded.config, configFile: false, root: fixture,
+		plugins: [...loaded.config.plugins, holder],
+		server: { ...loaded.config.server, host: '127.0.0.1', port, strictPort: true }
+	});
 	await server.listen();
 	origin = 'http://127.0.0.1:' + port;
 	await until(async () => { const current = await state(); return current.ws === 'first' && current.http === 'first' && current.same; }, 'Initial shared state');
+	checkWatchedFiles();
 	await delay(200);
 
 	// An update the replaced server starts, held past the restart.
@@ -115,6 +128,7 @@ try {
 	await server.restart();
 	origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 	await until(async () => (await state()).ws === 'first', 'Restarted handler');
+	checkWatchedFiles();
 	await delay(200);
 
 	// A handler dependency edit on the new server, held before its coordinator.
@@ -136,5 +150,6 @@ try {
 		writeFileSync(hooks, originalHooks);
 		for (const file of created) if (existsSync(file)) unlinkSync(file);
 		if (existsSync(routeDir)) rmdirSync(routeDir);
+		if (output) rmdirSync(output);
 	}
 }

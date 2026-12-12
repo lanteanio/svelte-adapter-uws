@@ -127,7 +127,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			}],
 			root: fixture,
 			// The port can be taken between the reservation and Vite's bind.
-			server: { host: '127.0.0.1', port, ...(watching ? {} : { watch: { ignored: ['**/*'] } }) }
+			server: { ...loaded?.config.server, host: '127.0.0.1', port, ...(watching ? {} : { watch: { ignored: ['**/*'] } }) }
 		});
 		await server.listen();
 		origin = 'http://127.0.0.1:' + server.httpServer.address().port;
