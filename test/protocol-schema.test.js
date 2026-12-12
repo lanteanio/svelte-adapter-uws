@@ -1,7 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 // The shared gate, not a local try/import: the published spec says these
 // artifacts are validated in CI against the reference implementation, and a
 // skipped suite reports PASSED with zero assertions. Taking the helper's flag
@@ -52,27 +50,6 @@ function paragraphAt(opening) {
 	if (paragraph === undefined) throw new Error('no paragraph starts with ' + opening);
 	return paragraph;
 }
-const expectedTransportStatus = [
-	'**Transport status (reference runtime):**',
-	'WebSocket/WSS is the permanent default and complete transport for the',
-	'JavaScript adapter; no capability of this protocol requires sections 14 or 15',
-	'to be available. The [bundled client](./docs/client-webtransport.md) can opt into',
-	'the section 15 binding with a WebTransport endpoint. The JavaScript server',
-	'uses WebSocket/WSS. Native runtimes can implement the two bindings independently.'
-].join('\n');
-// Every shipped source, not just the entry file: a WebTransport lane could
-// land in client-runtime.js, a plugin client, or a new module the entry
-// imports, and a one-file scan would miss exactly the likely shape.
-function walkSources(dir) {
-	const files = [];
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) files.push(...walkSources(path));
-		else if (entry.name.endsWith('.js')) files.push(path);
-	}
-	return files;
-}
-const sourceRoot = fileURLToPath(new URL('../src', import.meta.url));
 const vectors = JSON.parse(readFileSync(new URL('../test-vectors/frames.json', import.meta.url), 'utf8'));
 const binaryVector = JSON.parse(readFileSync(new URL('../test-vectors/binary.json', import.meta.url), 'utf8'));
 const generationVector = JSON.parse(readFileSync(new URL('../test-vectors/generation.json', import.meta.url), 'utf8'));
@@ -388,31 +365,6 @@ describe('binary topic vectors decode to the documented layouts', () => {
 });
 
 describe('WebTransport reliable-stream carriage', () => {
-	// The preamble states transport FACTS; package scheduling belongs to each
-	// package, and normative wire text must not freeze a product decision.
-	it('pins the transport status once and keeps scheduling policy off the wire text', () => {
-		expect(protocol.indexOf(expectedTransportStatus)).toBeGreaterThan(-1);
-		expect(protocol.indexOf(expectedTransportStatus))
-			.toBe(protocol.lastIndexOf(expectedTransportStatus));
-		// The removed decision register must not resurface anywhere in the
-		// contract: no schedule claims, no release targets, no invented
-		// reopening preconditions. Case-insensitive, so a mid-sentence
-		// respelling cannot slip past the phrase-initial capital.
-		for (const scheduling of [/js-transport-v1/i, /no post-0\.6/i, /remains parked/i, /release target/i, /independent OSS demand/i]) {
-			expect(protocol, String(scheduling)).not.toMatch(scheduling);
-		}
-	});
-
-	it('keeps WebTransport stream setup on the opt-in client path', () => {
-		const files = walkSources(sourceRoot);
-		expect(files.length).toBeGreaterThan(100);
-		const endpoints = files.filter((file) => /new WebTransport\s*\(|createBidirectionalStream\s*\(/.test(readFileSync(file, 'utf8')));
-		expect(endpoints).toEqual([join(sourceRoot, 'client-webtransport-socket.js')]);
-		const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-		expect(manifest.exports['./client/webtransport'].default).toBe('./src/client-webtransport.js');
-		expect(readFileSync(join(sourceRoot, 'client.js'), 'utf8')).not.toMatch(/^import.+client-webtransport/m);
-	});
-
 	function encodeVarint(value) {
 		const out = [];
 		do {

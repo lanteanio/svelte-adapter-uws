@@ -40,17 +40,22 @@ describe('reliable stream transcript', () => {
 
 	const invalid = [
 		...vector.invalidPrefixes.map(({ hex, ...entry }) => ({ ...entry, recordHex: hex })),
-		...vector.invalidRecords
+		...vector.invalidRecords,
+		{ recordHex: '81000061', check: 'non-canonical', reason: 'overlong length before valid text', error: 'PROTOCOL_ERROR' },
+		{ recordHex: '030303e861', check: 'unknown-kind', reason: 'unknown kind before a valid close payload', error: 'PROTOCOL_ERROR' }
 	];
-	it.each(invalid)('refuses $reason with $error', ({ recordHex, error }) => {
+	it.each(invalid)('refuses $reason with $error', ({ recordHex, check, error }) => {
 		const reader = createStreamRecordReader(() => {}, () => {});
 		let refusal;
+		let atFin = false;
 		try {
 			for (const byte of Buffer.from(recordHex, 'hex')) reader.read(Uint8Array.of(byte));
+			atFin = true;
 			reader.finish();
 		} catch (error) {
 			refusal = error;
 		}
+		expect(atFin).toBe(check === 'fin-inside-record');
 		expect(refusal).toBeInstanceOf(StreamRecordError);
 		expect(refusal?.code).toBe(streamErrors[error]);
 	});
