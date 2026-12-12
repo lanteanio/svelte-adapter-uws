@@ -1444,8 +1444,8 @@ it('matches native Vite cwd paths and deduplicates the delayed native change', a
 	let watch;
 	try {
 		await server.listen();
-		if (!server.watcher._readyEmitted) await once(server.watcher, 'ready', { signal: AbortSignal.timeout(5000) });
-		await delay(150);
+		// With cwd configured, Chokidar lists the watched file relative to that directory.
+		await waitForWatchedFile(server.watcher, path.relative(root, file));
 		const nativeChange = once(server.watcher, 'change', { signal: AbortSignal.timeout(5000) });
 		writeFileSync(file, 'export const version = 2;\n');
 		const [nativePath] = await nativeChange;
