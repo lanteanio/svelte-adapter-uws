@@ -1302,6 +1302,22 @@ function analyzeUpdate(u8, doc) {
 				stackHead = curTarget.refs[curTarget.i++];
 			}
 		}
+		// A gap can park a whole suffix before Yjs inspects any of its
+		// parents. Check the references already available to this replica
+		// now, and check deferred ones when their dependencies arrive.
+		for (const suffix of restByClient.values()) {
+			for (const item of suffix) {
+				if (item.kind !== 'item') continue;
+				const parent = item.parent;
+				if (parent !== null && typeof parent !== 'string') {
+					if (parent.clock >= vGetState(parent.client)) continue;
+				} else if (item.origin && item.rightOrigin) {
+					if (item.origin.clock >= vGetState(item.origin.client) ||
+						item.rightOrigin.clock >= vGetState(item.rightOrigin.client)) continue;
+				} else continue;
+				if (!vResolveItem(item).ok) return { ok: false, restByClient };
+			}
+		}
 		return { ok: true, restByClient };
 	}
 

@@ -82,6 +82,47 @@ it('admits anchored text inserts without a second Yjs decode', async () => {
 	}
 });
 
+it('stores and relays an anchored text edit received before its own previous change', async () => {
+	const seed = new Y.Doc();
+	const editor = new Y.Doc();
+	const live = new Y.Doc();
+	const restored = new Y.Doc();
+	seed.getText('notes').insert(0, 'ac');
+	const initial = Y.encodeStateAsUpdate(seed);
+	Y.applyUpdate(editor, initial);
+	Y.applyUpdate(live, initial);
+	const earlier = captureUpdate(editor, () => editor.getMap('meta').set('author', 'team'));
+	const update = captureUpdate(editor, () => editor.getText('notes').insert(1, 'b'));
+	const stores = [];
+	const authority = createCrdtAuthority({ persist: {
+		load: () => initial,
+		store: (_topic, bytes) => { stores.push(bytes); }
+	} });
+	try {
+		await authority.acquire('notes');
+		const before = authority.diff('notes');
+		expect(authority.admitUpdate('notes', update.subarray(0, -1)).code).toBe('MALFORMED_UPDATE');
+		expect(authority.diff('notes')).toEqual(before);
+		const held = authority.admitUpdate('notes', update);
+		expect(held).toMatchObject({ ok: true, applied: true, bytes: update });
+		Y.applyUpdate(live, held.bytes);
+		expect((await authority.persistNow()).ok).toBe(true);
+		expect(stores).toHaveLength(1);
+		Y.applyUpdate(restored, stores[0]);
+		expect(authority.admitUpdate('notes', update).code).toBe('DUPLICATE');
+		const release = authority.admitUpdate('notes', earlier);
+		expect(release.applied).toBe(true);
+		for (const replica of [live, restored]) {
+			Y.applyUpdate(replica, release.bytes);
+			expect(replica.getText('notes').toString()).toBe('abc');
+			expect(Y.encodeStateAsUpdate(replica)).toEqual(authority.diff('notes'));
+		}
+	} finally {
+		authority.destroy();
+		for (const doc of [seed, editor, live, restored]) doc.destroy();
+	}
+});
+
 describe('bounded nested removals', () => {
 	it.each([true, false])('fast-paths a bounded pure removal with gc=%s', async (gc) => {
 		const editor = new Y.Doc({ gc });
@@ -211,6 +252,91 @@ it('keeps incremental subscribers and full snapshots equal through ordinary nest
 		authority.destroy();
 		for (const editor of editors) editor.destroy();
 		subscriber.destroy();
+	}
+});
+
+// Two restored copies used the same actor id for incompatible histories.
+// Every submitted update is produced by a normal edit on one of the copies.
+it.each(['text', 'nested'])('requires matching %s containers across restored histories', async kind => {
+	const current = new Y.Doc();
+	const older = new Y.Doc();
+	current.clientID = older.clientID = 91;
+	if (kind === 'text') {
+		current.getText('notes').insert(0, 'a');
+		current.getText('title').insert(0, 'c');
+		older.getText('notes').insert(0, 'ac');
+	} else {
+		current.getMap('root').set('draft', 'archived');
+		older.getMap('root').set('draft', new Y.Map());
+	}
+	const initial = Y.encodeStateAsUpdate(current);
+	const authority = createCrdtAuthority({ persist: { load: () => initial } });
+	try {
+		await authority.acquire('room');
+		for (const deferred of [false, true]) {
+			const editor = new Y.Doc();
+			try {
+				Y.applyUpdate(editor, Y.encodeStateAsUpdate(older));
+				if (deferred) editor.getMap('metadata').set('author', 'team');
+				const update = captureUpdate(editor, () => {
+					if (kind === 'text') editor.getText('notes').insert(1, 'b');
+					else editor.getMap('root').get('draft').set('name', 'Agenda');
+				});
+				expect(authority.admitUpdate('room', update)).toMatchObject({
+					ok: false, code: 'MALFORMED_UPDATE', bytes: null
+				});
+				expect(authority.diff('room')).toEqual(initial);
+				expect(authority.documentBytes('room')).toBe(initial.byteLength);
+			} finally { editor.destroy(); }
+		}
+	} finally {
+		authority.destroy();
+		current.destroy();
+		older.destroy();
+	}
+});
+
+it.each([5, 17, 91])('keeps incremental and joining replicas aligned after reordered edits (seed %i)', async seed => {
+	const editors = [new Y.Doc(), new Y.Doc()];
+	const live = new Y.Doc();
+	const frames = [];
+	const authority = createCrdtAuthority();
+	let state = seed;
+	const draw = n => ((state = Math.imul(1664525, state) + 1013904223 >>> 0) % n);
+	try {
+		await authority.acquire('notes');
+		for (const [i, doc] of editors.entries()) doc.clientID = i + 1;
+		for (let i = 0; i < 32; i++) {
+			const editor = editors[i % 2];
+			const frame = captureUpdate(editor, () => {
+				const notes = editor.getArray('notes');
+				if (i % 5 === 4) notes.delete(draw(notes.length), 1);
+				else if (i % 3 === 2) notes.get(draw(notes.length)).set('title', 'draft-' + i);
+				else {
+					const row = new Y.Map();
+					row.set('title', 'note-' + i);
+					notes.insert(draw(notes.length + 1), [row]);
+				}
+			});
+			frames.push(frame);
+			Y.applyUpdate(editors[1 - i % 2], frame);
+		}
+		while (frames.length) {
+			const [frame] = frames.splice(draw(frames.length), 1);
+			const admitted = authority.admitUpdate('notes', frame);
+			expect(admitted.ok).toBe(true);
+			if (admitted.applied) Y.applyUpdate(live, admitted.bytes);
+			const joining = new Y.Doc();
+			try {
+				Y.applyUpdate(joining, authority.diff('notes'));
+				expect(joining.getArray('notes').toJSON()).toEqual(live.getArray('notes').toJSON());
+				expect(Y.encodeStateVector(joining)).toEqual(Y.encodeStateVector(live));
+			} finally { joining.destroy(); }
+		}
+		expect(live.getArray('notes').toJSON()).toEqual(editors[0].getArray('notes').toJSON());
+	} finally {
+		authority.destroy();
+		for (const doc of [...editors, live]) doc.destroy();
 	}
 });
 
