@@ -132,6 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Repeated Vite config evaluations in a SvelteKit build now warn once for
+  the same set of unrecognized `uws()` options.
 - A socket excluded from `publishWire` or `publishWireBatch` also skips that
   event during resume. Per-entry exclusions override the batch default.
 - Smooth command frames keep the configured `maxBatch` limit even when

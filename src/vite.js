@@ -11,7 +11,8 @@ import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, obse
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { validateHeaderValue } from 'node:http';
 import { devHostPolicy } from './vite-dev-host.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
@@ -501,6 +502,38 @@ const KNOWN_PLUGIN_OPTION_KEYS = new Set([
 	'dashboard'
 ]);
 
+// Kit evaluates the config again for the client and in newly spawned
+// analysis and prerender workers. They inherit Node's environment data.
+// Share only a fingerprint. Different typos can have identical labels.
+/** @param {import('./vite.d.ts').UWSPluginOptions} options */
+function warnUnknownPluginOptions(options) {
+	/** @type {string[]} */
+	const keys = [];
+	const labels = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, key => {
+		keys.push(key);
+		return describeValue(key);
+	});
+	if (!keys.length) return null;
+	const slot = 'svelte-adapter-uws.vite.unknownOptions';
+	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
+	const active = getEnvironmentData(slot) ?? new Map();
+	if (active.has(id)) return null;
+	// A factory called outside Vite might never receive closeBundle.
+	if (active.size >= 128) active.delete(active.keys().next().value);
+	const owner = {};
+	active.set(id, owner);
+	setEnvironmentData(slot, active);
+	console.warn(
+		`[adapter-uws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +
+		'not recognized by the dev plugin and ignored. Check the spelling against ' +
+		'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
+		'a `websocket` key as svelte.config.js does.'
+	);
+	return () => {
+		if (active.get(id) === owner) active.delete(id);
+	};
+}
+
 function viteDiagnosticEndpoint(server) {
 	const configured = server?.config?.server ?? {};
 	return {
@@ -626,15 +659,6 @@ export default function uws(options = {}) {
 	// must refuse here too, not ride through `vite dev` as an ignorable
 	// warning and fail the first production build.
 	assertSharedOptionValues(options, (key) => `the uws() dev plugin option ${key}`);
-	const unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, describeValue);
-	if (unknownPluginKeys.length) {
-		console.warn(
-			`[adapter-uws] unknown uws() plugin option(s): ${unknownPluginKeys.join(', ')} - ` +
-			'not recognized by the dev plugin and ignored. Check the spelling against ' +
-			'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
-			'a `websocket` key as svelte.config.js does.'
-		);
-	}
 
 	let wsPath = options.path ?? '/ws';
 	let wsAuthPath = options.authPath ?? '/__ws/auth';
@@ -4551,6 +4575,8 @@ export default function uws(options = {}) {
 		load: { order: 'pre', handler(id) { observe(this, id); } },
 		transform: { order: 'pre', handler(code, id) { return observe(this, id, code); } }
 	};
+	// A factory that throws during validation never receives closeBundle.
+	const releaseWarning = warnUnknownPluginOptions(options);
 	return {
 		name: 'svelte-adapter-uws',
 		config(config = {}) {
@@ -6788,6 +6814,7 @@ export default function uws(options = {}) {
 			return runnerHotUpdate(state.server.environments.ssr, state, type, file, forwarded);
 		},
 		closeBundle() {
+			releaseWarning?.();
 			if (this.environment) return stopLifecycle(environmentStates.get(this.environment));
 		}
 	};
