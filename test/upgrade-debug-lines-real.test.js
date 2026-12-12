@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { hasUWS, freePort, EVAL_TIME_ENV } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { variantOut } from './fixture/variants.js';
@@ -126,24 +126,34 @@ function upgradeDebugRecords(output) {
 describeUWS('WS_DEBUG upgrade outcome lines on the built runtime', () => {
 	beforeAll(() => { expect(buildFixtureOnce('upgradelanes')).toBe(true); }, 400000);
 
-	it('uses the same keyed reference for subscribing and unsubscribing', async () => {
-		const server = await boot({ WS_DEBUG: '1' });
-		const client = await openClient(server.port, {});
-		const topic = 'private-subscription-room';
-		try {
-			client.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
-			await waitFor(() => server.output().includes('runtime.subscription.accepted'), () => server.output());
-			client.send(JSON.stringify({ type: 'unsubscribe', topic }));
-			await waitFor(() => server.output().includes('runtime.subscription.removed'), () => server.output());
-			const records = server.output().split(/\r?\n/).map(line => parseDiagnostic(line)?.record)
-				.filter(record => record?.component === 'runtime.subscription');
-			expect(records.map(record => record.event)).toEqual(['runtime.subscription.accepted', 'runtime.subscription.removed']);
-			expect(records[0].attributes.topicRef).toMatch(/^topic:[A-Za-z0-9_-]{16}$/);
-			expect(records[1].attributes.topicRef).toBe(records[0].attributes.topicRef);
-			expect(server.output()).not.toContain(topic);
-		} finally {
-			client.terminate();
-		}
+	describe('subscription diagnostics', () => {
+		/** @type {Awaited<ReturnType<typeof boot>>} */
+		let server;
+
+		// Starting the child process has its own readiness check. Keep the
+		// subscription deadline focused on the connection and both log lines.
+		beforeEach(async () => {
+			server = await boot({ WS_DEBUG: '1' });
+		}, 25000);
+
+		it('uses the same keyed reference for subscribing and unsubscribing', async () => {
+			const client = await openClient(server.port, {});
+			const topic = 'private-subscription-room';
+			try {
+				client.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+				await waitFor(() => server.output().includes('runtime.subscription.accepted'), () => server.output());
+				client.send(JSON.stringify({ type: 'unsubscribe', topic }));
+				await waitFor(() => server.output().includes('runtime.subscription.removed'), () => server.output());
+				const records = server.output().split(/\r?\n/).map(line => parseDiagnostic(line)?.record)
+					.filter(record => record?.component === 'runtime.subscription');
+				expect(records.map(record => record.event)).toEqual(['runtime.subscription.accepted', 'runtime.subscription.removed']);
+				expect(records[0].attributes.topicRef).toMatch(/^topic:[A-Za-z0-9_-]{16}$/);
+				expect(records[1].attributes.topicRef).toBe(records[0].attributes.topicRef);
+				expect(server.output()).not.toContain(topic);
+			} finally {
+				client.terminate();
+			}
+		});
 	});
 
 	it('writes exactly one line per upgrade outcome, with the request id and address class', async () => {
