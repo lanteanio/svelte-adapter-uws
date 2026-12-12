@@ -93,6 +93,12 @@ describe('wire-value round trips', () => {
 		}
 	});
 
+	it('preserves a leading U+FEFF in compact strings, long strings and object keys', () => {
+		const mark = String.fromCharCode(0xfeff);
+		const value = { [mark + 'x']: mark + 'a', x: mark + 'a'.repeat(32) };
+		expect(roundTrip(value)).toEqual(value);
+	});
+
 	it('round-trips integers past 2^31 exactly (division-based varint)', () => {
 		for (const v of [2 ** 31, 2 ** 32, -(2 ** 32), 2 ** 45, -(2 ** 45), -(2 ** 52), 2 ** 52 - 1, 2 ** 52, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
 			expect(roundTrip(v)).toBe(v);

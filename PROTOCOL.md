@@ -1190,7 +1190,8 @@ Encoder selection rules:
 - **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
   count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
   followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
-  a varint byte length and the UTF-8 bytes.
+  a varint byte length and the UTF-8 bytes. Both forms and object keys preserve
+  a leading U+FEFF as part of the string.
 - **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
   followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
   `1048576` bytes (1 MiB).

@@ -54,7 +54,8 @@ export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
 export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
 const ENC = /* @__PURE__ */ new TextEncoder();
-const DEC = /* @__PURE__ */ new TextDecoder();
+// A leading U+FEFF is part of a length-delimited string, including a key.
+const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
