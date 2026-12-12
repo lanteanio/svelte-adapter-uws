@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -653,7 +654,7 @@ export async function runCapacity(profileInput) {
 }
 
 function usage() {
-  return 'Usage: node scripts/capacity/open-arrival.mjs --profile <workload.mjs> [--output <new-result.json>] [--validate]';
+  return 'Usage: svelte-adapter-uws-capacity --profile <workload.mjs> [--output <new-result.json>] [--validate]';
 }
 
 function parseArgs(argv) {
@@ -708,8 +709,11 @@ async function main() {
   }
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (fileURLToPath(import.meta.url) === invokedPath) {
+// With --preserve-symlinks-main the module URL can be the .bin link.
+// Resolve the helper from the installed script even in that case.
+const scriptUrl = pathToFileURL(realpathSync(fileURLToPath(import.meta.url)));
+const { isScriptEntry } = await import(new URL('../script-entry.js', scriptUrl));
+if (isScriptEntry(import.meta.url)) {
   main().catch((error) => {
     console.error(error.message);
     console.error(usage());

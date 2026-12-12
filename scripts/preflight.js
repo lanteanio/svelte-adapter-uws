@@ -4,9 +4,7 @@
  * the client-only bypass: invoking the preflight explicitly asks whether this
  * process can build and boot the native server.
  */
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isScriptEntry } from './script-entry.js';
 import { compareVersions, platformVerdict } from './doctor.js';
 import { readAdapterPackageJson, uwsRecovery } from '../src/uws-load-hint.js';
 import { probeNativeVersion } from '../src/internal/native-require.js';
@@ -106,20 +104,11 @@ export async function runPreflight({
 	return { ok: true, results };
 }
 
-// The published bin is a SYMLINK in node_modules/.bin on POSIX, so argv[1] is
-// the link path while import.meta.url is the real file: comparing them
-// unresolved made `svelte-adapter-uws-preflight` a silent no-op there, and a
-// CI step or a documented stop-condition that runs it would always "pass".
-// Resolve both through the filesystem before comparing.
-function realOrSelf(path) {
-	try { return realpathSync(path); } catch { return path; }
-}
-const invoked = process.argv[1] ? realOrSelf(resolve(process.argv[1])) : null;
-const current = realOrSelf(fileURLToPath(import.meta.url));
-const isCli = invoked !== null && (process.platform === 'win32'
-	? invoked.toLowerCase() === current.toLowerCase()
-	: invoked === current);
-if (isCli) {
-	const result = await runPreflight();
-	if (!result.ok) process.exitCode = 1;
+if (isScriptEntry(import.meta.url)) {
+	if (process.argv.length === 3 && ['--help', '-h'].includes(process.argv[2])) {
+		console.log('Usage: svelte-adapter-uws-preflight\nCheck Node, platform and native addon prerequisites.');
+	} else {
+		const result = await runPreflight();
+		if (!result.ok) process.exitCode = 1;
+	}
 }

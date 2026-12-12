@@ -209,6 +209,7 @@
 		"docs",
 		"scripts/check-native-install.js",
 		"scripts/preflight.js",
+		"scripts/script-entry.js",
 		"scripts/doctor.js",
 		"scripts/check-operations-pack.js",
 		"scripts/capacity/open-arrival.mjs",
