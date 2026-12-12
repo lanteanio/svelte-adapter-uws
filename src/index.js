@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUuid } from './runtime/runtime.js';
@@ -603,9 +603,43 @@ export function serializeWsOptions(websocket, adminPath) {
 		adminPath
 	};
 }
+
+const OUTPUT_HELP = "out must be a non-empty relative path to a directory below the project root (e.g. 'build'), without '..' segments or symbolic links.";
+
+/** @param {unknown} value */
+function outputDirectory(value) {
+	// Check both separator styles so the same config is safe across build hosts.
+	if (typeof value !== 'string' || path.win32.isAbsolute(value) || /[:\0]/.test(value)) {
+		throw new Error(OUTPUT_HELP);
+	}
+	const parts = value.split(/[\\/]+/).filter(part => part && part !== '.');
+	if (!parts.length || parts.some(part => part === '..' || /[. ]$/.test(part) || !part.trim())) {
+		throw new Error(OUTPUT_HELP);
+	}
+	return path.normalize(value);
+}
+
+/**
+ * Check every existing component immediately before deleting the old output.
+ * A junction in a parent could otherwise direct rimraf outside the project.
+ * @param {string} root
+ * @param {string} directory
+ */
+function resolveOutputDirectory(root, directory) {
+	let current = path.resolve(root);
+	for (const part of directory.split(path.sep)) {
+		if (!part) continue;
+		current = path.join(current, part);
+		const entry = lstatSync(current, { throwIfNoEntry: false });
+		if (entry && !entry.isDirectory()) throw new Error(OUTPUT_HELP);
+	}
+	return current;
+}
+
 /** @type {import('./index.js').default} */
 export default function (opts = {}) {
-	const { out = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const { out: output = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const directory = outputDirectory(output);
 	if (typeof envPrefix !== 'string') throw new TypeError('envPrefix must be a string.');
 	// Readiness-gated boot warmup: render the configured paths once during the
 	// `starting` window so the SSR render path is warm before the readiness
@@ -849,6 +883,7 @@ export default function (opts = {}) {
 
 			const tmp = builder.getBuildDirectory('adapter-uws');
 
+			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory);
 			builder.rimraf(out);
 			builder.rimraf(tmp);
 			builder.mkdirp(tmp);

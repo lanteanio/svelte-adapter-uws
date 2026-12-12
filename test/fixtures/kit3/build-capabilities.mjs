@@ -74,7 +74,7 @@ if (aliasRootBuild) {
 		"import adapter from '../../../src/index.js';",
 		'export default {',
 		'	root: ' + JSON.stringify(root) + ", logLevel: 'error',",
-		"	plugins: [sveltekit({ alias: { wsroot: 'src/ws-root-alias' }, adapter: adapter({ out: " + JSON.stringify(aliasOut) + ", websocket: { handler: 'wsroot/handler.js' } }) })]",
+		"	plugins: [sveltekit({ alias: { wsroot: 'src/ws-root-alias' }, adapter: adapter({ out: " + JSON.stringify(path.basename(aliasOut)) + ", websocket: { handler: 'wsroot/handler.js' } }) })]",
 		'};',
 		''
 	].join('\n'));

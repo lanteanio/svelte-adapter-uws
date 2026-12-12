@@ -24,6 +24,8 @@ adapter({
 });
 ```
 
+Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. Set `out` to a non-empty relative path below the project root (the Vite root when provided, otherwise the working directory). Absolute paths, the root itself, `..` segments, symbolic links and junctions are refused. For portability, avoid colons and segments ending in a space or period.
+
 An unrecognized option key (top-level or under `websocket`) is warned about and ignored, with a closest-match suggestion - a config carrying a newer version's key still builds on an older adapter. A recognized key whose value the option cannot honor fails the build instead, with an error naming what the option accepts.
 
 The two probes answer different questions, and wiring them the other way round is the classic rolling-deploy outage:
