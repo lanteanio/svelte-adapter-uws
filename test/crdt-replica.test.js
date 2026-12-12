@@ -2157,8 +2157,8 @@ describe('document and update byte budgets', () => {
 	// delete of a range nobody has written yet) must not push every later
 	// unrelated edit through a full-document rebuild. The encode counter is
 	// the rebuild witness: the staged path encodes the replica at least once.
-	it.each(['clock gap', 'unknown origin', 'unknown range delete'])(
-		'keeps unrelated edits off the staged rebuild while a %s stays pending',
+	it.each(['clock gap', 'multiple gap items', 'GC with pending delete', 'unknown origin', 'unknown range delete'])(
+		'avoids a full rebuild for deferred changes and unrelated edits (%s)',
 		async (kind) => {
 			const editor = new Y.Doc();
 			const notes = editor.getText('notes');
@@ -2179,6 +2179,22 @@ describe('document and update byte budgets', () => {
 				const text = peer.getText('notes');
 				missing = captureUpdate(peer, () => text.insert(0, 'early '));
 				frame = captureUpdate(peer, () => text.insert(text.length, 'late'));
+			} else if (kind === 'multiple gap items') {
+				const text = peer.getText('notes');
+				missing = captureUpdate(peer, () => text.insert(0, 'early '));
+				frame = captureUpdate(peer, () => {
+					text.insert(text.length, 'late');
+					peer.getMap('meta').set('author', 'team');
+				});
+			} else if (kind === 'GC with pending delete') {
+				const parent = peer.getMap('meta');
+				const child = new Y.Map();
+				missing = captureUpdate(peer, () => parent.set('draft', child));
+				const prior = Y.encodeStateVector(peer);
+				child.set('note', 'discarded');
+				parent.delete('draft');
+				frame = Y.encodeStateAsUpdate(peer, prior);
+				expect(Y.decodeUpdate(frame).structs[0]).toBeInstanceOf(Y.GC);
 			} else if (kind === 'unknown origin') {
 				missing = captureUpdate(origin, () => origin.getText('notes').insert(0, 'anchor'));
 				Y.applyUpdate(peer, missing);
@@ -2203,7 +2219,14 @@ describe('document and update byte budgets', () => {
 			try {
 				await authority.acquire('t');
 				await tight.acquire('t');
-				expect(authority.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				const before = Y.encodeStateAsUpdate.mock.calls.length;
+				const held = authority.admitUpdate('t', frame);
+				expect(held).toMatchObject({ ok: true, applied: true });
+				expect(held.bytes).toEqual(frame);
+				expect(authority.admitUpdate('t', frame)).toMatchObject({ ok: true, code: 'DUPLICATE' });
+				expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(before);
+				expect(held.documentBytes).toBeGreaterThanOrEqual(retainedBytes());
+				expect(authority.documentBytes('t')).toBe(retainedBytes());
 				expect(tight.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
 				const tightBefore = tight.diff('t');
 				const edits = [

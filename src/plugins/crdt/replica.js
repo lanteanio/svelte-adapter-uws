@@ -960,6 +960,7 @@ function isAnchoredTextInsert(u8, doc) {
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
+ *   pendingOnly?: Map<number, NormalizedStruct[]> | null,
  *   clockGap?: Y.ID | null,
  *   hasComplexDelete: boolean,
  *   cascadeItems?: number,
@@ -1372,6 +1373,7 @@ function analyzeUpdate(u8, doc) {
 	}
 
 	let createsPending = pass1.restByClient.size > 0;
+	let deletesIntegrated = false;
 	let allDeletesAlreadyApplied = true;
 	let deleteScanSteps = 0;
 	let cascadeItems = 0;
@@ -1382,6 +1384,7 @@ function analyzeUpdate(u8, doc) {
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i];
 			const end = item.clock + item.len;
+			if (item.clock < baseClock) deletesIntegrated = true;
 			if (end > afterClock) {
 				createsPending = true;
 				allDeletesAlreadyApplied = false;
@@ -1435,9 +1438,11 @@ function analyzeUpdate(u8, doc) {
 		noop,
 		createsPending,
 		touchesPending,
-		clockGap: createsPending && !hasComplexDelete && !doc.store.pendingDs && numDeleteRanges === 0 &&
+		clockGap: createsPending && !doc.store.pendingDs && numDeleteRanges === 0 &&
 			decoded.structs.length === 1 && first instanceof Y.Item &&
 			first.id.clock > Y.getState(doc.store, first.id.client) ? first.id : null,
+		pendingOnly: createsPending && !hasComplexDelete && !touchesPending &&
+			!deletesIntegrated && virtualAdded.size === 0 ? incomingByClient : null,
 		hasComplexDelete,
 		cascadeItems,
 		numStructs: decoded.structs.length,
@@ -2286,30 +2291,74 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
-	 * Preview a single item whose own client clock is ahead of the replica.
-	 * Yjs parks it before inspecting its other dependencies, so the preview
-	 * needs only the pending buffer from earlier clock gaps.
+	 * Preview an update that cannot integrate a struct or delete any live
+	 * range. Only the clocks referenced by the update matter for deciding
+	 * which dependency Yjs waits for. Represent each known prefix by a
+	 * single GC span in a private store. No live items are shared or copied.
 	 * @param {TopicRecord} rec
 	 * @param {Uint8Array} u8
-	 * @param {Y.ID} gap
+	 * @param {Map<number, NormalizedStruct[]>} incoming
+	 * @param {Y.ID | null} [gap]
 	 */
-	function previewClockGap(rec, u8, gap) {
-		const previous = rec.doc.store.pendingStructs;
-		const baseBytes = previous === null ? rec.docBytesBound : rec.pendingBaseBytesBound;
+	function previewPending(rec, u8, incoming, gap) {
+		const store = rec.doc.store;
+		const previous = store.pendingStructs;
+		const holdsPending = previous !== null || store.pendingDs !== null;
+		if (holdsPending && rec.pendingBaseBytesBound === null) measurePendingBase(rec);
+		const baseBytes = holdsPending ? rec.pendingBaseBytesBound : rec.docBytesBound;
 		if (baseBytes === null) return null;
+		// A single item ahead of its own client clock is parked before any
+		// other lookup, so it needs no private document.
+		if (gap) {
+			try {
+				const addition = Y.convertUpdateFormatV1ToV2(u8);
+				const update = previous === null ? addition : Y.mergeUpdatesV2([previous.update, addition]);
+				const charge = pendingChargeOf(update, null, store);
+				if (charge < 0) return null;
+				const missing = new Map(previous?.missing);
+				missing.set(gap.client, Math.min(missing.get(gap.client) ?? gap.clock, gap.clock - 1));
+				return { pending: { missing, update }, deletes: null, bound: baseBytes + charge, baseBytes, charge };
+			} catch {
+				return null;
+			}
+		}
+		const preview = new Y.Doc({ gc });
+		const trial = preview.store;
+		/** @param {number} client */
+		function copyClock(client) {
+			if (trial.clients.has(client)) return;
+			const clock = Y.getState(store, client);
+			if (clock > 0) trial.clients.set(client, [new Y.GC(new Y.ID(client, 0), clock)]);
+		}
 		try {
-			const addition = Y.convertUpdateFormatV1ToV2(u8);
-			const update = previous === null ? addition : Y.mergeUpdatesV2([previous.update, addition]);
-			const charge = pendingChargeOf(update, null, rec.doc.store);
+			for (const [client, structs] of incoming) {
+				copyClock(client);
+				for (const s of structs) {
+					if (s.origin) copyClock(s.origin.client);
+					if (s.rightOrigin) copyClock(s.rightOrigin.client);
+					if (s.parent !== null && typeof s.parent !== 'string') copyClock(s.parent.client);
+				}
+			}
+			// Yjs replaces the buffers but mutates the missing-clock map.
+			if (previous) trial.pendingStructs = { missing: new Map(previous.missing), update: previous.update };
+			trial.pendingDs = store.pendingDs;
+			const tx = Y.transact(preview, transaction => {
+				Y.applyUpdate(preview, u8, REMOTE_ORIGIN);
+				return transaction;
+			}, REMOTE_ORIGIN);
+			if (tx.changed.size || tx.deleteSet.clients.size) return null;
+			for (const [client, clock] of tx.afterState) {
+				if (tx.beforeState.get(client) !== clock) return null;
+			}
+			const pending = trial.pendingStructs;
+			const deletes = trial.pendingDs;
+			const charge = pendingChargeOf(pending?.update ?? null, deletes, store);
 			if (charge < 0) return null;
-			const bound = baseBytes + charge;
-			const missing = new Map(previous?.missing);
-			// A retry becomes possible once the stored clock exceeds this gap.
-			const missingClock = Math.min(missing.get(gap.client) ?? gap.clock, gap.clock - 1);
-			missing.set(gap.client, missingClock);
-			return { pending: { missing, update }, bound, baseBytes, charge };
+			return { pending, deletes, bound: baseBytes + charge, baseBytes, charge };
 		} catch {
 			return null;
+		} finally {
+			preview.destroy();
 		}
 	}
 
@@ -2476,18 +2525,19 @@ export function createCrdtAuthority(options = {}) {
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
 		}
-		if (analysis.clockGap) {
-			const preview = previewClockGap(rec, u8, analysis.clockGap);
+		if (analysis.pendingOnly) {
+			const preview = previewPending(rec, u8, analysis.pendingOnly, analysis.clockGap);
 			if (preview !== null) {
-				if (sameBytes(rec.doc.store.pendingStructs?.update, preview.pending.update)) {
+				if (sameBytes(keptStructsUpdate, preview.pending?.update ?? null) && sameBytes(keptDeletes, preview.deletes)) {
 					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 				}
 				if (preview.bound <= maxDocumentBytes) {
 					// A pending-free replica's whole retained size is its
 					// integrated history, exact when its total was exact.
-					if (keptStructs === null) rec.pendingBaseExact = rec.docBytesExact;
-					rec.doc.store.pendingStructs = preview.pending;
+					if (!holdsPending) rec.pendingBaseExact = rec.docBytesExact;
+					store.pendingStructs = preview.pending;
+					store.pendingDs = preview.deletes;
 					rec.pendingBaseBytesBound = preview.baseBytes;
 					rec.pendingChargeBytes = preview.charge;
 					rec.docBytesBound = preview.bound;
@@ -2551,12 +2601,9 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytes = next.totalBytes;
 			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
+			// A second history encode is only needed if a later admission can
+			// use the separate integrated-state bound (as on a cold load).
 			rec.pendingBaseBytesBound = null;
-			if (staged.store.pendingStructs !== null || staged.store.pendingDs !== null) {
-				// Price the pending buffers once here, so later updates that
-				// leave them alone keep the fast path without an encode.
-				measurePendingBase(rec);
-			}
 			recordAdmission(topic, rec, next.encoded);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
