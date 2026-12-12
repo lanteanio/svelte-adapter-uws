@@ -96,6 +96,9 @@ describe('replay.publish', () => {
 		fail = false;
 		expect(replay.publish(platform, 'chat', 'created', 'b')).toMatchObject({ outcome: 'committed', broadcasted: true });
 		expect(replay.seq('chat')).toBe(1);
+		const [uncertain, next] = platform.calls;
+		expect(next.options.epoch).not.toBe(uncertain.options.epoch);
+		expect(replay.read('chat', 1, uncertain.options.epoch).complete).toBe(false);
 	});
 
 	it('does not relabel a retained row as safe to retry when a nested publish precedes the throw', () => {
@@ -318,6 +321,7 @@ itUWS('separates a serialization failure from a transport error after real deliv
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 1
 		});
 		const error = new Error('delivery receipt lost');
+		const before = replay.currentEpoch('feed');
 		const wrapped = {
 			publish(...args) {
 				server.platform.publish(...args);
@@ -329,6 +333,13 @@ itUWS('separates a serialization failure from a transport error after real deliv
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 2, error
 		});
 		expect(replay.seq('feed')).toBe(1);
+		// The recipient observed seq 2 before the wrapper lost the receipt.
+		// Missing the replacement seq 2 must force a fresh snapshot on resume.
+		const after = replay.publish(server.platform, 'feed', 'created', { id: 4 });
+		expect(after).toMatchObject({ outcome: 'committed', seq: 2 });
+		expect(server.platform.topicEpoch('feed')).not.toBe(before);
+		expect(replay.read('feed', 2, before).complete).toBe(false);
+		expect(replay.since('feed', 0).map((m) => m.data.id)).toEqual([2, 4]);
 
 		// A second topic isolates this committed failure from the uncertain seq.
 		ws.send(JSON.stringify({ type: 'subscribe', topic: 'retained', ref: 2 }));
@@ -348,8 +359,9 @@ itUWS('separates a serialization failure from a transport error after real deliv
 		await expect.poll(() => frames.some((frame) => frame.event === 'barrier')).toBe(true);
 		expect(frames.filter((frame) => frame.topic === 'retained' && frame.event).map((f) => f.event)).toEqual(['next']);
 		expect(frames.filter((frame) => frame.event === 'created')).toEqual([
-			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1, epoch: server.platform.topicEpoch('feed') },
-			{ topic: 'feed', event: 'created', data: { id: 3 }, seq: 2, epoch: server.platform.topicEpoch('feed') }
+			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1, epoch: before },
+			{ topic: 'feed', event: 'created', data: { id: 3 }, seq: 2, epoch: before },
+			{ topic: 'feed', event: 'created', data: { id: 4 }, seq: 2, epoch: server.platform.topicEpoch('feed') }
 		]);
 	} finally {
 		ws.terminate();

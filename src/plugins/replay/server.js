@@ -569,12 +569,18 @@ export function createReplay(options = {}) {
 		return epoch ?? vacantEpoch;
 	}
 
-	function nextVacantEpoch(avoid) {
-		observedVacantTopics.clear();
+	function freshEpoch(avoid) {
+		let next;
 		do {
 			restarts = (restarts + 1) >>> 0;
-			vacantEpoch = token(restarts);
-		} while (avoid !== undefined && (typeof avoid === 'number' ? vacantEpoch === avoid : avoid.has(vacantEpoch)));
+			next = token(restarts);
+		} while (avoid !== undefined && (typeof avoid === 'number' ? next === avoid : avoid.has(next)));
+		return next;
+	}
+
+	function nextVacantEpoch(avoid) {
+		observedVacantTopics.clear();
+		vacantEpoch = freshEpoch(avoid);
 		return vacantEpoch;
 	}
 
@@ -809,6 +815,20 @@ export function createReplay(options = {}) {
 			: { outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq, error };
 	}
 
+	// A publish can throw after sending the frame. The next counter write can
+	// reuse its number, so it must have a different generation. Keep earlier
+	// rows and the counter. Caller-assigned ids already name stable events.
+	function invalidateUncertainCursor(platform, state, event, vacant) {
+		if (state[CALLER_FLOOR] !== undefined ||
+			typeof state.topic !== 'string' || typeof event !== 'string') return;
+		const previous = state.epoch;
+		state.epoch = vacant && previous === vacantEpoch
+			? nextVacantEpoch(previous)
+			: freshEpoch(previous);
+		if (vacant) noteVacantObserved(state.topic, state.epoch);
+		syncPlatformEpoch(platform, state.topic, state.epoch);
+	}
+
 	/**
 	 * The platform call for a topic the publish just created: the topic is
 	 * marked in flight, removed again when the platform throws and nothing
@@ -840,6 +860,7 @@ export function createReplay(options = {}) {
 				topics.delete(topic);
 				unlinkTopic(state);
 				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
+				invalidateUncertainCursor(platform, state, event, true);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
@@ -943,6 +964,7 @@ export function createReplay(options = {}) {
 				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
 				state.start = prevStart;
 				state.len = prevLen;
+				invalidateUncertainCursor(platform, state, event, false);
 			}
 			return fanoutError(msg.seq, stillCurrent && state.buf[slot] === msg, err);
 		}

@@ -281,6 +281,8 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * with the original error and rolls back the row. When a nested publish
 	 * kept the row, the result is `fanout-failed` instead. Neither permits a
 	 * blind retry. Only `storage-rejected` allows a local-only fallback.
+	 * When the counter rolls back after a possible delivery the topic epoch
+	 * changes, preventing an old cursor from skipping a replacement row.
 	 * The buffer never retries or sends a second time.
 	 */
 	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions | null): ReplayPublishOutcome;
