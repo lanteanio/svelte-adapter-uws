@@ -214,6 +214,7 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 			});
 			expect(result.error).toBeUndefined();
 			expect(result.status).toBe(1);
+			expect(result.stderr).toContain('ADAPTER-ERR-TLS-FILES');
 			expect(result.stderr).toContain(name);
 			expect(result.stderr).toContain(JSON.stringify(file));
 			expect(result.stderr).toContain(reason);

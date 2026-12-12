@@ -197,7 +197,7 @@ function checkTlsFilesOrExit() {
 	try {
 		checkTlsPair(cert, key, ENV_PREFIX);
 	} catch (error) {
-		console.error('[svelte-adapter-uws] %s', error.message);
+		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_FILES, error.message));
 		process.exit(1);
 	}
 }

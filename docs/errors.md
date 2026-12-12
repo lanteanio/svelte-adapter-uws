@@ -4,7 +4,7 @@ Search this page with the exact stable ID, code, event, or beginning of the mess
 Every failure emitted as a diagnostic event is indexed below with its cause, what it means
 for traffic, whether anything recovers on its own, and what to do next: 63 entries
 against the 69 distinct diagnostic events emitted from the scanned sources, plus
-30 entries indexing consequential plain console lines that never enter the diagnostic
+31 entries indexing consequential plain console lines that never enter the diagnostic
 pipeline - each such line is printed through the registry and carries its stable ID tag, so
 the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
 informational, listed under [coverage](#emitted-diagnostic-event-coverage) with no recovery guidance
@@ -79,6 +79,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-uws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-uws] PORT=0 cannot be combined with CLUSTER_MODE=reuseport (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` |
+| [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-uws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-uws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
 | [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read) | `tls.primary.reload-read-failed` | `[tls] renewed certificate unreadable on the primary (workers gate on their own reads)` |
@@ -202,6 +203,7 @@ the stable ID tag on the line):
 - `[svelte-adapter-uws] Invalid CLUSTER_MODE: '` - [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode)
 - `[svelte-adapter-uws] PORT=0 cannot be combined with CLUSTER_MODE=reuseport (each worker would bind its own kernel-assigned port, so the workers do not share one: ` - [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port)
 - `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
+- `[svelte-adapter-uws] Invalid TLS files: ` - [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files)
 - `[svelte-adapter-uws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
 - `[tls] renewed certificate unreadable on the primary (workers gate on their own reads)` - [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read)
@@ -899,6 +901,18 @@ searchable log prefix is:
 - **Next action:** Remove CLUSTER_MODE to use the default acceptor mode on this platform, or deploy on Linux to keep reuseport.
 - **Operator shortlink:** `https://svti.me/cluster-mode`
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
+- **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-tls-files"></a>
+## `ADAPTER-ERR-TLS-FILES`
+
+- **Code/event:** `tls.config.invalid-files`
+- **Message prefix:** `[svelte-adapter-uws] Invalid TLS files: `
+- **Cause:** A configured certificate or key file could not be read, could not be parsed as PEM, or the private key does not match the certificate.
+- **Consequence:** The server exits with status 1 before opening its TLS listener.
+- **Automatic recovery:** None. The file watcher starts only after successful startup.
+- **Next action:** Check the reported path and read permissions. Set SSL_CERT and SSL_KEY to a matching PEM certificate and unencrypted private key, then restart.
+- **Runtime help:** `docs/errors.md#adapter-err-tls-files`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
 <a id="adapter-err-tls-cipher-policy"></a>

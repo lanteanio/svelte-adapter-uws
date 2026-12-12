@@ -76,6 +76,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CLUSTER_CONFIG_MODE: 'ADAPTER-ERR-CLUSTER-CONFIG-MODE',
 	CLUSTER_CONFIG_REUSEPORT: 'ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT',
 	CLUSTER_CONFIG_PORT: 'ADAPTER-ERR-CLUSTER-CONFIG-PORT',
+	TLS_FILES: 'ADAPTER-ERR-TLS-FILES',
 	TLS_CIPHER_POLICY: 'ADAPTER-ERR-TLS-CIPHER-POLICY',
 	TLS_PRIMARY_BOOT_READ: 'ADAPTER-ERR-TLS-PRIMARY-BOOT-READ',
 	TLS_PRIMARY_RELOAD_READ: 'ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ',
@@ -1050,6 +1051,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		anchor: 'adapter-err-cluster-config-reuseport',
 		help: 'docs/errors.md#adapter-err-cluster-config-reuseport',
 		link: 'https://svti.me/cluster-mode'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.TLS_FILES,
+		code: null,
+		event: 'tls.config.invalid-files',
+		component: null,
+		severity: 'fatal',
+		emission: 'console',
+		problemPrefix: null,
+		messagePrefix: '[svelte-adapter-uws] Invalid TLS files: ',
+		cause: 'A configured certificate or key file could not be read, could not be parsed as PEM, or the private key does not match the certificate.',
+		consequence: 'The server exits with status 1 before opening its TLS listener.',
+		automaticRecovery: 'None. The file watcher starts only after successful startup.',
+		nextAction: 'Check the reported path and read permissions. Set SSL_CERT and SSL_KEY to a matching PEM certificate and unencrypted private key, then restart.',
+		sources: Object.freeze(['src/runtime/index.js']),
+		anchor: 'adapter-err-tls-files',
+		help: 'docs/errors.md#adapter-err-tls-files'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
