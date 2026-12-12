@@ -60,7 +60,7 @@ const context = (overrides = {}) => ({
 	readReport,
 	qualifiedVersions,
 	listReports,
-	today: '2026-10-30',
+	today: '2026-12-12',
 	...overrides
 });
 // For edited copies of the manifest: no release to be past and no committed

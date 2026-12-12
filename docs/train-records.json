@@ -82,6 +82,8 @@
 			"qualification": {
 				"verifiedAt": "2026-12-12",
 				"reports": [
+					"docs/qualification/0.6.0-next.98/linux-x64-kit2.70.4.json",
+					"docs/qualification/0.6.0-next.98/linux-x64-kit3.4.1.json",
 					"docs/qualification/0.6.0-next.98/win32-x64-kit2.70.4.json",
 					"docs/qualification/0.6.0-next.98/win32-x64-kit3.4.1.json"
 				]
