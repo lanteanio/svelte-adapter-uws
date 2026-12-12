@@ -27,6 +27,26 @@ describe('consumer native preflight', () => {
 		expect(evaluatePreflight({ ...good, nativeVersion: null, nativeError: 'wrong ABI' }).find((r) => r.name === 'uWebSockets.js').status).toBe('fail');
 	});
 
+	it.each([
+		[{ name: 'glibc', version: '2.36' }, 'glibc >= 2.38'],
+		[{ name: 'musl', version: null }, 'use a glibc image']
+	])('keeps the platform remedy visible when the native addon also fails on %o', async (libc, remedy) => {
+		const errors = [];
+		const result = await runPreflight({
+			pkg,
+			nodeVersion: good.nodeVersion,
+			platform: 'linux',
+			arch: 'x64',
+			libc,
+			native: { nativeVersion: null, nativeError: 'addon unavailable' },
+			log() {},
+			error: line => errors.push(line)
+		});
+		expect(result.ok).toBe(false);
+		expect(errors.join('\n')).toContain(remedy);
+		expect(errors.at(-1)).toContain('platform, uWebSockets.js');
+	});
+
 	it('accepts an application override when the addon loads', () => {
 		const result = evaluatePreflight({ ...good, nativeVersion: '20.99.0' });
 		expect(result.find((r) => r.name === 'uWebSockets.js')).toEqual({
