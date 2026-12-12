@@ -23,7 +23,7 @@
 	"exports": {
 		".": {
 			"types": "./src/index.d.ts",
-			"default": "./src/index.js"
+			"default": "./src/adapter.js"
 		},
 		"./upgrade-response": {
 			"types": "./src/upgrade-response.d.ts",

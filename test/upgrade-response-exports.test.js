@@ -23,7 +23,8 @@ describe('upgradeResponse export surface (runtime vs declaration)', () => {
 	});
 
 	it('the package root runtime exports the adapter as default and does not export upgradeResponse', async () => {
-		const mod = await import('../src/index.js');
+		const mod = await import('svelte-adapter-uws');
+		expect(Object.keys(mod)).toEqual(['default']);
 		expect(typeof mod.default).toBe('function');
 		expect(mod.upgradeResponse).toBeUndefined();
 	});
