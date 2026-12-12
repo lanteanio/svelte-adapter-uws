@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Replay buffers expose a frozen `features` record. Check
-  `replay.features?.callerSeq === true` on the provider handling the write.
-
 ### Changed
 
+- `replay.publish()` returns a `ReplayPublishOutcome` directly. Replace
+  boolean checks with `result.outcome`. A platform throw, including a payload
+  serialization failure, returns the original `error` with an uncertain
+  delivery result. Only `storage-rejected` permits a local fallback.
+- Replay buffers expose a frozen `features` record. Check
+  `replay.features?.callerSeq === true` on the provider handling the write.
 - The client preserves game input ids. Lease deadlines use a monotonic
   clock. Cursor workers honor drain notices, terminal close codes and
   liveness. Cursor decoding commits only complete frames.
@@ -265,11 +266,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Compatibility:** Additive for topics published without `{ seq }`; a fifth argument that is not `undefined`, `null` or a plain object with no own key but `seq`, which was ignored before, now throws a `TypeError`. A topic refuses the other numbering until its buffer generation restarts.
   - **Detail:** [Added engineering detail](#added).
 
-- **Added: replay publishing exposes commit and transport outcomes.** `replay.publishOutcome(...)` distinguishes pre-commit storage rejection, durable rows with failed fan-out, retention failures, degraded local delivery, and indeterminate outcomes, helping callers choose durability-first or availability-first handling without blindly repeating an event during recovery or rolling upgrades.
-  - **Affects:** Applications and libraries that route publishes through in-memory or shared-backend replay buffers and need an explicit failure policy.
-  - **Action:** Detect `publishOutcome` on the buffer, call it instead of `publish()` once per logical event, and permit local availability fallback only for `storage-rejected`; reconcile indeterminate outcomes idempotently.
-  - **Requires:** No new dependency or option. A buffer without the companion keeps the legacy boolean-only path.
-  - **Compatibility:** Additive; `publish()` truthiness and throws are unchanged, and the replay module adds `features.publishOutcome` plus the `ReplayPublishOutcome` and `ReplayPublishPhase` declarations.
+- **Changed: replay publishing reports storage and delivery separately.** `replay.publish(...)` returns a structured outcome directly.
+  - **Affects:** Applications and libraries that publish through a replay buffer.
+  - **Action:** Check `result.outcome` and surface `result.error` on failure. Only `storage-rejected` permits one local fallback. Reconcile uncertain outcomes before a retry.
+  - **Requires:** Update providers and callers together.
+  - **Compatibility:** Replace boolean checks. Existing rows and cursors keep their format. The replay plugin exports the `ReplayPublishOutcome`, `ReplayPublishPhase` and `ReplayOutcomePublisher` types.
   - **Detail:** [Added engineering detail](#added).
 
 - **Added: the smooth authority counts and exposes queue evictions.** When client batches, drain rollbacks, or server injections drop queued commands at `queueCap`, the authority now tracks evictions per entity and by queue through `stats()`, invokes an optional `onEvict` callback, and emits `smooth_commands_evicted_total{queue}` when wired with a `metrics` registry.
@@ -501,7 +502,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `replay.publish(platform, topic, event, data, { seq })` stores and stamps the caller's sequence number instead of the buffer's counter. The seq is a positive safe integer, number or bigint, strictly increasing per topic, with gaps allowed; the numbering belongs to the topic name and each seq is above every seq already issued for it, across `clearTopic()`, `clear()`, eviction and restarts, because the buffer cannot tell a restarted numbering from a continued one. The first publish of a buffer generation decides how the topic is numbered, and a topic name keeps one numbering for good: publishing the other way throws an `Error` with `code: 'REPLAY_SEQ_MODE'`, a seq at or below the current one throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`, and options other than a plain object with no own key but `seq`, or a `seq` that is not a positive safe integer, throw a `TypeError`; error messages name seqs, never the topic or a refused string. On such a topic `read()` ignores the epoch and answers `complete` from what the buffer has lost - the seq before the generation's first message, raised to every seq the ring overwrote - so gaps in the numbering are not reported as missing messages. `replay()` and `since()` still answer a stale epoch as a restart; otherwise `replay()` on a topic that holds messages marks its end `truncated` for a cursor below that floor or past the topic's seq. Generations and the transport epoch behave as before. The buffer exposes its frozen `features` record with `callerSeq: true`. An older buffer can ignore the fifth argument. `ReplayPublishOptions` and `features` are declared in the plugin's types; `test/replay-caller-seq.test.js` pins each rule.
 
-- `replay.publishOutcome(...)` makes the same single publish attempt as the boolean API and returns a typed `ReplayPublishOutcome`: `committed`, `storage-rejected`, `degraded`, `fanout-failed`, `retention-failed`, or `indeterminate`, with nullable `persisted` and `broadcasted` fields, a `storage`/`retention`/`fanout`/`complete` phase, the attempted seq when known, and the operational error. The in-memory implementation observes the existing commit, rollback, nested-publish and fan-out path without changing `publish()` truthiness or throws; a false fan-out remains committed. Documentation defines durability-first and availability-first policies, including local `{ seq: false }` fallback only after confirmed pre-commit rejection, no duplicate replay/fan-out after committed or uncertain outcomes, and per-buffer feature detection for rolling versions. `test/replay-outcome.test.js` covers success, no-recipient false, caller seq, validation, transport rollback, retained nested publishes, and the real native serialization refusal.
+- `replay.publish(...)` returns `committed`, `storage-rejected`, `degraded`, `fanout-failed`, `retention-failed` or `indeterminate`. A false broadcast result can still mean storage committed. A serialization exception from the platform is returned in `error` with uncertain delivery, while option, sequence and copy failures throw before storage. See [Publish outcomes and failure policy](./docs/plugins.md#publish-outcomes-and-failure-policy).
 
 - `svelte-adapter-uws/subscriptions` exports `observeSubscriptionRemovals(ws, listener)` and `isSubscriptionSettled(ws)` so plugins can release per-connection state when a topic is removed (`platform.unsubscribe`, `trackedUnsubscribe`, `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind) or once with `null` after socket close settles accounting. The cursor plugin's viewport watcher uses the same helpers.
 

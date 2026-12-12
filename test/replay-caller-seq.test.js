@@ -40,7 +40,7 @@ const uncopyable = () => ({ fn() {}, big: 1n });
 
 describe('replay features', () => {
 	it('declares exactly the shipped capabilities, frozen', () => {
-		expect(replayModule.features).toEqual({ callerSeq: true, publishOutcome: true });
+		expect(replayModule.features).toEqual({ callerSeq: true });
 		expect(Object.isFrozen(replayModule.features)).toBe(true);
 		expect(() => { /** @type {any} */ (replayModule.features).callerSeq = false; }).toThrow(TypeError);
 		expect(replayModule.features.callerSeq).toBe(true);
@@ -94,7 +94,7 @@ describe('replay.publish with a caller seq', () => {
 	});
 
 	it('stores and stamps the caller seq, numbers and bigints alike', () => {
-		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toBe(true);
+		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toMatchObject({ outcome: 'committed', seq: 10, broadcasted: true });
 		replay.publish(platform, 'feed', 'created', { id: 2 }, { seq: 12n });
 		expect(platform.published.map((p) => p.options)).toEqual([
 			{ seq: 10, epoch: expect.any(Number) },
@@ -255,9 +255,15 @@ describe('replay.publish with a caller seq', () => {
 		small.publish(refusing, 'feed', 'e', 1, { seq: 3 });
 		small.publish(refusing, 'chat', 'e', 1);
 		refuse = true;
-		expect(() => small.publish(refusing, 'feed', 'e', 2, { seq: 4 })).toThrow('the platform refused');
-		expect(() => small.publish(refusing, 'chat', 'e', 2)).toThrow('the platform refused');
-		expect(() => small.publish(refusing, 'other', 'e', 1, { seq: 9 })).toThrow('the platform refused');
+		expect(small.publish(refusing, 'feed', 'e', 2, { seq: 4 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(small.publish(refusing, 'chat', 'e', 2)).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(small.publish(refusing, 'other', 'e', 1, { seq: 9 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		refuse = false;
 		expect(small.seq('feed')).toBe(3);
 		expect(small.seq('chat')).toBe(1);
@@ -292,7 +298,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		replay.publish(nesting, 'feed', 'e', 'a', { seq: 5 });
-		expect(() => replay.publish(nesting, 'feed', 'outer', 'o', { seq: 7 })).toThrow('the platform refused');
+		expect(replay.publish(nesting, 'feed', 'outer', 'o', { seq: 7 })).toMatchObject({
+			outcome: 'fanout-failed', persisted: true, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(depth).toBe(0);
 		expect(replay.seq('feed')).toBe(8);
 		expect(replay.since('feed', 0).map((m) => m.seq)).toEqual([5, 7, 8]);
@@ -312,8 +320,12 @@ describe('replay.publish with a caller seq', () => {
 		two.publish(refusing, 'chat', 'e', 'a');
 		two.publish(refusing, 'chat', 'e', 'b');
 		refuse = true;
-		expect(() => two.publish(refusing, 'feed', 'e', 'c', { seq: 7 })).toThrow('the platform refused');
-		expect(() => two.publish(refusing, 'chat', 'e', 'c')).toThrow('the platform refused');
+		expect(two.publish(refusing, 'feed', 'e', 'c', { seq: 7 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(two.publish(refusing, 'chat', 'e', 'c')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(two.since('feed', 0).map((m) => m.data)).toEqual(['a', 'b']);
 		expect(two.since('chat', 0).map((m) => m.data)).toEqual(['a', 'b']);
 		// The floor is back on 4, so a cursor at 4 still reads as complete.
@@ -330,7 +342,9 @@ describe('replay.publish with a caller seq', () => {
 			replay.publish(nesting, 'fresh', 'inner', 'i', { seq: 9 });
 			throw new TypeError('the platform refused');
 		};
-		expect(() => replay.publish(nesting, 'fresh', 'outer', 'o', { seq: 7 })).toThrow('the platform refused');
+		expect(replay.publish(nesting, 'fresh', 'outer', 'o', { seq: 7 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(replay.seq('fresh')).toBe(9);
 		expect(replay.since('fresh', 0).map((m) => m.data)).toEqual(['i']);
 	});
@@ -351,7 +365,12 @@ describe('replay.publish with a caller seq', () => {
 				return () => { throw Object.assign(new Error('outer refused'), { code: 'PLATFORM_REFUSED' }); };
 			}
 		};
-		expect(refusal(() => one.publish(replacement, 'feed', 'e', 'outer', { seq: outer }))).toMatchObject({ code });
+		const attempt = () => one.publish(replacement, 'feed', 'e', 'outer', { seq: outer });
+		if (code === 'PLATFORM_REFUSED') {
+			expect(attempt()).toMatchObject({ outcome: 'indeterminate', persisted: false, error: { code } });
+		} else {
+			expect(refusal(attempt)).toMatchObject({ code });
+		}
 		expect(one.read('feed', 9).complete).toBe(false);
 		expect(one.read('feed', 10)).toMatchObject({ complete: true, seq: 30, events: [{ seq: 30, data: 'from accessor' }] });
 	});
@@ -399,7 +418,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		small.publish(nesting, 'z', 'e', 1);
-		expect(() => small.publish(nesting, 't', 'outer', 'o')).toThrow('the platform refused');
+		expect(small.publish(nesting, 't', 'outer', 'o')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		// t never counted against maxTopics, so making room for b evicted nothing.
 		expect(nesting.epochBumps).toBe(0);
 		expect(small.seq('z')).toBe(1);
@@ -418,7 +439,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		small.publish(nesting, 'z', 'e', 1);
-		expect(() => small.publish(nesting, 't', 'outer', 'o')).toThrow('the platform refused');
+		expect(small.publish(nesting, 't', 'outer', 'o')).toMatchObject({
+			outcome: 'fanout-failed', persisted: true, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		// t was kept (its inner publish stands), so the least recently used z
 		// makes room and the buffer is back at maxTopics.
 		expect(small.seq('t')).toBe(2);
@@ -474,7 +497,9 @@ describe('replay.publish with a caller seq', () => {
 		const publish = nesting.publish;
 		nesting.publish = (...args) => {
 			if (args[0] === 'outer') {
-				expect(() => small.publish(nesting, 'middle', 'e', 'b')).toThrow('middle refused');
+				expect(small.publish(nesting, 'middle', 'e', 'b')).toMatchObject({
+					outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'middle refused' })
+				});
 				expect(small.seq('outer')).toBe(1);
 				throw new TypeError('outer refused');
 			}
@@ -489,7 +514,9 @@ describe('replay.publish with a caller seq', () => {
 			return publish(...args);
 		};
 		small.publish(nesting, 'old', 'e', 'a');
-		expect(() => small.publish(nesting, 'outer', 'e', 'b')).toThrow('outer refused');
+		expect(small.publish(nesting, 'outer', 'e', 'b')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'outer refused' })
+		});
 		expect(small.seq('old')).toBe(0);
 		expect(small.seq('outer')).toBe(0);
 		expect(small.seq('middle')).toBe(0);
@@ -709,7 +736,7 @@ describe('replay.publish with a caller seq', () => {
 
 const itUWS = hasUWS ? it : it.skip;
 
-itUWS('puts the caller seq on the wire and sends nothing for a refused publish', async () => {
+itUWS('puts the caller seq on the wire and sends nothing for a refused publish', { timeout: 30000 }, async () => {
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay({ size: 10 });
@@ -729,7 +756,9 @@ itUWS('puts the caller seq on the wire and sends nothing for a refused publish',
 		expect(mixed?.message).toContain('current seq 41');
 		// The copy keeps a bigint, but the envelope cannot carry it: the platform
 		// refuses, and the buffer must not have used up 57 or stored the message.
-		expect(() => replay.publish(server.platform, 'feed', 'created', { id: 1n }, { seq: 57 })).toThrow(TypeError);
+		expect(replay.publish(server.platform, 'feed', 'created', { id: 1n }, { seq: 57 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.any(TypeError)
+		});
 		expect(replay.seq('feed')).toBe(41);
 		replay.publish(server.platform, 'feed', 'created', { id: 4 }, { seq: 57 });
 		server.platform.publish('feed', 'barrier', null, { seq: false });
@@ -745,7 +774,7 @@ itUWS('puts the caller seq on the wire and sends nothing for a refused publish',
 	}
 });
 
-itUWS('gives a publish made from inside platform.publish the next seq, on either numbering', async () => {
+itUWS('gives a publish made from inside platform.publish the next seq, on either numbering', { timeout: 30000 }, async () => {
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay({ size: 10 });

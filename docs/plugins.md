@@ -194,7 +194,8 @@ export const actions = {
   send: async ({ request, platform }) => {
     const form = await request.formData();
     const msg = await db.createMessage(Object.fromEntries(form));
-    replay.publish(platform, "chat", "created", msg);
+    const result = replay.publish(platform, "chat", "created", msg);
+    if (result.outcome !== "committed") throw result.error;
   },
 };
 ```
@@ -269,9 +270,8 @@ const replay = createReplay({
   maxTopics: 100, // max tracked topics, LRU evicted (default: 100)
 });
 
-replay.publish(platform, topic, event, data); // publish + buffer; legacy boolean
+const result = replay.publish(platform, topic, event, data); // one storage and delivery outcome
 replay.publish(platform, topic, event, data, { seq }); // the same, numbered by your own seq
-await replay.publishOutcome(platform, topic, event, data); // one attempt + typed commit/transport outcome
 replay.seq(topic); // current sequence number
 replay.currentEpoch(topic); // generation of the topic's sequence
 replay.cachedEpoch(topic); // the same, synchronous on every backend
@@ -305,7 +305,7 @@ A topic that holds no messages reports the generation its first publish inherits
 When the events already carry a sequence from your own source (a database change log, a stream offset), pass it: `replay.publish(platform, topic, event, data, { seq })` stores and stamps that seq instead of the buffer's counter, so a client cursor means the same thing to the buffer and to your source, and a resume can fall back from the buffer to your source without translating offsets.
 
 - The seq is a positive safe integer (a bigint in that range is accepted) and must increase strictly per topic; gaps are fine. On a topic you number, a seq at or below its current one throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`; a value that is not a positive safe integer, and options other than a plain object with no own key but `seq`, throw a `TypeError`. Omitted options, `null`, `{}` and `{ seq: undefined }` number the topic from the counter. A `TypeError` comes before the mode check below, and the mode check before the increase check. The error classes and codes are the contract; messages name seqs, never the topic or a refused string. Cursors passed to `read()`, `since()` and `replay()` stay numbers, as every seq the buffer reports is.
-- When `publish()` throws, whether the buffer refused the call, the data could not be copied, or `platform.publish()` threw, no seq is used up, nothing is stored or sent, and no other topic is evicted, so a retry may use the same seq. (If code the platform ran while serializing the data, such as a `toJSON`, published to the same topic before the throw, the undo is skipped: that publish keeps its message, and this one's message is not removed although it was never sent, with the topic kept as after a successful publish, so neither seq is reused.)
+- Malformed options, sequence refusals, failure to copy the data and failure to resolve the platform method throw before the buffer writes. After the call to `platform.publish()` begins, check the [outcome](#publish-outcomes-and-failure-policy) before deciding whether to reuse a sequence.
 - Your numbering is the persistent order of the topic name, like a change-log offset: every seq is above every seq already issued for that name, including after `clearTopic()`, `clear()`, an eviction or a process restart. The buffer starts each generation empty and cannot tell a restarted numbering from a continued one, so a cursor from an old numbering would read as complete against a new one. To start a numbering over, publish under a new topic name; `clearTopic()` only drops what the buffer holds.
 - The first publish of a topic's generation decides how it is numbered. Publishing without `{ seq }` to a topic you numbered, or with one to a topic the counter numbers, throws an `Error` with `code: 'REPLAY_SEQ_MODE'`. The buffer forgets that decision when the generation ends, so keep each topic name on one numbering for good: a name the counter numbered earlier, numbered by you now (or the reverse), would hand an old cursor a different history with matching numbers.
 - `read(topic, seq, epoch)` on such a topic ignores `epoch`, because the numbers are yours and stay meaningful across buffer generations. `complete` is true when the buffer has lost nothing above the cursor: the cursor is not past `seq`, and is at or above the floor, which is one below the seq of the generation's first message, raised to each seq the ring overwrites after that. A topic with no messages has no numbering yet and answers like any other: incomplete for a cursor without an epoch.
@@ -323,20 +323,20 @@ The module's frozen `features` record describes instances its own factory create
 
 #### Publish outcomes and failure policy
 
-`publishOutcome(platform, topic, event, data, options?)` is the typed companion to `publish()`. It makes **one** storage-and-fan-out attempt through the same path; call it instead of, never alongside, `publish()` for a logical event. The in-memory buffer returns its outcome synchronously, a shared backend can return a Promise, and `await` handles both. The existing `publish()` keeps its exact boolean and throw behavior. In particular, `false` still means the platform's ordinary answer (normally no local recipients), not a storage rollback.
-
-The outcome discriminates these cases:
+`replay.publish(platform, topic, event, data, options?)` returns a `ReplayPublishOutcome` for one attempt. Check `result.outcome` even when there are no subscribers. A result object is always truthy. The in-memory buffer returns synchronously. A shared backend may return a Promise, so `await` works with either.
 
 | `outcome` | `persisted` | `broadcasted` | `phase` | Meaning |
 |---|---|---|---|---|
 | `committed` | `true` | boolean | `complete` | The row committed and the publish attempt completed. False broadcast is still committed. |
 | `storage-rejected` | `false` | `false` | `storage` | The backend proved rejection before commit and attempted no fan-out. |
 | `degraded` | `false` | boolean | `complete` | An availability-first backend already did its local-only fallback after confirmed storage rejection. |
-| `fanout-failed` | `true` | `null` | `fanout` | The durable row committed, then transport threw; some recipients may already have the event. |
+| `fanout-failed` | `true` | `null` | `fanout` | Storage committed and live delivery failed. Some recipients may already have the event. |
 | `retention-failed` | `true` | boolean or `null` | `retention` | The row committed, but retention maintenance failed. Retry maintenance, not the event. |
 | `indeterminate` | boolean or `null` | boolean or `null` | `storage`, `retention`, or `fanout` | A lost acknowledgement or partial transport prevents a safe commit/delivery conclusion. |
 
-`seq` is present when the attempted or committed sequence is known (and omitted on confirmed pre-commit rejections `storage-rejected` and `degraded`), and `error` preserves the operational failure. Null `persisted` means a lost storage acknowledgement left commit unknown; null `broadcasted` means transport may be partial. The in-memory buffer can roll its row back after a platform throw, but still returns `indeterminate` with `persisted: false`, because rollback cannot retract bytes a transport already sent. If a nested publish kept the row in the same topic generation, it returns `fanout-failed` instead; if the topic was cleared or evicted during the throw, `persisted` is `false` (`indeterminate`). Caller-input, malformed-option, invalid-platform, and sequence refusals continue to throw rather than becoming retryable operational outcomes.
+The result carries `seq` when known, except on `storage-rejected` and `degraded`. A lost storage acknowledgement leaves `persisted: null`. A transport failure can leave `broadcasted: null` even after partial delivery.
+
+The in-memory buffer reports commitment to its volatile ring. If it cannot allocate a ring, it returns `storage-rejected` without attempting delivery. If `platform.publish()` throws, it rolls back the row when possible and reports `indeterminate` with `persisted: false`. A nested publish can keep the row, producing `fanout-failed` instead. A cleared, evicted or overwritten row counts as absent. The original exception is in `error`, including a serialization failure inside the platform (for example a bigint or a throwing `toJSON`). An earlier copy failure throws directly. The buffer never retries automatically.
 
 For a **durability-first** caller, accept a committed row and surface any fan-out or retention degradation separately. `fanout-failed` and `retention-failed` are not failed writes: clients can recover a stored row through ordinary per-connection replay. Do not insert the event again and do not use `replay()` as a live-topic retry, which would duplicate it for recipients of a partial fan-out. Treat `degraded` as failing the durability requirement, and reconcile `indeterminate` through a stable application event id or a backend's idempotent-publish operation before any retry. A confirmed `storage-rejected` can be failed or retried through that same idempotency discipline.
 
@@ -344,16 +344,18 @@ For an **availability-first** caller, either enable the backend's local-fanout-o
 
 <!-- doc-code: ambient names="replay,platform,topic,event,data" -->
 ```js
-const result = await replay.publishOutcome(platform, topic, event, data);
+const result = await replay.publish(platform, topic, event, data);
 if (result.outcome === 'storage-rejected') {
-  platform.publish(topic, event, data, { seq: false });
+  platform.publish(topic, event, data, { seq: false, relay: false });
+} else if (result.outcome !== 'committed') {
+  // Report the failure to the application without triggering a retry.
+  throw result.error;
 }
-// 'degraded' already includes local fan-out: never publish it a second time.
 ```
 
 Do not apply that fallback to `indeterminate`, `fanout-failed`, or `retention-failed`; their write committed or may have committed. `committed` with `broadcasted: false` is not a fallback condition either. A backend returning `degraded` has already broadcast locally, however that boolean answered. If the local fallback itself throws, treat the result as `indeterminate` with `broadcasted: null`, not as another fallback opportunity.
 
-During a rolling upgrade, detect the method on the actual buffer: `typeof replay.publishOutcome === 'function'`. The namespace flag `features?.publishOutcome === true` describes buffers created by this module, not an extension object. A new caller meeting an older buffer can keep its existing boolean path, but cannot manufacture commit knowledge by catching `publish()`; an older caller meeting a newer buffer keeps calling the unchanged boolean API. Shared backends can add the compatible companion without a core runtime import or a peer-version floor. No outcome changes existing boolean truthiness.
+Upgrade the caller and provider together. Replace boolean tests with a check of `result.outcome`. The return value changes no stored events or cursors.
 
 #### Client API
 

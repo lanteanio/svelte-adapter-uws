@@ -13,17 +13,20 @@ function recordingPlatform() {
 	};
 }
 
-describe('replay.publishOutcome', () => {
-	it('reports one committed publish without changing the boolean companion', () => {
+describe('replay.publish', () => {
+	it('reports a single commit directly from publish', () => {
 		const replay = createReplay();
 		const platform = recordingPlatform();
-		const outcome = replay.publishOutcome(platform, 'chat', 'created', { id: 1 });
+		const outcome = replay.publish(platform, 'chat', 'created', { id: 1 });
 
 		expect(outcome).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 1
 		});
 		expect(platform.calls).toHaveLength(1);
-		expect(replay.publish(platform, 'chat', 'created', { id: 2 })).toBe(true);
+		expect(replay.publish(platform, 'chat', 'created', { id: 2 })).toMatchObject({
+			outcome: 'committed', seq: 2, broadcasted: true
+		});
+		expect(replay).not.toHaveProperty('publishOutcome');
 		expect(platform.calls).toHaveLength(2);
 	});
 
@@ -35,10 +38,10 @@ describe('replay.publishOutcome', () => {
 			return false;
 		};
 
-		expect(replay.publishOutcome(platform, 'quiet', 'created', 'a')).toEqual({
+		expect(replay.publish(platform, 'quiet', 'created', 'a')).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: false, phase: 'complete', seq: 1
 		});
-		expect(replay.publish(platform, 'quiet', 'created', 'b')).toBe(false);
+		expect(replay.publish(platform, 'quiet', 'created', 'b')).toMatchObject({ outcome: 'committed', broadcasted: false });
 		expect(replay.since('quiet', 0).map((message) => message.data)).toEqual(['a', 'b']);
 	});
 
@@ -52,7 +55,7 @@ describe('replay.publishOutcome', () => {
 			return result;
 		};
 
-		expect(replay.publishOutcome(platform, 'feed', 'outer', 'o', { seq: 5 })).toEqual({
+		expect(replay.publish(platform, 'feed', 'outer', 'o', { seq: 5 })).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 5
 		});
 		expect(replay.since('feed', 0).map((message) => [message.event, message.seq])).toEqual([
@@ -63,8 +66,8 @@ describe('replay.publishOutcome', () => {
 	it('keeps caller-input refusals as throws without attempting fan-out', () => {
 		const replay = createReplay();
 		const platform = recordingPlatform();
-		expect(() => replay.publishOutcome(platform, 'feed', 'created', 'a', { seq: 0 })).toThrow(TypeError);
-		expect(() => replay.publishOutcome(platform, 'feed', 'created', 'a', { seq: 1, extra: true })).toThrow(TypeError);
+		expect(() => replay.publish(platform, 'feed', 'created', 'a', { seq: 0 })).toThrow(TypeError);
+		expect(() => replay.publish(platform, 'feed', 'created', 'a', { seq: 1, extra: true })).toThrow(TypeError);
 		expect(platform.calls).toHaveLength(0);
 		expect(replay.seq('feed')).toBe(0);
 	});
@@ -81,7 +84,7 @@ describe('replay.publishOutcome', () => {
 			return true;
 		};
 
-		const outcome = replay.publishOutcome(platform, 'chat', 'created', 'a');
+		const outcome = replay.publish(platform, 'chat', 'created', 'a');
 		expect(outcome).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 1, error
 		});
@@ -91,7 +94,7 @@ describe('replay.publishOutcome', () => {
 		expect(platform.calls).toHaveLength(1);
 
 		fail = false;
-		expect(replay.publish(platform, 'chat', 'created', 'b')).toBe(true);
+		expect(replay.publish(platform, 'chat', 'created', 'b')).toMatchObject({ outcome: 'committed', broadcasted: true });
 		expect(replay.seq('chat')).toBe(1);
 	});
 
@@ -109,7 +112,7 @@ describe('replay.publishOutcome', () => {
 			return true;
 		};
 
-		expect(replay.publishOutcome(platform, 'feed', 'outer', 'o', { seq: 5 })).toEqual({
+		expect(replay.publish(platform, 'feed', 'outer', 'o', { seq: 5 })).toEqual({
 			outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq: 5, error
 		});
 		expect(platform.calls.map((call) => call.event)).toEqual(['outer', 'inner']);
@@ -118,23 +121,42 @@ describe('replay.publishOutcome', () => {
 		]);
 	});
 
-	it('preserves the legacy throw and rollback on the same failure seam', () => {
-		const replay = createReplay();
-		const error = new Error('refused');
+	it('reports failure to allocate a ring before attempting delivery', () => {
+		// This length is outside the JS array range and fails without allocating.
+		const replay = createReplay({ size: 2 ** 32 });
 		const platform = recordingPlatform();
-		platform.publish = () => { throw error; };
-		expect(() => replay.publish(platform, 'chat', 'created', 'a')).toThrow(error);
+		expect(replay.publish(platform, 'chat', 'created', 'a', { seq: 5 })).toEqual({
+			outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error: expect.any(RangeError)
+		});
 		expect(replay.seq('chat')).toBe(0);
 		expect(replay.since('chat', 0)).toEqual([]);
+		expect(platform.calls).toEqual([]);
+	});
+
+	it.each([true, false])('does not claim a row overwritten by a nested publish, new topic %s', (fresh) => {
+		const replay = createReplay({ size: 1 });
+		const error = new Error('fan-out failed');
+		const platform = recordingPlatform();
+		if (!fresh) replay.publish(platform, 'chat', 'seed', 0);
+		const result = replay.publish({
+			publish() {
+				replay.publish(platform, 'chat', 'inner', 2);
+				throw error;
+			}
+		}, 'chat', 'outer', 1);
+		expect(result).toEqual({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: fresh ? 1 : 2, error
+		});
+		expect(replay.since('chat', 0).map((m) => m.event)).toEqual(['inner']);
 	});
 
 	it('covers existing-topic success, rollback, full-ring caller-floor rollback, and nested fanout-failed', () => {
 		const replay = createReplay({ size: 2 });
 		const platform = recordingPlatform();
-		expect(replay.publishOutcome(platform, 'feed', 'a', 1, { seq: 10 })).toEqual({
+		expect(replay.publish(platform, 'feed', 'a', 1, { seq: 10 })).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 10
 		});
-		expect(replay.publishOutcome(platform, 'feed', 'b', 2, { seq: 20 })).toEqual({
+		expect(replay.publish(platform, 'feed', 'b', 2, { seq: 20 })).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 20
 		});
 
@@ -152,7 +174,7 @@ describe('replay.publishOutcome', () => {
 			return original.call(this, topic, event, data, options);
 		};
 
-		const rolled = replay.publishOutcome(platform, 'feed', 'c', 3, { seq: 30 });
+		const rolled = replay.publish(platform, 'feed', 'c', 3, { seq: 30 });
 		expect(rolled).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 30, error: boom
 		});
@@ -162,7 +184,7 @@ describe('replay.publishOutcome', () => {
 
 		// Nested publish on existing topic keeps row in same generation -> fanout-failed.
 		mode = 'nested-throw';
-		const retained = replay.publishOutcome(platform, 'feed', 'outer', 3, { seq: 30 });
+		const retained = replay.publish(platform, 'feed', 'outer', 3, { seq: 30 });
 		expect(retained).toEqual({
 			outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq: 30, error: boom
 		});
@@ -183,7 +205,7 @@ describe('replay.publishOutcome', () => {
 				return true;
 			}
 		};
-		expect(r1.publishOutcome(/** @type {any} */ (p1), 'room', 'first', 'x')).toEqual({
+		expect(r1.publish(/** @type {any} */ (p1), 'room', 'first', 'x')).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 1, error: boom
 		});
 		expect(r1.since('room', 0).map((m) => m.event)).toEqual(['replacement']);
@@ -198,7 +220,7 @@ describe('replay.publishOutcome', () => {
 				throw boom;
 			}
 		};
-		expect(r2.publishOutcome(/** @type {any} */ (p2), 'room', 'second', 2)).toEqual({
+		expect(r2.publish(/** @type {any} */ (p2), 'room', 'second', 2)).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 2, error: boom
 		});
 		expect(r2.seq('room')).toBe(0);
@@ -215,7 +237,7 @@ describe('replay.publishOutcome', () => {
 				return true;
 			}
 		};
-		expect(r3.publishOutcome(/** @type {any} */ (p3), 'room', 'second', 2)).toEqual({
+		expect(r3.publish(/** @type {any} */ (p3), 'room', 'second', 2)).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 2, error: boom
 		});
 		expect(r3.seq('room')).toBe(0);
@@ -223,17 +245,17 @@ describe('replay.publishOutcome', () => {
 
 	it('throws synchronously on missing/invalid platform, mutated cached platform, sequence refusals, and uncopyable data', () => {
 		const replay = createReplay();
-		expect(() => replay.publishOutcome(/** @type {any} */ (null), 'chat', 'a', 1)).toThrow(TypeError);
-		expect(() => replay.publishOutcome(/** @type {any} */ (undefined), 'chat', 'a', 1)).toThrow(TypeError);
-		expect(() => replay.publishOutcome(/** @type {any} */ ({}), 'chat', 'a', 1)).toThrow(TypeError);
-		expect(() => replay.publishOutcome(/** @type {any} */ ('chat'), 'created', 'a', 1)).toThrow(TypeError);
+		expect(() => replay.publish(/** @type {any} */ (null), 'chat', 'a', 1)).toThrow(TypeError);
+		expect(() => replay.publish(/** @type {any} */ (undefined), 'chat', 'a', 1)).toThrow(TypeError);
+		expect(() => replay.publish(/** @type {any} */ ({}), 'chat', 'a', 1)).toThrow(TypeError);
+		expect(() => replay.publish(/** @type {any} */ ('chat'), 'created', 'a', 1)).toThrow(TypeError);
 		expect(replay.seq('chat')).toBe(0);
 
 		// Previously cached platform whose publish method is deleted or replaced by a throwing getter.
 		const cached = recordingPlatform();
-		expect(replay.publishOutcome(cached, 'chat', 'ok', 1).outcome).toBe('committed');
+		expect(replay.publish(cached, 'chat', 'ok', 1).outcome).toBe('committed');
 		delete /** @type {any} */ (cached).publish;
-		expect(() => replay.publishOutcome(cached, 'chat', 'deleted', 2)).toThrow(TypeError);
+		expect(() => replay.publish(cached, 'chat', 'deleted', 2)).toThrow(TypeError);
 		expect(replay.seq('chat')).toBe(1);
 
 		const getterErr = new Error('accessor boom');
@@ -241,27 +263,27 @@ describe('replay.publishOutcome', () => {
 			configurable: true,
 			get() { throw getterErr; }
 		});
-		expect(() => replay.publishOutcome(cached, 'chat', 'getter', 3)).toThrow(getterErr);
+		expect(() => replay.publish(cached, 'chat', 'getter', 3)).toThrow(getterErr);
 		expect(replay.seq('chat')).toBe(1);
 
 		// Sequence mode and non-increasing refusals throw before touching platform.
 		const p = recordingPlatform();
-		expect(() => replay.publishOutcome(p, 'chat', 'mixed', 1, { seq: 5 })).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_MODE' }));
-		expect(replay.publishOutcome(p, 'custom', 'a', 1, { seq: 5 }).outcome).toBe('committed');
-		expect(() => replay.publishOutcome(p, 'custom', 'b', 2)).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_MODE' }));
-		expect(() => replay.publishOutcome(p, 'custom', 'c', 3, { seq: 5 })).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_NOT_INCREASING' }));
+		expect(() => replay.publish(p, 'chat', 'mixed', 1, { seq: 5 })).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_MODE' }));
+		expect(replay.publish(p, 'custom', 'a', 1, { seq: 5 }).outcome).toBe('committed');
+		expect(() => replay.publish(p, 'custom', 'b', 2)).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_MODE' }));
+		expect(() => replay.publish(p, 'custom', 'c', 3, { seq: 5 })).toThrow(expect.objectContaining({ code: 'REPLAY_SEQ_NOT_INCREASING' }));
 
 		// Uncopyable data (cyclic object with throwing toJSON / symbol-only non-cloneable) throws before attempt.
 		const cyclic = /** @type {any} */ ({ fn: () => {} });
 		cyclic.self = cyclic;
-		expect(() => replay.publishOutcome(p, 'custom', 'bad', cyclic, { seq: 6 })).toThrow(TypeError);
+		expect(() => replay.publish(p, 'custom', 'bad', cyclic, { seq: 6 })).toThrow(TypeError);
 		expect(replay.seq('custom')).toBe(5);
 	});
 });
 
 const itUWS = hasUWS ? it : it.skip;
 
-itUWS('reports a real platform serialization failure without storing or sending the row', async () => {
+itUWS('separates a serialization failure from a transport error after real delivery', { timeout: 30000 }, async () => {
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay();
@@ -273,20 +295,61 @@ itUWS('reports a real platform serialization failure without storing or sending 
 		ws.send(JSON.stringify({ type: 'subscribe', topic: 'feed', ref: 1 }));
 		await expect.poll(() => frames.some((frame) => frame.type === 'subscribed')).toBe(true);
 
-		const refused = replay.publishOutcome(server.platform, 'feed', 'created', { id: 1n });
+		const full = createReplay({ size: 2 ** 32 });
+		const rejected = full.publish(server.platform, 'feed', 'created', { id: 0 });
+		expect(rejected).toEqual({
+			outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error: expect.any(RangeError)
+		});
+		const refused = replay.publish(server.platform, 'feed', 'created', 1n);
 		expect(refused).toMatchObject({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 1
 		});
 		expect(refused.error).toBeInstanceOf(TypeError);
+		const badJson = new Error('invalid data');
+		class Row { toJSON() { throw badJson; } }
+		const invalid = replay.publish(server.platform, 'feed', 'created', new Row());
+		expect(invalid).toEqual({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 1, error: badJson
+		});
+		expect(invalid.error).toBe(badJson);
 		expect(replay.seq('feed')).toBe(0);
 
-		expect(replay.publishOutcome(server.platform, 'feed', 'created', { id: 2 })).toEqual({
+		expect(replay.publish(server.platform, 'feed', 'created', { id: 2 })).toEqual({
 			outcome: 'committed', persisted: true, broadcasted: true, phase: 'complete', seq: 1
 		});
+		const error = new Error('delivery receipt lost');
+		const wrapped = {
+			publish(...args) {
+				server.platform.publish(...args);
+				throw error;
+			}
+		};
+		const uncertain = replay.publish(wrapped, 'feed', 'created', { id: 3 });
+		expect(uncertain).toEqual({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 2, error
+		});
+		expect(replay.seq('feed')).toBe(1);
+
+		// A second topic isolates this committed failure from the uncertain seq.
+		ws.send(JSON.stringify({ type: 'subscribe', topic: 'retained', ref: 2 }));
+		await expect.poll(() => frames.some((f) => f.type === 'subscribed' && f.topic === 'retained')).toBe(true);
+		const unavailable = {
+			publish() {
+				replay.publish(server.platform, 'retained', 'next', 2);
+				throw error;
+			}
+		};
+		const stored = replay.publish(unavailable, 'retained', 'missing', 1);
+		expect(stored).toEqual({
+			outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq: 1, error
+		});
+		expect(replay.since('retained', 0).map((m) => m.event)).toEqual(['missing', 'next']);
 		server.platform.publish('feed', 'barrier', null, { seq: false });
 		await expect.poll(() => frames.some((frame) => frame.event === 'barrier')).toBe(true);
+		expect(frames.filter((frame) => frame.topic === 'retained' && frame.event).map((f) => f.event)).toEqual(['next']);
 		expect(frames.filter((frame) => frame.event === 'created')).toEqual([
-			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1, epoch: server.platform.topicEpoch('feed') }
+			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1, epoch: server.platform.topicEpoch('feed') },
+			{ topic: 'feed', event: 'created', data: { id: 3 }, seq: 2, epoch: server.platform.topicEpoch('feed') }
 		]);
 	} finally {
 		ws.terminate();

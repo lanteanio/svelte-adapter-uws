@@ -56,9 +56,9 @@ describe('replay plugin - server', () => {
 			]);
 		});
 
-		it('returns platform.publish result', () => {
+		it('includes the platform result in the committed outcome', () => {
 			const result = replay.publish(mockPlatform, 'chat', 'created', { id: 1 });
-			expect(result).toBe(true);
+			expect(result).toEqual({ outcome: 'committed', phase: 'complete', persisted: true, broadcasted: true, seq: 1 });
 		});
 
 		it('stamps the buffer authoritative seq onto the broadcast publish', () => {

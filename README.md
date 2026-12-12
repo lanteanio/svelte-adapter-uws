@@ -2793,6 +2793,8 @@ See [Limitations](./docs/plugins.md#limitations).
 ### Replay (SSR gap)
 
 `svelte-adapter-uws/plugins/replay`, `svelte-adapter-uws/plugins/replay/client`: see [Replay (SSR gap)](./docs/plugins.md#replay-ssr-gap).
+`replay.publish()` returns a [storage and delivery outcome](./docs/plugins.md#publish-outcomes-and-failure-policy).
+Check `result.outcome` before retrying a write.
 Check `replay.features?.callerSeq === true` on the installed buffer before passing a source sequence.
 
 #### How it works

@@ -296,10 +296,8 @@ const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
  * - `callerSeq`: `publish(..., { seq })` stores and stamps the caller's seq.
  *   A buffer without the flag ignores the fifth argument and numbers the
  *   topic from its own counter.
- * - `publishOutcome`: `publishOutcome(...)` reports commit and transport
- *   outcomes without changing the boolean `publish(...)` contract.
  */
-export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true, publishOutcome: true });
+export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 
 /**
  * @typedef {Object} ReplayOptions
@@ -348,10 +346,10 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
 
 /**
  * The result of one publish attempt. `broadcasted` is null when a throw leaves
- * partial transport delivery unknown. A false broadcast is the legacy no-local-
- * recipient answer, not a storage failure. Expected operational failures return
- * an outcome; caller-input refusals still throw. A local fallback that throws
- * is indeterminate, never a second fallback opportunity.
+ * partial delivery unknown. A false broadcast is a completed platform call.
+ * Invalid options, sequences, platform access and copy failures throw before
+ * the attempt. A platform throw, including a serialization failure, goes in
+ * the outcome's error field. Never repeat an uncertain delivery.
  *
  * @typedef {Object} ReplayPublishOutcome
  * @property {'committed' | 'storage-rejected' | 'degraded' | 'fanout-failed' | 'retention-failed' | 'indeterminate'} outcome
@@ -365,18 +363,14 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
 /**
  * @typedef {Object} ReplayBuffer
  * @property {typeof features} features - Capabilities of this buffer.
- * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => boolean} publish -
+ * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => ReplayPublishOutcome} publish -
  *   Publish a message through the buffer. Stores it with a sequence number, then
- *   calls platform.publish() as normal. Returns the result of platform.publish().
+ *   reports the storage and delivery results of one platform.publish() call.
  *   With `{ seq }` the caller's seq is stored and stamped; mixing numberings on
  *   a topic throws `REPLAY_SEQ_MODE`, a seq that does not increase throws
  *   `REPLAY_SEQ_NOT_INCREASING`, and malformed options or a seq that is not a
  *   positive safe integer throw a TypeError. When it throws, no seq is used up,
  *   nothing is stored or sent, and no other topic is evicted.
- * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => ReplayPublishOutcome} publishOutcome -
- *   Make the same single publish attempt and report its commit and transport
- *   outcome instead of throwing an expected platform fan-out failure. Does not
- *   change publish(), and never performs a fallback or a second fan-out.
  * @property {(topic: string) => number} seq -
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
@@ -468,7 +462,8 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   send: async ({ request, platform }) => {
  *     const data = Object.fromEntries(await request.formData());
  *     const msg = await db.createMessage(data);
- *     replay.publish(platform, 'chat', 'created', msg);
+ *     const result = replay.publish(platform, 'chat', 'created', msg);
+ *     if (result.outcome !== 'committed') throw result.error;
  *   }
  * };
  * ```
@@ -801,6 +796,19 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
+	/** @param {number} seq @param {boolean} broadcasted @returns {ReplayPublishOutcome} */
+	function committed(seq, broadcasted) {
+		return { outcome: 'committed', persisted: true, broadcasted, phase: 'complete', seq };
+	}
+
+	/** @param {number} seq @param {boolean} retained @param {unknown} error @returns {ReplayPublishOutcome} */
+	function fanoutError(seq, retained, error) {
+		// Undoing a local write cannot retract bytes already sent by a platform.
+		return retained
+			? { outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq, error }
+			: { outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq, error };
+	}
+
 	/**
 	 * The platform call for a topic the publish just created: the topic is
 	 * marked in flight, removed again when the platform throws and nothing
@@ -813,31 +821,27 @@ export function createReplay(options = {}) {
 	 * @param {unknown} data
 	 * @param {TopicState} state
 	 * @param {number} seq
-	 * @param {{ seq: number, attempted: boolean, persisted: boolean } | undefined} observation
-	 * @returns {boolean}
+	 * @param {boolean} wasObservedVacant
+	 * @returns {ReplayPublishOutcome}
 	 */
-	function publishNew(platform, publishFn, topic, event, data, state, seq, observation, wasObservedVacant) {
+	function publishNew(platform, publishFn, topic, event, data, state, seq, wasObservedVacant) {
 		const outermost = firstPending === noPending;
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
 		try {
-			if (observation) observation.attempted = true;
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			syncPlatformEpoch(platform, topic, state.epoch);
 			noteDelivered(topic, state.epoch, seq);
-			return result;
+			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			let rolledBack = false;
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
 				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
-				rolledBack = true;
 			}
-			if (observation) observation.persisted = stillCurrent && !rolledBack;
-			throw err;
+			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
 			if (outermost) firstPending = noPending;
 			else if (marked) nestedPending?.delete(topic);
@@ -846,17 +850,14 @@ export function createReplay(options = {}) {
 	}
 
 	/**
-	 * Internal publish path shared by publish() and publishOutcome().
-	 * Observation stays private so buffer.publish keeps its exact five-argument contract.
 	 * @param {import('../../index.js').Platform} platform
 	 * @param {string} topic
 	 * @param {string} event
 	 * @param {unknown} data
 	 * @param {ReplayPublishOptions | null} [options]
-	 * @param {{ seq: number, attempted: boolean, persisted: boolean }} [observation]
-	 * @returns {boolean}
+	 * @returns {ReplayPublishOutcome}
 	 */
-	function publishWithObservation(platform, topic, event, data, options, observation) {
+	function publish(platform, topic, event, data, options) {
 		// The buffer's own refusals and the copy of the data come first and
 		// change nothing. The copy runs before the topic is read, because it
 		// can run application code (a getter, a toJSON) that publishes to
@@ -866,49 +867,39 @@ export function createReplay(options = {}) {
 		if (data != null && typeof data === 'object') {
 			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 		}
-		let state = topics.get(topic);
-		let prevFloor = floorForPublish(state, seq);
 		if (platform == null) {
 			throw new TypeError('replay: platform must be an object with a publish() method');
 		}
-		// Resolve and validate platform.publish before mutating buffer state or
-		// marking an operational attempt, so missing/invalid platforms and
-		// throwing accessors always throw cleanly rather than turning into an
-		// operational outcome. Re-read topic state in case the accessor mutated it.
+		// A publish getter can itself change the topic. Read it before the ring.
 		const publishFn = platform.publish;
 		if (typeof publishFn !== 'function') {
 			throw new TypeError('replay: platform.publish must be a function');
 		}
-		if (platform !== lastPlatform) {
-			state = topics.get(topic);
-			prevFloor = floorForPublish(state, seq);
-			lastPlatform = platform;
-		} else {
-			state = topics.get(topic);
-			prevFloor = floorForPublish(state, seq);
-		}
-		// Commit before calling the platform: a delivery policy can publish to
-		// this buffer again from inside platform.publish, and that publish
-		// must see this one's seq. The platform refuses (a name that is not a
-		// string, data the envelope cannot carry) before it delivers anything,
-		// so when it throws, only code it ran while serializing the data (a
-		// toJSON or a getter) could have published in between; the undo below
-		// runs only when nothing published to this topic meanwhile, and then
-		// restores exactly what this call changed. The eviction that makes
-		// room for a new topic waits until the platform call has ended, and
-		// does not happen when the undo removed the topic again.
+		let state = topics.get(topic);
+		const prevFloor = floorForPublish(state, seq);
+		lastPlatform = platform;
+		// Nested publishes need to see the assigned seq. Only roll it back if
+		// the platform throws before another publish advances the same topic.
 		if (state === undefined) {
 			const firstSeq = seq ?? 1;
-			const buf = new Array(maxSize);
+			let buf;
+			try {
+				buf = new Array(maxSize);
+			} catch (error) {
+				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+			}
 			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
 			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false);
-			const wasObservedVacant = observedVacantTopics.delete(topic);
 			state = { topic, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
-			topics.set(topic, state);
+			try {
+				topics.set(topic, state);
+			} catch (error) {
+				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+			}
+			const wasObservedVacant = observedVacantTopics.delete(topic);
 			appendTopic(state);
-			if (observation) observation.seq = firstSeq;
-			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, observation, wasObservedVacant);
+			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, wasObservedVacant);
 		}
 		touchTopicState(state);
 		// Push into the ring. start + len stays below twice the size, so one
@@ -932,9 +923,7 @@ export function createReplay(options = {}) {
 			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 		}
 		state.buf[slot] = msg;
-		if (observation) observation.seq = msg.seq;
 		try {
-			if (observation) observation.attempted = true;
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
 			// instead of letting platform.publish allocate an independent
 			// in-memory counter. Without this the wire seq and the replay seq
@@ -945,20 +934,17 @@ export function createReplay(options = {}) {
 			const result = publishFn.call(platform, topic, event, data, { seq: msg.seq, epoch: state.epoch });
 			syncPlatformEpoch(platform, topic, state.epoch);
 			noteDelivered(topic, state.epoch, msg.seq);
-			return result;
+			return committed(msg.seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			let rolledBack = false;
 			if (stillCurrent && state.seq === msg.seq) {
 				state.buf[slot] = overwritten;
 				state.seq = prevSeq;
 				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
 				state.start = prevStart;
 				state.len = prevLen;
-				rolledBack = true;
 			}
-			if (observation) observation.persisted = stillCurrent && !rolledBack;
-			throw err;
+			return fanoutError(msg.seq, stillCurrent && state.buf[slot] === msg, err);
 		}
 	}
 
@@ -966,29 +952,7 @@ export function createReplay(options = {}) {
 	const buffer = {
 		get features() { return features; },
 
-		publish(platform, topic, event, data, options) {
-			return publishWithObservation(platform, topic, event, data, options);
-		},
-
-		publishOutcome(platform, topic, event, data, options) {
-			const observation = { seq: 0, attempted: false, persisted: false };
-			try {
-				const broadcasted = publishWithObservation(platform, topic, event, data, options, observation);
-				return { outcome: 'committed', persisted: true, broadcasted, phase: 'complete', seq: observation.seq };
-			} catch (error) {
-				// Input refusals and platform-accessor failures happen before this
-				// publish owns a storage or transport attempt, so they keep throwing.
-				if (!observation.attempted) throw error;
-				if (observation.persisted) {
-					return { outcome: 'fanout-failed', persisted: true, broadcasted: null, phase: 'fanout', seq: observation.seq, error };
-				}
-				// The in-memory row was rolled back (or cleared/evicted), and a
-				// transport that threw may already have delivered a partial fan-out.
-				// Never turn that into a storage rejection that a caller could safely
-				// publish again.
-				return { outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: observation.seq, error };
-			}
-		},
+		publish,
 
 		seq(topic) {
 			touchTopic(topic);

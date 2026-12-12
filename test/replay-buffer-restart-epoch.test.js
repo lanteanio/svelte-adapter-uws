@@ -119,7 +119,9 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(buffer.currentEpoch(topic)).toBe(epoch);
 		expect(buffer.cachedEpoch(topic)).toBe(epoch);
 		expect(buffer.since(topic, 0, epoch)).toEqual([]);
-		expect(() => buffer.publish(server.platform, topic, null, 0)).toThrow();
+		expect(buffer.publish(server.platform, topic, null, 0)).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.any(TypeError)
+		});
 		expect(buffer.cachedEpoch(topic)).toBe(epoch);
 		publish(buffer, server.platform, topic, 1);
 		await until(() => rows(client).length === 1, 'the first delivery');

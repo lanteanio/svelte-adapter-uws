@@ -15,7 +15,6 @@ import {
 } from '../src/plugins/replay/server.js';
 import type { Platform } from '../src/index.js';
 
-const hasOutcome: true = features.publishOutcome;
 const replay: ReplayBuffer = createReplay();
 declare const platform: Platform;
 const supported: true = replay.features.callerSeq;
@@ -25,8 +24,8 @@ replay.features.callerSeq = false;
 replay.features = features;
 void supported;
 
-// Synchronous ReplayBuffer.publishOutcome returns ReplayPublishOutcome directly (never a Promise union).
-const syncOutcome: ReplayPublishOutcome = replay.publishOutcome(platform, 'chat', 'created', { id: 1 });
+// Synchronous ReplayBuffer.publish returns ReplayPublishOutcome directly (never a Promise union).
+const syncOutcome: ReplayPublishOutcome = replay.publish(platform, 'chat', 'created', { id: 1 });
 const phase: ReplayPublishPhase = syncOutcome.phase;
 const maybeErr: unknown = syncOutcome.error;
 
@@ -86,7 +85,7 @@ function handleOutcome(outcome: ReplayPublishOutcome): number | null {
 
 // Asynchronous durable backend implements ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> cleanly.
 const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
-	async publishOutcome(_p, _topic, _event, _data, _options) {
+	async publish(_p, _topic, _event, _data, _options) {
 		return {
 			outcome: 'storage-rejected',
 			persisted: false,
@@ -100,10 +99,13 @@ const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
 // Generic helper accepts both synchronous ReplayBuffer and asynchronous shared backends.
 async function publishAny(target: ReplayOutcomePublisher): Promise<number | null> {
 	const options = target.features?.callerSeq === true ? { seq: 42 } : undefined;
-	return handleOutcome(await target.publishOutcome(platform, 'chat', 'msg', null, options));
+	return handleOutcome(await target.publish(platform, 'chat', 'msg', null, options));
 }
 
-void hasOutcome;
+// @ts-expect-error The direct result is never a boolean.
+const legacy: boolean = syncOutcome;
+// @ts-expect-error No second publish entry point.
+replay.publishOutcome(platform, 'chat', 'created');
 void phase;
 void maybeErr;
 void publishAny(replay);

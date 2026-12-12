@@ -54,11 +54,6 @@ export const features: Readonly<{
 	 * its own counter.
 	 */
 	callerSeq: true;
-	/**
-	 * `publishOutcome(...)` reports storage commit, live fan-out and failure
-	 * phase without changing `publish(...)` or its boolean truthiness.
-	 */
-	publishOutcome: true;
 }>;
 
 /**
@@ -177,7 +172,7 @@ export type ReplayPublishPhase = 'storage' | 'retention' | 'fanout' | 'complete'
  * recipients), not a storage failure and not a reason to publish again.
  *
  * - `committed`: storage committed and the publish attempt completed. The row is
- *   durable even when `broadcasted` is false.
+ *   committed even when `broadcasted` is false. In-memory storage is volatile.
  * - `storage-rejected`: the backend proved rejection before commit and attempted
  *   no fan-out. This is the only outcome on which an availability-first caller
  *   may perform its own single unsequenced local fallback.
@@ -191,8 +186,9 @@ export type ReplayPublishPhase = 'storage' | 'retention' | 'fanout' | 'complete'
  * - `indeterminate`: commit and/or transport cannot be proved. Reconcile through
  *   an application id or an idempotent backend before any retry.
  *
- * Caller-input and sequence refusals still throw; they are not operational
- * outcomes. `error` preserves the original operational failure for diagnostics.
+ * Invalid options, sequence refusals, platform access and data copy failures
+ * throw before storage. A throw from platform.publish, including a payload
+ * serialization failure, returns the original error in the outcome.
  */
 export type ReplayPublishOutcome =
 	| {
@@ -246,7 +242,7 @@ export type ReplayPublishOutcome =
 
 /**
  * Structural contract for any in-memory or shared-backend replay publisher
- * that implements the typed outcome companion. Synchronous in-memory buffers
+ * that reports storage and delivery outcomes. Synchronous in-memory buffers
  * return `ReplayPublishOutcome`; asynchronous durable backends (such as Redis
  * or PostgreSQL stores) return `Promise<ReplayPublishOutcome>`.
  */
@@ -255,7 +251,7 @@ export interface ReplayOutcomePublisher<
 > {
 	/** Absent on providers that make no promise about caller numbering. */
 	readonly features?: Readonly<{ callerSeq?: boolean }>;
-	publishOutcome(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): Outcome;
+	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): Outcome;
 }
 
 export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcome> {
@@ -277,34 +273,16 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * options that are not a plain object with no own key but `seq`, and a
 	 * `seq` that is not a positive safe integer, throw a `TypeError`. A
 	 * `TypeError` comes first, then the mode, then the increase check, so a
-	 * counter-numbered topic given any seq throws `REPLAY_SEQ_MODE`. When this
-	 * method throws, for these refusals, for `data` that cannot be copied, or
-	 * because `platform.publish()` threw, no seq is used up, nothing is stored
-	 * or sent, and no other topic is evicted. The one exception: when code the
-	 * platform ran while serializing `data` (a `toJSON`) published to the same
-	 * topic before the throw, this message is not removed, though unsent, and
-	 * the topic is kept as after a successful publish. The
-	 * error classes and codes are the contract; messages name seqs, never the
-	 * topic or a refused string.
+	 * counter-numbered topic given any seq throws `REPLAY_SEQ_MODE`. A failure
+	 * to copy the data or resolve the platform method also throws before storage.
 	 *
-	 * @returns The result of `platform.publish()`.
+	 * A platform throw (including a serialization error) returns `indeterminate`
+	 * with the original error and rolls back the row. When a nested publish
+	 * kept the row, the result is `fanout-failed` instead. Neither permits a
+	 * blind retry. Only `storage-rejected` allows a local-only fallback.
+	 * The buffer never retries or sends a second time.
 	 */
-	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): boolean;
-
-	/**
-	 * Make the same single storage-and-fan-out attempt as `publish()`, returning
-	 * its typed outcome instead of throwing an expected operational fan-out
-	 * failure. The legacy method keeps its exact boolean and throw behavior.
-	 * This method never retries and never performs an availability fallback.
-	 * Caller-input, malformed option and sequence refusals still throw.
-	 *
-	 * Buffers supplied by another package can implement this method with a
-	 * Promise of the same outcome. During a rolling upgrade, feature-detect the
-	 * buffer itself (`typeof replay.publishOutcome === 'function'`): an older
-	 * buffer has only `publish()`. Do not infer commit safety by catching that
-	 * legacy method, and do not call both methods for one logical event.
-	 */
-	publishOutcome(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): ReplayPublishOutcome;
+	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): ReplayPublishOutcome;
 
 	/**
 	 * Get the current sequence number for a topic.
