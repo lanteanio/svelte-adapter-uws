@@ -143,5 +143,5 @@ code, event, frame field, metric name, or other machine identifier requires the
 compatibility and migration treatment owned by that interface.
 
 See [`observability.md`](./observability.md) for structured routing and data
-classes, [`docs/errors.md`](./errors.md) for the generated adapter error
+classes, [`docs/errors.md`](./errors.md) for the adapter error
 reference, and [`PROTOCOL.md`](../PROTOCOL.md) for wire stability.

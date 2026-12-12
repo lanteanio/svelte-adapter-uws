@@ -21,7 +21,7 @@ import {
 	checkSiblingDocuments,
 	findGhostRegistryEntries,
 	findUnindexedFailures,
-	renderErrorReference,
+	validateErrorReference,
 	releaseDocumentationRef,
 	scanEmittedEvents,
 	validateErrorRegistry
@@ -31,7 +31,7 @@ import { auditConsoleFailures, auditRuntimeConsoleFailures, staleExclusions } fr
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
 const byId = new Map(ADAPTER_ERROR_REGISTRY.map((entry) => [entry.id, entry]));
 
-describe('generated operational error reference', () => {
+describe('operational error reference', () => {
 	it('keeps unique stable ids, anchors, and complete operator fields', () => {
 		expect(validateErrorRegistry(ADAPTER_ERROR_REGISTRY)).toEqual([]);
 		expect(validateErrorRegistry([
@@ -50,18 +50,20 @@ describe('generated operational error reference', () => {
 		}])).toContain('ADAPTER-ERR-MISSING-SOURCE: missing or out-of-root source: src/not-present.js');
 	});
 
-	it('matches generated documentation byte for byte', () => {
+	it('checks runtime identifiers and help links independently of prose', () => {
 		const document = read('docs/errors.md');
-		const scan = scanEmittedEvents();
-		expect(document).toBe(renderErrorReference(ADAPTER_ERROR_REGISTRY, { scan }));
-		for (const entry of ADAPTER_ERROR_REGISTRY) {
-			expect(document).toContain('<a id="' + entry.anchor + '"></a>');
-			expect(document).toContain(entry.messagePrefix);
-			expect(document).toContain(entry.help);
-		}
-		expect(releaseDocumentationRef('0.6.0-next.91')).toBe('dev');
-		expect(releaseDocumentationRef('0.6.0')).toBe('main');
-		expect(renderErrorReference(ADAPTER_ERROR_REGISTRY, { siblingRef: 'dev', scan })).toContain('/blob/dev/docs/errors.md');
+		expect(validateErrorReference(document)).toEqual([]);
+		const edited = 'Operator notes.\n\n' + document.replace('**Cause:**', '**Why it happens:**');
+		expect(validateErrorReference(edited)).toEqual([]);
+		const incomplete = document.replace(/^- \*\*[^*]+\*\* [^\x60\r\n].+$/m, '');
+		expect(validateErrorReference(incomplete)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
+		const entry = ADAPTER_ERROR_REGISTRY[0];
+		expect(validateErrorReference(document.replace(entry.help, 'invalid')))
+			.toContain(entry.id + ': missing help value ' + entry.help);
+		expect(validateErrorReference(document.replace(entry.messagePrefix, 'incorrect')))
+			.toContain(entry.id + ': missing or incorrect index code or message prefix');
+		expect(releaseDocumentationRef('1.0.0-beta.1')).toBe('dev');
+		expect(releaseDocumentationRef('1.0.0')).toBe('main');
 	});
 
 	it('checks quoted metric names in operator guidance against the signal manifest', () => {
@@ -119,31 +121,7 @@ describe('generated operational error reference', () => {
 		expect(scan.idKeyReferences.has('REQUEST_TIMEOUT')).toBe(true);
 	});
 
-	it('lists every emitted event in the generated documentation', () => {
-		const doc = read('docs/errors.md');
-		expect(doc).toContain('## Emitted diagnostic event coverage');
-		expect(doc).toContain('### Informational events');
-		for (const record of scanEmittedEvents().events) {
-			expect(doc).toContain('`' + record.event + '`');
-		}
-		// Console entries index printed lines, not diagnostic events, so their
-		// coverage row carries the searchable prefix instead of an event name
-		// the runtime never emits.
-		// How a prefix is fenced depends on the backticks it carries, and that it
-		// renders exactly is test/error-reference-code-spans.test.js's job; this
-		// asks only that every console entry has its bullet.
-		const lines = doc.split('\n');
-		for (const entry of ADAPTER_ERROR_REGISTRY) {
-			if (entry.emission === 'console') {
-				expect(lines.some((line) => line.startsWith('- `') && line.includes(entry.messagePrefix) &&
-					line.endsWith(' - [' + entry.id + '](#' + entry.anchor + ')')), entry.id).toBe(true);
-			} else {
-				expect(doc).toContain('- `' + entry.event + '` - [' + entry.id + '](#' + entry.anchor + ')');
-			}
-		}
-	});
-
-	it('fails the drift gate when the emitted inventory changes without regeneration', () => {
+	it('detects an emitted event missing from the reference', () => {
 		const scan = scanEmittedEvents();
 		const grown = {
 			idKeyReferences: scan.idKeyReferences,
@@ -156,14 +134,8 @@ describe('generated operational error reference', () => {
 				sources: ['src/runtime/handler.js']
 			}]
 		};
-		const current = renderErrorReference();
-		const regenerated = renderErrorReference(ADAPTER_ERROR_REGISTRY, { scan: grown });
-		expect(regenerated).not.toBe(current);
-		expect(regenerated).toContain('zz-added.diagnostic.emitted');
-		// checkErrorReference compares docs/errors.md byte for byte against the
-		// regenerated text, so the changed inventory fails --check until --write.
-		expect(read('docs/errors.md')).toBe(current);
-		expect(read('docs/errors.md')).not.toBe(regenerated);
+		expect(validateErrorReference(read('docs/errors.md'), ADAPTER_ERROR_REGISTRY, grown))
+			.toContain('zz-added.diagnostic.emitted: missing or incorrect informational event');
 	});
 
 	it('rejects ghost registry entries whose event nothing emits', () => {
@@ -183,7 +155,7 @@ describe('generated operational error reference', () => {
 		expect(failures.length).toBe(1);
 		expect(failures[0]).toContain('ADAPTER-ERR-GHOST');
 		expect(failures[0]).toContain('ghost.never-emitted');
-		expect(() => renderErrorReference([ghost])).toThrow(/ghost\.never-emitted/);
+		expect(validateErrorReference('', [ghost])).toContain(failures[0]);
 	});
 
 	it('soft-checks sibling error documents only when a checkout exists', () => {
@@ -416,9 +388,7 @@ describe('generated operational error reference', () => {
 			const [message] = findUnindexedFailures(scan, ADAPTER_ERROR_REGISTRY);
 			expect(message).toContain('zz.broke');
 			expect(message).toContain('no entry in ADAPTER_ERROR_REGISTRY');
-			// renderErrorReference refuses to produce a document at all, so the
-			// gap cannot be published as a coverage row.
-			expect(() => renderErrorReference(ADAPTER_ERROR_REGISTRY, { scan })).toThrow(/zz\.broke/);
+			expect(validateErrorReference('', ADAPTER_ERROR_REGISTRY, scan)).toContain(message);
 		});
 
 		it('exempts an informational event by severity, not by name', () => {

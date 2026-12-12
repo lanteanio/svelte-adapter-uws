@@ -185,7 +185,7 @@ and has no config:
   cannot disagree.
 - **generate-error-reference --check** - every emitted diagnostic has a stable
   id and a `docs/errors.md` entry naming cause, consequence, recovery and next
-  action, generated from the owning registry.
+  action. The check compares IDs, prefixes and links against the runtime registry.
 - **check-release-workflow** - the tag-only trusted-publishing path is
   structurally closed: closed key inventories at workflow, job and step level,
   full-commit action pins, and exact command bodies. It also refuses a

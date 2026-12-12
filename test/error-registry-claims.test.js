@@ -1,12 +1,7 @@
 // Registry entries driven from the conditions they claim.
 //
-// generate-error-reference verifies that entries EXIST, are indexed, and render
-// into docs/errors.md. It counts and it renders; it cannot read. So an entry can
-// name a cause its own code cannot reach, promise a consequence wider than the
-// code delivers, or prescribe a next action that reads all-clear under the very
-// failure it describes, and every gate stays green. The entries that came back
-// defect-after-defect were all of that shape: written by reasoning about what
-// could go wrong, then checked by something that cannot evaluate the reasoning.
+// The reference checker verifies coverage and searchable log identifiers.
+// An entry can still describe a cause its own code cannot reach.
 //
 // A case here reaches the condition an entry names through the real code, then
 // holds the entry to what it promised about it. Adding an entry is not what

@@ -1,21 +1,10 @@
 # Error reference
 
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
-Every failure emitted as a diagnostic event is indexed below with its cause, what it means
-for traffic, whether anything recovers on its own, and what to do next: 63 entries
-against the 69 distinct diagnostic events emitted from the scanned sources, plus
-31 entries indexing consequential plain console lines that never enter the diagnostic
-pipeline - each such line is printed through the registry and carries its stable ID tag, so
-the emitted text cannot drift from the prefix indexed here. The remaining emitted events are
-informational, listed under [coverage](#emitted-diagnostic-event-coverage) with no recovery guidance
-because there is nothing to recover from. A new failure event cannot be added to those sources
-without an entry here: the generator fails the build until one exists. Plain console output is
-held to the same rule from the other side - check-console-index walks every console.warn and
-console.error across the production runtime, the dev server, the test harness and the shipped
-plugins, and fails the build unless the line prints through this registry or carries a recorded
-reason an operator who read it needs nothing more. A failure absent from this page is therefore
-a decision someone made rather than one nobody noticed. The build-time adapter and the browser
-client print for other audiences and are deliberately outside that walk.
+Each failure has a stable ID, a searchable message prefix and guidance on recovery.
+Console messages carry the ID even when they bypass the diagnostic event pipeline.
+[Event coverage](#emitted-diagnostic-event-coverage) also lists informational events
+that need no recovery action.
 
 This is the adapter-owned part of the ecosystem index. The sibling packages
 generate and ship their own runtime-owned references on the same release channel:
@@ -122,12 +111,8 @@ generate and ship their own runtime-owned references on the same release channel
 
 ## Emitted diagnostic event coverage
 
-This inventory is derived at generation time by scanning `src/runtime/`, `src/observability.js`,
-and `src/vite.js` for emitted diagnostic events; the runtime emits 69 distinct events.
-The 63 indexed above carry stable IDs and full operator guidance; the remaining 6
-are informational. That split is enforced by severity rather than by a list: an emitted event
-is exempt from the indexed reference only while every severity it is emitted at is
-informational, so promoting one to a warning or an error fails generation until it is indexed.
+Warnings and errors have stable IDs and operator guidance. An event appears in the
+informational table only when every emitting site uses an informational severity.
 
 Indexed events:
 

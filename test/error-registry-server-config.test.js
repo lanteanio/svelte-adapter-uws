@@ -3,8 +3,8 @@
 // running its hook lanes in-process, and the built cluster entry judging its
 // boot configuration in a spawned child.
 //
-// The reference generator verifies that entries EXIST, are indexed, and render
-// into docs/errors.md; it cannot check that the cause an entry names is
+// The reference checker verifies coverage and searchable log identifiers.
+// It cannot check that the cause an entry names is
 // reachable or that the consequence it promises is what the code delivers. A
 // case here reaches the named condition through the real code path, then holds
 // the entry to its own words: the exact console line composed through the

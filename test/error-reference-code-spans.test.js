@@ -3,8 +3,7 @@
 // The reference quotes every prefix in three places - its index-table row, the
 // indexed-console-lines bullet, and its own detail section - as an inline code
 // span. A prefix that itself contains backticks closed that span early and the
-// rest spilled out as prose (and could break the table cell). The generator now
-// fences each span longer than the longest backtick run inside it. This parses
+// rest spilled out as prose (and could break the table cell). This parses
 // the committed reference with a real CommonMark renderer rather than trusting
 // the string it was built from.
 
@@ -39,8 +38,8 @@ describe('message prefixes in the error reference', () => {
 
 	it('renders each prefix exactly in its detail section', () => {
 		for (const entry of withPrefix) {
-			const line = reference.split('\n').find((l) => l.startsWith('- **Message prefix:** ') &&
-				reference.indexOf(l) > reference.indexOf('<a id="' + entry.anchor + '"></a>'));
+			const section = reference.split('<a id="' + entry.anchor + '"></a>')[1].split('<a id=')[0];
+			const line = section.split('\n').find(value => value.includes(entry.messagePrefix));
 			expect(line, entry.id).toBeTruthy();
 			expect(codeSpans(line), entry.id).toEqual([entry.messagePrefix]);
 		}
@@ -48,10 +47,7 @@ describe('message prefixes in the error reference', () => {
 
 	it('renders each prefix exactly in the index table and the console bullets', () => {
 		const lines = reference.split('\n');
-		const from = lines.findIndex((l) => l.startsWith('Indexed console lines'));
-		expect(from, 'the console-lines section moved').toBeGreaterThan(-1);
-		const to = lines.findIndex((l, i) => i > from && l.startsWith('#'));
-		const consoleSection = lines.slice(from, to);
+		const consoleSection = lines.filter(line => /^[-*] /.test(line));
 		for (const entry of withPrefix) {
 			const tableRow = lines.find((l) => l.startsWith('| [' + entry.id + '](#'));
 			expect(tableRow, entry.id).toBeTruthy();
@@ -64,7 +60,7 @@ describe('message prefixes in the error reference', () => {
 			expect(decoded, entry.id).toBe(entry.messagePrefix);
 
 			if (entry.emission !== 'console') continue;
-			const bullet = consoleSection.find((l) => l.endsWith(' - [' + entry.id + '](#' + entry.anchor + ')'));
+			const bullet = consoleSection.find((l) => l.includes('[' + entry.id + '](#' + entry.anchor + ')'));
 			expect(bullet, entry.id + ' has a console bullet').toBeTruthy();
 			expect(codeSpans(bullet), entry.id).toEqual([entry.messagePrefix]);
 		}

@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { generatedContentMatches } from '../scripts/generate-error-reference.js';
+import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { validateErrorReference } from '../scripts/generate-error-reference.js';
 import { anchorsOf, linksOf } from '../scripts/check-links.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
 import { validateRelatedProjects } from '../scripts/check-related-projects.js';
@@ -22,21 +23,14 @@ function asLf(text) {
 }
 
 describe('generated artifacts survive a CRLF checkout', () => {
-	it('matches a CRLF file against LF generator output in either direction', () => {
-		const generated = 'line one\nline two\n';
-		expect(generatedContentMatches(asCrlf(generated), generated)).toBe(true);
-		expect(generatedContentMatches(generated, asCrlf(generated))).toBe(true);
-		expect(generatedContentMatches(asCrlf(generated), asCrlf(generated))).toBe(true);
-	});
-
-	it('still reports a real content drift, whatever the line endings are', () => {
-		// The guard must not be a way of passing everything: a changed WORD has to
-		// fail from both forms, or normalising would have replaced one silent gate
-		// with another.
-		const generated = 'line one\nline two\n';
-		const drifted = 'line one\nline three\n';
-		expect(generatedContentMatches(asCrlf(drifted), generated)).toBe(false);
-		expect(generatedContentMatches(asLf(drifted), generated)).toBe(false);
+	it('detects missing diagnostic help regardless of line endings', () => {
+		const reference = readFileSync(new URL('../docs/errors.md', import.meta.url), 'utf8');
+		const entry = ADAPTER_ERROR_REGISTRY[0];
+		for (const text of [asCrlf(reference), asLf(reference)]) {
+			expect(validateErrorReference(text)).toEqual([]);
+			expect(validateErrorReference(text.replace(entry.help, 'incorrect')))
+				.toContain(entry.id + ': missing help value ' + entry.help);
+		}
 	});
 
 	it('resolves the same README links and headings in either form', () => {
