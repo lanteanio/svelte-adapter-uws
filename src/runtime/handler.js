@@ -46,7 +46,7 @@ import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_head
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
-import { deliveryAuthorization } from './handler/delivery-authorization.js';
+import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
@@ -2578,6 +2578,7 @@ if (WS_ENABLED) {
 			let userData;
 			let openContext;
 			try {
+				captureTransportSend(ws);
 				guardCloseFrames(ws, closeGuardConfig);
 				guardSocketTopics(ws);
 				userData = ws.getUserData();

@@ -130,7 +130,7 @@ for (const surface of ['production', 'testing']) {
 		}
 
 		if (surface === 'production') {
-			it('keeps in-place frames local to synchronous sends when a codec installs a policy', async () => {
+			it.each(['codec', 'send getter'])('keeps borrowed frames local when the %s installs a policy', async (source) => {
 				const built = fileURLToPath(new URL('./fixture/build/', import.meta.url));
 				const { borrowFrameWriter } = await import(pathToFileURL(path.join(built, 'wire.js')).href);
 				const { deliveryAuthorization } = await import(pathToFileURL(path.join(built, 'handler/delivery-authorization.js')).href);
@@ -140,7 +140,20 @@ for (const surface of ['production', 'testing']) {
 				const pending = new Promise(resolve => { allow = resolve; });
 				let stamp = 0;
 				const codec = createSmoothWireCodec({ timeSource() {
-					if (++stamp === 2) platform.authorizeDelivery(() => pending);
+					if (++stamp === 2) {
+						if (source === 'codec') platform.authorizeDelivery(() => pending);
+						else {
+							const send = peer.socket.send;
+							Object.defineProperty(peer.socket, 'send', {
+								configurable: true,
+								get() {
+									delete peer.socket.send;
+									platform.authorizeDelivery(() => pending);
+									return send;
+								}
+							});
+						}
+					}
 					return stamp;
 				} });
 				const writer = borrowFrameWriter();
@@ -150,7 +163,7 @@ for (const surface of ['production', 'testing']) {
 					for (const x of [1, 2, 3]) {
 						platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
 					}
-					expect(inPlace).toHaveBeenCalledOnce();
+					expect(inPlace).toHaveBeenCalledTimes(source === 'codec' ? 1 : 2);
 					expect(deliveryAuthorization.holding).toBe(1);
 					const next = borrowFrameWriter();
 					try { next.bytes(new Uint8Array(64)); } finally { next.release(); }
@@ -167,16 +180,19 @@ for (const surface of ['production', 'testing']) {
 			});
 		}
 
-		it('preserves frames retained by a send wrapper across stateful publishes', async () => {
+		it.each(['own', 'inherited'])('preserves frames retained by an %s send wrapper across stateful publishes', async (placement) => {
 			const topic = 'retained-' + ++serial;
 			const codec = createSmoothWireCodec({ timeSource: () => 5000 });
 			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
 			const frames = [];
 			const send = peer.socket.send;
-			peer.socket.send = function (payload, binary, compress) {
+			const prototype = Object.getPrototypeOf(peer.socket);
+			const wrapper = function (payload, binary, compress) {
 				if (binary) frames.push(payload);
 				return send.call(this, payload, binary, compress);
 			};
+			if (placement === 'own') peer.socket.send = wrapper;
+			else Object.setPrototypeOf(peer.socket, Object.assign(Object.create(prototype), { send: wrapper }));
 			try {
 				for (const x of [1, 2, 3]) {
 					platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
@@ -186,7 +202,8 @@ for (const surface of ['production', 'testing']) {
 				const received = frames.map(frame => decodeSmooth(parseBinaryFrame(frame).payload, dict)?.data?.data?.x);
 				expect(received).toEqual([1, 2, 3]);
 			} finally {
-				peer.socket.send = send;
+				if (placement === 'own') peer.socket.send = send;
+				else Object.setPrototypeOf(peer.socket, prototype);
 				await closeAll(peer);
 			}
 		});

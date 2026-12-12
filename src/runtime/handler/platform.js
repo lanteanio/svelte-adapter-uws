@@ -10,7 +10,7 @@ import { isClosePending } from '../utils/close-frame.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
@@ -1058,12 +1058,18 @@ export const platform = {
 							}
 							// Encoding and wire-id announcement can call back into the app.
 							// If a policy was installed meanwhile, give it an owned frame.
-							const io = scratch && !deliveryAuthorization.armed && !Object.hasOwn(ws, 'send') ? scratch : undefined;
+							const noSeq = !wantsEpoch && caps.has(WIRE_NO_SEQ_CAP);
+							const io = scratch && !deliveryAuthorization.armed ? scratch : undefined;
 							const frame = wantsEpoch
 								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload, io)
-								: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload, io);
+								: buildBinaryFrame(noSeq ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload, io);
 							let result;
-							try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); delivered = true; } catch { counters.closedWsAborts++; continue; }
+							try {
+								result = io
+									? sendBorrowedFrame(ws, frame, compress, topic)
+									: deliveryAuthorization.send(ws, frame, true, compress, topic);
+								delivered = true;
+							} catch { counters.closedWsAborts++; continue; }
 							if (result === 2) poisonWireState(ws, ud, wire.capability);
 						} finally {
 							if (scratch) scratch.release();

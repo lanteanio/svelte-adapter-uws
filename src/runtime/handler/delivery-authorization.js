@@ -14,3 +14,21 @@ export const deliveryAuthorization = createDeliveryAuthorization({
 	closeOnOverflow: wsOptions?.closeOnBackpressureLimit === true,
 	onDrop: (_ws, bytes) => recordBackpressureDrop(counters, { byteLength: bytes })
 });
+
+// Remember the transport method before the first socket reaches an app hook.
+// Instrumentation can replace it on the prototype as well as on one socket.
+let transportSend;
+export function captureTransportSend(ws) {
+	if (transportSend) return;
+	const prototype = Object.getPrototypeOf(ws);
+	if (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;
+}
+
+// Only the original synchronous transport call can consume a borrowed frame.
+// Even reading the current method can invoke a getter that installs a policy.
+export function sendBorrowedFrame(ws, frame, compress, topic) {
+	const send = ws.send;
+	if (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, compress, topic);
+	if (send === transportSend) return send.call(ws, frame, true, compress);
+	return Reflect.apply(send, ws, [frame.slice(), true, compress]);
+}
