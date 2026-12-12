@@ -6,6 +6,7 @@ import type {
 	Platform,
 	WaitingRoomRenderer,
 	WebSocketHandler,
+	WebSocketOptions,
 	UpgradeContext
 } from './index.js';
 
@@ -18,6 +19,8 @@ export interface TestServerOptions<UserData = unknown> {
 	wsPath?: string;
 	/** WebSocket handler hooks (same shape as hooks.ws.ts exports). */
 	handler?: TestWebSocketHandler<UserData>;
+	/** Validate the production worker settings. The test server runs in this process. */
+	workers?: WebSocketOptions['workers'];
 	/**
 	 * Arm wire-subscribe authorization, mirroring
 	 * `adapter({ websocket: { authorizeWireSubscribe: true } })`. A client may

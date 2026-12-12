@@ -1,3 +1,4 @@
+import { isProxy } from 'node:util/types';
 import { assertUpgradeLimits, computeWorkerCount, suggestOptionKey } from '../config-guards.js';
 import { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys } from '../websocket-option-keys.js';
 import { knownWsExports } from '../runtime/utils/hook-boundary.js';
@@ -5,21 +6,34 @@ import { describeValue } from '../runtime/utils/option-values.js';
 import { listenFailureDiagnostic } from '../runtime/utils/operational-diagnostic.js';
 import { warnUnknown } from '../plugins/_shared/options.js';
 
-const known = new Set([
-	...KNOWN_WEBSOCKET_OPTION_KEYS,
-	'host', 'port', 'wsPath', 'healthCheckPath', 'readinessCheckPath', 'reconnectDispersalMs',
-	// Private transport and relay controls used by the simulator.
-	'__app', '__uws', '__onPublish', '__processId'
-]);
+let cachedKeys;
+function testServerKeys() {
+	return cachedKeys ??= new Set([
+		...KNOWN_WEBSOCKET_OPTION_KEYS,
+		'host', 'port', 'wsPath', 'healthCheckPath', 'readinessCheckPath', 'reconnectDispersalMs',
+		// Private transport and relay controls used by the simulator.
+		'__app', '__uws', '__onPublish', '__processId'
+	]);
+}
 
 function describeUnknown(key, keys, prefix) {
-	const suggestion = keys === known && key === 'maxPayload' ? 'maxPayloadLength' : suggestOptionKey(key, keys);
+	const suggestion = keys === testServerKeys() && key === 'maxPayload' ? 'maxPayloadLength' : suggestOptionKey(key, keys);
 	return suggestion ? `${prefix}${key} (did you mean '${prefix}${suggestion}'?)` : prefix + key;
 }
 
 function checkHook(name, hook) {
 	if (hook !== undefined && typeof hook !== 'function') {
 		throw new TypeError(`createTestServer ${name} must be a function, got ${describeValue(hook)}`);
+	}
+}
+
+// A connection can select its own handler through a getter or proxy. Reading
+// it during startup would consume the first connection's dispatch target.
+function staticHook(handler, name) {
+	for (let source = handler; source !== null; source = Object.getPrototypeOf(source)) {
+		if (isProxy(source)) return;
+		const descriptor = Object.getOwnPropertyDescriptor(source, name);
+		if (descriptor) return descriptor.value;
 	}
 }
 
@@ -31,6 +45,7 @@ export function readTestServerOptions(input) {
 	// Check and use the same values even for getters. Only the names of
 	// unknown settings matter. Keep the handler itself live for test doubles.
 	const options = Object.create(null);
+	const known = testServerKeys();
 	for (const key of known) {
 		if (key in input) options[key] = input[key];
 	}
@@ -54,7 +69,7 @@ export function readTestServerOptions(input) {
 	let init;
 	let egressTenantOf;
 	for (const name of knownWsExports) {
-		const hook = handler[name];
+		const hook = name === 'init' || name === 'egressTenantOf' ? handler[name] : staticHook(handler, name);
 		if (name === 'init') init = hook;
 		if (name === 'egressTenantOf') egressTenantOf = hook;
 		// Both resolvers explicitly accept null to turn off attribution.
@@ -65,7 +80,7 @@ export function readTestServerOptions(input) {
 }
 
 export function warnUnknownTestServerOptions(options, handler) {
-	const unknown = unknownWebsocketOptionKeys(options, known, describeUnknown);
+	const unknown = unknownWebsocketOptionKeys(options, testServerKeys(), describeUnknown);
 	for (const name of Object.keys(handler)) {
 		if (!knownWsExports.has(name)) unknown.push(describeUnknown(name, knownWsExports, 'handler.'));
 	}

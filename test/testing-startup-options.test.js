@@ -129,6 +129,18 @@ describe('createTestServer startup', () => {
 		expect(App).not.toHaveBeenCalled();
 	});
 
+	it('checks inherited values without invoking a connection hook getter at startup', async () => {
+		const get = vi.fn(() => () => {});
+		const parent = Object.defineProperty({ upgrade: 'broken' }, 'message', { get });
+		const handler = Object.create(parent);
+		await expect(simulated({ handler })).rejects.toThrow(/handler\.upgrade.*function/);
+		handler.upgrade = () => {};
+		const server = await simulated({ handler });
+		try {
+			expect(get).not.toHaveBeenCalled();
+		} finally { await server.close(); }
+	});
+
 	it('rejects an invalid options bag, handler or primaryInit', async () => {
 		await expect(createTestServer(null)).rejects.toThrow(/createTestServer.*options.*object/);
 		await expect(simulated({ handler: [] })).rejects.toThrow(/handler.*object/);

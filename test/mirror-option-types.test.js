@@ -39,7 +39,7 @@ function rebinds(fn) {
 }
 
 /**
- * Every option name the factory reads off its own `options` parameter, whether
+ * Every option name the factory reads off its own `options` object, whether
  * by member access or by destructuring.
  *
  * Scope matters: the platform methods further down take their OWN `options`
@@ -52,21 +52,12 @@ function rebinds(fn) {
 function optionsRead(src, factory) {
 	const ast = parse(src, { ecmaVersion: 'latest', sourceType: 'module' });
 
-	let target = null;
-	const findTarget = (n) => {
-		if (!n || typeof n.type !== 'string' || target) return;
-		if (isFn(n) && rebinds(n) && (n.id?.name === factory || factory === 'default')) {
-			target = n;
-			return;
-		}
-		for (const k of Object.keys(n)) {
-			const v = n[k];
-			if (Array.isArray(v)) v.forEach(findTarget);
-			else if (v && typeof v.type === 'string') findTarget(v);
-		}
-	};
-	findTarget(ast);
-	expect(target, 'could not locate the ' + factory + ' factory taking an `options` parameter').toBeTruthy();
+	// A helper taking options may precede the default export. Both the test
+	// server and its startup validator bind options inside the function.
+	const target = ast.body.find(n => factory === 'default'
+		? n.type === 'ExportDefaultDeclaration'
+		: n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === factory)?.declaration;
+	expect(isFn(target), 'could not locate the exported ' + factory + ' factory').toBe(true);
 
 	const names = new Set();
 	const walk = (n) => {
@@ -151,9 +142,12 @@ function stringSetIn(src, name) {
 describe('published option types cover what the mirrors read', () => {
 	it('createTestServer declares every option it reads', () => {
 		const reads = optionsRead(read('src/testing.js'), 'createTestServer');
+		const startup = optionsRead(read('src/internal/test-server-options.js'), 'readTestServerOptions');
+		expect(startup.has('workers'), 'the scanner must include startup validation').toBe(true);
+		for (const key of startup) reads.add(key);
 		const declared = declaredIn(read('src/testing.d.ts'), 'TestServerOptions');
 		// Self-check the SCANNER before trusting its verdict: a scan that sees
-		// nothing passes vacuously. These three arrive only via the factory's
+		// nothing passes vacuously. These three arrive only via a factory or startup
 		// destructure, and `reconnectDispersalMs` is read thousands of lines down,
 		// so between them they pin both capabilities the earlier line-window
 		// version lacked.
