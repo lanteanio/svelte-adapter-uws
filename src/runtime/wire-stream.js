@@ -39,14 +39,17 @@ export function createStreamSlot() {
 	};
 }
 
-/** MSB-indexed bit (0 = most significant) of a 64-bit value in two words. */
-function bitAt(hi, lo, p) {
-	return p < 32 ? (hi >>> (31 - p)) & 1 : (lo >>> (63 - p)) & 1;
-}
+// Destructure the words before performing any user-observable read or write.
+const pair = { hi: 0, lo: 0 };
 
-/** Write the `len` meaningful bits of a 64-bit XOR starting at MSB index `start`. */
+/** Write an XOR window as at most two fields, split at the word boundary. */
 function writeSpan(bw, hi, lo, start, len) {
-	for (let i = 0; i < len; i++) bw.writeBit(bitAt(hi, lo, start + i));
+	const end = start + len;
+	if (start < 32) {
+		const stop = Math.min(end, 32);
+		bw.writeBits(hi >>> (32 - stop), stop - start);
+	}
+	if (end > 32) bw.writeBits(lo >>> (64 - end), end - Math.max(start, 32));
 }
 
 /** Read a `len`-bit span at MSB index `start` back into two words. */
@@ -89,9 +92,9 @@ const DOD_MAX = 2147483648;
  */
 export function writeStreamValue(bw, slot, value) {
 	if (!slot.has) {
-		const w0 = f64ToWords(value);
-		bw.writeBits(w0.hi, 32);
-		bw.writeBits(w0.lo, 32);
+		const { hi, lo } = f64ToWords(value, pair);
+		bw.writeBits(hi, 32);
+		bw.writeBits(lo, 32);
 		slot.has = true;
 		slot.prev = value;
 		slot.prevDelta = 0;
@@ -131,10 +134,10 @@ export function writeStreamValue(bw, slot, value) {
 	}
 	// Float (XOR) path.
 	bw.writeBit(1); // float mode
-	const cur = f64ToWords(value);
-	const pv = f64ToWords(slot.prev);
-	const xhi = (cur.hi ^ pv.hi) >>> 0;
-	const xlo = (cur.lo ^ pv.lo) >>> 0;
+	const { hi, lo } = f64ToWords(value, pair);
+	const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
+	const xhi = (hi ^ prevHi) >>> 0;
+	const xlo = (lo ^ prevLo) >>> 0;
 	if (xhi === 0 && xlo === 0) {
 		bw.writeBit(0); // identical to prev
 	} else {
@@ -194,7 +197,7 @@ export function readStreamValue(br, slot) {
 	}
 	// Float mode.
 	let value;
-	const pv = f64ToWords(slot.prev);
+	const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
 	if (br.readBit() === 0) {
 		value = slot.prev; // identical to prev
 	} else {
@@ -211,7 +214,7 @@ export function readStreamValue(br, slot) {
 			slot.wLen = len;
 		}
 		const x = readSpan(br, lead, len);
-		value = wordsToF64((x.hi ^ pv.hi) >>> 0, (x.lo ^ pv.lo) >>> 0);
+		value = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);
 	}
 	slot.prev = value;
 	slot.prevDelta = 0;

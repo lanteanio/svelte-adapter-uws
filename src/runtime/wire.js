@@ -103,7 +103,7 @@ export class ByteWriter {
 	_ensure(need) {
 		const want = this.len + need;
 		if (want <= this._buf.length) return;
-		let cap = this._buf.length * 2;
+		let cap = Math.max(1, this._buf.length * 2);
 		while (cap < want) cap *= 2;
 		const ab = new ArrayBuffer(cap);
 		const buf = new Uint8Array(ab);
@@ -149,11 +149,15 @@ export class ByteWriter {
 
 	/** Write a length-prefixed (varint byte length) UTF-8 string. @param {string} s */
 	str(s) {
-		const bytes = ENC.encode(s);
-		this.varint(bytes.length);
-		this._ensure(bytes.length);
-		this._buf.set(bytes, this.len);
-		this.len += bytes.length;
+		// UTF-8 needs at most three bytes per UTF-16 code unit. Short keys
+		// fit a one-byte length. Only wider lengths need to move the text.
+		const start = this.len;
+		this._ensure(5 + s.length * 3);
+		const { written } = ENC.encodeInto(s, this._buf.subarray(start + 1));
+		if (written > 127) {
+			this._buf.copyWithin(start + lengthOfVarint(written), start + 1, start + 1 + written);
+		}
+		this.len = writeVarint(this._buf, start, written) + written;
 	}
 
 	/** Append raw bytes. @param {Uint8Array} bytes */
@@ -287,6 +291,25 @@ export class ByteReader {
 	}
 }
 
+function lengthOfVarint(value) {
+	if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('wire: invalid varint value');
+	let length = 1;
+	while (value > 0x7f) {
+		value = Math.floor(value / 128);
+		length++;
+	}
+	return length;
+}
+
+function writeVarint(frame, at, value) {
+	while (value > 0x7f) {
+		frame[at++] = (value & 0x7f) | 0x80;
+		value = Math.floor(value / 128);
+	}
+	frame[at++] = value & 0x7f;
+	return at;
+}
+
 /**
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
@@ -305,29 +328,14 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
 	// the small header fields are written directly into the destination.
-	const lengthOfVarint = (value) => {
-		let length = 1;
-		while (value > 0x7f) {
-			value = Math.floor(value / 128);
-			length++;
-		}
-		return length;
-	};
 	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
 	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
 	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
-	const writeVarint = (value) => {
-		while (value > 0x7f) {
-			frame[at++] = (value & 0x7f) | 0x80;
-			value = Math.floor(value / 128);
-		}
-		frame[at++] = value & 0x7f;
-	};
-	writeVarint(topicId);
-	if (!noSeq) writeVarint(seq);
+	at = writeVarint(frame, at, topicId);
+	if (!noSeq) at = writeVarint(frame, at, seq);
 	io.copy(frame, payload, at);
 	return frame;
 }
@@ -346,29 +354,14 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
  * @returns {Uint8Array}
  */
 export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
-	const lengthOfVarint = (value) => {
-		let length = 1;
-		while (value > 0x7f) {
-			value = Math.floor(value / 128);
-			length++;
-		}
-		return length;
-	};
 	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_GENERATION_TAG;
 	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
-	const writeVarint = (value) => {
-		while (value > 0x7f) {
-			frame[at++] = (value & 0x7f) | 0x80;
-			value = Math.floor(value / 128);
-		}
-		frame[at++] = value & 0x7f;
-	};
-	writeVarint(topicId);
-	writeVarint(seq);
-	writeVarint(epoch);
+	at = writeVarint(frame, at, topicId);
+	at = writeVarint(frame, at, seq);
+	at = writeVarint(frame, at, epoch);
 	io.copy(frame, payload, at);
 	return frame;
 }

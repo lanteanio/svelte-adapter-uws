@@ -31,13 +31,16 @@ const floatWords = /* @__PURE__ */ (() => {
 /**
  * Split a JS number's IEEE-754 double encoding into two unsigned 32-bit words.
  * @param {number} v
+ * @param {{ hi:number, lo:number }} [out] Optional reusable word pair.
  * @returns {{ hi: number, lo: number }} `hi` is the sign/exponent/high-mantissa
  *   word, `lo` the low-mantissa word - both `>>> 0` unsigned.
  */
-export function f64ToWords(v) {
+export function f64ToWords(v, out = { hi: 0, lo: 0 }) {
 	const { floats, words, high, low } = floatWords;
 	floats[0] = v;
-	return { hi: words[high] >>> 0, lo: words[low] >>> 0 };
+	out.hi = words[high];
+	out.lo = words[low];
+	return out;
 }
 
 /**
@@ -83,48 +86,77 @@ function ctz32(x) {
  */
 export class BitWriter {
 	constructor() {
-		/** @type {number[]} completed bytes */
-		this.bytes = [];
-		// The partial byte being filled and how many bits it holds so far.
+		this.bytes = new Uint8Array(32);
+		this.reset();
+	}
+
+	reset() {
+		this.len = 0;
 		this.cur = 0;
 		this.nbits = 0;
 	}
 
+	/** @param {number} byte */
+	_push(byte) {
+		if (this.len === this.bytes.length) {
+			const next = new Uint8Array(this.len * 2);
+			next.set(this.bytes);
+			this.bytes = next;
+		}
+		this.bytes[this.len++] = byte;
+	}
+
 	/** Write one bit (its low bit is used). @param {number} b */
 	writeBit(b) {
-		this.cur = ((this.cur << 1) | (b & 1)) & 0xff;
+		this.cur = (this.cur << 1) | (b & 1);
 		if (++this.nbits === 8) {
-			this.bytes.push(this.cur);
+			this._push(this.cur);
 			this.cur = 0;
 			this.nbits = 0;
 		}
 	}
 
 	/**
-	 * Write the low `count` bits of `value` (0 <= count <= 32), MSB first.
+	 * Write the low 0..32 bits MSB first. Consume the leading fragment
+	 * separately so a full word never needs a shift by 32.
 	 * @param {number} value @param {number} count
 	 */
 	writeBits(value, count) {
-		// Unsigned throughout: a 32-bit write of a value with bit 31 set must not
-		// sign-extend. Peel one bit at a time from the top via division so a
-		// 32-bit field never relies on a signed shift.
-		for (let i = count - 1; i >= 0; i--) {
-			this.writeBit((Math.floor(value / _pow2[i])) & 1);
+		const free = 8 - this.nbits;
+		if (count < free) {
+			this.cur = (this.cur << count) | (value & ((1 << count) - 1));
+			this.nbits += count;
+			return;
 		}
+		count -= free;
+		this._push((this.cur << free) | ((value >>> count) & ((1 << free) - 1)));
+		while (count >= 8) {
+			count -= 8;
+			this._push(value >>> count);
+		}
+		this.cur = value & ((1 << count) - 1);
+		this.nbits = count;
 	}
 
-	/**
-	 * Finish the stream: flush the partial byte (zero-padded on the right) and
-	 * return the exact bytes written.
-	 * @returns {Uint8Array}
-	 */
-	finish() {
+	_flush() {
 		if (this.nbits > 0) {
-			this.bytes.push((this.cur << (8 - this.nbits)) & 0xff);
+			this._push(this.cur << (8 - this.nbits));
 			this.cur = 0;
 			this.nbits = 0;
 		}
-		return Uint8Array.from(this.bytes);
+	}
+
+	/** Append without allocating an owned intermediate byte array.
+	 * @param {import('./wire.js').ByteWriter} writer */
+	appendTo(writer) {
+		this._flush();
+		writer.bytes(this.bytes.subarray(0, this.len));
+	}
+
+	/** @returns {Uint8Array} An owned stream with the final byte zero-padded. */
+	finish() {
+		this._flush();
+		return this.bytes.slice(0, this.len);
 	}
 }
 
@@ -161,15 +193,3 @@ export class BitReader {
 		return v;
 	}
 }
-
-// Powers of two up to 2^31, so `writeBits` peels a 32-bit field without a
-// signed shift (2^31 overflows a signed int32).
-const _pow2 = /* @__PURE__ */ (() => {
-	const a = new Array(32);
-	let p = 1;
-	for (let i = 0; i < 32; i++) {
-		a[i] = p;
-		p *= 2;
-	}
-	return a;
-})();

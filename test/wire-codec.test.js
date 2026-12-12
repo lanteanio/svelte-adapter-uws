@@ -34,6 +34,16 @@ describe('ByteWriter / ByteReader', () => {
 		for (const v of values) expect(r.varint()).toBe(v);
 	});
 
+	it('preserves UTF-8 at length-prefix boundaries and while growing', () => {
+		const w = new ByteWriter(0);
+		const inputs = [0, 1, 127, 128, 16383, 16384].map(n => 'a'.repeat(n));
+		inputs.push('\u20ac'.repeat(43), '\ud83d\ude80'.repeat(4096));
+		for (const value of inputs) w.str(value);
+		const reader = new ByteReader(w.take());
+		for (const value of inputs) expect(reader.str()).toBe(value);
+		expect(reader.remaining).toBe(0);
+	});
+
 	it('round-trips float32 (big-endian) and length-prefixed strings', () => {
 		const w = new ByteWriter();
 		w.f32(523.5);

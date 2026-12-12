@@ -37,6 +37,26 @@ describe('wire-bits', () => {
 		expect(br.readBits(5)).toBe(0);
 	});
 
+	it('packs every field width at every bit offset and retains prior results across resets', () => {
+		const writer = new BitWriter();
+		const random = lcg(91);
+		for (let offset = 0; offset < 8; offset++) {
+			writer.writeBits(0, offset);
+			let bits = '0'.repeat(offset);
+			for (let width = 0; width <= 32; width++) {
+				const value = (random() * 2 ** 32) >>> 0;
+				writer.writeBits(value, width);
+				bits += value.toString(2).padStart(32, '0').slice(32 - width);
+			}
+			const expected = Uint8Array.from(bits.match(/.{1,8}/g), byte => parseInt(byte.padEnd(8, '0'), 2));
+			const bytes = writer.finish();
+			writer.reset();
+			writer.writeBits(0xffffffff, 32);
+			expect(bytes).toEqual(expected);
+			writer.reset();
+		}
+	});
+
 	it('throws on a read past the end', () => {
 		const bw = new BitWriter();
 		bw.writeBits(0b1, 1);
