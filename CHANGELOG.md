@@ -46,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cluster relays copy pending data in blocks and drain contiguous frames.
 
 - An in-memory replay requested with a stale epoch ends with `rehydrate`
-  and the current epoch. The `onReplay` store keeps its `truncated` signal.
+  and the current epoch. Reads before the first publish retain the epoch
+  returned by replay. The `onReplay` store keeps its `truncated` signal.
 
 - The application upgrade guide covers installing all three 0.6 packages
   together, checking the native dependency and restoring a previous build.

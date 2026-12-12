@@ -105,6 +105,41 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(second.currentEpoch(topic)).toBe(late.ack.epoch);
 	});
 
+	it('keeps a cold rehydrate epoch across reads, a refused publish and the first delivery', async () => {
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const topic = topicName('cold-read');
+		const client = await connect(server.wsUrl, topic);
+		clients.push(client);
+		const buffer = createReplay({ size: 10 });
+		const { epoch } = client.ack;
+		buffer.replay(sockets[0], topic, 0, server.platform, 'cold', (epoch + 1) >>> 0);
+		await until(() => client.frames.some(f => f.event === 'rehydrate'), 'the cold replay answer');
+		expect(client.frames.find(f => f.event === 'rehydrate').data).toEqual({ reqId: 'cold', epoch });
+		expect(buffer.read(topic, 0, epoch)).toEqual({ seq: 0, events: [], complete: true, epoch });
+		expect(buffer.currentEpoch(topic)).toBe(epoch);
+		expect(buffer.cachedEpoch(topic)).toBe(epoch);
+		expect(buffer.since(topic, 0, epoch)).toEqual([]);
+		expect(() => buffer.publish(server.platform, topic, null, 0)).toThrow();
+		expect(buffer.cachedEpoch(topic)).toBe(epoch);
+		publish(buffer, server.platform, topic, 1);
+		await until(() => rows(client).length === 1, 'the first delivery');
+		expect(rows(client)[0]).toMatchObject({ seq: 1, epoch });
+		expect(buffer.read(topic, 0, epoch)).toMatchObject({ seq: 1, complete: true, epoch });
+	});
+
+	it('does not reuse a cold epoch that another buffer numbered after the replay', async () => {
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const topic = topicName('cold-overlap');
+		const client = await connect(server.wsUrl, topic);
+		clients.push(client);
+		const buffer = createReplay({ size: 10 });
+		buffer.replay(sockets[0], topic, 0, server.platform, 'overlap', client.ack.epoch);
+		publish(createReplay({ size: 10 }), server.platform, topic, 1);
+		publish(buffer, server.platform, topic, 1);
+		expect(buffer.currentEpoch(topic)).not.toBe(client.ack.epoch);
+		expect(buffer.since(topic, 0, client.ack.epoch)).toBeNull();
+	});
+
 	it('keeps sharing the platform epoch on a topic no buffer numbered yet', async () => {
 		server = await createTestServer({});
 		const topic = topicName('cold');

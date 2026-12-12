@@ -44,7 +44,7 @@
 //
 // ONE VARIANT PER TEST FILE, for the reason given in helpers/real-runtime.js.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
@@ -335,6 +335,31 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 		});
 		return { ws, frames };
 	}
+
+	it('splits a large relayed batch on UTF-8 boundaries without losing event metadata', async () => {
+		const topic = 'relay-recv-large';
+		const { ws, frames } = await subscriberSocket(topic, ['batch']);
+		try {
+			const birth = bornAfterAttach();
+			const events = [1, 2, 3].map(ord => ({
+				topic, event: 'large', data: ord + '\u20ac'.repeat(120_000),
+				seq: seqFor(ord), epoch: 17, j: ord * 100
+			}));
+			server.handler.relayPublishBatched(events.map((event, i) => ({
+				topic, env: JSON.stringify(event), seq: event.seq, epoch: event.epoch,
+				origin: 71, ord: i + 1, birth
+			})), false);
+			// A later single delivery marks the end of the ordered batch.
+			relayOne(topic, 4, 71);
+			await vi.waitFor(() => expect(frames.some(f => f.event === 'tick')).toBe(true), { timeout: 5000 });
+			const batches = frames.filter(f => f.type === 'batch');
+			expect(batches.map(f => f.events.length)).toEqual([2, 1]);
+			for (const f of batches) expect(Buffer.byteLength(JSON.stringify(f))).toBeLessThanOrEqual(1_048_576);
+			expect(batches.flatMap(f => f.events)).toEqual(events);
+		} finally {
+			ws.terminate();
+		}
+	});
 
 	it('tells an opted-in subscriber it lost frames, and leaves a non-opted one the old silence', async () => {
 		// WHAT A CLIENT ON THE WORKER THAT LOST FRAMES ACTUALLY RECEIVES.

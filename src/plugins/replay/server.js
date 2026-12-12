@@ -520,9 +520,10 @@ export function createReplay(options = {}) {
 	 */
 	const topics = new Map();
 
-	// Generation tokens. A topic without state reports `vacantEpoch`, and the
-	// state a publish creates inherits it, so a cursor read while the topic
-	// was empty (seq 0) still matches once the first message lands. Every
+	// Generation tokens. A topic without state uses its observed platform epoch or
+	// falls back to `vacantEpoch`. The first publish inherits that choice,
+	// so a cursor read while the topic was empty (seq 0) still matches
+	// once the first message lands. Every
 	// time a topic's state is dropped its sequence restarts, so the vacant
 	// token advances: the dropped topic, now vacant, no longer matches any
 	// cursor taken from it. The advance also moves every other vacant topic,
@@ -554,12 +555,25 @@ export function createReplay(options = {}) {
 		return ((l << 16) | r) >>> 0;
 	}
 	let vacantEpoch = token(restarts);
-	/** @type {Set<string>} vacant topics whose vacantEpoch was observed before first publish */
-	const observedVacantTopics = new Set();
+	/** @type {Map<string, number | null>} A platform epoch or null for the buffer's own vacant token. */
+	const observedVacantTopics = new Map();
 
-	function noteVacantObserved(topic) {
-		observedVacantTopics.add(topic);
-		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.values().next().value);
+	function noteVacantObserved(topic, epoch) {
+		observedVacantTopics.set(topic, epoch);
+		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.keys().next().value);
+	}
+
+	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true) {
+		let epoch = observedVacantTopics.get(topic);
+		if (epoch === undefined) epoch = platformTopicEpoch(platform, topic) ?? null;
+		// Another buffer may have numbered the platform epoch since the cold
+		// reply. Locally generated tokens do not share that sequence space.
+		if (epoch !== null && namesDeliveredSequence(topic, epoch, firstSeq)) {
+			if (epoch === vacantEpoch) nextVacantEpoch(epoch);
+			epoch = null;
+		}
+		if (remember) noteVacantObserved(topic, epoch);
+		return epoch ?? vacantEpoch;
 	}
 
 	function nextVacantEpoch(avoid) {
@@ -821,7 +835,7 @@ export function createReplay(options = {}) {
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				if (wasObservedVacant) noteVacantObserved(topic);
+				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
 				rolledBack = true;
 			}
 			if (observation) observation.persisted = stillCurrent && !rolledBack;
@@ -889,19 +903,8 @@ export function createReplay(options = {}) {
 			const firstSeq = seq ?? 1;
 			const buf = new Array(maxSize);
 			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-			let initialEpoch = vacantEpoch;
+			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false);
 			const wasObservedVacant = observedVacantTopics.delete(topic);
-			if (!wasObservedVacant) {
-				const platformEpoch = platformTopicEpoch(platform, topic);
-				if (platformEpoch !== undefined) {
-					if (!namesDeliveredSequence(topic, platformEpoch, firstSeq)) initialEpoch = platformEpoch;
-					else if (initialEpoch === platformEpoch) initialEpoch = nextVacantEpoch(platformEpoch);
-				}
-			}
-			// The first message inherits the vacant generation, or the platform's
-			// topic epoch when no cursor was read while vacant and that epoch
-			// names no sequence yet, keeping cold subscribed acks aligned with
-			// the first live publish.
 			state = { topic, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 			topics.set(topic, state);
@@ -996,14 +999,12 @@ export function createReplay(options = {}) {
 		currentEpoch(topic) {
 			touchTopic(topic);
 			const state = topics.get(topic);
-			if (!state) noteVacantObserved(topic);
-			return state ? state.epoch : vacantEpoch;
+			return state ? state.epoch : vacantTopicEpoch(topic);
 		},
 
 		cachedEpoch(topic) {
 			const state = topics.get(topic);
-			if (!state) noteVacantObserved(topic);
-			return state ? state.epoch : vacantEpoch;
+			return state ? state.epoch : vacantTopicEpoch(topic);
 		},
 
 		since(topic, since, epoch) {
@@ -1024,8 +1025,8 @@ export function createReplay(options = {}) {
 			// numbered topic honours a given epoch too, unlike read(): the caller
 			// asked for that generation, and a stale one costs a reload, never a
 			// wrong run.
-			if (!state) noteVacantObserved(topic);
-			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) return null;
+			const current = state ? state.epoch : vacantTopicEpoch(topic);
+			if (epoch !== undefined && epoch !== null && epoch !== current) return null;
 			if (!state) return [];
 			return readSince(state, since);
 		},
@@ -1033,9 +1034,8 @@ export function createReplay(options = {}) {
 		read(topic, sinceSeq, epoch) {
 			touchTopic(topic);
 			const state = topics.get(topic);
-			if (!state) noteVacantObserved(topic);
 			const seq = state ? state.seq : 0;
-			const current = state ? state.epoch : vacantEpoch;
+			const current = state ? state.epoch : vacantTopicEpoch(topic);
 			// Every early answer is incomplete: a malformed cursor, one from
 			// another generation, or one past the counter cannot be continued,
 			// and the caller recovers from the source of truth instead.
@@ -1067,22 +1067,8 @@ export function createReplay(options = {}) {
 			}
 			touchTopic(topic);
 			const state = topics.get(topic);
-			let effectiveEpoch = state ? state.epoch : vacantEpoch;
-			if (!state && !observedVacantTopics.has(topic)) {
-				// A vacant topic whose platform epoch already names a delivered
-				// sequence answers with the vacant generation instead, and pins it
-				// so the subscribed acks and this buffer's first publish carry it.
-				const platformEpoch = platformTopicEpoch(platform, topic);
-				if (platformEpoch !== undefined) {
-					if (!namesDeliveredSequence(topic, platformEpoch, 1)) effectiveEpoch = platformEpoch;
-					else {
-						if (vacantEpoch === platformEpoch) nextVacantEpoch(platformEpoch);
-						effectiveEpoch = vacantEpoch;
-						noteVacantObserved(topic);
-					}
-				}
-			}
-			if (state || observedVacantTopics.has(topic)) syncPlatformEpoch(platform, topic, effectiveEpoch);
+			const effectiveEpoch = state ? state.epoch : vacantTopicEpoch(topic, platform);
+			syncPlatformEpoch(platform, topic, effectiveEpoch);
 			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
