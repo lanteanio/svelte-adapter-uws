@@ -992,7 +992,7 @@ table is the formal registry of core and plugin ingress kinds:
 | Kind | schema version | Target | Payload / meaning |
 |---|---|---|---|
 | `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
-| `smooth.command:2` | 2 | `{topic}` | Smoothed-entity command batch, revision 2: compact schema-version-2 binary command encoding (section 6.5). |
+| `smooth.command:2` | 2 | string or `{key}` by default | Command batches, center updates, center clears and application-defined actions (section 6.5). |
 | `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
 | `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
 | `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
@@ -1307,6 +1307,47 @@ requests reliable delivery (`volatile: false`) and uses its JSON update
 transport when the binding is unavailable, the binary size limit excludes
 the update, or the binary send returns false. The receiver must copy the
 update before retaining it past the synchronous ingress route.
+
+#### Smooth command batches and actions
+
+A `smooth.command:2` binding uses schema version 2. Its payload starts with one
+sub-op byte. The reference authority accepts an entity key string or
+`{key}` as the target and checks ownership against the sending socket on
+each enqueue. An application can supply its own bind policy and key resolver.
+
+| Byte | Payload after the sub-op |
+| --- | --- |
+| `0x01` batch | `[flags:u8][count:varint]`, then `[idDelta:varint][input:wire-value]` per command |
+| `0x02` center | `[x:f32 BE][y:f32 BE]` |
+| `0x03` center-clear | Empty |
+| `0x04` action | `[flags:u8]`, then the indicated application fields in bit order |
+
+Batch flag bit 0 (`CMD_FLAG_ABSOLUTE`) makes the first id an absolute varint.
+With bit 0 clear, add the first delta to the greatest command id decoded for
+this binding (`prevCmdId`). Every subsequent delta adds to the preceding id
+in this batch. The decoder accepts nondecreasing ids, each a nonnegative
+safe integer. It commits the greatest id only after a complete, nonempty
+batch. Older redundant entries cannot lower it. The authority separately
+filters duplicate and stale commands using its last **accepted** id.
+
+Both peers start with no base and reset their codec state on rebind or
+reconnect. A relative batch requires an initialized base. Use it only on an
+ordered binding after confirmation of the current base from that binding.
+A transport can accept a send that the server later sheds before decode.
+Until confirmation, or on an unreliable transport, send the first id in
+full. An absolute frame with the latest commands restores the common base.
+Switching to JSON requires a fresh absolute batch on return to binary.
+
+Action flag bits select an optional id varint (bit 0), a pair of floats
+`x, y` (bit 1), a float `angle` (bit 2), and `data` as one wire-value (bit 3).
+The application defines their meaning. Only batches change the command base.
+
+Drop a frame with the wrong schema, unknown sub-op or flag bits, a missing
+base, an invalid id, a nonfinite float, a malformed or truncated value, or
+trailing bytes. Floats are big-endian binary32. A batch may have at most
+4096 entries, each requiring at least two remaining bytes before allocation.
+All compact inputs in the frame share the section 6.3.1 limits. A rejected
+frame leaves decoder state unchanged.
 
 ### 6.6 Client-driven relay binary twin (the `game` lane)
 

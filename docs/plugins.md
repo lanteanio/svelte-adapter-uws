@@ -1494,6 +1494,57 @@ channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on 
 
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
 
+#### Binary command batches
+
+Use one `createCommandBundler` per ordered `smooth.command:2` binding. The
+server entry exports `features.commandV2`, `smoothCommandV2IngressCodec`,
+`registerIngress`, the sub-op constants and the low-level codec helpers.
+
+```js
+import { createCommandBundler } from "svelte-adapter-uws/plugins/smooth/client";
+
+const batch = createCommandBundler({
+  send: (bytes, version) => binding.send(version, bytes, { volatile: false }),
+  maxBatch: 3,
+});
+batch.push(10, { dx: 2 });
+batch.push(11, { dx: 3 });
+batch.push(12, { dx: -1 }); // one frame with three commands
+```
+
+Call `batch.acknowledge(id)` when the owner acknowledgement confirms the
+latest sent id on **this binding**. Only then can the next batch use a
+relative first id. Earlier acknowledgements cannot confirm a later batch.
+If round trips exceed the flush interval, every batch can need a full first
+id. Batching still reduces frame count compared with sending each command
+separately. A successful `send` commits the local id, but admission can still
+drop the frame. Returning `false` drops the batch without requeue and forces
+the next send to be absolute.
+
+- `maxBatch` ranges from 1 to 4096 and defaults to 16. Call `flush()` for a
+  partial batch or set `flushIntervalMs` to a positive delay from the first
+  pending command. The default of 0 disables the timer.
+- `absolute: true` always sends a full first id. Use it on unordered or
+  unreliable transports. `redundantCommands` (0 to 16, default 0) prepends
+  recent sent commands as space permits under the 4096-entry limit. Positive
+  values force absolute batches. A repeated id can execute at most once.
+- Call `reset()` on rebind, reconnect or fallback to another command path.
+  Discard acknowledgements from previous bindings. Call `destroy()` to
+  release the timer and queued commands permanently.
+
+On the server, register `smoothCommandV2IngressCodec({ authority })` under
+its `kind`. It routes batches to `authority.enqueue(key, commands, ws)` for
+a string target or `{ key }`. Supply `resolveKey` for another target shape,
+or `onBatch` for a custom route. Use `bind` to authorize targets and check
+ownership in custom routes. `sendCenter(x, y)`, `sendCenterClear()` and
+`sendAction({ data })` share that binding and call `onCenter`, `onCenterClear`
+and `onAction` independently of the batch queue. The application defines the
+action and can include an id, coordinates or an angle.
+
+For custom encoders, use `prepareSmoothCommandV2` and commit only accepted
+sends. Choose `absolute: true` until the peer confirms the base. See
+[section 6.5 of the protocol](../PROTOCOL.md) for all field layouts.
+
 #### Deterministic shared random
 
 **Required action:** Import the generator from its dependency-free universal

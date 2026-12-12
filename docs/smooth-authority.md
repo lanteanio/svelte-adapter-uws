@@ -5,6 +5,21 @@ acknowledgements and one-shot events. Each tick belongs to the application;
 [the Smooth overview](../README.md#smooth-prediction-and-reconciliation)
 describes prediction, pacing and client setup.
 
+## Keep one command id sequence per owner
+
+Use strictly increasing nonnegative safe integer ids for each entity on
+its owning socket. `enqueue(key, commands, ws)` skips ids at or below the
+last accepted id, including duplicates in a batch. JSON and both binary
+command versions share this rule. A command refused by `validateCommand`
+does not advance the counter.
+
+Pass the sending socket for client commands so the authority can verify
+ownership. Calling `ensure` with a different socket resets the id counter.
+Refreshing the same socket, rebinding a binary id or recreating a view on
+that socket preserves the counter. Continue the sequence across such
+changes. A custom transport must keep the owner's command ids separate from
+the per-binding codec state.
+
 ## Deliver one completed result
 
 **Required action:** Deliver the committed result once, including a partial
