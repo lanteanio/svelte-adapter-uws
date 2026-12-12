@@ -5,7 +5,26 @@ import { expect, it } from 'vitest';
 it('types only the worker and connection capabilities the test server supplies', () => {
 	const fixture = fileURLToPath(new URL('./testing-platform-consumer.mts', import.meta.url));
 	const source = `
+import type { WebSocketHandler } from 'svelte-adapter-uws';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+
+// An async callback is assignable even to a void-only hook. Check the
+// declared return values themselves on both public handler types.
+type Hook = 'open' | 'message' | 'drain' | 'close';
+type Results<T extends Partial<Record<Hook, (...args: any[]) => unknown>>> = {
+	[K in Hook]: ReturnType<NonNullable<T[K]>>;
+};
+declare const returns: Record<Hook, void | Promise<void>>;
+const productionResults: Results<WebSocketHandler> = returns;
+const testingResults: Results<TestWebSocketHandler> = returns;
+const asyncHooks = {
+	open: async () => {},
+	message: async () => {},
+	drain: async () => {},
+	close: async () => {}
+} satisfies WebSocketHandler;
+await createTestServer({ handler: asyncHooks });
+
 const handler: TestWebSocketHandler<{ account: string }> = {
 	init({ platform }) {
 		const wall: number = platform.now();

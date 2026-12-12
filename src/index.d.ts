@@ -2368,6 +2368,12 @@ export interface ResumeContext {
  */
 export type { Attribution } from './connection.js';
 
+// Keep the synchronous signature separate so callbacks with an ignored
+// return value (such as the revocation registry's boolean open) still fit.
+type SocketHook<UserData, Context> =
+	| ((ws: WebSocket<UserData>, ctx: Context) => void)
+	| ((ws: WebSocket<UserData>, ctx: Context) => Promise<void>);
+
 /**
  * Shape of the user's WebSocket handler module.
  *
@@ -2608,7 +2614,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * returned promise that rejects, closes this connection with 1011 and is
 	 * logged as `ADAPTER-ERR-OPEN-HOOK`; other connections are unaffected.
 	 */
-	open?: (ws: WebSocket<UserData>, ctx: OpenContext) => void;
+	open?: SocketHook<UserData, OpenContext>;
 
 	/**
 	 * Called when a message is received.
@@ -2620,7 +2626,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * A throw, or a returned promise that rejects, closes this connection with
 	 * 1011 and is logged as `ADAPTER-ERR-MESSAGE-HOOK`.
 	 */
-	message?: (ws: WebSocket<UserData>, ctx: MessageContext) => void;
+	message?: SocketHook<UserData, MessageContext>;
 
 	/**
 	 * Called when a client tries to subscribe to a topic.
@@ -2744,7 +2750,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * throw, or a returned promise that rejects, closes this connection with
 	 * 1011 and is logged as `ADAPTER-ERR-DRAIN-HOOK`.
 	 */
-	drain?: (ws: WebSocket<UserData>, ctx: DrainContext) => void;
+	drain?: SocketHook<UserData, DrainContext>;
 
 	/**
 	 * Called when a reconnecting client presents a previous session id and
@@ -2811,7 +2817,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * rejects, is logged as `ADAPTER-ERR-CLOSE-HOOK`; the adapter's own cleanup
 	 * for the connection still runs.
 	 */
-	close?: (ws: WebSocket<UserData>, ctx: CloseContext) => void;
+	close?: SocketHook<UserData, CloseContext>;
 }
 
 // - Platform type for event.platform ----------------------------------------
