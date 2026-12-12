@@ -207,8 +207,7 @@ export interface WSEvent<T = unknown> {
 	seq?: number;
 	/**
 	 * Opaque uint32 topic sequence-space generation carried on numbered live
-	 * frames when `seq.epoch:1` was negotiated. Omitted on unsequenced frames
-	 * and against servers predating `seq.epoch:1`.
+	 * frames. Omitted on unsequenced frames.
 	 */
 	epoch?: number;
 	/**
@@ -995,7 +994,7 @@ export function bindIngress(kind: string, target: unknown): IngressBinding;
  * Register a client-side binary wire codec for a topic-name prefix. This is a
  * plugin-author surface, not an app-author one - a plugin (e.g. the cursor
  * client) calls it at import time. The connection then advertises
- * `codec.capability` in its `hello` frame and routes inbound binary `0x03`
+ * `codec.capability` in its `hello` frame and routes inbound binary topic
  * frames whose resolved topic starts with `prefix` to `codec.decode`, which
  * must return the same `{ event, data }` the JSON path would have dispatched
  * (or `null` to drop a malformed frame). Idempotent per prefix. A client

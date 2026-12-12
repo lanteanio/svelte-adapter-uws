@@ -251,7 +251,8 @@
         "id": { "type": ["number", "string"] }
       },
       "dependentRequired": {
-        "epoch": ["seq"]
+        "epoch": ["seq"],
+        "seq": ["epoch"]
       }
     },
     "batch": {
@@ -484,7 +485,7 @@
       "required": ["type"]
     },
     "data-event": {
-      "description": "The published-event carrier. No `type` field: identified by `topic` + `event`. `epoch` is an opaque uint32 replay generation token paired with `seq` for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent. `id` appears only on the fan-out of a `game`-lane frame (section 3.10), echoing the sender's input id.",
+      "description": "The published-event carrier. No `type` field: identified by `topic` + `event`. `epoch` is an opaque uint32 replay generation token paired with `seq`; omitted whenever `seq` is absent. `id` appears only on the fan-out of a `game`-lane frame (section 3.10), echoing the sender's input id.",
       "type": "object",
       "properties": {
         "type": false,
@@ -492,13 +493,14 @@
         "event": { "type": "string" },
         "data": {},
         "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Opaque uint32 replay generation token paired with `seq`, compared for equality only. Emitted on numbered live frames only for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent." },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Opaque uint32 replay generation token paired with `seq`, compared for equality only. Emitted on numbered live frames only; omitted whenever `seq` is absent." },
         "j": { "type": "number" },
         "id": { "type": ["number", "string"] }
       },
       "required": ["topic", "event"],
       "dependentRequired": {
-        "epoch": ["seq"]
+        "epoch": ["seq"],
+        "seq": ["epoch"]
       },
       "allOf": [{
         "if": {

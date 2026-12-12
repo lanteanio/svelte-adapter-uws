@@ -246,7 +246,7 @@ describe('per-attempt resolveUrl connection provider', () => {
 			await flush();
 			latest().open();
 			latest().receive({ type: 'subscribed', topic: 'room', ref: 1, epoch: 9 });
-			latest().receive({ topic: 'room', event: 'msg', data: 'a', seq: 4 });
+			latest().receive({ topic: 'room', event: 'msg', data: 'a', seq: 4, epoch: 9 });
 
 			latest().closed(1006, 'drop');
 			connection.sendQueued({ type: 'ping', id: 1 });

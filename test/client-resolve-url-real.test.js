@@ -124,7 +124,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		const unsub = connection.on('feed').subscribe((ev) => { if (ev) received.push(ev.data); });
 		await client.ready();
 		await waitFor(() => connectedSockets.length === 1);
-		connectedSockets[0].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'one', seq: 1 }));
+		connectedSockets[0].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'one', seq: 1, epoch: 1 }));
 		await waitFor(() => received.includes('one'));
 
 		// Drop socket #1 -> attempt 2 presents spent ticket -> rejected upgrade -> generic 1006 -> attempt 3 mints fresh ticket!
@@ -143,7 +143,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		expect(attempts[1].lastCloseCode).toBe(1012);
 		expect(attempts[2].lastCloseCode).toBe(1006);
 
-		connectedSockets[1].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'two', seq: 2 }));
+		connectedSockets[1].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'two', seq: 2, epoch: 1 }));
 		await waitFor(() => received.includes('two'));
 		expect(received).toEqual(['one', 'two']);
 		expect(spentTickets.size).toBe(2);

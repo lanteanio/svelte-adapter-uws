@@ -3187,7 +3187,7 @@ export interface Platform {
 		seq?: boolean | number | bigint | null;
 		/**
 		 * Optional explicit uint32 replay generation token stamped on numbered
-		 * live frames for peers that negotiated `seq.epoch:1`. Defaults to
+		 * live frames. Defaults to
 		 * `platform.topicEpoch(topic)` when sequenced; ignored when unsequenced.
 		 */
 		epoch?: number | null;
@@ -3243,7 +3243,7 @@ export interface Platform {
 	/**
 	 * Publish via a plugin-declared binary wire codec. Subscribers that
 	 * advertised `wire.capability` in their `hello` frame receive a compact
-	 * binary `0x03` frame; everyone else receives the identical JSON envelope
+	 * binary topic frame; everyone else receives the identical JSON envelope
 	 * `publish()` would have sent. App authors never call this - it is the
 	 * plugin-author surface for a high-throughput topic family (the cursor
 	 * plugin is the first beneficiary, gated by `cursor.protocol:2`).
@@ -3335,7 +3335,7 @@ export interface Platform {
 			/**
 			 * `false` or `null` omits the seq; a positive safe-integer `number` or
 			 * `bigint` stamps that exact authoritative seq (from a replay backend)
-			 * onto both the JSON envelope and the `0x03` binary frame without
+			 * onto both the JSON envelope and the `0x04` binary frame without
 			 * advancing the in-memory counter; omitted or `true` uses the in-memory
 			 * per-worker counter; anything else throws naming the legal forms, and
 			 * an integer past the safe range throws naming the range.
@@ -3357,7 +3357,7 @@ export interface Platform {
 
 	/**
 	 * Single-target counterpart to `publishWire()`. The connection receives a
-	 * binary `0x03` frame when it advertised `wire.capability` and the codec
+	 * binary topic frame when it advertised `wire.capability` and the codec
 	 * can encode the frame; otherwise the JSON envelope `send()` would have
 	 * sent. By default no per-topic seq is stamped (matches `send()`); an
 	 * explicit `options.seq` - positive safe-integer `number` or `bigint`, the

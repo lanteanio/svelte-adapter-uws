@@ -242,7 +242,7 @@ describe('client resilience', () => {
 			const store = clientModule.on('topic-x');
 			const unsubStore = store.subscribe(() => {});
 			const { ws } = await open();
-			ws._receive({ topic: 'topic-x', event: 'created', data: {}, seq: 4 });
+			ws._receive({ topic: 'topic-x', event: 'created', data: {}, seq: 4, epoch: 7 });
 
 			fireWindow('pagehide');
 			// A normal close: pagehide runs on every navigation.
@@ -259,7 +259,7 @@ describe('client resilience', () => {
 			const sent = ws2._sent.map((f) => JSON.parse(f));
 			const resubscribe = sent.find((m) => m.type === 'subscribe-batch' || m.type === 'subscribe');
 			const recover = resubscribe.type === 'subscribe' ? { [resubscribe.topic]: resubscribe.recover } : resubscribe.recover;
-			expect(recover).toEqual({ 'topic-x': { offset: 4 } });
+			expect(recover).toEqual({ 'topic-x': { offset: 4, epoch: 7 } });
 			unsubStore();
 			unsub();
 		});

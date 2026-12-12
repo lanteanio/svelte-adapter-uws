@@ -1108,7 +1108,7 @@ The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, even
 
 To avoid JSON-parsing every incoming message, the handler uses an 8-byte prefix check: compact control messages start with `{"type":`, while user envelopes (`{"topic":`) and other application JSON frames do not match and skip `JSON.parse` entirely. Control-shaped frames (`{"type":`) at or above 8 KiB are rejected with `CONTROL_FRAME_TOO_LARGE` without parsing, while non-control application text frames pass through up to `maxPayloadLength`.
 
-For the complete frame-by-frame wire contract - every control frame, the capability table, the binary `0x03` payload layout, and the resume model - see [PROTOCOL.md](PROTOCOL.md). It is the spec a non-JavaScript client implements against; this section is the at-a-glance summary.
+For the complete frame-by-frame wire contract - every control frame, the capability table, the binary `0x03` and `0x04` payload layouts, and the resume model - see [PROTOCOL.md](PROTOCOL.md). It is the spec a non-JavaScript client implements against; this section is the at-a-glance summary.
 
 ### Topic validation
 

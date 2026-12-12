@@ -29,7 +29,7 @@ describe('recovery epoch markers on the actual client socket', () => {
 		unsubscribe = connection.on('room').subscribe(() => {});
 		await waitFor(() => requests.length === 1);
 		peers[0].send(JSON.stringify({ type: 'subscribed', topic: 'room', ref: requests[0].frame.ref, epoch: 4 }));
-		peers[0].send(JSON.stringify({ topic: 'room', event: 'put', data: 'before', seq: 11 }));
+		peers[0].send(JSON.stringify({ topic: 'room', event: 'put', data: 'before', seq: 11, epoch: 4 }));
 		await waitFor(() => events.some(event => event.data === 'before'));
 	});
 	afterEach(async () => {
@@ -50,7 +50,7 @@ describe('recovery epoch markers on the actual client socket', () => {
 		for (const reseed of [false, true]) {
 			it(name + (reseed ? ' retains a generation for the next observed offset' : ' clears the old offset'), async () => {
 				peers[0].send(JSON.stringify({ topic: '__replay:room', event, data }));
-				if (reseed) peers[0].send(JSON.stringify({ topic: 'room', event: 'put', data: 'after', seq: 12 }));
+				if (reseed) peers[0].send(JSON.stringify({ topic: 'room', event: 'put', data: 'after', seq: 12, epoch }));
 				await waitFor(() => events.some(value => reseed ? value.data === 'after' : value.topic === '__replay:room'));
 				peers[0].terminate();
 				await waitFor(() => peers.length === 2 && requests.some(value => value.socket === peers[1]));

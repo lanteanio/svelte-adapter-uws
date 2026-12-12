@@ -91,14 +91,14 @@ describe('reversible connection pause', () => {
 		const unsub = connection.on('room').subscribe(value => received.push(value));
 		const old = latest(); old.open();
 		old.receive({ type: 'subscribed', topic: 'room', ref: 1, epoch: 42 });
-		old.receive({ topic: 'room', event: 'update', data: 1, seq: 7 });
+		old.receive({ topic: 'room', event: 'update', data: 1, seq: 7, epoch: 42 });
 		connection.simulateOffline();
 		connection.sendQueued({ command: 'queued' });
 		connection.resumeOnline(); latest().open();
 		const frames = latest().frames();
 		expect(frames.find(frame => frame.type === 'subscribe-batch')).toMatchObject({ topics: ['room'], recover: { room: { offset: 7, epoch: 42 } } });
 		expect(frames.at(-1)).toEqual({ command: 'queued' });
-		latest().receive({ topic: 'room', event: 'update', data: 2, seq: 8 });
+		latest().receive({ topic: 'room', event: 'update', data: 2, seq: 8, epoch: 42 });
 		expect(received.filter(Boolean).map(value => value.data)).toEqual([1, 2]);
 		unsub();
 	});

@@ -15,15 +15,16 @@
 // WebSocket implementation: createLanteanClient(url, { WebSocket, onEvent }).
 
 export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onEvent = () => {} } = {}) {
-	const topics = new Map(); // topic -> { lastSeq, epoch }
+	const topics = new Map(); // topic -> { lastSeq, epoch, pending }
 	let ws, sessionId, ref = 0, closed = false, retry = null;
 
 	function sendSubscribe(topic) {
 		const t = topics.get(topic);
 		const frame = { type: 'subscribe', topic, ref: ++ref }; // compact, "type" first (section 1.1)
+		t.pending = null;
 		if (t.lastSeq >= 0) {
-			frame.recover = { offset: t.lastSeq };              // resume-on-subscribe (section 7)
-			if (t.epoch != null) frame.recover.epoch = t.epoch;
+			frame.recover = { offset: t.lastSeq, epoch: t.epoch };
+			t.pending = { ref, highest: -1 }; // keep the saved offset until the ack
 		}
 		ws.send(JSON.stringify(frame));
 	}
@@ -34,9 +35,22 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 			if (typeof e.data !== 'string') return;             // Core is JSON-only; ignore binary
 			let msg;
 			try { msg = JSON.parse(e.data); } catch { return; }
-			if (msg.topic && msg.event !== undefined) {         // data-event envelope (section 4)
+			if (typeof msg.topic === 'string' && msg.event !== undefined) {         // data-event envelope (section 4)
 				const t = topics.get(msg.topic);
-				if (t && typeof msg.seq === 'number') t.lastSeq = msg.seq;
+				if (t && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (msg.epoch >>> 0) === msg.epoch &&
+					(t.epoch === null || t.epoch === msg.epoch)) {
+					t.epoch = msg.epoch;
+					if (t.pending) t.pending.highest = Math.max(t.pending.highest, msg.seq);
+					else t.lastSeq = Math.max(t.lastSeq, msg.seq);
+				} else if (msg.topic.startsWith('__replay:')) {
+					const base = topics.get(msg.topic.slice('__replay:'.length));
+					if (base && (['rehydrate', 'gap', 'denied', 'truncated'].includes(msg.event) ||
+						(msg.event === 'end' && msg.data?.truncated))) {
+						base.lastSeq = -1;
+						if (base.pending) base.pending.highest = -1;
+						if (msg.event === 'rehydrate') base.epoch = msg.data.epoch;
+					}
+				}
 				onEvent(msg.topic, msg.event, msg.data);
 				return;
 			}
@@ -47,7 +61,11 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 			}
 			if (msg.type === 'subscribed' && typeof msg.epoch === 'number') {
 				const t = topics.get(msg.topic);
-				if (t) t.epoch = msg.epoch;                     // track the epoch to report on resume
+				if (!t || (t.pending && msg.ref !== t.pending.ref)) return;
+				if (t.epoch !== msg.epoch) t.lastSeq = -1;
+				else if (t.pending) t.lastSeq = Math.max(t.lastSeq, t.pending.highest);
+				t.epoch = msg.epoch;
+				t.pending = null;
 			}
 			// Every other control frame (subscribe-denied, error, lease, ...) is
 			// ignored by a Core client (section 1.4).
@@ -72,7 +90,7 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 	return {
 		get sessionId() { return sessionId; },
 		subscribe(topic) {
-			if (!topics.has(topic)) topics.set(topic, { lastSeq: -1, epoch: null });
+			if (!topics.has(topic)) topics.set(topic, { lastSeq: -1, epoch: null, pending: null });
 			if (ws.readyState === 1) sendSubscribe(topic);
 		},
 		// Stop for good. Without this the reconnect timer above outlives the

@@ -185,8 +185,8 @@ describe('client.js (real module)', () => {
 			const unsub = store.subscribe((v) => { if (v) events.push(v); });
 			await flush();
 
-			ws._receive({ topic: 'herd', event: 'reroute', data: { id: 1 }, seq: 4, j: 5000 });
-			expect(events[0]).toMatchObject({ topic: 'herd', event: 'reroute', data: { id: 1 }, seq: 4, j: 5000 });
+			ws._receive({ topic: 'herd', event: 'reroute', data: { id: 1 }, seq: 4, epoch: 7, j: 5000 });
+			expect(events[0]).toMatchObject({ topic: 'herd', event: 'reroute', data: { id: 1 }, seq: 4, epoch: 7, j: 5000 });
 
 			// A frame without a window carries no spurious `j`.
 			ws._receive({ topic: 'herd', event: 'reroute', data: { id: 2 } });
@@ -1691,7 +1691,7 @@ describe('client.js (real module)', () => {
 				for (const { topics, ref } of batches(ws, [21, 21, 3])) {
 					for (const topic of topics) {
 						ws._receive({ type: 'subscribed', topic, ref, epoch: 7 });
-						ws._receive({ topic, event: 'item', data: null, seq: 100 + Number(topic.slice(0, 3)) });
+						ws._receive({ topic, event: 'item', data: null, seq: 100 + Number(topic.slice(0, 3)), epoch: 7 });
 					}
 				}
 				ws.close(1006);
@@ -2895,10 +2895,11 @@ describe('client.js (real module)', () => {
 			await vi.advanceTimersByTimeAsync(0);
 			const ws = MockWebSocket._last;
 			ws._receive({ type: 'welcome', sessionId: 's1' });
-			ws._receive({ topic: 'a', event: 'x', data: 1, seq: 5 });
-			ws._receive({ topic: 'a', event: 'x', data: 2, seq: 7 });
-			ws._receive({ topic: 'a', event: 'x', data: 3, seq: 6 }); // out-of-order, ignored
-			ws._receive({ topic: 'b', event: 'y', data: 9, seq: 2 });
+			ws._receive({ topic: 'a', event: 'x', data: 0, seq: 42 }); // missing generation cannot seed a cursor
+			ws._receive({ topic: 'a', event: 'x', data: 1, seq: 5, epoch: 0 });
+			ws._receive({ topic: 'a', event: 'x', data: 2, seq: 7, epoch: 0 });
+			ws._receive({ topic: 'a', event: 'x', data: 3, seq: 6, epoch: 0 }); // out-of-order, ignored
+			ws._receive({ topic: 'b', event: 'y', data: 9, seq: 2, epoch: 0 });
 
 			ws.close();
 			await vi.advanceTimersByTimeAsync(10000);
@@ -2907,7 +2908,7 @@ describe('client.js (real module)', () => {
 			expect(batch).toBeTruthy();
 			// The highest observed seq per topic rides the resubscribe as recovery
 			// (merged in, not a separate resume frame).
-			expect(batch.recover).toEqual({ a: { offset: 7 }, b: { offset: 2 } });
+			expect(batch.recover).toEqual({ a: { offset: 7, epoch: 0 }, b: { offset: 2, epoch: 0 } });
 
 			sa(); sb();
 			clientModule.connect().close();
@@ -2921,7 +2922,7 @@ describe('client.js (real module)', () => {
 			await vi.advanceTimersByTimeAsync(0);
 			const ws = MockWebSocket._last;
 			ws._receive({ type: 'welcome', sessionId: 's2' });
-			ws._receive({ topic: 'topic-x', event: 'created', data: {}, seq: 4 });
+			ws._receive({ topic: 'topic-x', event: 'created', data: {}, seq: 4, epoch: 0 });
 
 			ws.close();
 			await vi.advanceTimersByTimeAsync(10000);
@@ -2932,7 +2933,7 @@ describe('client.js (real module)', () => {
 			const batch = sent.find(m => m.type === 'subscribe-batch');
 			expect(batch).toBeTruthy();
 			expect(batch.topics).toContain('topic-x');
-			expect(batch.recover).toEqual({ 'topic-x': { offset: 4 } });
+			expect(batch.recover).toEqual({ 'topic-x': { offset: 4, epoch: 0 } });
 
 			unsub();
 			clientModule.connect().close();
@@ -2987,7 +2988,7 @@ describe('client.js (real module)', () => {
 			await flush();
 			const ws = MockWebSocket._last;
 			expect(() => ws._receive({ type: 'welcome', sessionId: 'lost' })).not.toThrow();
-			expect(() => ws._receive({ topic: 't', event: 'e', data: 1, seq: 1 })).not.toThrow();
+			expect(() => ws._receive({ topic: 't', event: 'e', data: 1, seq: 1, epoch: 7 })).not.toThrow();
 
 			clientModule.connect().close();
 		});
@@ -3140,7 +3141,7 @@ describe('client.js (real module)', () => {
 			const ws1 = MockWebSocket._last;
 			// Land the subscription and take a seq, so the client tracks an offset.
 			ws1._receive({ type: 'subscribed', topic: 'recovered', ref: 1, epoch: 4 });
-			ws1._receive({ topic: 'recovered', event: 'msg', data: 'one', seq: 11 });
+			ws1._receive({ topic: 'recovered', event: 'msg', data: 'one', seq: 11, epoch: 4 });
 
 			// Reconnect: the resubscribe carries recover, and the server refuses it.
 			ws1.readyState = MockWebSocket.CLOSED;
@@ -3181,7 +3182,7 @@ describe('client.js (real module)', () => {
 			const ws1 = MockWebSocket._last;
 			// Land the subscription and take a seq past the (unseen) hole.
 			ws1._receive({ type: 'subscribed', topic: 'holed', ref: 1, epoch: 4 });
-			ws1._receive({ topic: 'holed', event: 'msg', data: 'late', seq: 11 });
+			ws1._receive({ topic: 'holed', event: 'msg', data: 'late', seq: 11, epoch: 4 });
 
 			ws1._receive({ topic: '__replay:holed', event: 'gap', data: { lost: 1 } });
 
@@ -3245,7 +3246,7 @@ describe('client.js (real module)', () => {
 				await vi.advanceTimersByTimeAsync(0);
 				const ws1 = MockWebSocket._last;
 				ws1._receive({ type: 'subscribed', topic, ref: 1, epoch: request.recover.epoch });
-				ws1._receive({ topic, event: 'put', data: { n: 1 }, seq: request.recover.offset });
+				ws1._receive({ topic, event: 'put', data: { n: 1 }, seq: request.recover.offset, epoch: request.recover.epoch });
 				ws1.readyState = MockWebSocket.CLOSED;
 				ws1.onclose?.({ code: 1006 });
 				await vi.advanceTimersByTimeAsync(5000);

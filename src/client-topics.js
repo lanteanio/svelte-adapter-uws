@@ -98,7 +98,7 @@ function createTopicPlane(connection, link) {
 
 	// Per-connection decoder state for stateful wire codecs (e.g. the cursor
 	// short-id dictionary), keyed by codec prefix. Created lazily on the first
-	// `0x03` frame for a prefix via the codec's `state.onAttach()`, and cleared
+	// binary frame for a prefix via the codec's `state.onAttach()`, and cleared
 	// (with `state.onDetach()`) on each (re)connect alongside the topic-ids since
 	// the server resets its matching encoder state on a fresh connection.
 	/** @type {Map<string, any>} */
@@ -137,13 +137,11 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const lastSeenSeqs = frames.seqs;
 
-	/** @type {Map<string, { ref: number, epoch?: number, highest?: number, highestEpoch?: number }>} */
+	/** @type {Map<string, { ref: number, highest?: number, highestEpoch?: number }>} */
 	const pendingRecoveries = new Map();
 
 	/** @type {Map<string, number>} */
 	const lastSeenEpochs = frames.epochs;
-	/** @type {Set<string>} */
-	const epochedTopics = frames.epoched;
 
 	// Starts from the latest event the connection saw before this plane
 	// attached, if any; kept in a plain variable while nobody subscribes to
@@ -325,9 +323,9 @@ function createTopicPlane(connection, link) {
 			let entryBytes = topicBytes + 1;
 			let entry = null;
 			const offset = recovering ? lastSeenSeqs.get(t) : undefined;
-			if (offset !== undefined) {
-				const epoch = lastSeenEpochs.get(t);
-				entry = epoch !== undefined ? { offset, epoch } : { offset };
+			const epoch = offset !== undefined ? lastSeenEpochs.get(t) : undefined;
+			if (offset !== undefined && epoch !== undefined) {
+				entry = { offset, epoch };
 				// The recover map's contribution to the frame: `"topic":{...},`.
 				entryBytes += topicBytes + utf8ByteLength(JSON.stringify(entry)) + 2;
 			}
@@ -356,7 +354,7 @@ function createTopicPlane(connection, link) {
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
-				pendingRecoveries.set(topic, { ref: frame.ref, epoch: frame.recover[topic].epoch });
+				pendingRecoveries.set(topic, { ref: frame.ref });
 				lastSeenSeqs.set(topic, frame.recover[topic].offset);
 			}
 		}
@@ -368,17 +366,9 @@ function createTopicPlane(connection, link) {
 		const pending = pendingRecoveries.get(ack.topic);
 		if (!pending || ack.ref !== pending.ref) return;
 		pendingRecoveries.delete(ack.topic);
-		if (accepted && pending.highest !== undefined) {
-			const ackEpoch = typeof ack.epoch === 'number' ? ack.epoch : undefined;
-			if ((pending.highestEpoch !== undefined || !epochedTopics.has(ack.topic)) &&
-				(ackEpoch === undefined || (pending.highestEpoch ?? pending.epoch) === undefined || (pending.highestEpoch ?? pending.epoch) === ackEpoch)) {
-				const previous = lastSeenSeqs.get(ack.topic);
-				if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
-				if (pending.highestEpoch !== undefined) {
-					epochedTopics.add(ack.topic);
-					lastSeenEpochs.set(ack.topic, pending.highestEpoch);
-				}
-			}
+		if (accepted && pending.highest !== undefined && pending.highestEpoch === ack.epoch) {
+			const previous = lastSeenSeqs.get(ack.topic);
+			if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
 		}
 	}
 
@@ -825,25 +815,17 @@ function createTopicPlane(connection, link) {
 		if (typeof msg.seq === 'number') {
 			const frameEpoch = wsEvent.epoch;
 			const ackedEpoch = lastSeenEpochs.get(msg.topic);
-			if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !epochedTopics.has(msg.topic)) {
+			if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
 				const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
 				if (pending) {
-					if (frameEpoch !== undefined) {
-						if (pending.highestEpoch === undefined || (frameEpoch === pending.highestEpoch && msg.seq > pending.highest)) {
-							pending.highest = msg.seq;
-							pending.highestEpoch = frameEpoch;
-						}
-						epochedTopics.add(msg.topic);
-					} else if (pending.highestEpoch === undefined && (pending.highest === undefined || msg.seq > pending.highest)) {
+					if (pending.highest === undefined || msg.seq > pending.highest) {
 						pending.highest = msg.seq;
+						pending.highestEpoch = frameEpoch;
 					}
 				} else {
 					const prev = lastSeenSeqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
-					if (frameEpoch !== undefined) {
-						epochedTopics.add(msg.topic);
-						if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
-					}
+					if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
 				}
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
@@ -860,7 +842,6 @@ function createTopicPlane(connection, link) {
 			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
 				lastSeenEpochs.set(baseTopic, msg.data.epoch);
-				if (pending) pending.epoch = -1;
 			}
 		}
 		latestEvent = wsEvent;
@@ -874,7 +855,7 @@ function createTopicPlane(connection, link) {
 	}
 
 	/**
-	 * Decode a `0x03` frame on a topic with a registered codec.
+	 * Decode a binary frame on a topic with a registered codec.
 	 * @param {{ prefix: string, codec: any }} match
 	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
 	 * @param {string} topic

@@ -103,7 +103,7 @@ instance or the cluster budget means nothing:
 - **Charge** = serialized bytes times recipients, at the ORIGIN instance, once
   per logical publish (a batch of N events is N logical publishes under one
   admission decision). Bytes are the wire form the lane sends per recipient -
-  UTF-8 of the JSON envelope, or the encoded `0x03` frame where the lane
+  UTF-8 of the JSON envelope, or the encoded binary topic frame where the lane
   produces one for capability-advertising subscribers - pre-compression.
   Recipients are counted from each surface's own subscriber registry: the
   production runtime reads its tracked logical membership, `createTestServer`

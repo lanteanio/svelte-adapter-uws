@@ -479,7 +479,7 @@ export const presence = createPresence({
   // maxConnections: 1_000_000 (default) - hard cap on tracked connections
   // maxTopics:      1_000_000 (default) - hard cap on active topic registry
   // maxTopicsPerConnection: 100 (default) - bounds one socket's presence-topic multiplier
-  // binary:         true (default) - send compact 0x03 frames to binary-capable clients (presence.protocol:1); false forces JSON for all
+  // binary:         true (default) - send compact binary frames to binary-capable clients (presence.protocol:1); false forces JSON for all
   // topicThrottle:  16 (default) - roughly one topic-wide diff per display frame; 0 restores next-tick-only batching
   // maxFieldsBytes: 8192 (default) - per-update() fields size cap; over-cap updates are dropped
   // maxTotalFieldsBytes: 65_536 (default) - cumulative per-user budget for durable update() fields
@@ -542,7 +542,7 @@ Presence options follow the [option rules](#option-rules): `binary` must be a bo
 
 #### Binary wire mode
 
-Presence frames ride a compact **binary wire** for capable clients by default (`presence.protocol:1`): `state` / `diff` / `heartbeat` are encoded as a `0x03` frame instead of a JSON envelope whenever the client supports it, and sent as the identical JSON to everyone else - from one publish. Fully transparent: the `presence()` store decodes back to the same `{ event, data }`. Unlike the cursor wire, the codec keeps no per-connection dictionary: a presence value is arbitrary user data carried as a length-prefixed JSON string, so any size difference comes from the framing rather than a value codec. A connection that also advertises `presence.protocol:2`, as the bundled client does, receives a diff's field-level `updates` as a binary op. `createPresence({ binary: false })` forces JSON for every client; a value the codec cannot represent falls back to JSON for that one frame. The same `platform.publishWire` / `registerWireCodec` mechanism documented under the cursor plugin powers it.
+Presence frames ride a compact **binary wire** for capable clients by default (`presence.protocol:1`): `state` / `diff` / `heartbeat` use binary topic frames instead of a JSON envelope whenever the client supports it, and sent as the identical JSON to everyone else - from one publish. Fully transparent: the `presence()` store decodes back to the same `{ event, data }`. Unlike the cursor wire, the codec keeps no per-connection dictionary: a presence value is arbitrary user data carried as a length-prefixed JSON string, so any size difference comes from the framing rather than a value codec. A connection that also advertises `presence.protocol:2`, as the bundled client does, receives a diff's field-level `updates` as a binary op. `createPresence({ binary: false })` forces JSON for every client; a value the codec cannot represent falls back to JSON for that one frame. The same `platform.publishWire` / `registerWireCodec` mechanism documented under the cursor plugin powers it.
 
 **Measured:** In the 2026-08-02 live-compression sample, 50-entry presence
 state/heartbeat frames were 5.9-6.9% smaller with the shared compressor and
@@ -1073,7 +1073,7 @@ The in-memory tracker marks its own join and catalog entries with `renew: true`.
 
 #### Binary wire mode
 
-Cursor positions ride a compact **binary wire** by default. An event supported by the negotiated codec is encoded as a binary `0x03` frame. Other events use JSON. This is fully transparent: `cursor()` / `move()` are unchanged, the store still yields `Map<key, { user, data }>`, and the decode happens in the framework before your code sees the event.
+Cursor positions ride a compact **binary wire** by default. An event supported by the negotiated codec is encoded as a binary topic frame. Other events use JSON. This is fully transparent: `cursor()` / `move()` are unchanged, the store still yields `Map<key, { user, data }>`, and the decode happens in the framework before your code sees the event.
 
 The binary wire forms, negotiated per connection by capability:
 

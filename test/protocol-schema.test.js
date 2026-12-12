@@ -285,8 +285,8 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 		expect(isValid(root, { type: 'ingress-bind', id: 0, kind: 'game:1' })).toBe(false);
 		expect(isValid(root, { type: 'ingress-bound', id: 0 })).toBe(false);
 
-		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 2.5 })).toEqual([]);
-		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 'turn-3' })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, epoch: 17, id: 2.5 })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, epoch: 17, id: 'turn-3' })).toEqual([]);
 		expect(isValid(root, { type: 'application', topic: 'arena:1', event: 'move', data: null })).toBe(false);
 		expect(validate(root, { type: 'request', ref: 1, topic: 'arena:1', event: 'ping', data: null })).toEqual([]);
 	});
@@ -327,7 +327,7 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 	});
 });
 
-describe('binary 0x03 vector decodes to the documented layout', () => {
+describe('binary topic vectors decode to the documented layouts', () => {
 	// Decode an unsigned LEB128 varint with division (not 32-bit shifts), per
 	// PROTOCOL.md section 6.3, so a topicId above 2^32 round-trips exactly.
 	function readVarint(bytes, pos) {
@@ -352,6 +352,7 @@ describe('binary 0x03 vector decodes to the documented layout', () => {
 		expect(schemaVersion).toBe(binaryVector.decoded.schemaVersion);
 		expect(topicId).toBe(binaryVector.decoded.topicId);
 		expect(topicId).toBeGreaterThan(2 ** 32); // shared-cohort id
+		expect(seq).toBe(0);
 		expect(seq).toBe(binaryVector.decoded.seq);
 		expect(payloadHex).toBe(binaryVector.decoded.payloadHex);
 	});
@@ -912,8 +913,8 @@ describe('WebTransport reliable-stream carriage', () => {
 				expect(closePayloadCheck(payload)).toBeNull();
 				expect(decodeClose(payload)).toEqual(record.decoded);
 			} else if (record.decoded) {
-				expect(record.payloadHex).toBe(binaryVector.hexFrame);
-				expect(record.decoded).toEqual(binaryVector.decoded);
+				expect(record.payloadHex).toBe(generationVector.hexFrame);
+				expect(record.decoded).toEqual(generationVector.decoded);
 			} else {
 				// An opaque binary payload must say why it is in the vector.
 				expect(record.note).toBeTypeOf('string');
@@ -1414,7 +1415,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('only the gap-fill, and what the server writes for a topic while a recovery window for it is open, differ, by 15.1\'s rule for a message larger than its sender may emit.');
 		expect(flatProtocol).toContain('a signalled `RECORD_TOO_LARGE` here (15.1\'s two exceptions aside)');
 		expect(root.description).toContain('rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic\'s sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered');
-		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
+		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x04` record degrades a capability or a room only as 15.1 says.');
 		expect(flatProtocol).toContain('`truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15\'s stream a message was too large to carry. |');
 		// A relayed game event too large for the lane is loss, as the datagram
 		// carriage of the same lane already treats it - never a reset, and never a
@@ -1450,7 +1451,7 @@ describe('WebTransport reliable-stream carriage', () => {
 	// spec text: every case's `written` sequence has to equal what it produces.
 	const replayPrefix = '__replay:';
 	const truncatedEvent = (topic) => ({ kind: 'text', frame: { topic: replayPrefix + topic, event: 'truncated', data: null } });
-	/** The first `count` varints after a 0x03 record's demux and schema bytes (section 6.1). */
+	/** The first `count` varints after a binary record's demux and schema bytes (section 6.1). */
 	function binaryVarints(m, count) {
 		return binaryHeader(m, count).values;
 	}
@@ -1458,7 +1459,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		const bytes = Buffer.from(m.hex ?? m.headHex, 'hex');
 		const values = [];
 		let i = 2;
-		while (values.length < count) {
+		while (values.length < count || (values.length === 2 && bytes[0] === 4)) {
 			let value = 0;
 			for (let scale = 1; ; i++, scale *= 128) {
 				if (i >= bytes.length) throw new Error('a varint runs past the end of the record');
@@ -1466,6 +1467,12 @@ describe('WebTransport reliable-stream carriage', () => {
 				if ((bytes[i] & 0x80) === 0) { i++; break; }
 			}
 			values.push(value);
+		}
+		if (count >= 2 && values[1] !== 0) {
+			expect(bytes[0]).toBe(4);
+			expect(values[2]).toBeLessThanOrEqual(0xffffffff);
+		} else if (count === 2) {
+			expect(bytes[0]).toBe(3);
 		}
 		return { values, payload: bytes.subarray(i) };
 	}
@@ -1690,6 +1697,12 @@ describe('WebTransport reliable-stream carriage', () => {
 				if (m.client) for (const t of m.recovers) agree(t, askedEpoch(m.client, t), 'reported');
 				else if (m.frame?.event === 'rehydrate') epochOf.set(m.frame.topic.slice(replayPrefix.length), m.frame.data.epoch);
 				else if (m.frame?.type === 'subscribed') agree(m.frame.topic, m.frame.epoch, 'ack');
+				else if (m.kind === 'binary') {
+					const [id, , epoch] = binaryVarints(m, 2);
+					agree(wireTopics.get(id), epoch, 'binary frame');
+				} else if (m.frame?.type === 'batch') {
+					for (const entry of m.frame.events) agree(entry.topic, entry.epoch, 'batch entry');
+				} else if (m.frame?.seq !== undefined) agree(m.frame.topic, m.frame.epoch, 'data-event');
 			}
 			// An epoch that does not match starts a new sequence space, so that
 			// request's offset says nothing about the seqs that follow.
@@ -1775,9 +1788,9 @@ describe('WebTransport reliable-stream carriage', () => {
 					} else {
 						expect(m.kind, label).toBe('binary');
 						if (!m.overBound) {
-							const { values: [id, seq], payload } = binaryHeader(m, 2);
+							const { values: [id, seq, epoch], payload } = binaryHeader(m, 2);
 							expect(validate(root, m.json), label).toEqual([]);
-							expect([m.json.topic, m.json.seq], label).toEqual([wireTopics.get(id), seq]);
+							expect([m.json.topic, m.json.seq, m.json.epoch], label).toEqual([wireTopics.get(id), seq, epoch]);
 							// A game.fanout:1 payload is the value-codec [event, data] (6.7).
 							if (m.capability === 'game.fanout:1') expect(decodeValue(payload), label).toEqual([m.json.event, m.json.data]);
 						}
@@ -1787,9 +1800,10 @@ describe('WebTransport reliable-stream carriage', () => {
 					// Shown without the event data that makes it this large.
 					expect(m.overBound === true, label).toBe(m.length > bound);
 					if (m.kind === 'text') expect((m.frame.topic.startsWith(replayPrefix) ? m.frame.data : m.frame).data, label).toBeUndefined();
-					else expect(m.headHex.startsWith('03'), label).toBe(true);
+					else expect(binaryVarints(m, 2).length, label).toBeGreaterThanOrEqual(2);
 				} else if (m.kind === 'binary') {
-					expect(m.hex.startsWith('03') && m.hex.length / 2 <= bound, label).toBe(true);
+					expect(m.hex.length / 2, label).toBeLessThanOrEqual(bound);
+					binaryVarints(m, 2);
 				} else {
 					expect(m.kind, label).toBe('text');
 					expect(m.overBound, label).toBeUndefined();
@@ -1865,7 +1879,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		// so an earlier reset for another reason cannot stand in for the one the
 		// case exists for.
 		const resetsAt = (c) => { for (let i = 0; i < c.transcript.length; i++) if (carryRecovery(c.transcript.slice(0, i + 1), bound).resets) return i; return -1; };
-		// A frame for T as 15.1 defines it: a sequenced data-event, or a 0x03 record
+		// A frame for T as 15.1 defines it: a sequenced data-event, or a 0x04 record
 		// whose seq is not 0. A reset predicate names one, so an unsequenced
 		// over-bound frame (which resets in or out of a window) cannot stand in.
 		const frameFor = (m) => (m.kind === 'binary' && binaryVarints(m, 2)[1] !== 0) || (m.kind === 'text' && m.frame?.type === undefined && Number.isInteger(m.frame?.seq));
@@ -1891,7 +1905,7 @@ describe('WebTransport reliable-stream carriage', () => {
 				c.written.some((m) => m.frame?.type === 'batch' && m.frame.events.some((e) => recovering(c)[0].recovers.includes(e.topic) && e.seq === undefined)) &&
 				c.transcript.some((t) => t.frame?.type === 'batch' && c.written.some((w) => w.frame?.type === 'batch' && w.frame.events.length > 0 && w.frame.events.length < t.frame.events.length &&
 					w.frame.events.every((e) => t.frame.events.some((x) => JSON.stringify(x) === JSON.stringify(e))) && t.frame.events.some((x) => recovering(c)[0].recovers.includes(x.topic) && typeof x.seq === 'number'))),
-			'a withheld 0x03 record beside a seq-0 record written during the hold': (c) => overBound(c).some((m) => m.kind === 'binary') && truncatedAt(c) !== -1 &&
+			'a withheld 0x04 record beside a seq-0 record written during the hold': (c) => overBound(c).some((m) => m.kind === 'binary') && truncatedAt(c) !== -1 &&
 				afterFirstOver(c, (m) => m.kind === 'binary' && !m.overBound && binaryVarints(m, 2)[1] === 0 && writes(c, m, truncatedAt(c))),
 			'a wire-id inside a hold': (c) => recovering(c).length === 1 && firstOver(c) !== -1 && afterFirstOver(c, (m) => m.frame?.type === 'wire-id' && m.frame.topic === recovering(c)[0].recovers[0] && c.transcript.indexOf(m) < answerAt(c, recovering(c)[0]) && writes(c, m) &&
 				afterFirstOver(c, (b) => b.kind === 'binary' && binaryVarints(b, 1)[0] === m.frame.id && c.transcript.indexOf(b) < answerAt(c, recovering(c)[0]) && !writes(c, b))) && c.written.some((m) => m.kind === 'binary'),
@@ -2030,15 +2044,15 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(bulletAt('- `recover` is resume-on-subscribe')).toBe('- `recover` is resume-on-subscribe (section 7). On `subscribe` it is a single `{offset, epoch?}`; on `subscribe-batch` it is a map keyed by topic, so recovery for many topics rides the same already-chunked batch instead of a separate whole-session `resume` frame that would overflow the control-frame ceiling. For each recover-tagged topic the server gap-fills the missed tail ahead of the first live frame, exactly as the `resume` frame does, and omits it for a topic the auth gate denied. A client that omits `recover` (or a server that does not implement it) is byte-identical to a plain subscribe, unless an earlier `resume` frame left an offset for the topic (section 3.5). A `recover` outside that shape - not an object, or an `offset` that is not a non-negative integer - is treated as absent: the server performs the request as a plain subscribe, sends no history and acks it as one, not even from an offset a `resume` frame left (the field is present, so section 3.5 does not apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way than the shape above or section 3.5\'s kept offset; a client that wants its offset honoured sends that shape, with a number or string `ref`.');
 		expect(bulletAt('- On resume, a topic\'s gap-fill')).toBe('- On resume, a topic\'s gap-fill frames precede its `subscribed` ack (or the whole-session `resumed`); on section 15\'s carriage a gap-fill\'s `__replay:` `end` may follow that ack (15.1).');
 		expect(bulletAt('- `RECOVER_REQUIRES_REF` -')).toBe('- `RECOVER_REQUIRES_REF` - a `subscribe` carrying a `recover` of section 3.2\'s shape arrived without a `ref` while the server has a resume hook. `topic` names the topic, or is `null` when a whole `subscribe-batch` frame is refused. History is the one reply a client must correlate, so the silent-mode rule of section 3.2 cannot apply to it: staying silent would leave the client believing it had subscribed AND been gap-filled, and resuming over a hole in its history. The subscription is NOT installed. The client MUST send a `ref` on any subscribe that asks for recovery.');
-		expect(paragraphAt('Resume-on-subscribe is acked')).toBe('Resume-on-subscribe is acked per topic by the ordinary `subscribed` frame (the gap-fill precedes it; on section 15\'s carriage its `__replay:` `end` may follow it, 15.1); the whole-session `resume` frame is acked once with `resumed`. The epoch is optional in both: a client that has no epoch for a topic omits it, and the server treats an absent epoch as a match (single-generation legacy behaviour). Epochs and recovery are additive - a new client against an old server, or an old client against a new server, degrade to offset-only recovery (or, for resume-on-subscribe against a server that predates it, to a plain resubscribe) without breaking.');
-		expect(paragraphAt('The bundled collaborative plugins receive')).toBe('The bundled collaborative plugins receive a few plain-JSON control frames from the client. These are plugin contracts layered on the core protocol, listed here for completeness; an application that does not use a plugin never sees its frames. Plugin server-to-client output is not a distinct control type - it rides the data-event envelope (section 4) under reserved `__`-prefixed topics (appendix C.2), or the `0x03` binary frame when a binary token is negotiated. The `__replay:{topic}` events of section 8.1 can also carry a resume\'s gap-fill and its truncation (sections 7 and 15.7), so a client that recovers topics sees them whether or not it uses a plugin.');
+		expect(paragraphAt('Resume-on-subscribe is acked')).toBe('Resume-on-subscribe is acked per topic by the ordinary `subscribed` frame (the gap-fill precedes it; on section 15\'s carriage its `__replay:` `end` may follow it, 15.1); the whole-session `resume` frame is acked once with `resumed`. The epoch is optional in a recovery request. The server treats an absent epoch as a match. A client saving numbered live frames MUST save their epoch with the offset and present both on recovery.');
+		expect(paragraphAt('The bundled collaborative plugins receive')).toBe('The bundled collaborative plugins receive a few plain-JSON control frames from the client. These are plugin contracts layered on the core protocol, listed here for completeness; an application that does not use a plugin never sees its frames. Plugin server-to-client output is not a distinct control type - it rides the data-event envelope (section 4) under reserved `__`-prefixed topics (appendix C.2), or a binary topic frame when a binary token is negotiated. The `__replay:{topic}` events of section 8.1 can also carry a resume\'s gap-fill and its truncation (sections 7 and 15.7), so a client that recovers topics sees them whether or not it uses a plugin.');
 		expect(paragraphAt('`replay` results arrive')).toBe('`replay` results arrive as data-event frames on the reserved topic `__replay:{topic}`. Six events can appear; the client dispatches them by `event`. The `reqId` field echoes the request\'s `reqId` and is OMITTED when the request omitted it (a client that always sends `reqId` always sees it back).');
 		expect(paragraphAt('`gap` is the only unsolicited event')).toBe('`gap` is the only unsolicited event: a multi-worker server that detects it lost cluster-relayed frames (section 9\'s fan-out is otherwise invisible to a client) MAY push it, at any time, to the subscribers of the affected topic that opted in - it never carries `reqId`. The distinction from `truncated`/`rehydrate` matters for the offset: by the time a relay loss is confirmed, the delivered sequences have already stepped PAST the lost frames, so a resume from the current offset would silently skip them forever - which is exactly why the marker exists. The frame MAY carry the `j` de-herd window of section 4, and a client SHOULD honor it before re-snapshotting so one gap does not turn a large room into a synchronized stampede. A connection that did not advertise `relay.resync:1` never receives `gap` (section 5) and keeps the revision\'s original silence.');
 		expect(protocol.split('\n').find((line) => line.startsWith('| `end` |'))).toBe('| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15\'s stream a message was too large to carry. |');
 		expect(protocol.split('\n').find((line) => line.startsWith('| `truncated` |'))).toBe('| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15\'s stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |');
 		expect(protocol.split('\n').find((line) => line.startsWith('| `denied` |'))).toBe('| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |');
 		expect(protocol.split('\n').find((line) => line.startsWith('| `rehydrate` |'))).toBe('| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic\'s current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |');
-		expect(paragraphAt('1. The server\'s first stream record MUST')).toBe('1. The server\'s first stream record MUST be the unchanged `welcome` frame, unless the server closes the lane before admitting it: then its first and only record is a close record (15.4). A close record is carriage, not one of the frames whose order section 11 promises. 2. The client MAY send the unchanged `hello` frame. Inner capabilities are negotiated solely by `hello.caps`, not copied from CONNECT declarations. 3. Subscribe, batch, lease/request-n, resume, data-event, and `0x03` records then behave as sections 2-11 specify, except where this section says otherwise - 15.1\'s rules on a message larger than its sender may emit among them: recovery never replays one, the sequenced frames for a topic with an open recovery window are withheld from the first over-bound one until no window for it remains open, and a relayed `game` event too large for the lane is otherwise not delivered live.');
+		expect(paragraphAt('1. The server\'s first stream record MUST')).toBe('1. The server\'s first stream record MUST be the unchanged `welcome` frame, unless the server closes the lane before admitting it: then its first and only record is a close record (15.4). A close record is carriage, not one of the frames whose order section 11 promises. 2. The client MAY send the unchanged `hello` frame. Inner capabilities are negotiated solely by `hello.caps`, not copied from CONNECT declarations. 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records then behave as sections 2-11 specify, except where this section says otherwise - 15.1\'s rules on a message larger than its sender may emit among them: recovery never replays one, the sequenced frames for a topic with an open recovery window are withheld from the first over-bound one until no window for it remains open, and a relayed `game` event too large for the lane is otherwise not delivered live.');
 		expect(paragraphAt('Recovery applies only after a different WebTransport')).toBe('Recovery applies only after a different WebTransport CONNECT session is created. The client declares `lantean.reliable:1`, opens its new reliable stream, receives the new `welcome`, re-sends `hello`, and uses the unchanged resume-on-subscribe `recover` fields (or compatibility `resume` frame) from section 7. Offset and epoch comparison is identical to WebSocket; only the gap-fill, and what the server writes for a topic while a recovery window for it is open, differ, by 15.1\'s rule for a message larger than its sender may emit. Datagram `game` membership is re-authorized independently at CONNECT and has no gap-fill.');
 		// Section 3.2 binds the server's gap-fill to the window shape and acks a
 		// batch per entry, which the 15.7 count relies on.
@@ -2051,7 +2065,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		// Every sentence of the placement bullet, so none is added unseen.
 		expect(bulletAt('- **Where a recovery\'s truncation goes**'), '15.1 placement bullet').toBe([
 			'- **Where a recovery\'s truncation goes** depends on how the recovery reaches the client.',
-			'A frame for T, in this section, is a data-event for T that carries a `seq`, alone in its record or inside a `batch` record, or a `0x03` record bound to T whose `seq` is not `0`; a message on `__replay:T` is not one.',
+			'A frame for T, in this section, is a data-event for T that carries a `seq`, alone in its record or inside a `batch` record, or a `0x04` record bound to T; a message on `__replay:T` is not one.',
 			'The standalone truncations an answer gets, one per topic it is owed for, go out as an unbroken run immediately before that answer, in any order, each in its own record or in a `batch` record that carries no event after the run\'s: nothing but the run\'s events goes between the run\'s first event and the answer, and a `wire-id` the server would write there goes before the run. In this bullet, writing means admitting to the lane\'s send queue, not waiting for transport delivery. The server MUST admit the complete run and its answer and close the windows that answer covers as one operation serialized with the handling of every frame for those topics. That operation MUST finish before any record in the run or its answer can be transmitted, and MUST NOT await transport progress between them. If admitting the group would cross a section 15.6 bound, the server resets with `SLOW_CONSUMER` without admitting any part of the group. A frame handled after that operation is ordered after the answer and sees the remaining windows, if any.',
 			'A recovery of topic T on `__replay:T` - a `replay` request, or a resume whose gap-fill uses that channel - is truncated at the message: the server writes neither that `msg` nor any later `msg` of the same recovery, and still ends the recovery with its `end`, which then carries `truncated:true`, section 8.1\'s inline form; a cut `replay` request\'s `end` always does, and a cut on that channel never resets the lane.',
 			'If a resume\'s own gap-fill on that channel, with or without a `reqId` (one there echoes no request of the client\'s), is cut and has written no `end` when the server answers its request for T, the server writes the standalone `truncated` for T in that answer\'s run and writes no `end` for that gap-fill afterwards; section 11\'s promise covers the gap-fill\'s `msg` events, and its `end` may follow the answer, which is how a cut gap-fill reaches the answer without one.',
@@ -2066,8 +2080,8 @@ describe('WebTransport reliable-stream carriage', () => {
 			'From the first frame for T larger than its sender may emit that the server comes to while a recovery window for T is open, whether gap-fill, live, or a relayed `game` event, until no recovery window for T remains open, the server withholds every frame for T: it never writes one, and a `batch` record goes out without them, or not at all if they were all it carried.',
 			'The hold is bounded: while a hold for T is on, a server that has not answered a window for T within a bounded time of the later of the hold\'s start and that window\'s opening MUST reset the lane with `RECORD_TOO_LARGE` rather than withhold T any longer, and the client then gives that recovery up (15.7) instead of repeating it.',
 			'The bound is the server\'s own; it SHOULD be no shorter than the longest a request\'s authorization and resume hooks may take together, and a server that does not bound its hooks chooses it itself.',
-			'A withheld `0x03` record counts for sections 6.4 and 6.7 as a frame dropped under backpressure would: a stateful capability degrades to JSON, and a `game.fanout:1` topic falls back to its JSON envelope.',
-			'A `wire-id` frame is never withheld: the server allocates a binding and writes its `wire-id` where it would without the hold, so a binding arrives before the first `0x03` record that uses it, as section 11 promises, though not always immediately before it as section 6.2 describes, and a binding whose first `0x03` record is withheld, which degrades a stateful capability to JSON (6.4) or sends a `game.fanout:1` room back to its envelope (6.7), is then never used.',
+			'A withheld `0x04` record counts for sections 6.4 and 6.7 as a frame dropped under backpressure would: a stateful capability degrades to JSON, and a `game.fanout:1` topic falls back to its JSON envelope.',
+			'A `wire-id` frame is never withheld: the server allocates a binding and writes its `wire-id` where it would without the hold, so a binding arrives before the first binary topic record that uses it, as section 11 promises, though not always immediately before it as section 6.2 describes, and a binding whose first `0x04` record is withheld, which degrades a stateful capability to JSON (6.4) or sends a `game.fanout:1` room back to its envelope (6.7), is then never used.',
 			'Every answer that closes a window for T while the hold is on gets one standalone truncation for T, `{"topic":"__replay:T","event":"truncated","data":null}`, in its run, after every frame the server has withheld so far, so each such answer\'s gap-fill, its truncation included, precedes it, as section 11 promises for `subscribed` and `resumed`.',
 			'One event serves both the hold and a cut gap-fill when they meet at the same answer.',
 			'The hold ends with the answer that closes the last window for T.',
@@ -2082,12 +2096,12 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('A recovery of topic T on `__replay:T` - a `replay` request, or a resume whose gap-fill uses that channel - is truncated at the message: the server writes neither that `msg` nor any later `msg` of the same recovery, and still ends the recovery with its `end`, which then carries `truncated:true`, section 8.1\'s inline form');
 		expect(flatProtocol).toContain('A recovery window for T belongs to one request that asks the server to recover T: a `subscribe` for T whose `recover` is an object with a non-negative integer `offset`, a `subscribe-batch` that names T in `topics` and whose `recover` entry for T is such an object (section 3.2), or a `resume` frame of section 3.5\'s shape whose `lastSeenSeqs` names T. It opens when the server takes up that request for T, before it awaits any authorization or resume hook, unless the server will answer that request with none of `subscribed`, `subscribe-denied` and `resumed`: it refuses the request (section 3.7), or it performs the request silently (section 3.2), which it decides when it takes the request up. For a `subscribe-batch` or a `resume` frame, every window the frame opens opens when the server takes up the frame, before it awaits a hook for any topic the frame names. Whether the server can recover T does not matter: a topic it does not recover, an epoch that does not match and history it no longer holds all open a window, so whether a window opens never depends on what the server knows about T. Nothing the server learns later changes that; the window closes only when the server answers that request for T, with the first of the request\'s `subscribed` or `subscribe-denied` acks for T or with its `resumed`, and, unless the lane ends first, the server MUST give that answer.');
 		expect(flatProtocol).toContain('A server MUST NOT gap-fill for a request that opens no window for T (section 3.2 performs such a request plain), so a frame for T written as gap-fill while no window for T is open is the server\'s own defect: it has nowhere to place a truncation, and one larger than its sender may emit resets the lane.');
-		expect(flatProtocol).toContain('A frame for T, in this section, is a data-event for T that carries a `seq`, alone in its record or inside a `batch` record, or a `0x03` record bound to T whose `seq` is not `0`; a message on `__replay:T` is not one.');
+		expect(flatProtocol).toContain('A frame for T, in this section, is a data-event for T that carries a `seq`, alone in its record or inside a `batch` record, or a `0x04` record bound to T; a message on `__replay:T` is not one.');
 		expect(flatProtocol).toContain('A data-event for T without a `seq`, or a `0x03` record bound to T whose `seq` is `0`, is never gap-fill, which section 7 addresses by `seq`, so the hold never covers it, and an over-bound one resets the lane as the bullet above says.');
 		expect(flatProtocol).toContain('From the first frame for T larger than its sender may emit that the server comes to while a recovery window for T is open, whether gap-fill, live, or a relayed `game` event, until no recovery window for T remains open, the server withholds every frame for T: it never writes one, and a `batch` record goes out without them, or not at all if they were all it carried.');
 		expect(flatProtocol).toContain('The hold is bounded: while a hold for T is on, a server that has not answered a window for T within a bounded time of the later of the hold\'s start and that window\'s opening MUST reset the lane with `RECORD_TOO_LARGE` rather than withhold T any longer, and the client then gives that recovery up (15.7) instead of repeating it.');
-		expect(flatProtocol).toContain('A withheld `0x03` record counts for sections 6.4 and 6.7 as a frame dropped under backpressure would: a stateful capability degrades to JSON, and a `game.fanout:1` topic falls back to its JSON envelope.');
-		expect(flatProtocol).toContain('A `wire-id` frame is never withheld: the server allocates a binding and writes its `wire-id` where it would without the hold, so a binding arrives before the first `0x03` record that uses it, as section 11 promises, though not always immediately before it as section 6.2 describes, and a binding whose first `0x03` record is withheld, which degrades a stateful capability to JSON (6.4) or sends a `game.fanout:1` room back to its envelope (6.7), is then never used.');
+		expect(flatProtocol).toContain('A withheld `0x04` record counts for sections 6.4 and 6.7 as a frame dropped under backpressure would: a stateful capability degrades to JSON, and a `game.fanout:1` topic falls back to its JSON envelope.');
+		expect(flatProtocol).toContain('A `wire-id` frame is never withheld: the server allocates a binding and writes its `wire-id` where it would without the hold, so a binding arrives before the first binary topic record that uses it, as section 11 promises, though not always immediately before it as section 6.2 describes, and a binding whose first `0x04` record is withheld, which degrades a stateful capability to JSON (6.4) or sends a `game.fanout:1` room back to its envelope (6.7), is then never used.');
 		expect(flatProtocol).toContain('The bound is the server\'s own; it SHOULD be no shorter than the longest a request\'s authorization and resume hooks may take together, and a server that does not bound its hooks chooses it itself.');
 		expect(flatProtocol).toContain('Every answer that closes a window for T while the hold is on gets one standalone truncation for T, `{"topic":"__replay:T","event":"truncated","data":null}`, in its run, after every frame the server has withheld so far, so each such answer\'s gap-fill, its truncation included, precedes it, as section 11 promises for `subscribed` and `resumed`.');
 		expect(flatProtocol).toContain('a client that re-snapshots T as soon as it reads an event, as section 8.1 asks, does so after every frame covered by that event was withheld. The atomic queue operation prevents a frame from being withheld between the final event and its answer; a frame withheld for a window that remains open is followed by another event.');
@@ -2163,7 +2177,7 @@ describe('WebTransport reliable-stream carriage', () => {
 			'Recoverable topics then resume on a new connection by section 15.5; non-recoverable topics re-snapshot as section 7 already requires.',
 			'The datagram lane may continue after the reset.',
 			'While the lane is open it MUST NOT drop that record or any queued record, or spill into a second stream; section 6.4\'s drop under backpressure does not apply on this carriage.',
-			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.'
+			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x04` record degrades a capability or a room only as 15.1 says.'
 		].join(' '));
 	});
 
@@ -2404,7 +2418,7 @@ describe('epoch is an opaque generation token', () => {
 		const bullet = bulletAt('- **epoch**');
 		expect(bullet).toContain('An epoch is an OPAQUE generation token, never a timestamp (a random 32-bit integer latched once per process in the single-process default; backend-defined otherwise).');
 		expect(bullet).toContain('MUST NOT infer ordering, age or time from epoch values');
-		expect(flatProtocol).toContain('The epoch `1720094400000` is an example generation token, an opaque integer with no meaning beyond equality');
+		expect(flatProtocol).toContain('The epoch `17` is an example generation token, an opaque integer with no meaning beyond equality');
 		const epochParagraphs = flatProtocol.split('\n\n').filter((paragraph) => /\bepochs?\b/i.test(paragraph));
 		expect(epochParagraphs.length).toBeGreaterThan(5);
 		for (const paragraph of epochParagraphs) expect(paragraph).not.toMatch(/wall-clock|generation stamp/i);
@@ -2465,7 +2479,7 @@ describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
 		expect(flatBody).toContain('`ingressId` `0` stays exclusively reserved for section 14.2\'s implicit `game:1` room binding');
 		expect(flatBody).toContain('A client MUST NOT send `0x04` in the ingress direction');
 		expect(flatBody).toContain('`topicId >= 1` announced via `wire-id`');
-		expect(flatBody).toContain('when `seq.epoch:1` was negotiated in `hello.caps` and `seq >= 1`');
+		expect(flatBody).toContain('`[0x03]` for `seq == 0` and `[0x04]` for `seq >= 1`');
 		expect(flatBody).toContain('`topicId` `0` stays exclusively reserved for section 14.6\'s implicit `game.fanout:1` room binding');
 	});
 

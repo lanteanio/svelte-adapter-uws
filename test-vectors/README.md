@@ -17,11 +17,11 @@ test's own models of section 15's rules instead.
   data-event envelope (`frames`), and a set of deliberately invalid frames the
   schema must reject (`invalid`). Each valid entry names the `$defs` definition
   in the [protocol schema](../protocol.schema.json) it validates against.
-- **`binary.json`** - a byte-exact `0x03` binary topic frame with its decoded
+- **`binary.json`** - a byte-exact unsequenced `0x03` binary topic frame with its decoded
   fields. Its `topicId` is above 2^32 (a shared-cohort id, PROTOCOL.md section
   6.2) to catch a decoder that uses 32-bit varint shifts.
 - **`generation.json`** - a byte-exact `0x04` binary topic frame carrying a
-  replay generation `epoch` (gated by `seq.epoch:1`, PROTOCOL.md section 6.1)
+  replay generation `epoch` (PROTOCOL.md section 6.1)
   plus invalid `0x04` frames (`seq: 0` and `epoch` above uint32) that decoders
   must reject.
 - **`delivery-authorization-traces.json`** - schema-versioned (`schemaVersion: 1`)
@@ -35,7 +35,7 @@ test's own models of section 15's rules instead.
   and reusable across `ws`, `bunserve`, and `svelte-adapter-uws-cpp` followers.
 - **`webtransport-stream.json`** - the section-15 reliable-stream CONNECT
   declarations and a byte-exact eight-record transcript: welcome, hello,
-  binary `0x03`, an ambiguous pair, an empty text message, and a draining
+  binary `0x04`, an ambiguous pair, an empty text message, and a draining
   server's `reconnect` advisory followed by its close record. Each record
   carries the one-byte text, binary, or close `kind` between the length prefix
   and the message bytes (section 15.1). Records four and five are the SAME
@@ -76,7 +76,7 @@ test's own models of section 15's rules instead.
   request (`fills`), with or without a `reqId`; the standalone `truncated`
   events the rule adds name none. `relayedGame` marks a live relayed `game`
   event, `holdExpires` marks a point by which, if a hold for that topic is on,
-  an open window for it has outlasted the server's bound, and a `0x03` record
+  an open window for it has outlasted the server's bound, and a `0x04` record
   of a stateful or `game.fanout:1` capability carries, unless over-bound, the
   data-event it stands for, which the server writes in its place once that
   capability or room falls back to JSON. A recovery on `__replay:{topic}`
@@ -92,7 +92,7 @@ test's own models of section 15's rules instead.
   order; `written` lists them by topic. The cases cover `subscribe`,
   `subscribe-batch` and `resume` windows, an epoch that does not match,
   overlapping and successive windows, one answer closing windows for two
-  topics, a refused request, `batch` and `0x03` records, stateful and per-room
+  topics, a refused request, `batch` and binary topic records, stateful and per-room
   `game.fanout:1` degradation, unsequenced frames, concurrent replays, cut
   gap-fills with and without an `end` and with and without a `reqId`, relayed
   `game` events inside and outside a window, a hold that outlasts its bound, a

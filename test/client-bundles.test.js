@@ -24,7 +24,7 @@ import { brotliCompressSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { parse } from 'acorn';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryGenerationFrame } from '../src/runtime/wire.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -361,7 +361,7 @@ describe('trimmed bundles run', () => {
 		return { report: JSON.parse(out.trim().split('\n').pop()), text: readFileSync(file, 'utf8') };
 	}
 
-	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
+	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 
 	it('reports status from a bundle that imports only status, with the full hello', async () => {
 		const { report, text } = await run('status', `
@@ -371,7 +371,7 @@ describe('trimmed bundles run', () => {
 			const sock = sockets[0];
 			open(sock);
 			// Frames for the topic plane arrive and are dropped without error.
-			frame(sock, { topic: 'room', event: 'message', data: 1, seq: 1 });
+			frame(sock, { topic: 'room', event: 'message', data: 1, seq: 1, epoch: 17 });
 			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 2 }] });
 			frame(sock, { type: 'lease-ok' });
 			frame(sock, { type: 'lease', count: 8, ttlMs: 1000 });
@@ -400,7 +400,7 @@ describe('trimmed bundles run', () => {
 			const sock = sockets[0];
 			open(sock);
 			frame(sock, { type: 'wire-id', topic: '__sink:doc', id: 7 });
-			binary(sock, [3, 2, 7, 5, 1, 2, 3]);
+			binary(sock, [4, 2, 7, 5, 17, 1, 2, 3]);
 			report({ applied, caps: hello(sock) });
 		`);
 		expect(report.caps).toEqual([...CAPS, 'sink.test:1']);
@@ -454,7 +454,7 @@ describe('trimmed bundles run', () => {
 			on('room').subscribe((value) => { if (value) events.push(value.data); });
 			await tick();
 			frame(sock, { topic: 'room', event: 'message', data: 'attached' });
-			binary(sock, ${JSON.stringify(Array.from(buildBinaryFrame(0, 4, 3, encodeValue(['message', 'remembered id']))))});
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryGenerationFrame(0, 4, 3, 17, encodeValue(['message', 'remembered id']))))});
 			report({ same: connect() === core, count: sockets.length, onBeforeImport, subscription: sock.sent.map(JSON.parse).find((msg) => msg.type === 'subscribe'), events });
 		`, true);
 		expect(report).toEqual({
@@ -473,17 +473,17 @@ describe('trimmed bundles run', () => {
 			const room = on('room');
 			const sock = sockets[0];
 			open(sock);
-			room.subscribe((value) => { if (value) events.push([value.event, value.data, value.seq ?? null]); });
+			room.subscribe((value) => { if (value) events.push([value.event, value.data, value.seq ?? null, value.epoch]); });
 			await tick();
-			frame(sock, { topic: 'room', event: 'message', data: 'a', seq: 1 });
-			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 'b', seq: 2 }] });
+			frame(sock, { topic: 'room', event: 'message', data: 'a', seq: 1, epoch: 17 });
+			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 'b', seq: 2, epoch: 17 }] });
 			// The binary game lane: a value-codec [event, data] payload on an announced id.
 			frame(sock, { type: 'wire-id', topic: 'room', id: 4 });
-			binary(sock, ${JSON.stringify(Array.from(buildBinaryFrame(0, 4, 3, encodeValue(['message', 'c']))))});
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryGenerationFrame(0, 4, 3, 17, encodeValue(['message', 'c']))))});
 			report({ events, subscribe: sock.sent.filter((m) => typeof m === 'string' && m.includes('"subscribe"')).map((m) => JSON.parse(m)) });
 		`);
 		expect(report.subscribe).toEqual([{ type: 'subscribe', topic: 'room', ref: 1 }]);
-		expect(report.events).toEqual([['message', 'a', 1], ['message', 'b', 2], ['message', 'c', 3]]);
+		expect(report.events).toEqual([['message', 'a', 1, 17], ['message', 'b', 2, 17], ['message', 'c', 3, 17]]);
 	});
 
 	it('gives connect() the whole connection surface through a namespace import', async () => {

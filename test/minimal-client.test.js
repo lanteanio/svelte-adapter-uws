@@ -7,7 +7,7 @@ import { createLanteanClient } from '../examples/minimal-client.mjs';
 // failure here too - a local import could only ever skip.
 import { hasUWS } from './helpers/real-runtime.js';
 
-// Keeps the ~40-line Core client example honest: it must connect, subscribe,
+// Keeps the Core client example honest: it must connect, subscribe,
 // dispatch data events, and track the resume state (lastSeq + epoch) against the
 // real reference server. Proves the "a JSON-only client is complete" claim by
 // construction (PROTOCOL.md section 13).
@@ -21,6 +21,39 @@ let client;
 
 describe('examples/minimal-client.mjs teardown', () => {
 	afterEach(() => vi.useRealTimers());
+
+	it('keeps the generation with the offset across resets, late traffic and a lost recovery ack', () => {
+		vi.useFakeTimers();
+		let peer;
+		let request;
+		class Socket {
+			constructor() { peer = this; }
+			send(text) { request = JSON.parse(text); }
+			close() { this.onclose?.(); }
+		}
+		const local = createLanteanClient('ws://localhost/', { WebSocket: Socket });
+		const receive = frame => peer.onmessage({ data: JSON.stringify(frame) });
+		const reconnect = () => {
+			peer.close();
+			vi.advanceTimersByTime(500);
+			receive({ type: 'welcome' });
+			return request.recover;
+		};
+		local.subscribe('room');
+		receive({ type: 'welcome' });
+		receive({ type: 'subscribed', topic: 'room', epoch: 5, ref: request.ref });
+		receive({ topic: 'room', event: 'put', seq: 12, epoch: 5 });
+		expect(reconnect()).toEqual({ offset: 12, epoch: 5 });
+		receive({ topic: 'room', event: 'put', seq: 15, epoch: 5 });
+		expect(reconnect()).toEqual({ offset: 12, epoch: 5 });
+		receive({ topic: '__replay:room', event: 'rehydrate', data: { epoch: 0 } });
+		receive({ type: 'subscribed', topic: 'room', epoch: 0, ref: request.ref });
+		receive({ topic: 'room', event: 'put', seq: 1, epoch: 0 });
+		receive({ topic: 'room', event: 'put', seq: 18, epoch: 5 });
+		receive({ topic: 'room', event: 'put', seq: 19 });
+		expect(reconnect()).toEqual({ offset: 1, epoch: 0 });
+		local.close();
+	});
 
 	it('cancels a pending reconnect and remains safe when closed twice', () => {
 		vi.useFakeTimers();

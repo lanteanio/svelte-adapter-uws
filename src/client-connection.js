@@ -31,7 +31,7 @@ export const connectionFollowers = new Set();
  * Client-side binary wire codecs, keyed by topic-name prefix. A plugin (e.g.
  * the cursor client) registers its decoder + capability here at import time;
  * the connection then advertises those capabilities in its `hello` frame and
- * routes inbound `0x03` frames whose resolved topic matches a prefix to the
+ * routes inbound binary frames whose resolved topic matches a prefix to the
  * matching decoder. The decoder returns the same `{ event, data }` the JSON
  * path would have dispatched, so the reactive surface is identical.
  *
@@ -99,7 +99,7 @@ export function utf8ByteLength(s) {
  * @returns {string[]}
  */
 export function buildHelloCaps() {
-	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -317,7 +317,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	if (!parsed) return;
 	const entry = wireIds.get(parsed.topicId);
 	if (entry === undefined) {
-		if (debug) console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
+		if (debug) console.warn('[ws] binary frame for unknown topicId', parsed.topicId);
 		return;
 	}
 	if (entry.codecVersion !== wireCodecsVersion) refreshWireEntry(entry);
@@ -326,7 +326,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		return;
 	}
 	if (entry.dropUnknownCap) return;
-	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
+	// Compact game fan-out (PROTOCOL.md 6.7): a 0x04 frame for a
 	// known topic with NO prefix codec is the game lane's egress
 	// twin - the client advertised game.fanout:1 and the server
 	// sends binary only for negotiated caps, so by elimination
@@ -348,7 +348,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 
 /**
  * Record a binary topic-id the server assigned. It arrives before the first
- * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
+ * binary frame for the topic (same socket, ordered), so a later binary frame's
  * numeric id resolves to this topic name and cached codec match.
  * @param {Map<number, WireIdEntry>} wireIds
  * @param {{ topic: string, id: number, cap?: unknown }} msg
@@ -389,8 +389,6 @@ function createFrameState(debug) {
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
-		/** @type {Set<string>} topics that have observed at least one generation-tagged live frame */
-		epoched: new Set(),
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
@@ -423,13 +421,10 @@ function createFrameState(debug) {
 			if (typeof msg.seq === 'number') {
 				const frameEpoch = wsEvent.epoch;
 				const ackedEpoch = frames.epochs.get(msg.topic);
-				if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !frames.epoched.has(msg.topic)) {
+				if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
 					const prev = frames.seqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
-					if (frameEpoch !== undefined) {
-						frames.epoched.add(msg.topic);
-						if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
-					}
+					if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
 				}
 			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
@@ -1090,7 +1085,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			if (ws !== sock) return;
 			lastServerMessage = now();
 			try {
-				// Inbound binary demux, ahead of the JSON path. A 0x03 frame is
+				// Inbound binary demux, ahead of the JSON path. A 0x03 or 0x04 frame is
 				// a binary topic PAYLOAD: the topic plane resolves its numeric
 				// topic-id to a name, decodes it via the registered codec, and
 				// feeds the SAME dispatch the JSON path uses so the reactive

@@ -31,7 +31,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		unsubscribe = connection.on('room').subscribe(() => {});
 		await waitFor(() => requests.length === 1);
 		send(peers[0], { type: 'subscribed', topic: 'room', ref: requests[0].frame.ref, epoch: 7 });
-		send(peers[0], { topic: 'room', event: 'put', data: 'initial', seq: 1 });
+		send(peers[0], { topic: 'room', event: 'put', data: 'initial', seq: 1, epoch: 7 });
 		await waitFor(() => events.some(event => event.data === 'initial'));
 	});
 	afterEach(async () => {
@@ -55,7 +55,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		it('keeps the requested offset until the recovery is answered: ' + answer, async () => {
 			const recovering = await reconnect();
 			expect(recovering.frame.recover.room).toEqual({ offset: 1, epoch: 7 });
-			send(recovering.socket, { type: 'batch', events: [{ topic: 'room', event: 'put', data: 'ahead', seq: 10 }] });
+			send(recovering.socket, { type: 'batch', events: [{ topic: 'room', event: 'put', data: 'ahead', seq: 10, epoch: 7 }] });
 			if (answer !== 'none') send(recovering.socket, {
 				type: answer === 'denied' ? 'subscribe-denied' : 'subscribed',
 				topic: answer === 'other topic' ? 'another' : 'room',
@@ -71,9 +71,9 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 	for (const event of ['truncated', 'gap', 'rehydrate']) {
 		it('does not reseed an invalidated offset before the ' + event + ' recovery is answered', async () => {
 			const recovering = await reconnect();
-			send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10 });
+			send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10, epoch: 7 });
 			send(recovering.socket, { topic: '__replay:room', event, data: event === 'rehydrate' ? { epoch: 9 } : null });
-			send(recovering.socket, { topic: 'room', event: 'put', data: 'after marker', seq: 11 });
+			send(recovering.socket, { topic: 'room', event: 'put', data: 'after marker', seq: 11, epoch: event === 'rehydrate' ? 9 : 7 });
 			await barrier(recovering.socket, 'invalidated');
 			const next = await reconnect();
 			expect(next.frame.recover?.room).toBeUndefined();
@@ -81,7 +81,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 	}
 	it('does not commit speculative progress invalidated immediately before its acknowledgement', async () => {
 		const recovering = await reconnect();
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'speculative', seq: 10 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'speculative', seq: 10, epoch: 7 });
 		send(recovering.socket, { topic: '__replay:room', event: 'truncated', data: null });
 		send(recovering.socket, { type: 'subscribed', topic: 'room', ref: recovering.frame.ref, epoch: 7 });
 		await barrier(recovering.socket, 'invalidated then acknowledged');
@@ -94,7 +94,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		await barrier(recovering.socket, 'offset dropped');
 		const fresh = await reconnect();
 		expect(fresh.frame.recover?.room).toBeUndefined();
-		send(fresh.socket, { topic: 'room', event: 'put', data: 'fresh sequence', seq: 20 });
+		send(fresh.socket, { topic: 'room', event: 'put', data: 'fresh sequence', seq: 20, epoch: 7 });
 		await barrier(fresh.socket, 'fresh sequence delivered');
 		expect((await reconnect()).frame.recover.room).toEqual({ offset: 20, epoch: 7 });
 	});
@@ -105,26 +105,26 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		await waitFor(() => frames.some(value => value.socket === recovering.socket && value.frame.type === 'unsubscribe'));
 		unsubscribe = connection.on('room').subscribe(() => {});
 		await waitFor(() => requests.filter(value => value.socket === recovering.socket).length === 2);
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'new subscription', seq: 30 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'new subscription', seq: 30, epoch: 7 });
 		await barrier(recovering.socket, 'new subscription delivered');
 		expect((await reconnect()).frame.recover.room).toEqual({ offset: 30, epoch: 7 });
 	});
 	it('resumes committed progress after a matching acknowledgement and subsequent live frames', async () => {
 		const recovering = await reconnect();
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10, epoch: 7 });
 		send(recovering.socket, { type: 'subscribed', topic: 'room', ref: recovering.frame.ref, epoch: 7 });
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'committed', seq: 12 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'committed', seq: 12, epoch: 7 });
 		await barrier(recovering.socket, 'settled');
 		expect((await reconnect()).frame.recover.room).toEqual({ offset: 12, epoch: 7 });
 	});
 	it('retries a denied recovery from the saved offset rather than a speculative live frame', async () => {
 		const recovering = await reconnect();
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10, epoch: 7 });
 		send(recovering.socket, { type: 'subscribe-denied', topic: 'room', ref: recovering.frame.ref, reason: 'RATE_LIMITED' });
 		await waitFor(() => requests.filter(value => value.socket === recovering.socket).length === 2);
 		const retry = requests.filter(value => value.socket === recovering.socket)[1];
 		expect(retry.frame.recover.room).toEqual({ offset: 1, epoch: 7 });
-		send(recovering.socket, { topic: 'room', event: 'put', data: 'retry ahead', seq: 20 });
+		send(recovering.socket, { topic: 'room', event: 'put', data: 'retry ahead', seq: 20, epoch: 7 });
 		await barrier(recovering.socket, 'retry pending');
 		expect((await reconnect()).frame.recover.room).toEqual({ offset: 1, epoch: 7 });
 	});
@@ -136,7 +136,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 			send(recovering.socket, { type: 'subscribe-denied', topic: 'room', ref: recovering.frame.ref, reason: 'RATE_LIMITED' });
 			await waitFor(() => frames.some(value => value.socket === recovering.socket && value.frame.type === 'request-n' && value.frame.queued === 1));
 			expect(requests.filter(value => value.socket === recovering.socket)).toHaveLength(1);
-			send(recovering.socket, { topic: 'room', event: 'put', data: 'while queued', seq: 10 });
+			send(recovering.socket, { topic: 'room', event: 'put', data: 'while queued', seq: 10, epoch: 7 });
 			await barrier(recovering.socket, 'queued progress');
 			const active = replace ? await reconnect() : recovering;
 			if (replace) {
@@ -145,7 +145,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 			}
 			send(active.socket, { type: 'lease', count: 1, ttlMs: 60000 });
 			if (!replace) await waitFor(() => requests.filter(value => value.socket === active.socket).length === 2);
-			send(active.socket, { topic: 'room', event: 'put', data: 'after lease', seq: 20 });
+			send(active.socket, { topic: 'room', event: 'put', data: 'after lease', seq: 20, epoch: 7 });
 			await barrier(active.socket, 'lease completed');
 			expect(requests.filter(value => value.socket === active.socket)).toHaveLength(replace ? 1 : 2);
 			if (!replace) expect(requests.filter(value => value.socket === active.socket)[1].frame.recover.room).toEqual({ offset: 1, epoch: 7 });
@@ -177,7 +177,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		try {
 			await waitFor(() => requests.length === 2);
 			send(peers[0], { type: 'subscribed', topic: 'other', ref: requests[1].frame.ref, epoch: 7 });
-			send(peers[0], { topic: 'other', event: 'put', data: 'other initial', seq: 2 });
+			send(peers[0], { topic: 'other', event: 'put', data: 'other initial', seq: 2, epoch: 7 });
 			await barrier(peers[0], 'other ready');
 			const recovering = await reconnect();
 			send(recovering.socket, { type: 'lease-ok' });
@@ -190,7 +190,7 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 			const retry = requests.filter(value => value.socket === recovering.socket)[1].frame;
 			expect(retry.topics).toEqual(['other']);
 			expect(retry.recover).toEqual({ other: { offset: 2, epoch: 7 } });
-			send(recovering.socket, { topic: 'other', event: 'put', data: 'other ahead', seq: 20 });
+			send(recovering.socket, { topic: 'other', event: 'put', data: 'other ahead', seq: 20, epoch: 7 });
 			await barrier(recovering.socket, 'partial retry');
 			const next = await reconnect();
 			expect(next.frame.topics).toEqual(['other']);

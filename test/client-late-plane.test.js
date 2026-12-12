@@ -40,10 +40,10 @@ globalThis.document = { ...listeners, hidden: false };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const open = (sock) => { sock.readyState = 1; sock.onopen(); };
 const frame = (sock, value) => sock.onmessage({ data: JSON.stringify(value) });
-const { buildBinaryFrame } = await import(url('runtime/wire.js'));
+const { buildBinaryGenerationFrame } = await import(url('runtime/wire.js'));
 const { encodeValue } = await import(url('runtime/wire-value.js'));
 const binary = (sock, id, seq, value) => {
-	const bytes = buildBinaryFrame(0, id, seq, encodeValue(value));
+	const bytes = buildBinaryGenerationFrame(0, id, seq, 7, encodeValue(value));
 	sock.onmessage({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
 };
 const sent = (sock) => sock.sent.filter((m) => typeof m === 'string').map((m) => JSON.parse(m));
@@ -58,17 +58,19 @@ frame(sock, { type: 'lease-ok' });
 frame(sock, { type: 'lease', count: 2, ttlMs: 60000 });
 frame(sock, { type: 'wire-id', topic: 'room', id: 4 });
 binary(sock, 4, 1, ['message', 'early-binary']);
-frame(sock, { topic: 'room', event: 'message', data: 'early-json', seq: 2 });
+frame(sock, { topic: 'room', event: 'message', data: 'early-json', seq: 2, epoch: 7 });
+frame(sock, { topic: 'room', event: 'message', data: 'missing-generation', seq: 55 });
+frame(sock, { topic: 'room', event: 'message', data: 'different-generation', seq: 60, epoch: 8 });
 frame(sock, { topic: '__replay:other', event: 'rehydrate', data: { epoch: 9 } });
 // Every way a replay window drops an offset, and one that keeps it.
 for (const [topic, seq, event, data] of [
 	['a', 7, 'truncated', {}], ['b', 3, 'gap', {}], ['c', 2, 'denied', {}],
 	['d', 4, 'end', { truncated: true }], ['e', 6, 'end', { truncated: false }]
 ]) {
-	frame(sock, { topic, event: 'x', data: 0, seq });
+	frame(sock, { topic, event: 'x', data: 0, seq, epoch: 3 });
 	frame(sock, { topic: '__replay:' + topic, event, data });
 }
-frame(sock, { type: 'batch', events: [{ topic: 'other', event: 'item', data: 1, seq: 5, t: 1234, j: 50 }] });
+frame(sock, { type: 'batch', events: [{ topic: 'other', event: 'item', data: 1, seq: 5, epoch: 9, t: 1234, j: 50 }] });
 await tick();
 
 const client = await import(url('client.js'));
@@ -82,7 +84,7 @@ for (const topic of ['t1', 't2', 't3']) { client.on(topic).subscribe(() => {}); 
 let degraded = null;
 connection._onLeaseDegraded((value) => { degraded = value; });
 binary(sock, 4, 3, ['message', 'late-binary']);
-frame(sock, { topic: 'room', event: 'message', data: 'late-json', seq: 4 });
+frame(sock, { topic: 'room', event: 'message', data: 'late-json', seq: 4, epoch: 7 });
 for (const topic of ['other', 'a', 'b', 'c', 'd', 'e']) client.on(topic).subscribe(() => {});
 await tick();
 const subscribes = sent(sock).filter((m) => m.type === 'subscribe' || m.type === 'subscribe-batch').map((m) => m.topic ?? m.topics);
@@ -137,9 +139,9 @@ describe('a topic plane that attaches to an open connection', () => {
 			type: 'subscribe-batch',
 			topics: ['room', 't1', 't2', 't3', 'other', 'a', 'b', 'c', 'd', 'e'],
 			ref: 3,
-			recover: { room: { offset: 4 }, other: { offset: 5, epoch: 9 }, e: { offset: 6 } }
+			recover: { room: { offset: 4, epoch: 7 }, other: { offset: 5, epoch: 9 }, e: { offset: 6, epoch: 3 } }
 		}]);
-		expect(late.latest).toEqual({ topic: 'other', event: 'item', data: 1, seq: 5, t: 1234, j: 50 });
+		expect(late.latest).toEqual({ topic: 'other', event: 'item', data: 1, seq: 5, epoch: 9, t: 1234, j: 50 });
 	});
 
 	it('drops a binary frame whose topic-id only the previous socket announced', () => {
@@ -168,12 +170,11 @@ function find(node, match) {
 const PENDING_ONLY = new Set([
 	'constpending=pendingRecoveries.size===0?undefined:pendingRecoveries.get(msg.topic);',
 	'constpending=pendingRecoveries.get(baseTopic);',
-	'if(pending){pending.highest=undefined;pending.highestEpoch=undefined;}',
-	'if(pending)pending.epoch=-1;'
+	'if(pending){pending.highest=undefined;pending.highestEpoch=undefined;}'
 ]);
 // The plane's seq rule splits on a pending recovery; its `else` is the rule
 // the frame state keeps, and its `if` may do exactly this.
-const PENDING_SEQ = '{if(frameEpoch!==undefined){if(pending.highestEpoch===undefined||(frameEpoch===pending.highestEpoch&&msg.seq>pending.highest)){pending.highest=msg.seq;pending.highestEpoch=frameEpoch;}EPOCHED.add(msg.topic);}elseif(pending.highestEpoch===undefined&&(pending.highest===undefined||msg.seq>pending.highest)){pending.highest=msg.seq;}}';
+const PENDING_SEQ = '{if(pending.highest===undefined||msg.seq>pending.highest){pending.highest=msg.seq;pending.highestEpoch=frameEpoch;}}';
 
 /**
  * One copy of the sequence rules, as normalised source: the statements that
@@ -194,7 +195,6 @@ function sequenceRules(file, locate) {
 	const source = (node) => text.slice(node.start, node.end)
 		.replace(/frames\.seqs|lastSeenSeqs/g, 'SEQS')
 		.replace(/frames\.epochs|lastSeenEpochs/g, 'EPOCHS')
-		.replace(/frames\.epoched|epochedTopics/g, 'EPOCHED')
 		.replace(/\s+/g, '');
 	const tracking = body.findIndex((node) => node.type === 'IfStatement' &&
 		source(node.test) === "typeofmsg.seq==='number'" && node.alternate?.type === 'IfStatement');
