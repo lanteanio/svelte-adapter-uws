@@ -19,9 +19,8 @@ import {
 	linksOf,
 	checkLink,
 	stagedTree,
-	mainTreeSnapshot,
+	publishedPaths,
 	treeContains,
-	resolvableMainCommit,
 	onMainLine,
 	documentationFiles,
 	packageFiles
@@ -184,19 +183,17 @@ describe('same-repo source routes resolve against the tree the URL names', () =>
 	it('accepts a main link only when the published main tree carries the path', () => {
 		// The script skips-and-discloses without a usable git context; its
 		// suite matches that posture rather than crashing on null.
-		if (stagedTree() === null) return;
+		if (stagedTree() === null || (!onMainLine() && publishedPaths() === null)) return;
 		expect(checkLink('README.md', `${base}/blob/main/README.md`, docs)).toBe(null);
 		expect(checkLink('README.md', `${base}/blob/main/no-such-file-ever.md`, docs))
 			.toContain(onMainLine() ? 'absent from the staged tree' : 'absent from the published main tree');
 	});
 
 	it('rejects a main link whose path is staged here but absent from the published main', () => {
-		// The guards are healthy states, not defects: without git context the
-		// script skips-and-discloses, on the main line the snapshot lane is
-		// bypassed by design, and right after a promotion the divergence
-		// class this case exists for is empty.
 		if (stagedTree() === null || onMainLine()) return;
-		const devOnly = [...stagedTree()].find((p) => !treeContains(mainTreeSnapshot().paths, p));
+		const paths = publishedPaths();
+		if (paths === null) return;
+		const devOnly = [...stagedTree()].find((p) => !treeContains(paths, p));
 		if (!devOnly) return;
 		expect(checkLink('README.md', `${base}/blob/main/${devOnly}`, docs))
 			.toContain('absent from the published main tree');
@@ -225,21 +222,6 @@ describe('same-repo source routes resolve against the tree the URL names', () =>
 		expect(checkLink('README.md', `${base}/tree/dev`, docs)).toBe(null);
 	});
 
-	it('keeps the snapshot honest against the origin/main that exists, byte for byte', () => {
-		// A shallow checkout has no origin/main ref and skips the comparison
-		// (every full clone makes it, so staleness cannot outlive a release);
-		// the published main tip bypasses the snapshot lane entirely.
-		const live = resolvableMainCommit();
-		if (live === null || onMainLine()) return;
-		expect(mainTreeSnapshot().commit).toBe(live);
-		// The commit pin alone would let a hand-edited path list ride an
-		// untouched commit field; the list itself must match the tree.
-		const actual = execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'ls-tree', '-r', '--name-only', live], {
-			encoding: 'utf8',
-			windowsHide: true
-		}).split('\n').map((line) => line.trim()).filter(Boolean);
-		expect([...mainTreeSnapshot().paths].sort()).toEqual(actual.sort());
-	});
 });
 
 describe('the owned documentation surface', () => {

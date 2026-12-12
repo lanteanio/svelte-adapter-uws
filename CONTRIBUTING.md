@@ -245,9 +245,8 @@ and has no config:
 - **check-links** - every owned Markdown link and anchor resolves, a link in
   a packaged document cannot point at a repository-only file missing from the
   npm tarball, and a same-repo GitHub source URL is validated against the
-  tree its ref names: `blob/main` against the checked-in published-main file
-  list (`docs/main-source-tree.v1.json`, regenerated after a stable
-  promotion with `node scripts/check-links.js --write-main-tree`),
+  tree its ref names. The checker uses the local `origin/main` tree for
+  `blob/main` (it reports when this ref is unavailable) and checks
   `blob/dev` against the staged git index - so a link that 404s on GitHub
   today cannot report green from a file that only exists locally.
 - **check-scope** - every identifier a tracked source file reads resolves to

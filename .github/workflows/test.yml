@@ -34,9 +34,6 @@ on:
       # The link checker crawls every tracked and packaged Markdown document.
       # A Markdown-only pull request must therefore run the gate it can break.
       - '**/*.md'
-      # The published-main file list check-links validates blob/main routes
-      # against: the pull request that regenerates it must run its judge.
-      - 'docs/main-source-tree.v1.json'
       # Every workflow: scripts/check-release-workflow.js reads every
       # workflow's scripts, so a pull request that changes only one of them
       # must run it.
