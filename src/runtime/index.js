@@ -1537,7 +1537,7 @@ if (is_primary) {
 	/** @param {() => void} writeLine */
 	function reportDrain(writeLine) {
 		if (beginDrain()) {
-			emitLifecycleEvent('runtime.draining', 'Readiness is off while the server is still accepting connections.',
+			emitLifecycleEvent('runtime.draining', 'Readiness is off while draining.',
 				{ threadId }, writeLine);
 		}
 	}
