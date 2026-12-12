@@ -15,6 +15,7 @@
  *
  * @module scripts/check-jsdoc-placement
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,4 +113,4 @@ function main() {
 }
 
 // Importable for its own test suite; only the CLI invocation runs the check.
-if (process.argv[1] && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

@@ -7,6 +7,7 @@
  *   node scripts/generate-privacy-integration.js
  *   node scripts/generate-privacy-integration.js --check
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -327,8 +328,7 @@ function normalizedFile(path) {
 	return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
-if (isMain) {
+if (isScriptEntry(import.meta.url)) {
 	const manifest = loadManifest();
 	const errors = validateManifest(manifest);
 	if (errors.length > 0) {

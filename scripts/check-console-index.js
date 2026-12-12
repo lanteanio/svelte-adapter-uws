@@ -66,6 +66,7 @@
  * this gate does catch are the ones every failure in the tree actually used,
  * and `process.stderr.write` is refused outright.
  */
+import { isScriptEntry } from './script-entry.js';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -516,7 +517,7 @@ export async function auditRuntimeConsoleFailures(allowlist = UNINDEXED) {
 	return { indexed, pipeline, unindexed: used.size, modules: files.length, failures };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 	const { indexed, pipeline, unindexed, modules, failures } = await auditRuntimeConsoleFailures();
 	console.log(`check-console-index: ${pkg.name}@${pkg.version}`);

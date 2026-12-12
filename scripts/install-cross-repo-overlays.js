@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
+import { isScriptEntry } from './script-entry.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const PACKAGES = [
@@ -103,4 +103,4 @@ function main() {
 	}
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

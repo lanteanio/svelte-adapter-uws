@@ -25,6 +25,7 @@
  *
  * @module scripts/verify
  */
+import { isScriptEntry } from './script-entry.js';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,4 +108,4 @@ function main() {
 }
 
 // Importable for its own test suite; only the CLI invocation runs a lane.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

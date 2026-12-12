@@ -48,6 +48,7 @@
 // The report names a line and a codepoint instead of only a path: the fix is
 // always the same one-character edit, and saying which character and where is
 // the difference between a useful failure and a puzzle.
+import { isScriptEntry } from './script-entry.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -306,7 +307,7 @@ function main() {
 	if (report().offenses.length > 0) process.exitCode = 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		main();
 	} catch (error) {

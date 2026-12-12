@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isScriptEntry } from './script-entry.js';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -510,7 +511,7 @@ export function checkErrorReference({ write = false } = {}) {
 		consoleCount + ' console lines) and ' + emittedCount + ' emitted diagnostic events match docs/errors.md');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		checkErrorReference({ write: process.argv.includes('--write') });
 	} catch (error) {

@@ -20,6 +20,7 @@
  *
  * @module scripts/generate-observability
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -306,8 +307,7 @@ export function renderTypes() {
 	].join('\n');
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
-if (isMain) {
+if (isScriptEntry(import.meta.url)) {
 	const nextQueries = render();
 	const nextContract = renderContract();
 	const nextTypes = renderTypes();

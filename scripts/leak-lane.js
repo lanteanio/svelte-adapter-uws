@@ -54,6 +54,7 @@
 //   node scripts/leak-lane.js --minutes 2          shorter window (1 through 60 minutes)
 //   node scripts/leak-lane.js --out <dir>          where the record is written
 
+import { isScriptEntry } from './script-entry.js';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -605,7 +606,7 @@ async function main() {
 }
 
 // Importing this module for its rules must not start a server.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	main().catch((err) => {
 		console.error(`[leak-lane] ${err.stack || err.message}`);
 		process.exit(2);

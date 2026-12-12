@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isScriptEntry } from './script-entry.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -315,7 +316,7 @@ function main() {
 	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed; no workflow script embeds an expression');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		main();
 	} catch (error) {

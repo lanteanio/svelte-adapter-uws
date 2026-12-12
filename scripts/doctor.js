@@ -33,6 +33,7 @@
  *
  * @module scripts/doctor
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -318,4 +319,4 @@ async function main() {
 }
 
 // Importable for its own test suite; only the CLI invocation probes the machine.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

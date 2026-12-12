@@ -1,3 +1,4 @@
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -300,4 +301,4 @@ function main() {
 	console.log(`check-entry-points: ${Object.keys(pkg.exports).length} public exports have owned README routes; ${simExportNames(simDts).length} sim exports documented`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

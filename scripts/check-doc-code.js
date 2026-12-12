@@ -36,6 +36,7 @@
  * A parse failure requires a fragment marker. Adding "run" after the language
  * on a fence requires the example to remain standalone and executable.
  */
+import { isScriptEntry } from './script-entry.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -848,8 +849,4 @@ function main() {
 	);
 }
 
-const invoked = process.argv[1] ? resolve(process.argv[1]) : null;
-const current = fileURLToPath(import.meta.url);
-if (invoked !== null && (process.platform === 'win32'
-	? invoked.toLowerCase() === current.toLowerCase()
-	: invoked === current)) main();
+if (isScriptEntry(import.meta.url)) main();

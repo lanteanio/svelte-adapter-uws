@@ -177,6 +177,7 @@ for (const fixtureCase of [
 		dir = mkdtempSync(join(tmpdir(), 'doctor-no-addon-'));
 		const files = [
 			'scripts/doctor.js',
+			'scripts/script-entry.js',
 			'scripts/require-uws.js',
 			'src/internal/native-require.js',
 			'src/uws-load-hint.js',

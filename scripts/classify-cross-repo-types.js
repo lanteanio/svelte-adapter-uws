@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 const EVIDENCE_HEADER = 'cross-repo direct tsc evidence v1';
@@ -797,4 +797,4 @@ function main() {
 	console.log(`strict-type-proof: ${result.status}`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

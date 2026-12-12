@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /** Check the links and owners readers see in the README navigation table. */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { parseFragment } from 'parse5';
 import { uwsInstallSpec } from '../src/uws-load-hint.js';
@@ -77,7 +76,7 @@ export function validateReadme(readme, metadata = pkg) {
 	return errors;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	const errors = validateReadme(readFileSync(new URL('../README.md', import.meta.url), 'utf8'));
 	if (errors.length) {
 		console.error(errors.join('\n'));

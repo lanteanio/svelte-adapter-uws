@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { isScriptEntry } from './script-entry.js';
 import { readAdapterPackageJson, uwsLoadErrorMessage } from '../src/uws-load-hint.js';
 
 export const NATIVE_CHECK_BYPASS = 'SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK';
@@ -41,9 +40,4 @@ async function main() {
 	}
 }
 
-const invoked = process.argv[1] ? resolve(process.argv[1]) : null;
-const current = fileURLToPath(import.meta.url);
-const isCli = invoked !== null && (process.platform === 'win32'
-	? invoked.toLowerCase() === current.toLowerCase()
-	: invoked === current);
-if (isCli) await main();
+if (isScriptEntry(import.meta.url)) await main();

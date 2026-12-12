@@ -39,6 +39,7 @@
 // running anything. `missing entirely` already fails loudly the first time
 // anyone imports it, so it is reported for completeness rather than as the
 // motivating case.
+import { isScriptEntry } from './script-entry.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -199,7 +200,7 @@ function main() {
 	console.log(`  ${scanned} tracked source file(s) scanned; every relative import resolves to a tracked file.`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		main();
 	} catch (error) {

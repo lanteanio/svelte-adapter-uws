@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const kit2 = ['test/fixture', 'test/fixtures/svelte4'];
@@ -121,4 +122,4 @@ function main() {
 	if (failed) process.exitCode = 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isScriptEntry(import.meta.url)) main();

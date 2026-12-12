@@ -9,9 +9,8 @@
 // integers close most of the gap to an app-specific accessor, the app record
 // diet owns the win and a second adapter wire/schema is not justified.
 
+import { isScriptEntry } from '../scripts/script-entry.js';
 import { performance } from 'node:perf_hooks';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { encodeSmoothCommandBatch, decodeSmoothCommandBatch } from '../src/plugins/smooth/codec.js';
 
 const FIXED_HEADER_BYTES = 4;
@@ -196,7 +195,7 @@ function print(result) {
 		: `decision: ${decision.decision} (flat-int closes ${(decision.gapClosure * 100).toFixed(1)}% of the current-to-accessor gap; threshold ${(result.threshold * 100).toFixed(0)}%)`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	print(runSmoothIngestDecisionBench({
 		iterations: positiveInteger(process.env.BENCH_ITERATIONS, DEFAULT_ITERATIONS),
 		samples: positiveInteger(process.env.BENCH_SAMPLES, DEFAULT_SAMPLES)

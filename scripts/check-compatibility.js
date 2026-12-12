@@ -1,7 +1,6 @@
 #!/usr/bin/env node
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { prerelease, satisfies, valid } from 'semver';
 
 export function uwsRefFromSpec(spec) {
@@ -49,7 +48,7 @@ export function validatePackage(pkg, lock, schema, fixtures) {
 	return errors;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	const errors = validatePackage(read('package.json'), read('package-lock.json'), read('protocol.schema.json'),
 		['test/fixture', 'test/fixtures/kit3'].map((path) => read(path + '/package-lock.json')));
 	if (errors.length) throw new Error(errors.join('\n'));

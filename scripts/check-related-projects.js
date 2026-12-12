@@ -4,6 +4,7 @@
  * sibling manifests. CI passes exact checked-out package.json paths, while the
  * local gate uses the last reviewed descriptions as its fail-closed snapshot.
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -191,7 +192,7 @@ function main() {
 	);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		main();
 	} catch (error) {

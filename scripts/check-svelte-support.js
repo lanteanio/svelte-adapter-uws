@@ -3,6 +3,7 @@
  * Keep the public Svelte 4 support row tied to the independently locked
  * application fixture that CI actually installs, checks, builds, and boots.
  */
+import { isScriptEntry } from './script-entry.js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -217,7 +218,7 @@ export function checkSvelte4Support({ write = false } = {}) {
 	);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		checkSvelte4Support({ write: process.argv.includes('--write') });
 	} catch (error) {

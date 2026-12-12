@@ -11,6 +11,7 @@
 // Non-destructive by construction: it reports and exits non-zero, and never
 // writes. There is deliberately no formatter; the contract is the small set of
 // properties below, which is what makes it mechanical without imposing a style.
+import { isScriptEntry } from './script-entry.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -221,7 +222,7 @@ function main() {
 	console.log(`check-formatting: ${count} tracked files conform to .editorconfig`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isScriptEntry(import.meta.url)) {
 	try {
 		main();
 	} catch (error) {

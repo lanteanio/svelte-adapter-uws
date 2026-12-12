@@ -14,9 +14,10 @@
  *
  * @module scripts/generate-api-docs
  */
+import { isScriptEntry } from './script-entry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceTarget = resolve(root, 'src/index.d.ts');
@@ -127,4 +128,4 @@ function main() {
 	console.log(`generate-api-docs: wrote ${readmeTarget}`);
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();
+if (isScriptEntry(import.meta.url)) main();
