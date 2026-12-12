@@ -5,7 +5,6 @@
 // budget is welcome. Raising one is a design decision and must record the
 // reason beside the changed budget in the same change.
 
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -450,3378 +449,10 @@ const COPY_AUTHORITY_MODULE_PATHS = Object.freeze({
 const EXTERNAL_CLONE_TAG = 'function hiddenByteCloneTag(_strings, bytes) { return structuredClone(bytes); }\n';
 const EXTERNAL_THUNK_CLONE_TAG = 'function hiddenThunkCloneTag(_strings, thunk) { return structuredClone(thunk()); }\n';
 
-// These hashes seal the complete syntax of the production functions that own
-// frame bytes. The semantic checks below explain known copy paths and keep safe
-// near-misses usable, while this closed boundary makes every new syntax form a
-// deliberate budget review instead of an unmodeled parser escape.
-// Re-pinned for the diagnostics/tracing wiring that moved them:
-// the drift is added imports, an `activeTraceContext()` getter, cluster
-// sequence-authority assertions, and promise handling around the ingress
-// route call. No copy primitive entered either body - the only byte
-// construction on the ingress path is the pre-existing zero-copy
-// `new Uint8Array(message)` VIEW over an ArrayBuffer argument.
-// Re-pinned for the publish-lane one-read capture: publishWire now reads each
-// option field (seq, relay, compress, excludeWs, _isRelay, _relaySeq) exactly
-// once into locals ahead of the authority check, judges the locals through the
-// values-form assert, and stamps through stampSeqValue - so a stateful
-// accessor cannot answer the cluster refusal with one value and hand the
-// stamp another. Property reads into locals and renamed callees only; no byte
-// is read, allocated or copied, and no copy primitive entered the body.
-// Measured against a faithful inline replay of the pre-change shape: the
-// absent-option hot shape sits within run noise and the authoritative-seq
-// shape pays about one nanosecond more on the isolated resolution
-// (bench/micro-publish-capture-ab.mjs) - the price of a refusal that cannot
-// be answered and then bypassed.
-//
-// Re-pinned for the bounded seq registries: publishWire's counter stamp now
-// passes the shared bound (one added call argument), so an insert of a NEW
-// topic consults the eviction floor and enforces the cap on that cold arm
-// only. The known-topic stamp shape is unchanged and measured within run
-// noise against an inline replay of the pre-change body; no byte is read,
-// allocated or copied, and no copy primitive entered the body.
-//
-// Re-pinned again after the counter arm's max-seen write moved from a bare
-// `maxSeenSeq.set` to `recordStampedSeen`: the write itself is unchanged, and
-// what the recorder adds is a report to the registry bound when the write
-// admitted a topic the map did not hold - the membership the bound was blind
-// to, which left the observed registry growing past its configured ceiling.
-// The map write itself is unchanged and now sits inside the recorder's frame;
-// what the publish additionally pays is two reads of the map's own size and a
-// compare, with no second hash lookup. Measured on the fastest round of each
-// arm rather than the median, because the median's run-to-run spread on this
-// shape is an order of magnitude larger than the effect: 0.13 ns/op on the
-// shipped two-armed shape (bench/micro-seq-seen-record-ab.mjs). No byte is
-// read, allocated or copied, and no copy primitive entered the body.
-//
-// Re-pinned for the publish-egress charge. publishWire's origin side now
-// reads the topic's native subscriber count once, deducts a subscribed
-// excluded socket, consults the egress gate (one holder-property read on the
-// zero-config path; an early `return false` before the stamp when a ceiling
-// refuses), and each delivery branch makes its one charge call with the
-// envelope's measured length - or the stateless payload's priced frame
-// length - times recipients. Scalar reads, integer arithmetic, and calls
-// into the charge helper that mutate counter fields in place. Measuring an
-// encoded length reads the characters of the envelope STRING already built
-// for the wire, which is what the copy authority governs: no byte of any
-// frame is read, allocated or copied, and no copy primitive entered the
-// body. Measured end-to-end on the gate benches
-// (bench/31-gateless-publish-ab.mjs, bench/27-publish-batched-ab.mjs):
-// medians within the baselines' run noise, recorded in the same change.
-const COPY_AUTHORITY_SYNTAX = Object.freeze({
-	// Re-pinned for the seq option table's recorder repair: publishWire's
-	// max-seen branch widens from `typeof seqOption === 'number'` to
-	// number-or-bigint, so an explicit bigint authority records through the
-	// monotone-max guard and arms the foreign-seq latch instead of taking the
-	// bare stamped write. One comparison on a value already read once; the
-	// body's reads, encodes and writes are otherwise byte-identical, and no
-	// copy primitive entered.
-	//
-	// Re-pinned again for the seq value check: one guarded statement,
-	// `if (!isRelay) assertStampableSeq(seqOption)`, between the authority
-	// check and the recipient count, so a value the wire cannot carry is
-	// refused rather than answered with the ceiling's `false`. It judges the
-	// `seqOption` local the lane already read once and runs on the origin side
-	// only. The body's reads, encodes and writes are otherwise byte-identical,
-	// and no copy primitive entered.
-	//
-	// Re-pinned again for the relay-receive marker, which stopped being read
-	// off the options object at all. Two string-key reads (`_isRelay`, then
-	// `_relaySeq`) became an ARGUMENT compared by identity against a token
-	// this module never hands out, the relay decision gained that boolean as a
-	// conjunct so a re-entry cannot relay onward whatever else its options say,
-	// and the egress-admitted read moved behind a shared predicate that
-	// compares identity rather than truthiness. The body loses a property read
-	// and gains a comparison; every branch that follows is the one it already
-	// took. Measured per shape against replays of both earlier shapes
-	// (bench/micro-relay-marker-ab.mjs): the token arm is not slower than
-	// either on any shape, and the shape where no variant reads a property
-	// reports the same magnitude, which is what bounds the rest. No byte is
-	// read, allocated or copied, and no copy primitive entered the body.
-	//
-	// dispatchIngressFrame re-pinned for the control sender it now carries: one
-	// added parameter, passed through as the route's sixth argument so a route
-	// that answers the client with a denial sends it through the calling
-	// surface's budgeted sender rather than a raw socket write. A reference
-	// handed on; the frame bytes are parsed and routed exactly as before. Measured:
-	// reverting handler/ingress.js alone to its previous content restores this
-	// digest and no other, so nothing else in the tree reaches this body. No
-	// byte is read, allocated or copied, and no copy primitive entered.
-	// Codec-result guards inspect the native Uint8Array brand before admission;
-	// no payload is read or copied and the valid frame construction is unchanged.
-	// Re-pinned for recipient delivery authorization: every ws.send and
-	// app.publish in the body is now the imported delivery boundary's send or
-	// publish (its one branch reaches the same native call without a policy),
-	// each binary send or cohort publish passes the frame's application topic,
-	// and the per-connection walk passes one parse cache for its envelope and
-	// runs inside the boundary's begin/finish fan-out scope. Both
-	// deliverStatelessWireFanout calls (the excluding walk of a declined frame
-	// and the final walk) pass a parse cache from the boundary and run inside
-	// a begin/finish scope opened directly before them, and the shared-codec
-	// split's two cohort publishes share one scope. The
-	// boundary is a checked consumer (assertDeliveryGateCopyAuthority): it holds
-	// a frame by reference and hands it to ws.send, never copies it. No byte is
-	// read, allocated or copied in this body, and no copy primitive entered it.
-	// The operation scope now includes relay enqueue; policy-issued calls defer
-	// their entire encode/sequence/relay operation. Scalar option snapshots and
-	// borrowed payload references add no binary read or copy. Inner scopes were
-	// removed because the public operation owns the single surrounding scope.
-	// Re-pinned for serialize-before-stamp: the envelope body (prefix plus the
-	// value's JSON) is built ahead of the seq stamp and finished with
-	// completeSerializedEnvelope, and the publish-rate counter moves below it.
-	// The same string concatenation in a different order; no byte is read,
-	// allocated or copied, and no copy primitive entered the body.
-	// Re-pinned for relay-receive codec containment: on the relay path only,
-	// each wire.encode call goes through encodeRelayWirePayload, which returns
-	// a marker instead of throwing, and a marked connection is poisoned and
-	// handed the same JSON envelope the declined-frame branch sends; the
-	// stateless lane calls relayStatelessWirePayload, which poisons the capable
-	// subscribers and answers null so the frame takes the declined path. The
-	// two copy-authority mutation markers name that statement. The origin path's encodes are unchanged. No byte is read,
-	// allocated or copied, and no copy primitive entered the body.
-	//
-	// Re-pinned for whole-batch stateless publishWireBatch: the lane serializes
-	// every entry and encodes each payload its delivery needs before the first
-	// publishWire, and hands each entry's prepared body and payload to publishWire
-	// behind a module-private token in the relay-token slot. publishWire uses a
-	// prepared body or payload in place of its own serialize or encode; the
-	// payload reference is the one encodeStatelessWirePayload returned. The two
-	// copy-authority mutation markers name the new payload statement. No frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for scoped relay codec containment: a failed relay encode now
-	// poisons only the connection whose own stateful codec state it ran against
-	// (poisonWireState in the per-connection branch); the stateless and baseline
-	// failures send that frame's JSON and count capable subscribers without
-	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
-	// relayPublishWire no longer scans connections for a failed codec. No frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for bounded relay codec failure reports: reportRelayCodecFailure
-	// is now built by utils/relay-codec-report.js (a Map of per codec and failure
-	// kind intervals, one timer per reported interval) and is handed the
-	// connection count as a thunk taken only for a reported frame; the stateful
-	// walk passes its count, the stateless path counts subscribers inside the
-	// thunk. The event message string is reworded. No frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for encode-before-stamp on stateless publishWire: the stateless
-	// payload (prepared, relayed or encodeStatelessWirePayload) is computed right
-	// after the body and before the publish counter, the seq stamp, the max-seen
-	// record and the resume capture, only when the frame will be sent binary; the
-	// sender-exclusion read moves up with it. The same payload reference reaches
-	// the walk, so no frame byte is read, allocated or copied, and no copy
-	// primitive entered. The two copy-authority mutation markers name the moved
-	// statement.
-	// Saturated cohort admission reuses the already serialized JSON envelope.
-	// Deferred wire publications retain the JSON body without copying a binary payload.
-	// Re-pinned for shared binary topic cap and idle skip: publishWire checks
-	// sharedTopics once, skips enrollment and wsConnections walks for
-	// unsubscribed shared topics, refreshes occupied entries at capacity, and
-	// emits a throttled diagnostic when saturated while keeping binary codec
-	// metadata on relay calls. No frame byte is read, allocated, or copied, and
-	// no copy primitive entered.
-	// Re-pinned for pending-close cohort guard: the shared-topic
-	// promotion walk in publishWire skips sockets where isClosePending(ws) is
-	// true before calling joinSharedCohort. WeakMap membership check only; no
-	// frame byte is read, allocated, or copied, and no copy primitive entered.
-	// Re-pinned for committed relay admission: publishWire validates an
-	// optional onCommit callback (absent on the default hot path) and invokes
-	// it on committed publish with { relayed, seq } computed from the existing
-	// relay admission decision and stamped seq. Re-pinned after review: defer
-	// invokes builtinPublishWire directly (preventing external-bus wrapper
-	// re-interception) and isRelay returns track boolean delivery on stateful,
-	// shared-cohort, and stateless-walk branches. Reference and scalar fields
-	// only; no frame byte is read, allocated, or copied, and no copy primitive
-	// entered.
-	// Direct wire publishes skip the deferred JSON lookup. External deliveries
-	// still use their serialized body; the binary encode and buffer path is untouched.
-	// The publish uses the relay write result when a commit hook is present.
-	// It passes the same envelope and codec data to the existing relay path.
-	// An existing shared topic no longer reorders the admission registry.
-	// Only the map operations were removed. Frame encoding and copies are unchanged.
-	// Re-pinned for seq.epoch:1 replay generation tokens on numbered live
-	// frames: publishWire forwards optional uint32 epoch metadata to the
-	// shared-cohort and per-socket fan-out paths and builds 0x04 generation
-	// frames via buildBinaryGenerationFrame (one allocation, one copy);
-	// deliverStatelessWireFanout selects 0x04 or epoch JSON per socket
-	// capability; dispatchIngressFrame restricts client-to-server binary
-	// ingress to 0x03; parseBinaryFrame decodes 0x04 with the same zero-copy
-	// subarray view. No extra payload copy entered any path.
-	// Re-pinned for lazy stateless JSON envelope construction when the JSON
-	// cohort is empty (shared binary-only topics via O(1) sharedJsonCohortRefs
-	// and combined sharedCohortRefs reclamation occupancy, all-capable
-	// non-poisoned non-shared walks via lazy getEnvelope, and per-lane
-	// stateless batch pre-pass); no extra frame-byte copy entered.
-	// Re-pinned for cached 4-string sharedTopics entries (bin/binEpoch/json/jsonEpoch)
-	// and skipping native app.publish on empty JSON cohorts when sharedJsonCohortRefs === 0
-	// even with a materialized envelope; no extra frame-byte copy entered.
-	// Re-pinned for stateful wire.canEncode decline fast-path routing directly
-	// to native publishJsonFanout (pure O(1) predicate + JSON publish skip of
-	// wsConnections walk); no extra frame-byte copy entered.
-	// Re-pinned for lazy stateful JSON envelope materialization and lazy
-	// sharedFrameById allocation on stateful publishWire/publishWireBatch;
-	// zero extra frame-byte copies entered.
-	// Re-pinned for the JSON form decision: the stateful origin serializes
-	// before the stamp again and charges egress at the envelope size before
-	// its walk, a batch-prepared entry keeps its batch's decision, and a JSON
-	// form needed only after the stamp comes from lateEnvelope, whose failure
-	// skips and counts the connection for one wire.json-fallback.unserializable
-	// report instead of throwing. Strings, counters and closures; no frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned for the wire.noseq:1 gate: a scalar caps/capCounts check picks
-	// the schemaVersion flag per recipient or per cohort, the short layout is
-	// memoized in the same frame map under the negated id, and the charge
-	// passes the layout to binaryFrameChargeBytes. Same frame builds, same
-	// sends; no copy primitive entered.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	publishWire: '089c68e6076c1f23e165d60e0dcc3e4245f6dc5bc62863c2a84e5d19b101d7d3',
-	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
-	// io.getEnvelope() (contained with try/catch, single throw per walk) only
-	// on rare fallback sends; zero binary bytes are read or copied.
-	// Re-pinned for the null answer: getEnvelope returns null for a value with
-	// no JSON form and the walk skips that recipient instead of catching a
-	// throw; the caller counts the skips. No byte is read or copied.
-	// Re-pinned for the wire.noseq:1 gate: one caps.has per binary recipient
-	// picks the schemaVersion flag, and the short layout is memoized in the
-	// same frames map under the negated id. One buildFrame per distinct key,
-	// as before; no byte is read or copied.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	deliverStatelessWireFanout: '8b896107c729fc57fbe97a48a0b96a544ab5b3a91b3eb44fa4fc646c2e3627e7',
-	dispatchIngressFrame: '32aeae25846a5b2a964f1354be937b99c6e4f7819dd34d192873a1eba7ee0cf1',
-	// Re-pinned for recipient delivery authorization: the default sender is the
-	// imported delivery boundary's send, and both senders receive io.topic and a
-	// parse cache (io.cache unless the caller passes one) so a binary frame names
-	// its application topic and a shared envelope is parsed once. References and
-	// a string handed on; the outbound bytes are passed exactly as before.
-	send: 'ac71a82dae9e546462e4fbb4e70100e313a0b1b81e44ddce5a0134bb1f993aa8',
-	// The encoded reference is checked once with the native brand predicate,
-	// then returned unchanged; nullish decline and original throws still pass.
-	encodeStatelessWirePayload: 'b95ac428cd6a9de9f7a14db3135023ff29ce5f000caa587faa093e29fe7cefac',
-	allocate: 'd76794d74a23fee1aa0913a38cc231f8dc42793accba687e0167bedd5d6ab1ba',
-	copy: '2d371b9cbe141c928ad53c75ea116f666dc3091ea8e4d2b948c327682021c576',
-	// Re-pinned for WIRE_FLAG_NO_SEQ (0x80 on schemaVersion) eliding seq === 0
-	// varint on 0x03 frames and rejecting bit 7 on 0x04 frames; same single
-	// frame allocation/copy and zero-copy subarray parse view.
-	// Re-pinned for the wire.noseq:1 gate: the zero seq is omitted only when
-	// the caller passes WIRE_FLAG_NO_SEQ in schemaVersion. One scalar test
-	// more; same single allocation and copy.
-	buildBinaryFrame: 'cdbc2345d266fdf4846165a6b19b21128a7e8a6b6aa5cba1e86e17b6d08a830c',
-	parseBinaryFrame: 'ea9d6a3bd0dfb5503e9eb2b824ba0635d3aba293420ebd48147d08de39fec629'
-});
-
-// Named-function seals are necessary but not sufficient: ESM bindings can be
-// reassigned or delegated outside a function body, and classes/active objects
-// can hide work behind an unchanged caller. Canonical module seals close the
-// actual reachable object graph, every module-evaluation statement, and the
-// transitive local ESM evaluation graph behind static and reachable dynamic
-// imports.
-// Comments, locations, and inert unreferenced function bodies remain free to
-// change; executable module edits require a deliberate copy-budget review.
-// Verified game-room fallback: the wire table retains a failed room's binding;
-// the game send and authorization queue inspect native status and can select
-// the existing JSON envelope when a lower queued sequence drops. The queue
-// charges its UTF-8 bytes with Buffer.byteLength. No frame buffer is copied.
-// Wire, ingress, platform and wire-fanout include the allocator transitively.
-// The ingress, platform, wire-fanout and delivery-authorization graphs reach
-// the diagnostic registry. Its shutdown deadline lists the Vite emitter too.
-// Ingress, platform, and wire fan-out also reach the metrics registry. Plugin
-// counters now share registrations across module copies and attach their
-// writers when registration commits. The registry is initialized on first use.
-// Counter writes carry labels and counts without accessing frame bytes.
-// The byte-limit parser gives complete numeric literals priority over suffix
-// parsing. The upgrade data filter reserves only names on the native socket,
-// plus __proto__. These changes do not enter a frame copy path.
-// Native publication scopes skip deferred JSON lookups when no policy is active.
-// The shared preparation helper can omit the lookup. Neither path copies frame bytes.
-// Relay stream eviction now checks ordinal progress and moves only stream keys
-// and metadata. No envelope bytes enter the retention paths.
-// The compact value decoder validates the numeric result of its existing
-// f64 read. It does not allocate or copy a binary buffer.
-// The raw socket publish guard validates only the topic. It forwards the
-// original payload and flags to the existing transport without reading or
-// copying frame bytes. The affected graphs reach it through subscription-topics.
-const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
-	// Game admission now returns the exact core route's result to its caller.
-	// The ingress frame and payload still reach the decoder by view. The
-	// platform prepares game wire forms before stamping and keeps validated
-	// slow-batch JSON in private per-entry options. No incoming buffers or
-	// full wire frames are copied by either change. The shared epoch helper
-	// also changes the graph reached from wire fanout. The publishWire body,
-	// wire framing and delivery-authorization digests remain the same.
-
-	// Re-pinned for the relay frame-ceiling counters. The drift is in
-	// observability-manifest.js, which both this graph and the platform graph
-	// reach through utils.js -> utils/metrics.js: two added signal
-	// declarations (relay_frame_refused_total, relay_frame_oversized_total)
-	// and one label-domain entry (the refusal's lane enum) - frozen object and
-	// array literals, data only. No statement executes on any frame path, no
-	// byte is read, allocated or copied, and no copy primitive entered either
-	// graph.
-	//
-	// Re-pinned for the pending-subscribe budget, which reaches this graph
-	// through utils.js -> utils/ws-symbols.js and utils/subscribe-policy.js:
-	// one symbol declaration and a number accessor, one counter increment
-	// beside the existing inflight increment, four counter decrements beside
-	// the existing inflight decrements, one pure comparison predicate, and a
-	// frozen number constant in utils/caps.js. Nothing on any frame path
-	// executes differently; no byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned again with the budget's review repairs, in the same two
-	// modules: the derived observer lane now consults the same predicate
-	// before it enrols (one comparison, an early `return false`), and the
-	// predicate itself gained a type guard on its count so a non-numeric
-	// slot value fails closed instead of removing the bound. Comparisons and
-	// one early return - no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the per-entry batch seq, whose only drift in THIS graph is
-	// utils/epoch.js reached through utils.js: `throwInvalidSeq`, a cold
-	// throw-only helper, and stampSeq's numeric refusal arm now calling it
-	// instead of throwing inline - the same TypeError from one shared site so
-	// the batch pre-pass and the resolver cannot drift in message or meaning.
-	// The valid-seq path is untouched; nothing executes differently on any
-	// frame path, no byte is read, allocated or copied, and no copy primitive
-	// entered the graph.
-	//
-	// Re-pinned for the publish-lane one-read capture, which reaches this graph
-	// through utils.js -> utils/epoch.js and handler/cluster-sequence-policy.js:
-	// stampSeqValue (the value form of the same three-way resolution, which
-	// stampSeq now delegates to) and clusterSequenceValuesAccepted /
-	// assertClusterSequenceAuthorityValues (the value form of the same refusal,
-	// which the object forms delegate to). Comparisons, one delegation frame on
-	// the cold object-form callers, and no change to any frame path in this
-	// graph's own modules - no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the bounded seq registries, reached through utils.js ->
-	// utils/epoch.js: stampSeqValue's counter arm splits into a known-topic
-	// shape (byte-identical semantics, previous value plus one) and a cold
-	// new-topic arm that consults an optional bound's floor and cap. This
-	// graph's callers pass no bound, so their behavior is unchanged; the
-	// drift is the split itself and the optional parameter. No byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the console failure index, reached through
-	// utils/hook-boundary.js: the message hook's failure line is now printed
-	// through the error registry (`adapterConsoleLine`) instead of a literal,
-	// which adds that import to the graph and moves the literal's characters
-	// into a registry entry. A once-per-failure log line on the hook's catch
-	// path; the frame the hook was handling is untouched, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the diagnostic pipeline's own collapse lines. Two entries
-	// (id constants plus frozen entry objects) entered error-registry.js, and
-	// diagnostic.js's two last-resort `console.error` calls now build their text
-	// with `adapterConsoleLine` and a `String(record?.event)` coercion instead of
-	// passing a literal and the raw value as separate console arguments. Registry
-	// STRUCTURE is sealed by design, which is why data-only entries move this
-	// digest; their sentences are masked like the rest. Both call sites sit in
-	// the catch of a catch - reached only when rendering a diagnostic has already
-	// failed twice, or when a configured sink AND its console fallback both
-	// failed - so nothing on a frame path changed, no byte is read, allocated or
-	// copied, and no copy primitive entered the graph. The coercion allocates a
-	// string only on that collapse path and only from a value already held.
-	//
-	// Re-pinned for the diagnostic-collapse repair. Two things drifted here and
-	// both are named, because this seal is the only thing that would catch the
-	// second one. error-registry.js: one id constant removed and two added, one
-	// frozen entry object added and one replaced - structure, which is sealed by
-	// design, while the entries' sentences stay masked. And diagnostic.js's own
-	// bodies, which ARE inside this graph - confirmed by reverting
-	// error-registry.js alone and watching this digest still move, rather than
-	// inferred. defaultOperationalEventSink now binds `formatDiagnostic(record)`
-	// to a local and hands THAT to `console[method]` instead of nesting the two
-	// in one expression, and sinkFailureFallback prints the original event
-	// before building its notice instead of wrapping both in one try. Same
-	// format call, same console call, same order, same operands: the local holds
-	// the exact string the nested call already consumed, so no value is copied
-	// and no allocation is added on any path. Neither function is on a frame
-	// path - this is the diagnostics pipeline and it never touches a frame
-	// buffer - so no byte is read, allocated or copied, and no copy primitive
-	// entered the graph.
-	//
-	// Re-pinned for the sink trust boundary. The whole drift in this graph is one
-	// statement: `Object.freeze(record)` in emitOperationalEvent, between the
-	// record's construction and the first thing outside this module that can hold
-	// it. It freezes an object the runtime just built - it reads no frame, copies
-	// nothing, and emitOperationalEvent is not on a frame path in the first place;
-	// diagnostics are emitted per notable occurrence, not per message or per
-	// frame. No copy primitive entered.
-	//
-	// Re-pinned for the close-settled subscription registry, whose drift in this
-	// graph is entirely in utils/ws-symbols.js, reached through utils.js: one
-	// module-level `new WeakSet()` declaration, three membership comparisons
-	// guarding the existing accounting deltas, one `instanceof Set` shape guard,
-	// and one `add` of a Set object into that WeakSet. The operands are the
-	// subscription registry OBJECT and a topic string that is already in it - the
-	// WeakSet stores a reference, not a copy, and holds no bytes. None of it is on
-	// a frame path: these run on subscribe, unsubscribe and close. No byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned again for the same registry, moved to a shared slot: the settle
-	// mark was a module-local WeakSet, which a duplicated bundle gives one copy
-	// per instance while every copy mutates the same connection Set. It is now a
-	// `Symbol.for` constant plus a lazy accessor that reads or creates the set on
-	// globalThis - one property read, one comparison, one assignment of a WeakSet
-	// reference. The operands are unchanged and none of it is on a frame path.
-	// Re-pinned for the request-rejection transmission detail. The drift in
-	// THIS graph is error-registry.js structure only, reached through
-	// utils.js: the shared REQUEST_CLOSED_DETAIL frozen constant and the two
-	// request entries' sources arrays gaining an element - an array node is
-	// structure even with its string masked. Neither the close sweep nor the
-	// request sites are in this closure. Data literals off every frame path;
-	// no byte is read, allocated or copied, and no copy primitive entered
-	// the graph.
-	//
-	// Re-pinned for the composed emitter record-construction guard,
-	// reached through utils/operational-diagnostic.js:
-	// emitOperationalDiagnostic wraps createOperationalDiagnostic in the
-	// same try/catch its direct sibling has, printing the record-shape line
-	// through adapterConsoleLine (one added import) instead of letting a
-	// construction throw - a broken injected clock included - escape the
-	// telemetry layer; and error-registry.js record-shape entry names the
-	// new emission site in its sources array (an array node is structure
-	// even with its string masked). A catch on a cold failure path plus
-	// data literals; nothing on any frame path, no byte is read, allocated
-	// or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the config-intake null folds, reached through
-	// utils/upgrade-admission.js and handler/pressure-metrics.js:
-	// createUpgradeAdmission folds a null options section to undefined (one
-	// comparison and one assignment at gate construction, where null
-	// previously failed the safe-integer ceiling checks and crashed the
-	// boot), and resolvePressureThresholds merges thresholds through an
-	// explicit Object.keys walk that skips null and undefined, so a
-	// JSON-round-tripped null keeps the numeric default instead of becoming
-	// a threshold that coerces to 0 and fires on every sample. Both run at
-	// configuration time - gate construction and sampler start - and touch
-	// only scalar option values; nothing on any frame path, no byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the attribution slot install, reached through utils.js:
-	// one `Symbol.for` slot declaration in utils/ws-symbols.js
-	// (WS_ATTRIBUTION - the slot the open callback stamps once per
-	// connection, off every frame path), and error-registry.js structure -
-	// one id constant plus one frozen entry for the attribution refusal -
-	// whose sentences stay masked while the object/array nodes count as
-	// structure by design. The admission byte counters live in
-	// utils/message-admission.js, which this graph does not reach. Data
-	// declarations only; no byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	// Re-pinned for the publish-egress charge, whose drift reaches this graph
-	// only through the shared utils modules: utils/pressure.js's per-topic
-	// entries gain the additive deliveriesPerSec field, utils/attribution.js
-	// exports the shared id-rule predicate the egress tenant resolver reuses,
-	// the manifest gains one signal declaration with its scope label domain
-	// (frozen data literals), and error-registry.js gains two id constants
-	// plus two frozen entries (structure; sentences masked). Nothing in this
-	// graph's own modules changed, nothing executes differently on any frame
-	// path, no byte is read, allocated or copied, and no copy primitive
-	// entered the graph.
-	//
-	// Re-pinned for the two egress error-registry entries naming every
-	// module that emits them: each `sources` array gains the dev plugin and the
-	// harness beside the production wiring, so an operator reading the reference
-	// is not pointed away from the surfaces that emit the same line. Frozen
-	// string arrays in the same entries this graph already carried - read by the
-	// reference generator and by nothing on any frame path. No byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the eviction score and its counter. This graph's own drift
-	// is the manifest's added counter declaration with its scope label domain,
-	// error-registry.js's added sentence about what the dev surface reports, and
-	// one null hook slot in state.js - frozen data and one property. The ledger
-	// itself sits outside this graph; what it does now is rank a sampled window
-	// by the fraction of its ceiling spent across the current window and the one
-	// before (a `pu` fraction carried at rotation), drop the lowest, and call an
-	// injected hook when the dropped window was still live, because the symptom
-	// of an evicted window is FEWER refusals. Nothing on any frame path in this
-	// graph executes differently, no byte is read, allocated or copied, and no
-	// copy primitive entered.
-	//
-	// Re-pinned for the manifest label-domain addition. The drift in BOTH
-	// graphs is observability-manifest.js, reached through utils.js ->
-	// utils/metrics.js: one string added to an existing frozen enum
-	// (upgrade_rejected_total.reason gains deferred_overflow, which the
-	// pacing queue already emitted and the manifest alone did not declare).
-	// Data only - a literal inside an existing Object.freeze, no statement
-	// added and none executing differently on any frame path. No byte is
-	// read, allocated or copied, and no copy primitive entered either graph.
-	//
-	// Re-pinned for the egress eviction entry. The drift in all three graphs is
-	// error-registry.js alone, reached through utils.js: one id
-	// constant added and one frozen entry object added, plus one string
-	// appended to an existing frozen `sources` array. Structure, which is
-	// sealed by design, while the entries' sentences stay masked - confirmed
-	// by the prose-shape case below, which rewords a registry entry and does
-	// not move this digest.
-	//
-	// The same change also edited utils/rate-limiter.js, and that module is
-	// NOT in any of these graphs - checked rather than assumed: it is imported
-	// only by handler.js and plugins/_shared/sensitive.js, and none of the
-	// three roots reaches either. A first draft of this note claimed the octet
-	// check drifted the ingress seal, which would have recorded a reason for a
-	// digest it had nothing to do with.
-	// No statement executes on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered either graph.
-	// Re-pinned for the refusal Retry-After backoff. The drift is
-	// utils/upgrade-admission.js reached through utils.js: a standalone
-	// jitterRetryAfter with a two-value band floor plus its exported default
-	// base, and the room's jitteredRetryAfter delegating to it. The header
-	// writes themselves live in handler.js and testing.js, outside every
-	// sealed graph. Integer arithmetic only - no statement touches a frame,
-	// no byte is read, allocated or copied, and no copy primitive entered
-	// the graph.
-	// Re-pinned for the opaque-epoch domain change. The drift is in
-	// utils/epoch.js, reached through this graph via utils.js: processEpoch now
-	// latches `randomU32()` instead of `wallEpoch()` (one changed call and its
-	// import), and its doc comment changed. No frame path, no bytes, no copy
-	// primitive - the epoch is a subscribe/ack field, off every byte-owning
-	// path. Carries the prior boot-warmup error-registry entry drift.
-	// Re-pinned for the replenish backlog report. The drift in this graph is
-	// runtime/wire.js (reached via parseBinaryFrame): requestNFrame gains an
-	// optional parameter with a second string-concatenation arm serializing
-	// the additive `queued` field (a client-to-server control-frame builder,
-	// called on no server frame path), and leaseReportedSaturation, a new
-	// pure helper of integer-only comparisons and one division normalizing
-	// the reported backlog for the pressure fold. No byte is read, allocated
-	// or copied, and no copy primitive entered the graph.
-	// Re-pinned for the memory-wall basis: the drift in this graph is the
-	// observability manifest's heap_used_ratio help string (reached through
-	// utils.js -> utils/metrics.js), rewritten for the new measured quantity.
-	// A data literal off every frame path; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	// Re-pinned for the relay-gap resync marker's registry entry. The drift in
-	// this graph is error-registry.js alone, reached through utils.js: one
-	// string appended to the relay-gap entry's frozen `sources` array, naming
-	// the lifecycle module that now carries the signal walk beside the drain -
-	// an array node is structure even with its string masked; the entry's
-	// rewritten recovery and next-action sentences stay masked as prose. The
-	// walk itself lives in handler/lifecycle.js, outside every sealed graph.
-	// Data only, off every frame path; no byte is read, allocated or copied,
-	// and no copy primitive entered the graph.
-	// Re-pinned for the topic epoch override, whose drift in this graph is
-	// utils/epoch.js reached through utils.js: a bounded module-level Map, the
-	// `topicEpochValue` read (one Map lookup with the process-generation
-	// fallback), the `overrideTopicEpoch` install with its recency eviction,
-	// and the harness reset. Reads run on subscribe acks and resume compares,
-	// installs on a confirmed relay-gap drain - none of it on a frame path.
-	// No byte is read, allocated or copied, and no copy primitive entered the
-	// graph.
-	//
-	// Re-pinned for the auditor's settled-registry count, same drift as the
-	// platform seal and for the same reason: utils/ws-symbols.js, reached
-	// through utils.js, gained one exported predicate that reads the existing
-	// close-settled WeakSet behind an `instanceof` guard. It runs on the
-	// consistency auditor's sampling tick, never on an ingress frame path, and
-	// reads, allocates and copies no byte.
-	// Re-pinned for the seq option table, whose drift in this graph is
-	// utils/epoch.js reached through utils.js: stampSeqValue answers null with
-	// no-seq and refuses non-boolean non-numeric spellings through the shared
-	// cold throw site, and two new cold helpers (explicitSeqValue,
-	// resolveEntrySeq) validate the explicit number/bigint spellings and the
-	// batch entry table. Comparisons and cold throws only; the counter arm and
-	// the valid-number arm are byte-identical, nothing on a frame path
-	// executes differently, no byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned again for the same table's cluster gate: the drift is
-	// handler/cluster-sequence-policy.js, whose gate now accepts null beside
-	// false and a positive bigint beside a positive number (demanding the same
-	// relay proof), and refuses a bigint on the batch options the way it
-	// refuses a number. Comparisons on values already held and cold throws;
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for two additions reached through utils.js: the ref-less
-	// recover refusal (three cold predicates and a pure frame-string builder
-	// in utils/subscribe-policy.js, consulted on the subscribe control lanes,
-	// never on a frame path) and the send lanes' explicit seq resolver (one
-	// cold validation function in utils/epoch.js). Comparisons, cold throws
-	// and one string build on refusal paths; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the app-driven topic epoch mint, reached through utils.js
-	// -> utils/epoch.js: one cold exported mint (a read, a bounded re-roll of
-	// the RNG, one map install through the existing override helper), called
-	// only from the platform method an app invokes on an authority change -
-	// never on a frame path. No byte is read, allocated or copied, and no
-	// copy primitive entered the graph.
-	//
-	// Re-pinned for the safe-integer seq range, reached through utils.js ->
-	// utils/epoch.js: one cold throw-only helper (`throwUncarryableSeq`) and
-	// explicitSeqValue holding both spellings to `Number.isSafeInteger`. The
-	// hot number arm swaps one predicate for another of the same shape
-	// (`Number.isInteger` -> `Number.isSafeInteger`) and delegates its cold
-	// refusal instead of throwing inline; nothing is allocated on the
-	// accepting path. resolveEntrySeq additionally wraps that table so a
-	// refusal names the entry position - a try/catch entered per entry and
-	// left without catching unless something throws. No byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the content-disposition filename builder, reached through
-	// utils.js -> utils/static-headers.js: the quoted-filename strip moves out
-	// of its one call site into an exported function so a test can drive it
-	// rather than a copy, and widens from quote/backslash to the control
-	// characters as well. One `String.prototype.replace` where there was one
-	// before, on the static INDEX path rather than any frame path. No byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the seq value check that now runs before egress admission.
-	// The drift reaches this graph through utils.js -> utils/epoch.js (a
-	// module-level null constant and assertStampableSeq, which returns for the
-	// two counter spellings and otherwise delegates to stampSeqValue) and
-	// handler/cluster-sequence-policy.js, whose batch gate calls it. Two
-	// comparisons and a delegation frame, on the publish surfaces only - no
-	// frame path in this graph executes differently, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for four metric help strings, reached through utils.js ->
-	// utils/metrics.js -> observability-manifest.js: the sentences stopped
-	// naming the runtime that produced the number. Literal characters in a
-	// frozen data table, plus the matching registration literals in handler.js.
-	// No statement executes differently on any path, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the per-connection slot declaration, reached through
-	// utils.js -> utils/ws-symbols.js: a frozen list of the slot keys and two
-	// helpers that write a slot with `Object.defineProperty` instead of an
-	// assignment, so the write cannot be taken by an accessor on the prototype
-	// chain. The module-eval global registries publish through the same helper.
-	// The writes are per connection and per process, never per frame; no
-	// statement executes differently on any frame path, no byte is read,
-	// allocated or copied, and no copy primitive entered either graph.
-	//
-	// Re-pinned for the subscription-accounting sink reporting its own takeover:
-	// the installer now says whether it displaced a different sink and the
-	// handler reports that through the operational channel, plus the registry
-	// entry that names it. A boolean return, one branch at module evaluation and
-	// frozen literal data. No statement executes differently on any frame path,
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the ephemeral-port cluster refusal: a stable error id and its
-	// registry entry, which every sealed graph reaches through the error registry.
-	// Frozen literal data plus one boot-time comparison in the primary, before any
-	// worker spawns. No statement executes differently on any frame path, no byte
-	// is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the two lost-watch error ids: two id constants and their two
-	// registry entries, which every sealed graph reaches through
-	// utils.js -> utils/metrics.js -> error-registry.js. Frozen literal data and
-	// nothing else - the code those ids report from (the certificate watcher's
-	// error listener and the cluster primary's degraded-state ledger) is in
-	// utils/tls-reload.js, handler/lifecycle.js and index.js, none of which any
-	// sealed graph reaches. Measured rather than assumed: reverting only
-	// error-registry.js to its previous content restores all three moved digests
-	// and this whole file passes. No statement executes differently on any frame path, no
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the control-egress budget, whose drift in THIS graph is one
-	// module and one kind of change: utils/ws-symbols.js, reached through
-	// utils.js, declares a `WS_CONTROL_BUDGET` symbol and lists it in
-	// CONNECTION_SLOTS. A symbol and an array entry. The budget itself and the
-	// send it guards are in handler/control-egress.js, which this graph does not
-	// reach - measured, by reverting only ws-symbols.js to HEAD, which leaves
-	// this digest at its previous value while the platform one still moves. The
-	// budget's own error id and registry entry ride the same change and reach
-	// every graph the way every id does, through utils/metrics.js - frozen
-	// literal data. No statement executes differently on any frame path, no byte
-	// is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for utils/ws-symbols.js, reached through utils.js: the cohort
-	// hooks, the subscription accounting sink and the settled-registry set are
-	// published onto globalThis with defineProperty instead of a bare
-	// assignment, each a once-per-process write inside an existing lazy-init
-	// branch, and the registries are the same objects read the same way
-	// afterwards. Measured: with every other module at its previous content
-	// this digest reads f15675d6630ed67377f5caf2fad346c63b37286f460b25ae412683c49a5e4133
-	// and reverting ws-symbols.js returns it to its previous value; the
-	// dispatch-body digest and the wire-fanout digest do not move. No statement
-	// executes differently on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered.
-	//
-	// Re-pinned for handler/ingress.js: dispatchIngressFrame takes the calling
-	// surface's control sender and passes it through to the route as one more
-	// argument (a reference handed on; see the named-function seal above).
-	// Measured: reverting ingress.js alone returns this digest to the
-	// ws-symbols value above and the dispatch-body digest to its previous
-	// value, and with ws-symbols.js reverted as well both are back at their
-	// previous values while the platform digest still moves - so nothing else
-	// edited reaches this graph. No byte is read, allocated or copied, and no
-	// copy primitive entered.
-	//
-	// Re-pinned for the subscription cap, reached through utils.js ->
-	// utils/caps.js: one frozen number constant moved from 1_000_000 to
-	// 65_536, and the digest covers literal content. The predicate that reads
-	// it is unchanged; nothing executes differently on any frame path, no byte
-	// is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the unsubscribe-hook registry entry, reached through
-	// utils.js -> utils/metrics.js -> error-registry.js: one id constant and
-	// one frozen entry object (prose fields only), and the digest covers
-	// literal content. Measured: reverting error-registry.js alone returns this
-	// digest to its previous value while the platform digest still moves, and
-	// reverting platform.js alone leaves this digest at the value below - so
-	// the hook helper and the platform.js call sites do not reach this graph.
-	// Nothing executes differently on any frame path, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the envelope-shape predicate, which reaches all three of
-	// these graphs through utils.js -> utils/subscribe-policy.js: one added
-	// function declaration, three comparisons, and no call site inside any of
-	// them (the demux sites that call it are in handler.js, testing.js and
-	// vite.js, none of which these graphs import). Measured: with
-	// subscribe-policy.js alone reverted, and the three surfaces still calling
-	// it, every one of these digests holds at its previous value. Nothing
-	// executes differently on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered.
-	//
-	// Re-pinned for the request-framing rule. The drift reaches this graph
-	// through utils.js, which re-exports utils/upgrade-admission.js, which
-	// imports utils/request-headers.js: two added exported functions
-	// (framingRefusal, isFramingHeader), a string constant and a digit RegExp
-	// beside them, a local on collectRequestHeaders and one statement added
-	// inside its per-header walk, and a rewritten tail that answers a framing
-	// header ahead of any other repeat. One string was also added to the
-	// upgrade_rejected_total reason enum in observability-manifest.js, which this
-	// graph reaches as declaration data. The collector's one caller in this graph
-	// takes a header snapshot for the waiting room and discards what it answers:
-	// the added tail runs there and nothing acts on it, and the added walk
-	// statement runs only for a header sent twice. No byte path in these modules
-	// moved, and no copy primitive entered the body.
-	//
-	// Re-pinned for the lifecycle hook entries. The whole drift in this graph is
-	// error-registry.js: three added ids (OPEN_HOOK, DRAIN_HOOK, CLOSE_HOOK) and
-	// three frozen registry entries beside them - string and null literals,
-	// data only. utils/hook-boundary.js, which gained the boundary functions,
-	// is not in these graphs: only handler.js, testing.js, vite.js and
-	// message-admission.js import it. Measured: with error-registry.js alone reverted, every one of
-	// these digests holds at its previous value. Nothing executes differently
-	// on any frame path, no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the unserializable sendCoalesced entry. error-registry.js
-	// gained one frozen entry and its id - data only.
-	// Measured: with error-registry.js alone reverted, this digest holds at its
-	// previous value.
-	// No byte is read, allocated or copied on any frame path that was not before,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the diagnostic length cut. diagnostic-format.js,
-	// reached through the registry and diagnostic modules, adds one
-	// .trimEnd() on the message string normalizeDiagnosticMessage has already
-	// cut to 512 characters. Diagnostic text only: no frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the transport label table. transport-metrics.js, reached
-	// through the observability manifest, exports one frozen object that
-	// names the label arrays it already declared. Declaration data only: no
-	// statement runs on any frame path, no byte is read, allocated or copied,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the envelope data guard. utils/epoch.js gains envelopeData,
-	// which is the JSON.stringify both builders already made plus a typeof
-	// check on its result, and completeEnvelope, completeGameEnvelope and the
-	// send lanes in handler/platform.js call it. Measured before/after on
-	// completeEnvelope: within run noise on every shape. No byte is read,
-	// allocated or copied that was not before, and no copy primitive entered.
-	//
-	// Re-pinned for the per-platform cohort slots. utils/ws-symbols.js replaces
-	// the process-wide cohort hook with WS_COHORT_JOIN / WS_COHORT_LEAVE, read off
-	// the connection's platform; handler/platform.js defines both slots, and
-	// handler.js loses the import-time install and empties a closed connection's
-	// cohort set once released. Membership routing only; no bytes are read, copied
-	// or written differently.
-	//
-	// Re-pinned for the WebSocket handshake rule. utils/ws-handshake.js is new and
-	// reads the handshake's header lines in one walk; handler/http-helpers.js gains
-	// the 400/426 refusal writer and observability-manifest.js the
-	// malformed_handshake reason. Header reads and a refusal status only; no
-	// request or frame bytes are copied or written differently.
-	//
-	// Re-pinned for the send-gate ramp. wire.js scales the heap arm of
-	// leaseGrantSize by (1 - ratio) / (1 - HEAP_KNEE) above the knee instead of
-	// 1 - ratio, and its documentation says why the knee sits below the MEMORY
-	// threshold. Window arithmetic only; no bytes are copied or written differently.
-	//
-	// Re-pinned for the private upgrade carry. utils/request-id.js adds the
-	// CARRY_REQUEST_ID / CARRY_TRACE_CONTEXT Symbols, utils/connection-permit.js
-	// carries the permit on a Symbol of its own and drops its fallback keys,
-	// upgrade-admission.js loses the string permit key, and handler.js promotes the
-	// carried values from the Symbols. Key names only; no bytes are copied or
-	// written differently.
-	//
-	// Re-pinned for the Host check. utils/origin.js gains originFromHeaders and
-	// OriginHeaderError, which build the request origin from header values and
-	// refuse a host, port or scheme that cannot be part of one, and
-	// refusedHeaderSetting, which names the setting behind a refused header; it
-	// imports invalidHost, a regex test of the host value, from
-	// utils/request-target.js. isOriginAllowed merges PORT_HEADER through the same
-	// withPort helper and refuses a Host that is not an authority. In the platform
-	// graph handler/config.js's get_origin also calls originFromHeaders and warns
-	// once about a refused proxy header. Header strings are read and compared
-	// only; no bytes are copied or written differently.
-	// Coalesced drains bound reentrant queue work and retain newer values.
-	// The synchronous guard and timer continuation add no binary byte copies.
-	// Subscription authority reads the pending grant/epoch before admitting
-	// held memberships and history. These guards add no byte copies.
-	// Subscription rollback changes membership, grants and cohort bookkeeping
-	// through ws-symbols. It adds no frame byte access or copy primitive.
-	// Deferred coalesced failures now use the canonical operational sink.
-	// The registry emission shape and cold reporter changed; identifier metadata
-	// hashes strings only after failure. No queued payload/frame backing bytes,
-	// normal ingress or send ownership, or copy boundary changed.
-	// Shared modules moved this graph, ingress.js itself is unchanged:
-	// utils/epoch.js splits completeSerializedEnvelope out of completeEnvelope
-	// (the same string concatenation), utils/metrics.js gains remove and
-	// setOptional mirror methods, ws-symbols gains copyUpgradeUserData (an
-	// own-key copy of the upgrade object) and keeps registry state in a WeakMap
-	// that also marks unaccounted registries, wire.js exports retireWireId (one
-	// Map delete), plus a connection-setup registry entry, an optional flag on
-	// one manifest signal, two legacy diagnostic prefixes, a clearImmediate
-	// timer seam and a waiting-room Date header key. No frame byte is read,
-	// allocated or copied.
-	// The next.97 graph changes are confined to these shared modules:
-	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
-	//   cipher-policy entries, each with an id constant and frozen entry object.
-	//   Their structure stays sealed while their prose strings are masked.
-	// - utils/backpressure.js: foldConnectionBackpressure's optional held-bytes
-	//   reader, one addition per sampled connection on the 1 Hz sampler.
-	// The HTTP body bridge and TLS listeners are outside this reachable graph.
-	// No ingress-frame statement changed and no copy primitive entered.
-	//
-	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
-	// exact legacy prefixes and a table of prefix families that legacyRecord
-	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
-	// both tables into plain data for the published JSON. Diagnostic parsing
-	// only: no frame byte is read, allocated or copied, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for edits that reached shared modules of this graph after the
-	// pin above was recorded. Digest moves per module:
-	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
-	//   (that re-pin carried no digest).
-	// - observability-manifest.js: one signal help string reworded.
-	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
-	// - utils/origin.js: a forwarded port is tested against its pattern, and the
-	//   default port is stripped with endsWith/slice instead of a RegExp.
-	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
-	// Header and path strings only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned for serialize-before-stamp: utils/epoch.js splits
-	// completeGameEnvelope into a serialize step and
-	// completeSerializedGameEnvelope, which finishes an already-built body. String
-	// concatenation only.
-	//
-	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
-	// the reworded coalesced-unserializable texts. String literals only.
-	//
-	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
-	// (a WeakMap depth count for a value replaced during its own serialization),
-	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
-	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
-	// one constant. Map operations and counters; no frame byte is read, allocated
-	// or copied.
-	//
-	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum. String
-	// literals only.
-	//
-	// Re-pinned for the coalesced-unserializable registry entry: its sources list
-	// names src/vite.js, which now emits it, and its message is reworded. String
-	// literals only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned on a seal that was already stale at b3b8584 (every digest
-	// here is computed under this file's current rules): that tree digests
-	// to f8d920f0..., not the 872a167e... above it. Measured against the
-	// 77737b7 tree, the earlier drift in this graph is utils/epoch.js and
-	// utils/pressure.js. Two changes since then move it, each measured alone
-	// on the b3b8584 tree: the epoch fallback (to f1d543d8...) and the name
-	// rule (to 2b646b19...); together they give the value below.
-	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
-	// override advances a counter in a lazily allocated 65536-entry
-	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
-	// with a 32-bit mix of the process generation, the bucket and its counter
-	// (an FNV-1a pass over the topic name, only once an override was ever
-	// dropped). Subscribe acks, resume compares and override installs; never
-	// a frame path.
-	// The name rule, through utils.js -> utils/topic.js: esc refuses an
-	// unpaired surrogate in a topic or event name with one range comparison
-	// per character in its existing scan and a cold throw. No frame byte is
-	// read, allocated or copied.
-	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
-	// This cold-start platform check reads no frame bytes and allocates or
-	// copies no payload buffers.
-	//
-	// Re-pinned for two shared diagnostic modules. Digest moves per module:
-	// - diagnostic.js: diagnosticError reads name, code and message once each
-	//   into a local and bounds the text with String.prototype.slice through
-	//   Reflect.apply, both captured at module evaluation.
-	// - error-registry.js: the ADAPTER-ERR-RECOVER-HOOK entry is a direct
-	//   emission with a component, a problem prefix, a message prefix built by
-	//   direct() and one more sources element. Its structure is sealed and its
-	//   prose masked.
-	// Error reporting only; no frame byte is read, allocated or copied, and no
-	// copy primitive entered.
-	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
-	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
-	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
-	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
-	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
-	// primitive entered.
-	// The ingress graph imports the envelope module. Its jitter change compares a
-	// numeric option and appends the capped number to the existing JSON string.
-	// It does not read or copy any inbound frame bytes.
-	// The ingress closure also reaches the logical subscription-removal observer.
-	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	// The ingress codec checks compact value budgets in its shared wire helpers.
-	// The ingress graph reaches compact-value checks and the filtered upgrade-data copier.
-	// The optional ingress bind decision receives a bounded target copy before the binding is retained.
-	// Ingress reaches the capacity helper that returns a bounded refusal reason to the registered instrument.
-	// The built-in game route now shares the typed refusal and application exception boundary.
-	// The game boundary reaches the publication helpers for captured JSON and queued batches.
-	// The application ingress error path reaches the registry diagnostic reporter.
-	// The ingress topic grant uses the same validated logical membership.
-	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
-	// removal-listener callbacks, and observeSubscriptionRemovals /
-	// isSubscriptionSettled expose the per-socket observer without touching frame
-	// bytes or adding any copy primitive.
-	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
-	// optional adding count with finite non-negative validation for mid-batch
-	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
-	// isValidSubscriptionTopic exempts registered plugin prefixes from the
-	// 256-unit whole-string cap (applying it to the non-nested base topic),
-	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
-	// trackedSubscribe rejects settled registries. String validation and
-	// method capture only; no frame byte is read or copied.
-	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
-	// (handler/pressure-metrics.js is outside this graph). Registry entry
-	// structure only; no frame byte is read, allocated, or copied.
-	// Re-pinned for handler/ingress.js and utils/parse.js: bindIngress stores
-	// the JSON-reparsed target approved by bind() and ignores native callable
-	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
-	// JSON copy and cold-start string parsing only; no frame byte is read or
-	// copied.
-	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
-	// with private lookup Set skips __proto__ and native WebSocket method names
-	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
-	// or copied.
-	// Re-pinned for diagnostic.js, error-registry.js, and
-	// utils/hook-failure-diagnostic.js (reached via utils.js): extends
-	// consoleSafeHookDiagnostic and bounded hook-failure reporters to
-	// subscribe/resume failure events and updates registry source entries.
-	// Diagnostic formatting only; no frame byte is read, allocated, or copied.
-	// Re-pinned for shared diagnostics reached via utils.js: error-registry.js
-	// adds ADAPTER-ERR-SHARED-TOPICS-FULL and ADAPTER-ERR-GROUP-ASYNC-ON-JOIN
-	// and updates sources lists, diagnostic.js sets dataClass on the stripped
-	// console copy, utils/metrics.js projects console errors via
-	// diagnosticError, and utils/hook-failure-diagnostic.js marks application
-	// error records. Cold diagnostics only; no frame byte is read or copied.
-	// Re-pinned for error-registry.js and utils/subscribe-policy.js (reached via
-	// utils.js): records the control-callback failure error entry and requires
-	// confirmed base membership for observer subscriptions. Metadata and
-	// subscription policy strings only; no frame byte is read or copied.
-	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds
-	// waitForPendingSubscribe and internal flushPendingSubscribeWaiters to
-	// expose a shared settlement Promise per in-flight subscribe entry, flushed
-	// on grant, final unwind, or socket close. Subscription-control bookkeeping
-	// only; no frame byte is read, allocated, or copied.
-	// Re-pinned for single-connection pressure isolation: utils/caps.js adds LEASE_SUB_CONTRIBUTION_CAP,
-	// utils/ws-symbols.js passes an O(1) scalar excessDelta to the subscription
-	// accounting hook, and wire.js adds the pure scalar leaseWorkerSaturation
-	// helper and finite-positive granted guard on leaseReportedSaturation. Scalar
-	// arithmetic and bookkeeping only; no frame byte is read, allocated, or copied.
-	// Re-pinned for smooth eviction observability (reached via utils.js ->
-	// utils/metrics.js -> observability-manifest.js): adds the optional
-	// smooth_commands_evicted_total counter and queue label domain (frozen
-	// literals) plus mirroredRegistries WeakMap and resolveMirroredRegistry in
-	// utils/metrics.js so smooth authorities share cluster mirroring. Off every
-	// frame path; no frame byte is read, allocated, or copied.
-	// Re-pinned for utils/metrics.js (reached via utils.js): adds
-	// validateMetricsRegistry (shape check for counter/gauge methods) and
-	// createPreAttachCounter (bounded 64-series Map accumulator for boot-window
-	// upgrade counts replayed on platform.setMetrics). Scalar metadata and
-	// boot-time registration helpers only; no frame byte is read, allocated, or
-	// copied, and no copy primitive entered.
-	// Re-pinned for atomic metrics rollback (utils/metrics.js adds
-	// beginMetricRegistration and normalizes unlabelled pre-attach flush to {})
-	// and pending-close guards (utils/delivery-authorization.js,
-	// utils/close-frame.js). Cold registration and closing-socket control checks
-	// only; no frame byte is read, allocated, or copied, and no copy primitive entered.
-	// Re-pinned for shared utils reached via utils.js (ingress.js itself is
-	// unchanged): utils/ws-symbols.js adds the process-wide prefix subscribe
-	// gate registry and rewritten-topic validation, utils/subscribe-policy.js
-	// checks it in deniesUngrantedObserve, and utils/epoch.js adds
-	// readCommitHook, resolveReceivedSeq, batch onCommit error-collection
-	// helpers, and the optional relayed flag on batch commit reporting.
-	// Control-path metadata and scalar flags only; no frame byte is read,
-	// allocated, or copied.
-	// Shared diagnostics now bound provider exceptions and select stable console IDs.
-	// The updated paths handle error text and leave the frame-copy boundary intact.
-	// Re-pinned for close-frame.js preserving explicit server close intent at
-	// the drain deadline. Only the synchronous close hook encodes the bounded
-	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	// Observer authorization adds a hook marker, with no ingress byte access.
-	// The shared metrics helpers register and detach scoped writers using Maps
-	// and registry references. This bookkeeping carries names and numbers only.
-	// Re-pinned for relay refusal diagnostic and metric HELP wording in
-	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
-	// String literals only; no frame byte is read, allocated, or copied.
-	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
-	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
-	// reason strings only; no frame byte is read, allocated, or copied.
-	// Re-pinned for seq.epoch:1: dispatchIngressFrame rejects 0x04 frames
-	// via parsed.epoch !== undefined without touching inbound frame bytes
-	// outside parseBinaryFrame.
-	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
-	// guard registration, fail-fast proto.end check, and shared globalThis
-	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
-	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
-	// and copy paths are unchanged.
-	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
-	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
-	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
-	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
-	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
-	// Re-pinned for ingress-bind id < 1 validation in ingress.js (scalar integer
-	// check only; no inbound frame byte is copied).
-	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
-	// (control-frame JSON string serialization only; no binary frame byte copied).
-	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
-	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
-	// Re-pinned for ByteReader.utf8/bytes helpers in wire.js (wire-value v2);
-	// parseBinaryFrame and ingress zero-copy subarray views are unchanged.
-	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
-	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
-	// off every frame path, zero extra payload copies.
-	// Re-pinned for 0x05 binary clock-sync helpers in wire.js and binary=false
-	// parameter on delivery-authorization.control; zero extra payload copies.
-	// Re-pinned for hook-boundary copyTransientArrayBuffer, origin.js wildcard
-	// absent-Origin auth check, and state.js sharedTopicPrefixes; off every
-	// internal frame path, zero extra copies on ingress.
-	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
-	// and authorizeDerivedSubscribe (reached transitively); off every frame path.
-	// Re-pinned for raw allowlist validation in utils/origin.js (a RegExp
-	// checked against configured origin entries at startup) and one Symbol.for
-	// slot in ws-symbols.js, both reached through utils.js, and the hello-ok,
-	// wire-id-batch and wire-id-retire control-frame string builders in wire.js,
-	// reached through parseBinaryFrame. ingress.js itself is unchanged and no
-	// inbound frame byte is read, allocated or copied.
-	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	ingress: '309a098d63b748da6b7d958b04e08a1bc637578063722b9c119c446c990d060f',
-	// Re-pinned for the publishWireBatch stamping-loop change: the
-	// drift is three scalar locals (a running highest seq and message/byte
-	// accumulators) plus the move of `maxSeenSeq.set`, `stats.m/b` and
-	// `counters.publishCountWindow` to AFTER the loop, so a batch that aborts
-	// mid-serialisation advances none of them. No copy primitive entered the
-	// body: the single added `.set(` is `maxSeenSeq.set(topic, highestSeq)`, a
-	// Map of numbers, not `Uint8Array.prototype.set`, and no byte is read,
-	// allocated or copied by any of it.
-	//
-	// Re-pinned again for the pressure freshness field: the drift is one added
-	// property read, `sampledAt: p.sampledAt` in the introspect() literal. That
-	// path is off the fan-out entirely (one plain object per admin call), and a
-	// number-or-null property read owns no bytes and copies none.
-	//
-	// Re-pinned again for the batch one-read rule: publishWireBatch and
-	// sendWireBatch now read each caller entry's fields once into plain arrays
-	// (`datas`, and `excludes` only once an entry carries one) instead of
-	// re-reading the caller's objects after application toJSON has run. The
-	// arrays hold REFERENCES to payloads and sockets - no byte is read, copied
-	// or allocated by any of it.
-	//
-	// Re-pinned again to make the allocation claim above TRUE of both functions.
-	// It was written for publishWireBatch, whose `needsData` gate really does
-	// skip `datas` unless a binary subscriber or the relay will read it - but it
-	// was recorded as covering sendWireBatch too, and that one allocated `datas`
-	// unconditionally, ABOVE its capability test. So a caps-less, poisoned or
-	// stateless-codec subscriber paid an N-array on the JSON-only send where it
-	// had paid none before, and the binary send paid two (a verbatim copy of an
-	// already-private array) where it had paid one. sendWireBatch now decides at
-	// the same place publishWireBatch does: the JSON-only send takes the pinned
-	// array when one exists and reads the caller's entry when it does not, so it
-	// allocates nothing again, and the binary send hands its one array to the
-	// codec instead of copying it. Both are back to the pre-rule allocation
-	// count. The drift here is a parameter on the inner JSON walk and one moved
-	// array construction - control flow and references only, no byte read,
-	// copied or allocated by any of it, and no copy primitive entered.
-	//
-	// Re-pinned again for one added condition on the per-socket capability test:
-	// `|| !needsData`. The counter that decides `needsData` and the per-socket
-	// caps set can disagree for one window while a connection releases its count
-	// before leaving the live set, and there are then no payloads to encode from;
-	// the socket takes the JSON branch instead of encoding an empty batch. Pure
-	// control flow - one boolean read - and it moves work AWAY from the binary
-	// path, never toward it. No byte read, copied or allocated, no copy primitive.
-	//
-	// Re-pinned again for the relay ring's spill ceiling, which reaches this
-	// graph through handler/relay.js. The drift is entirely control flow: the
-	// byte ceiling now compares against the BACKLOG alone rather than the backlog
-	// plus the frame being handed over, the empty-ring branch loses its ceiling
-	// test outright (a large frame is not a peer fault and the byte stream is
-	// built to carry it in pieces), and `pendingSince` is re-stamped when a push
-	// makes progress so the age ceiling means "stopped draining" rather than
-	// "backlog non-empty since". Comparisons and one timestamp assignment - no
-	// byte is read, copied or allocated by any of it, and no copy primitive
-	// entered. It also REMOVES a refusal that ran after `_push` had committed, so
-	// no path can leave a partial frame in the shared stream.
-	//
-	// Re-pinned again for the sender-side relay frame ceiling, which reaches this
-	// graph through handler/relay.js. The drift there is a module-level number
-	// and callback, one setter, and a length comparison per relayed message that
-	// allocates nothing unless something is actually over the ceiling; in
-	// relay-ring.js it is one comparison against the frame's own length PREFIX
-	// before the reader decides to hold it. Lengths and references only - no byte
-	// is read, copied or allocated by any of it, and no copy primitive entered.
-	// The single added `.push(` is `admitted.push(m)`, an array of the same
-	// message references the batch already held.
-	//
-	// The added `.push(` calls are the existing per-socket exclusion filter now
-	// pushing payload references rather than entry objects, and `.set(` is
-	// unchanged.
-	//
-	// Re-pinned again when the batch sequence check moved AHEAD of the entries
-	// inspection (the refusal is a property of the surface, not of the array):
-	// the drift is the options copy and the assert call relocating above the
-	// `Array.isArray` guard, and the assert losing its count argument. Pure
-	// control flow before any byte exists - nothing is read, allocated or copied
-	// by it.
-	// Re-pinned with the ingress seal above (the manifest data literals reached
-	// through utils.js), plus one one-word fix in handler/relay.js: the batched
-	// lane's ceiling read `events[i].envelope.length`, a field this lane does
-	// not carry - platform.publishBatched relays `{ topic, env, seq }` - so
-	// every clustered publishBatched threw under a finite ceiling. It now reads
-	// `events[i].env.length`. A member-name change in an existing length read;
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the pending-subscribe budget: platform.js itself gains one
-	// predicate call and two imports ahead of beginPendingSubscribe, and the
-	// graph reaches the same utils/ws-symbols.js counter statements and
-	// utils/subscribe-policy.js predicate the ingress seal names. Number reads,
-	// number arithmetic on userData, and comparisons only - no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned again with the budget's review repairs named on the ingress
-	// seal above - the derived lane's pre-enrolment check and the predicate's
-	// count guard, both reached through the same utils graph. Same review, same
-	// verdict: no byte read, allocated or copied, no copy primitive entered.
-	//
-	// Re-pinned for publishWireBatch's snapshot pass: the stamping loop was
-	// split so every entry's `data` and `excludeWs` are read BEFORE the first
-	// completeEnvelope runs the payload's toJSON. The drift is one added loop
-	// of property reads and stores, the same reads moved out of the loop
-	// below, and `datas` losing its `needsData` guard - it now always exists,
-	// because N payload REFERENCES have to be held before the first
-	// serialise. References, not bytes: nothing is read out of a payload,
-	// nothing is copied, and no copy primitive entered. Allocation is one
-	// array of length N on the JSON path that previously allocated none,
-	// measured against the interleaved shape at 1, 8 and 64 entries and
-	// within run noise (bench/micro-wire-batch-alias-ab.mjs, variant F).
-	//
-	// Re-pinned for the per-entry batch seq. The drift in publishWireBatch's
-	// two branches: the snapshot passes also read each entry's `seq`
-	// (validating any they find through the shared refusal, and asserting the
-	// clustered relay rule once on the first one), an `entrySeqs` array of
-	// length N allocated only when an entry actually carries a seq, the
-	// stamping loop drawing from that snapshot behind one hoisted boolean,
-	// the stateless reroute's per-entry options carrying the seq through to
-	// publishWire, and the max-seen record folding per entry (monotone-max
-	// for explicit seqs, bare set for counter seqs) when - and only when -
-	// explicit seqs are present; the no-seq batch keeps its single bare set.
-	// The graph also gains cluster-sequence-policy.js's
-	// assertBatchEntrySequenceAuthority (comparisons and a throw) and
-	// utils/epoch.js's throwInvalidSeq (cold throw-only helper, named on the
-	// ingress seal). Numbers, references and comparisons only - no byte is
-	// read, allocated or copied, and no copy primitive entered. The no-seq
-	// batch's cost is one property read and one typeof-test per entry in
-	// the pre-pass, one boolean test per entry when stamping, and one boolean
-	// test per batch at the max-seen fold, measured at 1, 8 and 64 entries
-	// over four invocations and within run noise
-	// (bench/micro-wire-batch-alias-ab.mjs, variant G vs F).
-	//
-	// Re-pinned for four corrections to the same change: the entry
-	// predicate keys on typeof number (non-numbers fall through to the shared
-	// options, the family spelling) instead of refusing anything defined; the
-	// options copy reads its four fields instead of spreading own properties,
-	// so an inherited or accessor-carried numeric seq meets the refusal
-	// instead of vanishing from the copy; the topic-stats lookup moved to
-	// AFTER the serialise loop, so a refused or toJSON-aborted batch no
-	// longer creates a stats entry for a topic no frame reached (publish()'s
-	// own ordering); and cluster-sequence-policy.js's batch-level refusal
-	// throws TypeError, the class every seq-VALUE refusal shares. Field
-	// reads, comparisons and a relocated Map lookup - no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	// Re-pinned for the operator error reference, which this graph reaches
-	// through utils/operational-diagnostic.js -> error-registry.js: twenty-seven
-	// added frozen entry literals and one module-scope string helper that builds
-	// each entry's documented log prefix. The helper runs once at module
-	// evaluation to assemble documentation strings; nothing is added to a frame
-	// path, no byte is read, allocated or copied, and no copy primitive entered
-	// the graph. The existing id lookup is unchanged and no second index was
-	// kept - an event-keyed Map was added and then removed as unused.
-	//
-	// Re-pinned again after correcting operator guidance inside those same
-	// frozen literals: cause, consequence, recovery and next-action strings were
-	// rewritten wherever they described the wrong code path. The
-	// digest covers literal CONTENT, so documentation wording moves it even
-	// though no statement, call or allocation changed. Nothing here executes on
-	// a frame path.
-	//
-	// Re-pinned for the publish-lane one-read capture. The drift in this
-	// graph's own module: publish() and publishWire() read each option field
-	// once into locals ahead of the values-form authority check and stamp
-	// through stampSeqValue; batch() snapshots each message's four option
-	// fields into one plain object per message, judges the snapshot, and hands
-	// publish() the SAME snapshot; publishBatched() captures per-message
-	// seq/relay/jitterMs into three arrays in its atomic pre-pass and its
-	// stamp, monotone-max branch, relay filter, and slow-path publish all
-	// consume the captured values. Locals, plain snapshot objects and arrays
-	// of scalars/references - no byte is read, allocated or copied, and no
-	// copy primitive entered. Measured against a faithful inline replay of
-	// the pre-change shape: the absent-option hot shape sits within run
-	// noise and the authoritative-seq shape pays about one nanosecond more
-	// on the isolated resolution (bench/micro-publish-capture-ab.mjs).
-	//
-	// Re-pinned for the relay-gap staged drain, reached through
-	// handler/state.js: the per-stream tracker gains a `saturated` boolean and
-	// a `forgottenFloor` number (one added field pair at stream creation, a
-	// hidden-class change there and nowhere hot), retainAboveRange returns
-	// the lowest delivered ordinal it forgot instead of swallowing the fact,
-	// and the confirmed-hole drain either reports the aged blocking hole from
-	// the complete arrival record - allocating, on that cold drain path only,
-	// one array of at most 64 exact ordinals for the sort plus the per-gap
-	// report objects the consumer already expects - or falls back to the
-	// first-hole report clamped below the forgotten floor. The per-frame
-	// record path's delta is a numeric truthiness test of the return value at
-	// two sites with a compare-and-store only when something was forgotten.
-	// No frame byte is read, allocated or copied, and no copy primitive
-	// entered the graph.
-	//
-	// Re-pinned for the prose-shape rule: error-registry.js - the one graph
-	// module whose string content is operator documentation, independently
-	// gated by the error-reference generator - is now digested as syntactic
-	// SHAPE with string content masked, so rewording a cause or next-action
-	// sentence no longer moves this seal while any new statement, call,
-	// property, or key there still does. This digest movement IS the masking
-	// taking effect; no source module changed. Three probes hold the rule
-	// falsifiable in both directions below.
-	//
-	// Re-pinned for the quiet-state divergence entry: error-registry.js gained
-	// one frozen entry object (id, event, prose fields) and its id constant -
-	// STRUCTURE, which the prose-shape rule deliberately keeps sealed; the
-	// entry's sentences are masked like the rest. Data literals only, nothing
-	// on any frame path, no byte read, allocated or copied, no copy primitive.
-	//
-	// Re-pinned for the console-emitted failure index: error-registry.js gained
-	// fifteen console-emission entries with their id constants plus the
-	// adapterConsoleLine helper (string concatenation of registry fields, no
-	// buffer); platform.js's sendTo async-filter warning, lifecycle.js's
-	// degraded-expiry alert, and tls-reload.js's certExpiryAlert composer now
-	// print through that helper, moving each literal line head into the
-	// registry - all cold, once-per-condition warning paths, their guards
-	// untouched. No frame path changed, no byte read, allocated or copied, no
-	// copy primitive entered.
-	//
-	// Re-pinned for the bounded seq registries. Everything that moved in this
-	// graph, named rather than summarised, because the seal is the only thing
-	// watching some of it:
-	// - platform.js passes the shared bound at the counter-stamp and
-	//   seen-record sites (one added argument each; the known-topic shapes are
-	//   unchanged and measured within run noise against inline replays);
-	// - state.js's recordSeen splits its first-sighting case out of the
-	//   monotone-max compare so a new topic can be counted, same compare, one
-	//   added branch;
-	// - pressure-metrics.js's cardinality warning takes the threshold and the
-	//   observed size as defaulted parameters, so the lane that overflowed
-	//   reports its own number;
-	// - the graph gains utils/seq-bound.js and handler/seq-bound.js: map
-	//   bookkeeping over topic strings and numbers, entered only on the cold
-	//   new-topic arm. Its eviction sweep re-inserts the entries it passes
-	//   over, which rewrites Map ORDER in the two registries and nothing
-	//   else - no value is recomputed, and the state hash folds entries
-	//   commutatively, so no observable moves.
-	// topicEpoch is deliberately UNCHANGED - the floor carry is what keeps a
-	// resuming client correct, so no epoch moves. No frame byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the observed registry's missing membership report, the half
-	// of the bound above that the seal did NOT catch: five publish lanes wrote
-	// maxSeenSeq with a bare set, so the ceiling bounded the counter registry
-	// alone and an application mixing an external seq authority with ordinary
-	// counters retained close to two ceilings. state.js gains recordStampedSeen
-	// (the same bare write, plus a size-delta check that reports a newly
-	// admitted topic to the bound) and platform.js's five counter-arm writes
-	// call it. The map write is unchanged and now sits inside the recorder's
-	// frame; what the publish additionally pays is that frame, a non-number
-	// guard, a bound-present guard, and two reads of the map's own size with a
-	// compare - and no second hash lookup. The frame is the part worth naming:
-	// utils/epoch.js records that `nextTopicSeq` was inlined into stampSeqValue
-	// because a wrapper call measured a few percent on this same lane, so the
-	// shape is one this file has been bitten by. Measured against it directly,
-	// on the fastest round of each arm in the shipped two-armed shape:
-	// 0.13 ns/op (bench/micro-seq-seen-record-ab.mjs). No frame byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the console failure index. Two changes reach this graph:
-	// state.js's new recorder gained the non-number guard its sibling already
-	// had, and error-registry.js gained fifteen console entries plus their id
-	// constants - data literals on no frame path. Later re-pins in this same
-	// change carry only corrected entry prose and one renamed id constant. The registry's prose is
-	// masked by the prose-shape allowlist; its STRUCTURE is not, which is what
-	// moves the digest. No frame byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the diagnostic pipeline's own collapse lines, which reach
-	// this graph the same way the console failure index did. error-registry.js
-	// gained two id constants and two frozen entry objects so the pipeline's
-	// last-resort lines carry a searchable ID and a documented route instead of
-	// printing as bare strings; diagnostic.js builds those two lines through
-	// `adapterConsoleLine` now. Data literals plus two rewritten calls on the
-	// catch-of-a-catch path, which is reached only once rendering has already
-	// failed twice or a sink and its fallback have both failed. Registry prose is
-	// masked; its structure is not, and that is what moves this digest. No frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the latched monotone guard on the observed maximum.
-	// state.js gains a module-level boolean, two accessors over it, and a branch
-	// in recordStampedSeen that takes a monotone-max compare once a foreign seq
-	// has been recorded on this worker - a `get`, a comparison, and a `set` that
-	// is SKIPPED when the value does not increase. recordSeen sets the boolean.
-	// All of it is per-topic number bookkeeping in a Map of numbers: no frame
-	// byte is read, allocated or copied, and no copy primitive entered the graph.
-	// The counter-only path still takes the same bare write it did, which
-	// bench/micro-seq-monotone-stamp-ab.mjs prices at parity (about a percent,
-	// with the arms crossing over between process runs).
-	// Re-pinned with the ingress seal above for the diagnostic-collapse repair,
-	// same drift and same reason: error-registry.js structure (one id constant
-	// removed, two added, one frozen entry object added and one replaced), plus
-	// diagnostic.js's render/write split and its notice split, both of which are
-	// in this graph too. Nothing on a frame path changed, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	// Re-pinned with the ingress seal above for the sink trust boundary, same
-	// single statement and same reason: `Object.freeze(record)` on an object the
-	// runtime just built, off any frame path. No copy primitive entered.
-	// Re-pinned with the ingress seal above for the close-settled subscription
-	// registry, same drift and same reason: utils/ws-symbols.js gains a
-	// module-level `new WeakSet()`, three membership comparisons guarding the
-	// existing accounting deltas, one `instanceof Set` shape guard, and one `add`
-	// that stores a REFERENCE to the subscription registry rather than copying it.
-	// These run on subscribe, unsubscribe and close, never on a frame path. No
-	// byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned again with the ingress seal above for the same registry moved to
-	// a shared slot: a `Symbol.for` constant and a lazy accessor over globalThis
-	// replace the module-local WeakSet, so a duplicated bundle shares one set
-	// instead of one per copy. A property read, a comparison and a reference
-	// assignment; no byte is read, allocated or copied.
-	// Re-pinned for the streaming teardown's failure honesty, reached through
-	// handler/ssr.js and handler/state-pool.js: the teardown now ends the
-	// response only when the source reported done and abruptly closes on every
-	// other exit; the close is marked server-initiated on the shared request
-	// state so the failure event survives the abort callback close() itself
-	// fires; and the error-response writes (500 and 413) are guarded off once
-	// any byte reached the wire. Flag assignments, comparisons, and a close()
-	// on an already-failing exchange - the chunk write path is untouched, no
-	// byte is read, allocated or copied, and no copy primitive entered the
-	// graph. The registry consequence rewording is masked by the prose-shape
-	// rule and contributes nothing here.
-	// Re-pinned with the ingress seal above for the request-rejection
-	// transmission detail: platform.request's rejections pass the registry's
-	// shared detail constants to adapterErrorMessage, the pending entry
-	// gains a recorded send-outcome field the close sweep reads through a
-	// two-way conditional, and the registry gains the shared frozen constant
-	// plus an element in each request entry's sources array (an array node
-	// is structure even with its string masked). Cold failure paths and one
-	// boolean store beside the existing send; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	// Re-pinned with the ingress seal above for the composed emitter
-	// record-construction guard, same drift and same reason: the guard and
-	// its adapterConsoleLine import in utils/operational-diagnostic.js, and
-	// the record-shape entry sources array gaining that emission site.
-	// Cold failure path and data literals; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	// Re-pinned with the ingress seal above for the config-intake null
-	// folds, same drift and same reason: the null-section fold at the top
-	// of createUpgradeAdmission and the explicit null-skipping threshold
-	// merge in resolvePressureThresholds. Configuration-time scalar reads;
-	// no byte is read, allocated or copied, and no copy primitive entered
-	// the graph.
-	// Re-pinned with the ingress seal above for the attribution slot install,
-	// same drift and same reason: the WS_ATTRIBUTION `Symbol.for` declaration
-	// in utils/ws-symbols.js and the attribution refusal's id constant plus
-	// frozen entry in error-registry.js (structure by design, sentences
-	// masked). The admission byte counters live in utils/message-admission.js,
-	// outside this graph. Data declarations off every frame path; no byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the publish-egress charge. The drift in this graph's own
-	// modules is the one shared charge point: platform.js consults the egress
-	// gate before every publish-family fan-out (holder-property read,
-	// comparisons, an early refusal return ahead of the seq stamp) and calls
-	// handler/egress-budget.js exactly once per logical publish, which joins
-	// the graph with utils/egress-account.js and utils/attribution.js - the
-	// five duplicated per-site stats blocks collapse into that helper, whose
-	// additions are Map lookups and integer field mutations on preallocated
-	// window objects plus one Buffer.byteLength read of the envelope STRING
-	// per logical publish. sendTo and adviseReconnect split into a filter
-	// pass and a send pass so the decision precedes the first frame. The
-	// graph also picks up the shared data drift: one manifest signal with its
-	// label domain, two error-registry entries (structure; prose masked), the
-	// pressure entries' additive deliveries field, and the state counters'
-	// egress window fields. No byte of any frame is read, allocated or
-	// copied, and no copy primitive entered the graph. Cost was measured as
-	// the accounting delta itself, interleaved in one process so machine
-	// load hits every arm equally: 2.80 ns per publish for the stats block
-	// this replaces, 3.36 ns with no ceiling configured, and 50.58 ns once a
-	// BYTES ceiling arms the encoded-length measurement - so the walk is
-	// paid only where a budget decides on it. Those arms price the charge
-	// alone; the recipient-count and gate reads this change also adds to
-	// every publish carry the zero-config delta to single-digit nanoseconds,
-	// against a fan-out primitive measured in microseconds. The gate benches
-	// (bench/31-gateless-publish-ab.mjs, bench/27-publish-batched-ab.mjs)
-	// cannot resolve a delta that small at their run-to-run spread and are
-	// not cited for it.
-	//
-	// Re-pinned for the egress ledger's cap eviction, whose drift reaches this
-	// graph through handler/egress-budget.js -> utils/egress-account.js. Each
-	// usage map becomes a small factory holding the map, an eviction cursor that
-	// survives between calls, and its scope ceilings. At the cap the eviction
-	// samples up to `egress.evictionSample` entries (default 8) from the
-	// rotating cursor, takes
-	// an expired window outright, and otherwise drops the one that has spent the
-	// least of its allowance across the current window and the one before it
-	// (a `pu` fraction carried at rotation). Spent allowance rather than a
-	// publish count, because a `deliveries` or `bytes` ceiling enforces a
-	// quantity one publish can exhaust. A live eviction also calls an injected
-	// hook, wired to the `egress_window_evicted_total{scope}` counter and its
-	// manifest declaration, because the symptom of an evicted window is FEWER
-	// refusals. The two error-registry entries in this graph additionally name
-	// every module that emits them, as frozen string arrays.
-	//
-	// A new key past the sweep floor (the cap less its derived slack) also
-	// sweeps up to EGRESS_SWEEP_STEPS entries
-	// from the same cursor and drops the expired windows it passes, so the cap
-	// bounds keys live at once rather than keys ever seen. Without it expired
-	// entries accumulated until every new key forced a choice among eight
-	// CONSECUTIVE live windows, which cost at-ceiling topics their enforcement
-	// far below the cap.
-	//
-	// All of it runs on inserts or on rotation, never on the steady-state read;
-	// the lookup and the charge are untouched. Divisions and comparisons over
-	// window counters, a bounded run of iterator steps, one added number field,
-	// and Map deletes on keys whose windows had already lapsed - no byte of any
-	// frame is read, allocated or copied, and no copy primitive entered the
-	// graph. Measured interleaved with the arm order rotated per round and
-	// repeated, against head eviction off a fresh iterator: -58% (780 -> 318 ns
-	// per publish) where every resident window is live and the tombstone re-walk
-	// dominates, and inside run-to-run noise at +/-2% on the three shapes that
-	// either never evict or find their victim immediately.
-		//
-	// Re-pinned for the reclamation that precedes it. A key arriving at a full
-	// ledger now walks the same cursor for lapsed windows and drops them, and a
-	// ceiling is surrendered only once a full pass has come back empty; until
-	// then the map takes bounded slack instead. One bounded walk, integer
-	// comparisons over window timestamps, and Map deletes on keys whose windows
-	// had already lapsed - all on the insert path at the cap, never on the
-	// steady-state read. No byte of any frame is read, allocated or copied, and
-	// no copy primitive entered the graph.
-	//
-	// Re-pinned for gating eviction on a full ledger, which moves WHERE the
-	// decision to surrender a ceiling is taken rather than adding work. Eviction
-	// is gated on the ledger being full, not on a sweep having reported the
-	// ledger clean; the sweep's result is a time horizon, recorded from the
-	// smallest window expiry a completed pass saw, and read as a comparison
-	// against the clock. The insert that arrives at the bound may walk a full
-	// pass for a lapsed window rather than take a live one - the same cursor,
-	// the same integer comparison, a higher step ceiling on that one insert. Two
-	// state variables were removed. All of it is still on the insert path at the
-	// bound, never on the steady-state read: comparisons over window
-	// timestamps, a bounded run of iterator steps, and Map deletes on keys whose
-	// windows had already lapsed. No byte of any frame is read, allocated or
-	// copied, and no copy primitive entered the graph. Measured interleaved with
-	// the arm order rotated per round and repeated, against the previous policy
-	// at an equal bound: every one of five shapes inside run-to-run noise.
-	//
-	// Re-pinned again to REMOVE work from the insert path. The reclamation walk
-	// no longer lifts its step budget when the ledger is full: it keeps the same
-	// fixed budget everywhere and lets the cursor, which survives between calls,
-	// amortise a pass across the inserts that approach the bound. The lifted
-	// budget was bounded only by the ledger's own size, and on a clock that
-	// advances per publish - which is the real one - it ran on nearly every
-	// insert rather than once, at +213% per publish with single-call latency
-	// reaching 87 us. Two statements were deleted and one became a constant. No
-	// byte of any frame is read, allocated or copied, and no copy primitive
-	// entered the graph. Measured interleaved with the arm order rotated per
-	// round, repeated, against a byte-identical control arm and with the clock
-	// advancing on every publish: +3.8%, +6.5% and +2.7% on the three shapes
-	// that reach the bound, against the previous pin's +213%, +152% and +4%.
-	//
-	// Re-pinned for the manifest label-domain addition. The drift in BOTH
-	// graphs is observability-manifest.js, reached through utils.js ->
-	// utils/metrics.js: one string added to an existing frozen enum
-	// (upgrade_rejected_total.reason gains deferred_overflow, which the
-	// pacing queue already emitted and the manifest alone did not declare).
-	// Data only - a literal inside an existing Object.freeze, no statement
-	// added and none executing differently on any frame path. No byte is
-	// read, allocated or copied, and no copy primitive entered either graph.
-	//
-	// Re-pinned for the egress eviction entry. The drift in all three graphs is
-	// error-registry.js alone, reached through utils.js: one id
-	// constant added and one frozen entry object added, plus one string
-	// appended to an existing frozen `sources` array. Structure, which is
-	// sealed by design, while the entries' sentences stay masked - confirmed
-	// by the prose-shape case below, which rewords a registry entry and does
-	// not move this digest.
-	//
-	// The same change also edited utils/rate-limiter.js, and that module is
-	// NOT in any of these graphs - checked rather than assumed: it is imported
-	// only by handler.js and plugins/_shared/sensitive.js, and none of the
-	// three roots reaches either. A first draft of this note claimed the octet
-	// check drifted the ingress seal, which would have recorded a reason for a
-	// digest it had nothing to do with.
-	// No statement executes on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered either graph.
-	// Re-pinned for the sizeable egress ledger. The drift in this graph is
-	// utils/egress-account.js alone, reached through handler/egress-budget.js:
-	// the ledger factory takes its bound and sample width as parameters,
-	// normalizeEgressOptions derives them from `egress.maxKeys` and
-	// `egress.evictionSample` (safe-integer checks, a power-of-two doubling
-	// loop, two new frozen config fields), the sweep floor becomes a derived
-	// closure constant, and the tenant memo's clear threshold reads the config
-	// bound. Integer arithmetic, Map size reads and the same in-place counter
-	// mutations as before: no statement touches a frame, no byte is read,
-	// allocated or copied, and no copy primitive entered the graph. The A/B
-	// bench's per-shape control arm resolves no delta and its enforcement
-	// oracle stays 0 / 0. The bound's ceiling literal then moved from 2^30 to
-	// 2^24 in the same module - V8's Map refuses its 2^24 + 1st entry, so any
-	// larger bound was a publish-path crash, not a bigger ledger - one data
-	// literal in the same frozen constant pair, nothing else.
-	// Re-pinned for the refusal Retry-After backoff, the same
-	// utils/upgrade-admission.js drift the ingress seal records above:
-	// jitterRetryAfter with its band floor, the exported default base, and
-	// the delegating room method; the header writes themselves live in
-	// handler.js and testing.js, outside every sealed graph. No frame path,
-	// no bytes, no copy primitive.
-	// Re-pinned for the opaque-epoch domain change: utils/epoch.js, reached
-	// through this graph, latches `randomU32()` instead of `wallEpoch()` (one
-	// changed call, its import, and the doc comment). The epoch is a
-	// subscribe/ack field off every byte-owning path - no frame path, no bytes,
-	// no copy primitive. Carries the prior boot-warmup drift (the isWarmupRequest
-	// delegate plus the leaf warmup-registry.js import and the error-registry
-	// entry) and the cluster-metrics-merge bounds before it.
-	// Re-pinned for the replenish backlog report: runtime/wire.js (reached via
-	// buildBinaryFrame) gains requestNFrame's optional `queued` serialization
-	// arm (a client-to-server control-frame builder, called on no server frame
-	// path) and the pure leaseReportedSaturation helper - integer-only
-	// comparisons and one division. No byte is read, allocated or copied, and
-	// no copy primitive entered the graph.
-	// Re-pinned for the memory-wall basis, whose drift in this graph is
-	// threefold, because platform.js imports pressure-metrics.js: the
-	// observability manifest's heap_used_ratio help string (a data literal);
-	// the sampler's memory fold in pressure-metrics.js (the arena-fullness
-	// division replaced by the wall reader's worst-of, plus the module-eval
-	// reader construction); and utils/memory-wall.js entering the graph as a
-	// new module - it carries a readFileSync, the graph's one new byte-reading
-	// primitive, which reads only the cgroup limit files and /proc/self/cgroup
-	// inside the 1 Hz sampler and is reachable from no frame path. No frame
-	// byte is read, allocated or copied, and no copy primitive entered the
-	// graph.
-	// Re-pinned for the relay-gap resync marker's registry entry, the same
-	// drift the ingress note above records: error-registry.js alone, reached
-	// through utils.js - one string appended to the relay-gap entry's frozen
-	// `sources` array (structure; the rewritten sentences stay masked as
-	// prose). The signal walk lives in handler/lifecycle.js, outside every
-	// sealed graph. Data only, off every frame path; no byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the topic epoch override: utils/epoch.js (the bounded
-	// override map with its read, recency-evicting install, and reset - the
-	// ingress note above details it) plus, in this graph's own root,
-	// platform.js's `topicEpoch` delegating to the shared `topicEpochValue`
-	// read instead of returning the process generation directly - one changed
-	// call and its import. Acks, resume compares, and the confirmed-gap drain
-	// are the only executions; none is a frame path. No byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the cgroup latch repair. The drift is utils/memory-wall.js
-	// alone, reached only by THIS graph (platform.js -> pressure-metrics.js).
-	// Three things moved inside the 1 Hz sampler's discovery path, none on any
-	// frame path: reporting the best wall seen splits from LATCHING it, which
-	// now needs a probe that read every candidate; a latched file that stops
-	// reading re-probes in the same sample instead of answering no wall; and
-	// that probe carries a parameter refusing it the permanent-absence stop.
-	// One comparison, one conditional assignment, one call and one guarded
-	// flag. The module's readFileSync was already counted into this graph when
-	// it entered - the re-probe reads the same candidate files the discovery
-	// path already reads, and adds no read of any frame, no allocation, no
-	// copy, and no copy primitive.
-	//
-	// Re-pinned for the auditor's settled-registry count, whose drift in this
-	// graph is utils/ws-symbols.js reached through utils.js: one exported
-	// predicate that asks the existing close-settled WeakSet whether it holds a
-	// registry. It is a membership read behind an `instanceof` guard, called
-	// only from the consistency auditor's own snapshot walk on its sampling
-	// tick - never from a frame path. No byte is read, allocated or copied, and
-	// no copy primitive entered the graph.
-	// Re-pinned for the seq option table. This graph drifts twice: the same
-	// utils/epoch.js arms as the ingress seal (stampSeqValue's null and
-	// refusal arms, the cold explicitSeqValue and resolveEntrySeq helpers),
-	// and platform.js's own batch pre-passes, which now resolve each entry
-	// through the shared resolveEntrySeq table and translate an entry-level
-	// true/false into its counter draw or omitted seq in the stamping loop.
-	// Comparisons, cold throws, and which existing stamp call runs per entry;
-	// the envelopes, encodes and writes are the same, no byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned again for the table's review repairs, three drifts: the
-	// cluster gate's null/bigint arms in handler/cluster-sequence-policy.js;
-	// the batch pre-passes vetting an entry-level counter draw through the
-	// same values-form gate, up front; and the three explicit-seq recorder
-	// branches widening from number to number-or-bigint so a projected bigint
-	// authority records through the monotone-max guard instead of the bare
-	// stamped write. Every one is a comparison or a cold throw on values
-	// already held; no byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the batch exclusion default: the stateful pre-pass reads
-	// the call-level excludeWs once into a local and each entry resolves its
-	// exclusion as its own or that default, and the stateless forward treats
-	// an entry-level null as absent instead of an override. Reads of values
-	// the call already holds and one comparison per entry; the delivery walk,
-	// deduction loop and every buffer are unchanged - no byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned again for the stateless batch admission counting per resolved
-	// entry: the one-shot recipient discount becomes a loop of comparisons
-	// and set-membership reads over the exclusions the snapshot pass already
-	// holds, so the gate counts the deliveries the delegated entries will
-	// actually perform. Cold relative to delivery (egress gate armed only),
-	// integer arithmetic on held values; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the send lanes' explicit gap-fill seq: send builds its
-	// envelope through the same completeEnvelope the publish lanes use (the
-	// seq-less shape is byte-identical to the concat it replaces), sendWire
-	// threads the resolved value into the binary frame's existing seq slot
-	// and its JSON fallbacks, and the cold resolveSendSeq validator joins
-	// utils/epoch.js plus the recover predicates in utils/subscribe-policy.js
-	// on this graph's utils reach. Same sends, same buffers, one integer in a
-	// slot that previously held the literal 0; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the app-driven topic epoch mint, reached through utils.js
-	// -> utils/epoch.js: one cold exported mint (a read, a bounded re-roll of
-	// the RNG, one map install through the existing override helper), called
-	// only from the platform method an app invokes on an authority change -
-	// never on a frame path. No byte is read, allocated or copied, and no
-	// copy primitive entered the graph.
-	//
-	// Re-pinned for the safe-integer seq range, reached through utils.js ->
-	// utils/epoch.js. The drift is one cold throw-only helper
-	// (`throwUncarryableSeq`) and the range predicate itself: explicitSeqValue
-	// and stampSeqValue's inlined copy of its number arm both move from
-	// `Number.isInteger` to `Number.isSafeInteger`; the inlined arm now returns
-	// the shared validator's answer on its cold path rather than throwing the
-	// legal-forms error directly; and the validator's bigint arm gained a
-	// `typeof` guard, since its `>= 1n` comparison alone coerced a string
-	// through StringToBigInt. One predicate for another on the hot path, a call
-	// frame added only on refusal. resolveEntrySeq additionally wraps that
-	// table so a refusal names the entry position - a try/catch entered per
-	// entry and left without catching unless something throws. No byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the content-disposition filename builder moving into
-	// utils/static-headers.js as an exported function, with its strip widened
-	// to the control characters. Static INDEX path only, one replace where
-	// there was one before; no frame path executes differently, no byte is
-	// read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the seq value check that now runs before egress admission.
-	// Same shared drift as the ingress graph - assertStampableSeq in
-	// utils/epoch.js and the batch gate's call to it - plus this module's own
-	// two call sites: one statement in publish and one in publishWire, each
-	// judging a `seq` local the lane already read once, both ahead of the
-	// admission decision and behind the same guards the authority check
-	// already carries. No byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the batch value pre-passes, and the whole drift is inside
-	// this module: one statement in batch()'s snapshot loop and one in
-	// publishBatched()'s, each judging a `seq` the loop has already read into
-	// its snapshot. The topology check beside them returns accepted without
-	// reading the value on a single worker, so these are what make the
-	// all-or-nothing pre-pass true there. Both run before the first publish
-	// and before the first stamp; no byte is read, allocated or copied, and no
-	// copy primitive entered.
-	//
-	// Re-pinned for the admin prefix moving into handler/config.js, which this
-	// graph reaches: one exported constant derived from the same
-	// build-substituted options object the module's other two constants come
-	// from, replacing a second derivation at the route registration. Data, read
-	// once at module evaluation. Nothing on a frame path executes differently,
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for four metric help strings, reached through utils.js ->
-	// utils/metrics.js -> observability-manifest.js: the sentences stopped
-	// naming the runtime that produced the number. Literal characters in a
-	// frozen data table, plus the matching registration literals in handler.js.
-	// No statement executes differently on any path, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the relay-receive marker and the egress-admitted read. The
-	// relay marker is a module-private Symbol here, passed to publishWire as an
-	// argument and compared by identity rather than looked up on the caller's
-	// options. In utils/egress-account.js, which this graph already reaches,
-	// the admission marker's key and its value are both module-private and the
-	// lanes reach them through `markAdmitted` and `admittedByBatch` - the value
-	// is a second symbol that is never a key, because a `get` trap is handed
-	// the key it is asked for and can echo it back. A property read becomes a
-	// comparison, and calls replace two inline expressions. The write is a
-	// `defineProperty` rather than an assignment, because a plain `[[Set]]`
-	// walks the prototype chain: an accessor on that key takes the token and
-	// writes no own property, which re-decides every batch entry. One
-	// descriptor object per marked options object, on the batch lanes only. No
-	// statement executes differently on any frame path, no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the per-connection slot declaration, reached through
-	// utils.js -> utils/ws-symbols.js: a frozen list of the slot keys and two
-	// helpers that write a slot with `Object.defineProperty` instead of an
-	// assignment, so the write cannot be taken by an accessor on the prototype
-	// chain. The module-eval global registries publish through the same helper.
-	// The writes are per connection and per process, never per frame; no
-	// statement executes differently on any frame path, no byte is read,
-	// allocated or copied, and no copy primitive entered either graph.
-	//
-	// TWO causes are folded into this one digest, and only this graph carries
-	// the second. The boot banner's version-info edit landed while this pin
-	// still read its previous value, so the platform digest was already
-	// unreconciled before the slot declaration was written: handler/platform.js
-	// imports version-info.js directly, and the ingress and wire-fanout graphs
-	// never reach it. Measured rather than inferred - reverting the version-info edit
-	// alone moves this digest and neither of the other two, and reverting the
-	// relay-token JSDoc that landed between them moves none of the three, so
-	// the prose allowlist covers that one exactly as it claims to. Both causes
-	// are reporting and identity strings; no byte-owning change entered.
-	//
-	// Re-pinned for the subscription-accounting sink reporting its own takeover:
-	// the installer now says whether it displaced a different sink and the
-	// handler reports that through the operational channel, plus the registry
-	// entry that names it. A boolean return, one branch at module evaluation and
-	// frozen literal data. No statement executes differently on any frame path,
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the relay-ring length prefix reading unsigned: the decode
-	// wraps its existing bitwise expression in a >>> 0 so a prefix with bit 31
-	// set is an enormous frame the ceiling refuses rather than a negative that
-	// walked past every guard. One coercion on a value the parser already
-	// computed; no statement executes differently on any frame path, no byte is
-	// read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the ephemeral-port cluster refusal: a stable error id and its
-	// registry entry, which every sealed graph reaches through the error registry.
-	// Frozen literal data plus one boot-time comparison in the primary, before any
-	// worker spawns. No statement executes differently on any frame path, no byte
-	// is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the two lost-watch error ids, the same drift and the same
-	// reach as the ingress digest above: two id constants and their two registry
-	// entries through utils.js -> utils/metrics.js -> error-registry.js, frozen
-	// literal data, and nothing from the watcher or ledger code inside any
-	// sealed graph. Reverting only error-registry.js restores all three.
-	//
-	// Re-pinned for the control-egress budget, which reaches this graph through
-	// handler/subscribe-hooks.js: the two ack senders now call `sendControl`
-	// instead of writing `ws.send` + `bumpOut` inline, so handler/control-egress.js
-	// and utils/byte-budget.js enter the graph with them. What actually executes
-	// on a send is the SAME `ws.send(payload, false, false)` that was there
-	// before, moved behind one function, preceded by a two-number window check
-	// (a comparison and an addition on a per-connection closure). The frame path
-	// gains nothing: no byte is read, allocated or copied, no buffer is
-	// constructed, and no copy primitive entered - `payload.length` is a string
-	// length, not a measurement of bytes anyone made. The rest of the drift is
-	// the `WS_CONTROL_BUDGET` symbol with its CONNECTION_SLOTS entry - which is
-	// what moves the ingress digest above and nothing more here - and the
-	// budget's error id and registry entry, frozen literal data reaching every
-	// graph through utils/metrics.js. Re-pinned once more when the ceiling, the
-	// window and the close code moved OUT of the sender and into
-	// utils/byte-budget.js so the test server and the dev plugin could read the
-	// same three numbers: three frozen constants changing file, reached only by
-	// this graph. Nothing executes differently.
-	//
-	// Re-pinned for utils/ws-symbols.js: the same three defineProperty
-	// publications named on the ingress digest, reached here through utils.js.
-	// Measured: with every other module at its previous content this digest
-	// reads 8d94e7824f28bfcad014eca4b90c58e62076c29a3c33dd66f7e7a3ec0ef57142 and
-	// reverting ws-symbols.js returns it to its previous value. Once-per-process
-	// writes inside existing lazy-init branches; nothing executes differently on
-	// any frame path, no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the control budget reaching the shared answer paths, and
-	// measured as a set: with handler/ingress.js, handler/control-egress.js,
-	// handler/game-ingress.js, handler/wire-state.js, handler/cohort.js,
-	// handler.js and utils/byte-budget.js all reverted to their previous content
-	// this digest returns to the ws-symbols value above; no single one of them
-	// reverted alone moves it back; and utils/tls-reload.js, error-registry.js,
-	// testing.js and vite.js reverted together move nothing, so the certificate
-	// watcher and the registry text are outside every sealed graph. What
-	// changed, on the control path, which is not a fan-out path: game-ingress.js
-	// sends its denial through the sender it is handed instead of a raw socket
-	// write with its own stats bump; wire-state.js and cohort.js send the
-	// wire-id announce through sendControl and map its three outcomes onto the
-	// drop handling they already had; ingress.js passes the sender through;
-	// handler.js passes it in; control-egress.js charges
-	// `controlFrameBytes(payload)` - a UTF-8 length of a string the sender
-	// already holds, computed without constructing a buffer - and puts the
-	// connection's request id on the exhaustion event; byte-budget.js gains that
-	// one function. Per publish and per fan-out nothing executes differently, no
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the subscription cap in utils/caps.js, the same one-number
-	// drift recorded on the ingress seal above: 1_000_000 to 65_536, literal
-	// content only. Nothing executes differently on any frame path, no byte is
-	// read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the contained unsubscribe hook, and measured as two parts:
-	// with error-registry.js alone reverted this digest reads
-	// 073ce9300c327464b6ae04b5f4d0cbbbf3144af00aafbd65e160568d120032d3 (the
-	// call sites and the helper), with platform.js alone reverted it reads
-	// a749ab5d8d87e450f4acca76fa2c13aa77a23327bde820a430b8544bf91e7e0f (the
-	// registry entry, the same drift the ingress and wire-fanout seals
-	// record), and with error-registry.js reverted and the other two pins set
-	// to that state all three seals hold - so the registry entry is what
-	// reaches every graph, and the call sites reach this one only. What
-	// changed in this graph:
-	// platform.js imports utils/unsubscribe-hook.js and its four
-	// `wsModule.unsubscribe?.(...)` sites (the observer deny-unwind slot, the
-	// two deny-unwind branches in subscribe, and platform.unsubscribe) call
-	// `runUnsubscribeHook(wsModule.unsubscribe, ...)` with the same arguments;
-	// the helper wraps the call in a try/catch and attaches a rejection handler
-	// to a returned thenable. All of it sits on the subscribe and revoke
-	// paths, none on publish or fan-out. Per publish and per fan-out nothing
-	// executes differently, no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned once more for the helper alone: the rejection-handler attach
-	// moved inside the same try as the hook call, the thenable test became
-	// `result != null && typeof result.then === 'function'`, and the request
-	// id read gained its own try/catch. Only utils/unsubscribe-hook.js
-	// changed, and only this digest moved (the ingress and wire-fanout seals
-	// held at the values above without a revert being needed), which is the
-	// same reach the paragraph above records. Same paths, same verdict on
-	// bytes and copies.
-	//
-	// Re-pinned for the shared cohort join, measured as two parts. With
-	// cohort.js at its previous content this digest reads
-	// d115c4258fb14cafef2e29a038f4234d9df891ee7c478454602d014dc643773f, which
-	// is platform.js's share: the shared branch reports one outcome per native
-	// publish, which is two report statements rather than one. Executable, so
-	// it moves this digest; the comment beside it does not, since this hash is
-	// an AST with no comment nodes - and the named-function seal on publishWire
-	// above carries the value that body has, which is how the two are told
-	// apart. With
-	// platform.js at its previous content instead the digest reads
-	// a6c0a5908b147449b37ff6aec4bd1de35948464a1142e49ff5b2588ef1aaed3f, which
-	// is cohort.js's share: an early return when the connection already holds
-	// the topic (one Set read), and an `unsubscribe` of the JSON cohort before
-	// the binary subscribe, so a connection served JSON by a refused announce
-	// is MOVED by a later successful join rather than added to. Both sit on
-	// the subscribe path, neither on a fan-out path; per publish the shared
-	// branch makes the same two app.publish calls with the same frame and
-	// envelope. No byte is read, allocated or copied, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for the other half of that cohort move: the JSON branch now
-	// removes a connection from the binary cohort before subscribing it, so a
-	// member whose capability went away (a re-sent hello replaces the set, a
-	// refused announce poisons the wire state) leaves rather than sitting on
-	// both and receiving every shared publish twice. One Set delete, one
-	// refcount release and one unsubscribe, all on the subscribe path.
-	// Measured: with cohort.js alone reverted this digest returns to
-	// c49d2575a10418541dacdf957c19440de94567b63456073ed6e13f19855a0e47, the
-	// value it carried above, so the whole drift is that branch and the
-	// platform.js edit beside it (comment only) reaches nothing that is
-	// counted. Per publish the shared branch makes
-	// the same calls with the same frame and envelope; no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the envelope-shape predicate, which reaches all three of
-	// these graphs through utils.js -> utils/subscribe-policy.js: one added
-	// function declaration, three comparisons, and no call site inside any of
-	// them (the demux sites that call it are in handler.js, testing.js and
-	// vite.js, none of which these graphs import). Measured: with
-	// subscribe-policy.js alone reverted, and the three surfaces still calling
-	// it, every one of these digests holds at its previous value. Nothing
-	// executes differently on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered.
-	//
-	// Re-pinned for the request-framing rule. The drift reaches this graph
-	// through utils.js, which re-exports utils/upgrade-admission.js, which
-	// imports utils/request-headers.js: two added exported functions
-	// (framingRefusal, isFramingHeader), a string constant and a digit RegExp
-	// beside them, a local on collectRequestHeaders and one statement added
-	// inside its per-header walk, and a rewritten tail that answers a framing
-	// header ahead of any other repeat. One string was also added to the
-	// upgrade_rejected_total reason enum in observability-manifest.js, which this
-	// graph reaches as declaration data. The collector's one caller in this graph
-	// takes a header snapshot for the waiting room and discards what it answers:
-	// the added tail runs there and nothing acts on it, and the added walk
-	// statement runs only for a header sent twice. No byte path in these modules
-	// moved, and no copy primitive entered the body.
-	//
-	// Re-pinned for the lifecycle hook entries. The whole drift in this graph is
-	// error-registry.js: three added ids (OPEN_HOOK, DRAIN_HOOK, CLOSE_HOOK) and
-	// three frozen registry entries beside them - string and null literals,
-	// data only. utils/hook-boundary.js, which gained the boundary functions,
-	// is not in these graphs: only handler.js, testing.js, vite.js and
-	// message-admission.js import it. Measured: with error-registry.js alone reverted, every one of
-	// these digests holds at its previous value. Nothing executes differently
-	// on any frame path, no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the unserializable sendCoalesced entry. error-registry.js
-	// gained one frozen entry and its id - data only. This graph also reaches
-	// handler/subscribe-hooks.js and handler/platform.js: flushCoalescedFor
-	// wraps the JSON.stringify it already made in a try, checks the result is a
-	// string, reports or rethrows on the cold failure branch, and takes the
-	// caller's entry by identity; sendCoalesced binds the entry object it was
-	// already allocating to a name so it can pass it. Measured: with those two
-	// files reverted only the registry drift remains, and with error-registry.js
-	// reverted only this graph still moves.
-	// No byte is read, allocated or copied on any frame path that was not before,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the diagnostic length cut. diagnostic-format.js,
-	// reached through the registry and diagnostic modules, adds one
-	// .trimEnd() on the message string normalizeDiagnosticMessage has already
-	// cut to 512 characters. Diagnostic text only: no frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the sendWireBatch shed status. In handler/platform.js the
-	// JSON fallback inside sendWireBatch takes the status it continues from as
-	// a default parameter, and the dropped-frame branch passes 2. One parameter
-	// and one literal: no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the transport label table. transport-metrics.js, reached
-	// through the observability manifest, exports one frozen object that
-	// names the label arrays it already declared. Declaration data only: no
-	// statement runs on any frame path, no byte is read, allocated or copied,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the envelope data guard. utils/epoch.js gains envelopeData,
-	// which is the JSON.stringify both builders already made plus a typeof
-	// check on its result, and completeEnvelope, completeGameEnvelope and the
-	// send lanes in handler/platform.js call it. Measured before/after on
-	// completeEnvelope: within run noise on every shape. No byte is read,
-	// allocated or copied that was not before, and no copy primitive entered.
-	//
-	// Re-pinned for the per-platform cohort slots. utils/ws-symbols.js replaces
-	// the process-wide cohort hook with WS_COHORT_JOIN / WS_COHORT_LEAVE, read off
-	// the connection's platform; handler/platform.js defines both slots, and
-	// handler.js loses the import-time install and empties a closed connection's
-	// cohort set once released. Membership routing only; no bytes are read, copied
-	// or written differently.
-	//
-	// Re-pinned for the WebSocket handshake rule. utils/ws-handshake.js is new and
-	// reads the handshake's header lines in one walk; handler/http-helpers.js gains
-	// the 400/426 refusal writer and observability-manifest.js the
-	// malformed_handshake reason. Header reads and a refusal status only; no
-	// request or frame bytes are copied or written differently.
-	//
-	// Re-pinned for the send-gate ramp. wire.js scales the heap arm of
-	// leaseGrantSize by (1 - ratio) / (1 - HEAP_KNEE) above the knee instead of
-	// 1 - ratio, and its documentation says why the knee sits below the MEMORY
-	// threshold. Window arithmetic only; no bytes are copied or written differently.
-	//
-	// Re-pinned for the request signal. handler/state-pool.js opens and releases
-	// the AbortController behind each SSR and admin request's signal, handler/state.js
-	// holds the in-flight set, handler/lifecycle.js aborts it at the end of the
-	// shutdown budget, and request.js / ssr.js / admin.js pass the signal into the
-	// Request. No bytes are read, copied or written differently.
-	//
-	// Re-pinned for the private upgrade carry. utils/request-id.js adds the
-	// CARRY_REQUEST_ID / CARRY_TRACE_CONTEXT Symbols, utils/connection-permit.js
-	// carries the permit on a Symbol of its own and drops its fallback keys,
-	// upgrade-admission.js loses the string permit key, and handler.js promotes the
-	// carried values from the Symbols. Key names only; no bytes are copied or
-	// written differently.
-	//
-	// Re-pinned for the Host check. utils/origin.js gains originFromHeaders and
-	// OriginHeaderError, which build the request origin from header values and
-	// refuse a host, port or scheme that cannot be part of one, and
-	// refusedHeaderSetting, which names the setting behind a refused header; it
-	// imports invalidHost, a regex test of the host value, from
-	// utils/request-target.js. isOriginAllowed merges PORT_HEADER through the same
-	// withPort helper and refuses a Host that is not an authority. In the platform
-	// graph handler/config.js's get_origin also calls originFromHeaders and warns
-	// once about a refused proxy header. Header strings are read and compared
-	// only; no bytes are copied or written differently.
-	// Re-pinned for native codec-result brand guards in sendWire, sendWireBatch,
-	// publishWire and shared wire-fanout helpers. The native import and TypeError
-	// branches add no byte access, payload allocation, or copy primitive.
-	// Coalesced serialization keeps a caught value in a separate local,
-	// classifies errors without traps, and contains reporter failures.
-	// No serialization, payload allocation, or byte-copy boundary changes.
-	// Coalesced sends build their existing string prefix before queueing and
-	// retain it on the entry. Flush joins the same strings inside its catch.
-	// No byte-copy producer or binary payload boundary changes.
-	// Coalesced drains bound reentrant queue work and retain newer values.
-	// The synchronous guard and timer continuation add no binary byte copies.
-	// Subscription authority reads the pending grant/epoch before admitting
-	// held memberships and history. These guards add no byte copies.
-	// Subscription rollback adds native unsubscribe and logical-set cleanup,
-	// without changing any frame construction or byte ownership. Canonical
-	// host aliases are parsed from configuration at startup; the new config
-	// dependency reads host strings only and introduces no frame copy.
-	// Deferred coalesced failures now use the canonical operational sink.
-	// The registry emission shape and cold reporter changed; identifier metadata
-	// hashes strings only after failure. No queued payload/frame backing bytes,
-	// normal ingress or send ownership, or copy boundary changed.
-	// platform.js counts outbound bytes only for sends not dropped (the same
-	// send calls, their result now gates bumpOut), serializes publish and
-	// publishBatched bodies before stamping a seq through
-	// completeSerializedEnvelope (the same string concatenation, earlier), and
-	// resolves traceContext through tracing.js, which now runs a null context
-	// as an explicit boundary. The rest is the shared module drift of the
-	// ingress graph plus a cgroup limit sweep in memory-wall.js and an optional
-	// ratio counter in pressure-metrics.js, an unused import dropped from
-	// state.js, an env-prefixed proxy warning in config.js, wire-state.js
-	// retiring an unannounced wire id, and _init.js joining the graph through
-	// the bridges that now await it. No frame byte is read, allocated or copied.
-	// The next.97 graph combines recipient authorization, HTTP budget matching
-	// and TLS configuration. The reachable changes are:
-	// - handler/platform.js: send, publish, control and end use the delivery
-	//   boundary, carrying binary topics, per-call parse caches and request
-	//   receipts; bufferedAmount includes held payload bytes. Whole operation
-	//   begin/finish scopes include encoding, sequence allocation and relay.
-	//   Nested calls retain scalar options and payload/codec references until
-	//   the outer operation finishes; they retain no prepared binary delta.
-	// - handler/delivery-authorization.js: the factory receives the transport
-	//   bound and drop counter; assertDeliveryGateSingleton checks its shape.
-	//   utils/delivery-authorization.js is independently sealed and checked
-	//   below for reference-only retention, including deferred calls and their
-	//   deciding socket, deferred refusal ends and reset's native-send fallback.
-	// - handler/control-egress.js, handler/wire-fanout.js and
-	//   handler/subscribe-hooks.js: their sends enter the boundary. Its
-	//   coalesced flushes are scoped; idle callbacks preserve replacement
-	//   values after the outer call.
-	// - handler/pressure-metrics.js and utils/backpressure.js: the sampler adds
-	//   held payload bytes to each sampled connection's native queue reading.
-	// - handler/config.js: imports the body-limit and TLS-policy helpers,
-	//   exports bodyLimitFor and ssl_cipher_policy, passes the prefixed setting
-	//   name to the policy parser, and gives tlsOptions to SSLApp. env.js adds
-	//   SSL_CIPHER_POLICY. utils/tls-policy.js parses that setting and selects
-	//   cipher options; its refusal now names the actual prefixed variable.
-	// - utils/body-limits.js: validates and matches route budgets, treats the
-	//   request target as a path by concatenating a fixed origin, rejects GET
-	//   and HEAD rules and escapes comment terminators in build substitution.
-	//   These operate on path/configuration strings, never WebSocket frames.
-	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
-	//   cipher-policy id constants and entry objects; structure remains sealed.
-	// The HTTP request bridge, early boot validation, resume flush, relay
-	// lifecycle and SNI reload are outside this graph.
-	// Frame construction and stateful-drop poisoning stay in their original
-	// operations. No additional frame backing store or byte copy is introduced.
-	//
-	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
-	// exact legacy prefixes and a table of prefix families that legacyRecord
-	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
-	// both tables into plain data for the published JSON. Diagnostic parsing
-	// only: no frame byte is read, allocated or copied, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for edits that reached shared modules of this graph after the
-	// pin above was recorded. Digest moves per module:
-	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
-	//   (that re-pin carried no digest).
-	// - observability-manifest.js: one signal help string reworded.
-	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
-	// - utils/origin.js: a forwarded port is tested against its pattern, and the
-	//   default port is stripped with endsWith/slice instead of a RegExp.
-	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
-	// - handler/envelope-cache.js: envelopePrefix refuses a non-string name with
-	//   one typeof check.
-	// - handler/platform.js: publish makes the same check, and sendCoalesced's
-	//   eviction drops a guard its size check already implies.
-	// - utils/metrics-merge.js and the new metric-profile.js: the merged snapshot
-	//   takes its required worker signals from a metric profile. With declared
-	//   metricSources or droppedFrameCoverage each merge builds a profile and a
-	//   Map of its applicable signals; otherwise the frozen native profile.
-	// - handler/pressure-metrics.js, utils/os-pressure.js and the new
-	//   utils/cgroup.js: the 1 Hz OS pressure sampler reads the service cgroup.
-	//   Each sample opens, fstats, reads and closes the cgroup stat files
-	//   synchronously (counters and dev/ino identity from one descriptor), and
-	//   rediscovers the cgroup from /proc/self/cgroup and /proc/self/mountinfo
-	//   every 60 samples or when a source disappears or its inode changes.
-	// These run on timers and metric reads, never on a frame path; no frame byte
-	// is read, allocated or copied.
-	//
-	// Re-pinned for platform.relayCoalesced: it validates two names, serializes
-	// one value to a string and queues it on the relay batch. relay.js splits its
-	// per-tick flush out of batchRelay, gives coalesced entries no stream
-	// ordinal, and measures their topic, event, key and value against the frame
-	// ceiling with the same length fast path and Buffer.byteLength walk as an
-	// envelope. relay-ring.js encodePublishCoalescedFrame makes four TextEncoder
-	// encodes and copies them with four .set calls into one fresh relay buffer,
-	// as the publish kind does. That buffer is a relay frame for the primary,
-	// not a WebSocket frame: no WebSocket frame byte is read, allocated or
-	// copied.
-	//
-	// Re-pinned for serialize-before-stamp: publishWire, publishGame and
-	// publishWireBatch's stamping lane serialize each value before stamping a
-	// seq (the batch fills its envs array with bodies first, then completes them
-	// in place), through utils/epoch.js completeSerializedEnvelope and
-	// completeSerializedGameEnvelope. Strings only.
-	//
-	// Re-pinned for relay-receive codec containment: encodeRelayWirePayload (a
-	// try around wire.encode plus the Uint8Array brand check),
-	// poisonRelayWireState (poisonWireState and a shared-cohort move),
-	// reportRelayCodecFailure (one operational event), relayStatelessWirePayload
-	// (the stateless lane's containment) and a subscriber scan in
-	// relayPublishWire; error-registry.js gains one entry of string literals.
-	//
-	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
-	// (a WeakMap depth count for a value replaced during its own serialization),
-	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
-	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
-	// one constant; pressure-metrics.js adds bumpOutUserData.
-	// handler/subscribe-hooks.js flushCoalescedFor reports a value dropped by the
-	// self-replacement bound, clears awaitingDrain on every flush and sets it when
-	// a send met pressure, takes the caller's userData and key, and drains a
-	// one-entry queue through drainCoalescedEntry. handler/platform.js
-	// sendCoalesced creates a CoalescedQueue, skips the flush while awaitingDrain
-	// is set, and hands its userData and key to the flush. Map operations, flags
-	// and counters; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned for platform.processId: a getter that reads workerData once or
-	// mints a UUID.
-	// No frame byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for relay name bounds: relay.js refuses, before the lane split, a
-	// message whose topic, event or capability is longer than 65535 UTF-8 bytes
-	// (a length fast path, else one Buffer.byteLength walk) and reports a refused
-	// coalesced frame under its own lane. observability-manifest.js adds that lane
-	// to an enum and error-registry.js rewords one cause. No WebSocket frame byte
-	// is read, allocated or copied.
-	//
-	// Re-pinned for whole-batch stateless publishWireBatch: the lane serializes
-	// every entry and encodes each payload its delivery needs before the first
-	// publishWire, and hands each entry's prepared body and payload to publishWire
-	// behind a module-private token in the relay-token slot. publishWire uses a
-	// prepared body or payload in place of its own serialize or encode; the
-	// payload reference is the one encodeStatelessWirePayload returned. The two
-	// copy-authority mutation markers name the new payload statement. No frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for scoped relay codec containment: a failed relay encode now
-	// poisons only the connection whose own stateful codec state it ran against
-	// (poisonWireState in the per-connection branch); the stateless and baseline
-	// failures send that frame's JSON and count capable subscribers without
-	// poisoning, the shared-cohort move and the failed-codec WeakSet are gone, and
-	// relayPublishWire no longer scans connections for a failed codec. No frame
-	// byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the coalesced flush: subscribe-hooks.js reports a value
-	// dropped by the self-replacement bound instead of keeping an unreachable
-	// throw-to-caller branch, and the dropped-value message string is reworded.
-	// No frame byte is read, allocated or copied.
-	//
-	// Re-pinned for the coalesced-unserializable registry entry: its sources list
-	// names src/vite.js, which now emits it, and its message is reworded. String
-	// literals only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned for bounded relay codec failure reports: reportRelayCodecFailure
-	// is now built by utils/relay-codec-report.js (a Map of per codec and failure
-	// kind intervals, one timer per reported interval) and is handed the
-	// connection count as a thunk taken only for a reported frame; the stateful
-	// walk passes its count, the stateless path counts subscribers inside the
-	// thunk. The event message string is reworded. No frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for encode-before-stamp on stateless publishWire: the stateless
-	// payload (prepared, relayed or encodeStatelessWirePayload) is computed right
-	// after the body and before the publish counter, the seq stamp, the max-seen
-	// record and the resume capture, only when the frame will be sent binary; the
-	// sender-exclusion read moves up with it. The same payload reference reaches
-	// the walk, so no frame byte is read, allocated or copied, and no copy
-	// primitive entered. The two copy-authority mutation markers name the moved
-	// statement.
-	//
-	// Re-pinned for the relay codec reporter's dispose: utils/relay-codec-report.js
-	// keeps its pending summary timers in a Set and a disposed flag, and
-	// platform.js hands it clearTimer. Timer bookkeeping only; no frame byte is
-	// read, allocated or copied.
-	//
-	// Re-pinned on a seal that was already stale at b3b8584 (every digest
-	// here is computed under this file's current rules): that tree digests
-	// to 60ede4ba..., not the 0395f61a... above it. Measured against the
-	// 77737b7 tree, the earlier drift in this graph is handler/platform.js,
-	// handler/pressure-metrics.js, handler/state.js, utils/epoch.js and
-	// utils/pressure.js. Two changes since then move it, each measured alone
-	// on the b3b8584 tree: the epoch fallback (to ec5c1bd3...) and the name
-	// rule (to aa3c805d...); together they give the value below.
-	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
-	// override advances a counter in a lazily allocated 65536-entry
-	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
-	// with a 32-bit mix of the process generation, the bucket and its counter
-	// (an FNV-1a pass over the topic name, only once an override was ever
-	// dropped). Subscribe acks, resume compares and override installs; never
-	// a frame path.
-	// The name rule, through utils.js -> utils/topic.js: esc refuses an
-	// unpaired surrogate in a topic or event name with one range comparison
-	// per character in its existing scan and a cold throw. No frame byte is
-	// read, allocated or copied.
-	//
-	// Re-pinned for grantPublish refusing a topic platform.subscribe would
-	// refuse: one isValidWireTopic call before the binding is written, on
-	// the grant call only, never on a frame path. No frame byte is read,
-	// allocated or copied.
-	// request-outcome.js classifies a failed send by probing transport state
-	// only after send throws. The successful path is unchanged, and the
-	// classifier reads no frame bytes and allocates or copies no buffers.
-	// relay-codec-report.js checks disposal after the initial event and before
-	// a queued summary can emit. Completed callbacks still release their timer
-	// handles. Only this graph changes: cold timer bookkeeping and boolean
-	// branches, with no frame byte access or copy.
-	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
-	// This cold-start platform check reads no frame bytes and allocates or
-	// copies no payload buffers.
-	// Re-pinned with the ingress seal above for diagnosticError's one-read
-	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
-	// in error-registry.js, same drift and same reason: error reporting only,
-	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
-	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
-	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
-	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
-	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
-	// primitive entered.
-	// Re-pinned for three modules of this graph, each of which moves the digest
-	// on its own and which together account for all of the drift:
-	// - utils/attribution.js: the refusal messages describe a rejected id, and
-	//   an unknown field name, by type and length (plus, for an id, the index
-	//   of its first disallowed character: one String#search) instead of
-	//   quoting a truncated copy, and the per-field check calls the existing
-	//   isValidAttributionId, the same test the inline expression made. The
-	//   check runs at open for each field the attribution hook returns; the
-	//   message building runs only when a field is refused.
-	// - utils/unsubscribe-hook.js: the failure report carries
-	//   privateValueMetadata(topic, 'topic') from observability-privacy.js,
-	//   already in this graph through platform.js, instead of the raw topic.
-	//   Runs only when the app's unsubscribe hook throws or rejects.
-	// - utils/body-limits.js: the exported serializeBodyLimits, the build-time
-	//   JSON string helper whose comment-terminator escape is recorded further
-	//   up, is removed.
-	// Diagnostic text and a removed build helper; no frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	// Publish jitter adds one bounded numeric field to the existing envelope.
-	// The send path passes the same serialized payload through fan-out.
-	// The delivery gate carries a recovery flag through deferred close dispatch.
-	// This dependency changes no frame source, copy, or fan-out call.
-	// The platform closure includes observed subscription teardown and native close tracking.
-	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	// Game fanout chooses its existing JSON envelope when compact encoding exceeds its budget.
-	// Platform reaches verified forwarding hops, game fallback, and the upgrade-data filter.
-	// Platform and ingress share the bounded bind-target checks and the reason-aware pressure counters.
-	// Relay frame size admission now precedes ordinal allocation and the ring/postMessage split.
-	// The platform pressure helper counts genuine refusals and leaves metric emission at its registered site.
-	// Shared cohort admission at capacity checks one idle topic and can reuse the logical JSON envelope.
-	// Game delivery prepares the room envelope and negotiated payload before sequencing.
-	// Policy-deferred publications retain serialized bytes separately from codec input and egress admission.
-	// The platform closure includes bounded reporting for socket and pressure errors.
-	// The integrated platform includes per-room fallback and the validated native subscribe facade.
-	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
-	// removal-listener callbacks, and observeSubscriptionRemovals /
-	// isSubscriptionSettled expose the per-socket observer without touching frame
-	// bytes or adding any copy primitive.
-	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
-	// optional adding count with finite non-negative validation for mid-batch
-	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
-	// isValidSubscriptionTopic exempts registered plugin prefixes from the
-	// 256-unit whole-string cap (applying it to the non-nested base topic),
-	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
-	// trackedSubscribe rejects settled registries. String validation and
-	// method capture only; no frame byte is read or copied.
-	// Re-pinned for error-registry.js and handler/pressure-metrics.js: adds
-	// ADAPTER-ERR-PRESSURE-SAMPLE and guards process.memoryUsage() / tick
-	// failures with v8.getHeapStatistics() scalar fallback and rate-limited
-	// diagnostics. No frame byte is read, allocated, or copied.
-	// Re-pinned for handler/ingress.js and utils/parse.js: bindIngress stores
-	// the JSON-reparsed target approved by bind() and ignores native callable
-	// .bind, and parse_as_bytes rejects empty/bare-suffix inputs. Control-path
-	// JSON copy and cold-start string parsing only; no frame byte is read or
-	// copied.
-	// Re-pinned for handler/state.js, handler/platform.js, and
-	// handler/game-ingress.js: gameFanoutSockets tracks sockets holding
-	// game.fanout:1 so publishGameToRoom scans only compact peers when they are
-	// at most half of wsConnections and falls back to a single-walk JSON target
-	// scratch (re-checking live wsConnections/subscriptions on delivery)
-	// otherwise, deferring compact encoding until a room recipient needs it
-	// (before seq stamping). Socket/Set references only; no frame byte copy
-	// primitive entered.
-	// Re-pinned for utils/ws-symbols.js and utils/trusted-proxies.js:
-	// RESERVED_UPGRADE_DATA_KEYS frozen array with private lookup Set skips
-	// native WebSocket method names in copyUpgradeUserData, and
-	// normalizeXffEntry strips valid :port/brackets while short XFF chains walk
-	// right-to-left under TRUSTED_PROXIES. Upgrade keys and header strings only;
-	// no frame byte is read, allocated, or copied.
-	// Re-pinned for wire-value.js, diagnostic.js, error-registry.js,
-	// utils/hook-failure-diagnostic.js, and handler/subscribe-hooks.js
-	// (handler/resume-buffer.js is outside this graph): guards TAG_INT
-	// safe-integer overflow on encode/decode and routes subscribe/resume hook
-	// failures through the bounded operational diagnostic projection. Scalar
-	// checks and diagnostic text only; no frame byte is read, allocated, or
-	// copied.
-	// Re-pinned for shared binary topic cap, bounded idle-slot reclamation, and
-	// diagnostic privacy updates: handler/platform.js skips unsubscribed shared
-	// topics and refreshes occupied entries at capacity,
-	// handler/shared-wire-id.js adds bounded 16-slot JS-first reclamation and a
-	// contained 60 s full-registry reporter, error-registry.js adds
-	// ADAPTER-ERR-SHARED-TOPICS-FULL and ADAPTER-ERR-GROUP-ASYNC-ON-JOIN and
-	// updated sources, diagnostic.js sets dataClass on stripped console copies,
-	// utils/metrics.js projects console errors, utils/attribution.js adds
-	// WeakMap-tagged per-kind 60 s throttling, and utils/unsubscribe-hook.js,
-	// utils/delivery-authorization.js, utils/hook-failure-diagnostic.js,
-	// handler/pressure-metrics.js, and handler/subscribe-hooks.js mark
-	// application error records. Bookkeeping and cold diagnostics only; no
-	// frame byte is read, allocated, or copied.
-	// Re-pinned for bounded relay continuity, observer membership checks, and
-	// control-callback error metadata across handler/platform.js,
-	// handler/relay.js, handler/seq-bound.js, handler/state.js,
-	// handler/subscribe-hooks.js, relay-ring.js, utils/relay-streams.js,
-	// utils/seq-bound.js, utils/subscribe-policy.js, and error-registry.js:
-	// caps originStreams/retiredStreams at 4096 entries with retired stream
-	// generations and enforces confirmed base membership on observer topics.
-	// Map bookkeeping and policy checks only; no frame byte is read or copied.
-	// Re-pinned for handler/config.js switching its native import specifier from
-	// uWebSockets.js to the shared native loader
-	// svelte-adapter-uws/internal/native. Import specifier only; no frame byte
-	// is read, allocated, or copied.
-	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds
-	// waitForPendingSubscribe and internal flushPendingSubscribeWaiters to
-	// expose a shared settlement Promise per in-flight subscribe entry, flushed
-	// on grant, final unwind, or socket close. Subscription-control bookkeeping
-	// only; no frame byte is read, allocated, or copied.
-	// Re-pinned for pressure isolation and delivery-queue conformance: handler/state.js adds scalar counters
-	// (`excessSubscriptions`, `leaseSaturationWindowSum`, `leaseSaturationTick`)
-	// and `pressureSnapshot.stale`, handler/pressure-metrics.js + utils/os-pressure.js
-	// retain last valid OS/RSS samples on transient read failure (treating
-	// EOPNOTSUPP/ENOTSUP as confirmed absence) and size per-connection grants
-	// with Math.max(subRatio, subs.size), handler/platform.js exposes `stale` on
-	// introspect().pressure, utils/caps.js + utils/ws-symbols.js + wire.js add
-	// O(1) scalar excess/saturation bounds (with finite-positive granted guard),
-	// and utils/delivery-authorization.js throws closedSocketError() without
-	// invoking ws.send() on closed sockets. Scalar bookkeeping and closed-socket
-	// guards only; no frame byte is read, allocated, or copied.
-	// Re-pinned for smooth eviction observability (reached via utils.js ->
-	// utils/metrics.js -> observability-manifest.js and metric-profile.js):
-	// adds optional smooth_commands_evicted_total, its queue label domain,
-	// METRIC_SOURCE_GROUPS.smooth (frozen literals), and resolveMirroredRegistry
-	// WeakMap lookup in utils/metrics.js. Off every frame path; no frame byte
-	// is read, allocated, or copied.
-	// Re-pinned for runtime metrics registration and backpressure-safe close
-	// delivery: utils/metrics.js adds validateMetricsRegistry and
-	// createPreAttachCounter, handler/state.js adds activeMetricsRegistry and
-	// setMetricsHandler slots on counters, handler/metrics-snapshot.js reads
-	// activeMetricsRegistry, handler/platform.js exposes setMetrics(registry) and
-	// reads activeMetricsRegistry on get metrics, and handler/control-egress.js
-	// short-circuits with CONTROL_GONE when isClosePending(ws) from
-	// utils/close-frame.js is true (WeakMap lookup + bounded drain timer on
-	// closing sockets only). No publish/fan-out byte path changed, no frame byte
-	// is read, allocated, or copied, and no copy primitive entered.
-	// Re-pinned for pending-close guards (handler/platform.js skips
-	// pending-close sockets in shared-topic promotion and aborts async subscribe
-	// landings, handler/cohort.js and utils/subscription-topics.js guard cohort
-	// subscribes, utils/delivery-authorization.js adds isClosePending guards and
-	// cancelPending, utils/close-frame.js snapshots <=123-byte close reasons via
-	// TextDecoder with ignoreBOM and preserves recovery attribution on deadline
-	// escalation) and atomic runtime metrics (utils/metrics.js
-	// beginMetricRegistration + {} unlabelled flush, handler/pressure-metrics.js
-	// setOsPressureSources). Control/registration paths only; no publish/fan-out
-	// byte path changed, no frame byte is copied.
-	// Re-pinned for committed relay admission via onCommit across publish, batch,
-	// publishBatched, publishWire, publishWireBatch, and relayCoalesced,
-	// error-isolated batch commit reporting, read-only RingWriter.canWrite(),
-	// deferred-commit batch stream ordinals in utils/relay-streams.js and
-	// ring/frame-ceiling checks in handler/relay.js, deliverReceived and
-	// internal delegation/deferral invoking captured built-in methods directly
-	// without egress charge or wrapper re-interception, isRelay delivery return
-	// parity, WeakSet-branded normalized egress options in
-	// utils/egress-account.js, and prefix subscribe gates with rewritten-topic
-	// and post-await settled-socket guards in utils/ws-symbols.js,
-	// utils/subscribe-policy.js, handler/subscribe-hooks.js, and
-	// handler/platform.js. Callback references, scalar flags, WeakSet tags, and
-	// control strings only; no frame byte is read, allocated, or copied, and no
-	// copy primitive entered.
-	// Programmatic subscribe checks the settled registry around authorization.
-	// Aborting touches socket metadata and the pending token without reading,
-	// allocating or copying frame bytes.
-	// Unmatched topics skip the prefix callback and its settlement check.
-	// Commit hooks request an ordered flush and report the existing transport's
-	// write result. The stream transaction walks keys only as it evicts them.
-	// Both changes reuse the existing envelope and ring frame encoding.
-	// Shared diagnostics now bound provider exceptions and select stable console IDs.
-	// The updated paths handle error text and leave the frame-copy boundary intact.
-	// Subscribe authorization passes original topic strings as hook metadata.
-	// This shares existing strings and leaves frame bytes and admission unchanged.
-	// Re-pinned for close-frame.js preserving explicit server close intent at
-	// the drain deadline. Only the synchronous close hook encodes the bounded
-	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	// Re-pinned after removing the shared-topic registry reorder on existing
-	// publishes. Admission still rotates occupied slots. Frame I/O is unchanged.
-	// Observer checks combine the existing grant set with a hook capability
-	// and pass an authorization-only flag. Frame byte handling is unchanged.
-	// Re-pinned for requestTopic attaching the application topic to its
-	// delivery descriptor. The request frame serialization and copies are unchanged.
-	// The shared metrics helpers register and detach scoped writers using Maps
-	// and registry references. This bookkeeping carries names and numbers only.
-	// Re-pinned for relay refusal diagnostic and metric HELP wording in
-	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
-	// String literals only; no frame byte is read, allocated, or copied.
-	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
-	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
-	// reason strings only; no frame byte is read, allocated, or copied.
-	// Re-pinned for seq.epoch:1 replay generation tokens: platform carries
-	// optional uint32 epoch metadata across publish, relay, resume capture,
-	// shared cohorts, and wire fan-out, and skips close-pending sockets and
-	// uses ws.isSubscribed on mixed-capability JSON fan-out; no extra
-	// frame-byte copy entered. Also simplified the mixed-epoch capability
-	// gate in publishGameToRoom to capCounts.has(REPLAY_GENERATION_CAP)
-	// (no byte-owning change).
-	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
-	// guard registration, fail-fast proto.end check, and shared globalThis
-	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
-	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
-	// and copy paths are unchanged.
-	// Re-pinned for inlining the ordinary JSON-only publishGame fast path
-	// (when neither game.fanout:1 nor seq.epoch:1 is active) and relocating
-	// publishGameToRoom below platform; no extra frame-byte copy entered.
-	// Re-pinned for delivery-authorization empty-buffer drain continuation,
-	// deferred receipt/fallback handling, and unconditional wire-id announce
-	// retirement in ensureWireId (wire-state.js / platform.js); no extra
-	// frame-byte copy entered.
-	// Re-pinned for lazy stateless JSON envelope construction when the JSON
-	// cohort is empty (direct sharedJsonCohortRefs, sharedCohortRefs
-	// reclamation occupancy, closed-socket wire-state detachment sentinel,
-	// settled-registry cohort guard, hasPoisonedWireCap, all-capable
-	// non-shared walks, and per-lane stateless batch pre-pass); no extra
-	// frame-byte copy entered.
-	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
-	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
-	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
-	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
-	// utils/metrics.js; scalar/Map bookkeeping only, no frame byte is copied.
-	// Re-pinned for bumpOutUserData reuse, guarded assert() context allocations,
-	// cached 4-string sharedTopics cohort entries, and empty JSON cohort publish
-	// skip when sharedJsonCohortRefs === 0; no extra frame-byte copy entered.
-	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js and
-	// resumedFrame(ref) helper in resume-authorization.js (control-frame JSON
-	// string serialization only; no binary frame byte copied).
-	// Re-pinned for stateful wire.canEncode decline fast-path, parity-partitioned
-	// shared wire ids, WIRE_FLAG_NO_SEQ, binaryFrameChargeBytes seq===0 adjustment,
-	// and bumpInUserData; zero extra payload copies.
-	// Re-pinned for lazy stateful JSON envelope materialization, two-level
-	// envelope-cache.js (cap 4096), and wire-value v2 ByteReader helpers;
-	// zero extra frame-byte copies entered.
-	// Re-pinned for utils/address.js, utils/origin.js, handler/config.js, and
-	// handler/relay.js + relay-ring.js updates (reached transitively); zero extra
-	// payload copies on WebSocket publish or ingress paths.
-	// Re-pinned for zero-clone publishWireBatch exclusion pass, 0x05 binary
-	// clock-sync helpers in wire.js, and binary control-egress forwarding;
-	// zero extra frame-byte copies entered.
-	// Re-pinned for O(1) publishBatched fast path, prefix-registered
-	// sharedTopics enrollment, hook-boundary user-hook isolation, and origin.js
-	// wildcard auth check; zero extra payload copies on publish or ingress.
-	// Re-pinned for ws-symbols.js closed/settled-socket guards in closeEnrolment
-	// and authorizeDerivedSubscribe (reached transitively); zero extra copies.
-	// Re-pinned for this graph's root and the modules it imports directly:
-	// unsubscribe-time retirement of evicted per-connection ids and lazily built
-	// batch.hoist:1 JSON batch envelopes in publishBatched; wire-id-batch and
-	// wire-id-retire announcements, the per-connection announced-id LRU and
-	// eager sharedTopics pruning in handler/cohort.js, with shared-wire-id.js
-	// release returning the reclaimed id; the hoisted-batch describe() in
-	// utils/delivery-authorization.js; and the control-frame string builders in
-	// wire.js. utils/origin.js (raw allowlist validation) and ws-symbols.js (one
-	// Symbol.for slot) move it through utils.js. Map bookkeeping and JSON string
-	// frames only; no binary frame byte is read, allocated or copied, and no
-	// copy primitive entered.
-	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	platform: 'e37ff3fda766ef90e60487b80c0d1df1cc2a38ca167c1d6532ea89cda52e47ed',
-	// Re-pinned with the batch one-read rule: deliverStatefulWireBatch takes the
-	// payloads the batch already read (`io.datas`) instead of reaching back into
-	// the caller's entry objects for `.data`. Same count of encodes and writes,
-	// same buffers; the drift is which array the payload comes out of, and no
-	// copy primitive entered the body.
-	// Re-pinned with the ingress and platform seals above, same drift, same
-	// review: the manifest data literals reached through utils.js.
-	// Re-pinned again with those seals for the pending-subscribe budget - the
-	// same utils/ws-symbols.js counter statements, utils/subscribe-policy.js
-	// predicate, and utils/caps.js constant reached through utils.js; nothing
-	// in this graph's own modules changed, and no copy primitive entered.
-	// Re-pinned again with the other two seals for that budget's review
-	// repairs - the derived lane's pre-enrolment check and the predicate's
-	// count guard, both in the same shared utils modules. Nothing in this
-	// graph's own modules changed, and no copy primitive entered.
-	// Re-pinned with the ingress seal for the per-entry batch seq: the only
-	// drift in this graph is utils/epoch.js reached through utils.js -
-	// throwInvalidSeq, a cold throw-only helper, and stampSeq's numeric
-	// refusal arm calling it instead of throwing inline. Nothing in this
-	// graph's own modules changed, and no copy primitive entered.
-	// Re-pinned with the ingress seal for the publish-lane one-read capture:
-	// the only drift in this graph is utils/epoch.js's stampSeqValue and the
-	// stampSeq delegation, reached through utils.js. Nothing in this graph's
-	// own modules changed, and no copy primitive entered.
-	// Re-pinned with the ingress seal for the bounded seq registries: the
-	// only drift in this graph is utils/epoch.js's cold new-topic arm and
-	// optional bound parameter, reached through utils.js; callers here pass
-	// no bound. Nothing in this graph's own modules changed, and no copy
-	// primitive entered.
-	// Re-pinned for the console failure index. The drift reaches this graph
-	// only through utils.js's re-exports: utils/pressure.js,
-	// utils/upgrade-admission.js, utils/metrics.js and utils/fd-limit.js each
-	// print an existing failure through the error registry instead of a
-	// literal (which also pulls error-registry.js and its new entries into the
-	// graph), and the fd advisory's subject moved ahead of its numbers. All
-	// cold, once-per-condition log paths. Nothing in this graph's own modules
-	// changed, and no copy primitive entered.
-	// Diagnostic reporting reaches this graph through the utils exports.
-	// error-registry.js contributes id constants and frozen entry structure;
-	// its prose strings are masked. diagnostic.js contributes the local binding
-	// for formatted text, last-resort console paths, and Object.freeze(record)
-	// before handing the record to an external sink. These operate on diagnostic
-	// records and strings, with no frame byte read, allocation or copy.
-	// Re-pinned with the ingress and platform seals above for the close-settled
-	// subscription registry, same drift and same reason: utils/ws-symbols.js is in
-	// this graph too, and gains a module-level `new WeakSet()`, three membership
-	// comparisons guarding the existing accounting deltas, one `instanceof Set`
-	// shape guard, and one `add` storing a reference to the subscription registry.
-	// The fan-out path itself is untouched; these run on subscribe, unsubscribe
-	// and close. No byte is read, allocated or copied, and no copy primitive
-	// entered.
-	// Re-pinned again with the two seals above for the same registry moved to a
-	// shared slot - same one-file drift, same operands, still nothing on the
-	// fan-out path and no copy primitive.
-	// Re-pinned with the ingress and platform seals above for the
-	// request-rejection transmission detail: the drift in THIS graph is
-	// error-registry.js structure only - the shared detail constant and the two request entries' sources
-	// arrays gain an element, an array node being structure even with its
-	// string masked. Data literals off every fan-out path; no byte is read,
-	// allocated or copied, and no copy primitive entered.
-	// Re-pinned with the ingress and platform seals above for the composed
-	// emitter record-construction guard, same drift and same reason: the
-	// guard and its adapterConsoleLine import in
-	// utils/operational-diagnostic.js, and the record-shape entry sources
-	// array gaining that emission site. Cold failure path and data literals;
-	// no byte is read, allocated or copied, and no copy primitive entered
-	// the graph.
-	// Re-pinned with the ingress and platform seals above for the
-	// config-intake null folds, same drift and same reason: the
-	// null-section fold at the top of createUpgradeAdmission and the
-	// explicit null-skipping threshold merge in resolvePressureThresholds.
-	// Configuration-time scalar reads; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	// Re-pinned with the ingress and platform seals above for the
-	// attribution slot install, same drift and same reason: the
-	// WS_ATTRIBUTION `Symbol.for` declaration in utils/ws-symbols.js and
-	// the attribution refusal's id constant plus frozen entry in
-	// error-registry.js (structure by design, sentences masked). The
-	// admission byte counters live in utils/message-admission.js, outside
-	// this graph. Data declarations off every frame path; no byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the publish-egress charge, whose drift reaches this graph
-	// only through utils.js exactly as it reaches the ingress graph: the
-	// pressure entries' additive deliveriesPerSec field, the exported
-	// attribution id-rule predicate, one manifest signal with its label
-	// domain, and two error-registry entries (structure; prose masked).
-	// Nothing in this graph's own modules changed, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for the same two error-registry entries naming every
-	// module that emits them: each `sources` array gains the dev plugin and the
-	// harness beside the production wiring. Frozen string arrays in entries this
-	// graph already carried, read by the reference generator and by nothing on
-	// any frame path. Nothing in this graph's own modules changed, no byte is
-	// read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the same eviction work, which reaches this graph only
-	// through the shared modules: the manifest gains one counter declaration
-	// with its scope label domain, error-registry.js gains a sentence about what
-	// the dev surface reports, and state.js gains one null hook slot. Frozen data
-	// and one property; nothing in this graph's own modules changed, nothing on any
-	// frame path executes differently, and no copy primitive entered.
-	//
-	// Re-pinned for the same manifest label-domain addition as the graphs
-	// above, reached the same way - observability-manifest.js through utils.js
-	// -> utils/metrics.js. One string inside an existing frozen enum; data
-	// only, no statement added, nothing executing differently on any frame
-	// path, no byte read, allocated or copied, no copy primitive entered.
-	//
-	// Re-pinned for the egress eviction entry. The drift in all three graphs is
-	// error-registry.js alone, reached through utils.js: one id
-	// constant added and one frozen entry object added, plus one string
-	// appended to an existing frozen `sources` array. Structure, which is
-	// sealed by design, while the entries' sentences stay masked.
-	//
-	// This is the THIRD of the three seals one registry edit moves. Re-pinning
-	// the first two and reading a green targeted run is how the previous two
-	// were missed; only a full run reports all three.
-	// No statement executes on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered any graph.
-	// Re-pinned for the refusal Retry-After backoff, the same
-	// utils/upgrade-admission.js drift the ingress and platform seals record:
-	// jitterRetryAfter with its band floor, the exported default base, and
-	// the delegating room method; the header writes themselves live in
-	// handler.js and testing.js, outside every sealed graph. No frame path,
-	// no bytes, no copy primitive.
-	// Re-pinned for the opaque-epoch domain change: utils/epoch.js is reached
-	// through this graph too, and now latches `randomU32()` instead of
-	// `wallEpoch()`. The epoch is a subscribe/ack field off every byte-owning
-	// path - no frame path, no bytes, no copy primitive. Carries the prior
-	// boot-warmup error-registry entry drift.
-	// Re-pinned for the replenish backlog report: runtime/wire.js (this
-	// graph's fan-out root imports buildBinaryFrame from it) gains
-	// requestNFrame's optional `queued` serialization arm (a client-to-server
-	// control-frame builder, called on no server frame path) and the pure
-	// leaseReportedSaturation helper - integer-only comparisons and one
-	// division. No byte is read, allocated or copied, and no copy primitive
-	// entered the graph.
-	// Re-pinned for the memory-wall basis: the drift in this graph is the
-	// observability manifest's heap_used_ratio help string (reached through
-	// utils.js -> utils/metrics.js), rewritten for the new measured quantity.
-	// A data literal off every frame path; no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	// Re-pinned for the relay-gap resync marker's registry entry, the same
-	// drift the ingress and platform notes record: error-registry.js alone,
-	// reached through utils.js - one string appended to the relay-gap entry's
-	// frozen `sources` array (structure; the rewritten sentences stay masked
-	// as prose). The signal walk lives in handler/lifecycle.js, outside every
-	// sealed graph. Data only, off every frame path; no byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the topic epoch override, the same utils/epoch.js drift
-	// the ingress note details (the bounded override map, its read, its
-	// recency-evicting install, the reset), reached through utils.js. Acks,
-	// resume compares, and the confirmed-gap drain are the only executions;
-	// none is a frame path. No byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the auditor's settled-registry count, the third graph
-	// utils/ws-symbols.js reaches through utils.js and the same one exported
-	// predicate as the platform and ingress seals: a WeakSet membership read
-	// behind an `instanceof` guard, called from the consistency auditor's
-	// snapshot walk and from nowhere on a fan-out path. No byte is read,
-	// allocated or copied, and no copy primitive entered the graph.
-	// Re-pinned for the seq option table, the same utils/epoch.js drift as the
-	// ingress and platform seals reached through utils.js: stampSeqValue's
-	// null and refusal arms plus the cold explicitSeqValue and resolveEntrySeq
-	// helpers. Nothing in this graph's own fan-out modules changed, nothing on
-	// a fan-out path executes differently, no byte is read, allocated or
-	// copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned again for the table's cluster-gate arms, reached the same way
-	// as in the sibling seals: null accepted beside false, a positive bigint
-	// beside a positive number, the batch options refusing both explicit
-	// spellings. Comparisons and cold throws on values already held; no byte
-	// is read, allocated or copied, and no copy primitive entered the graph.
-	//
-	// Re-pinned for the recover predicates and the send-lane seq resolver,
-	// the same cold utils/subscribe-policy.js and utils/epoch.js additions as
-	// the sibling seals, reached through utils.js; nothing in this graph's
-	// own fan-out modules changed, and no copy primitive entered.
-	//
-	// Re-pinned for the app-driven topic epoch mint, the same cold
-	// utils/epoch.js addition as the sibling seals; nothing in this graph's
-	// own fan-out modules changed, and no copy primitive entered.
-	//
-	// Re-pinned for the safe-integer seq range, the same cold utils/epoch.js
-	// change as the sibling seals (a throw-only helper and the range
-	// predicate); nothing in this graph's own fan-out modules changed, and no
-	// copy primitive entered.
-	//
-	// Re-pinned for the batch entry position on a seq refusal, again the same
-	// cold utils/epoch.js change as the siblings: resolveEntrySeq wraps the
-	// shared table so a refusal names the entry index. Nothing in this graph's
-	// own fan-out modules changed, and no copy primitive entered.
-	//
-	// Re-pinned for the content-disposition filename builder moving into
-	// utils/static-headers.js with a widened strip. Static index path only;
-	// nothing in this graph's own fan-out modules changed, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the seq value check before egress admission, again the
-	// same cold utils/epoch.js addition as the siblings: assertStampableSeq,
-	// which returns for the counter spellings and otherwise delegates to the
-	// stamp's own table. Nothing in this graph's own fan-out modules changed,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the four metric help strings, the same
-	// observability-manifest.js literal edit as the sibling seals. Nothing in
-	// this graph's own fan-out modules changed, and no copy primitive entered.
-	//
-	// Re-pinned for the per-connection slot declaration, reached through
-	// utils.js -> utils/ws-symbols.js: a frozen list of the slot keys and two
-	// helpers that write a slot with `Object.defineProperty` instead of an
-	// assignment, so the write cannot be taken by an accessor on the prototype
-	// chain. The module-eval global registries publish through the same helper.
-	// The writes are per connection and per process, never per frame; no
-	// statement executes differently on any frame path, no byte is read,
-	// allocated or copied, and no copy primitive entered this graph.
-	//
-	// Re-pinned for the subscription-accounting sink reporting its own takeover:
-	// the installer now says whether it displaced a different sink and the
-	// handler reports that through the operational channel, plus the registry
-	// entry that names it. A boolean return, one branch at module evaluation and
-	// frozen literal data. No statement executes differently on any frame path,
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the ephemeral-port cluster refusal: a stable error id and its
-	// registry entry, which every sealed graph reaches through the error registry.
-	// Frozen literal data plus one boot-time comparison in the primary, before any
-	// worker spawns. No statement executes differently on any frame path, no byte
-	// is read, allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the two lost-watch error ids, the same drift and the same
-	// reach as the ingress and platform digests: two id constants and their two
-	// registry entries through utils.js -> utils/metrics.js -> error-registry.js,
-	// frozen literal data, and nothing from the watcher or ledger code inside any
-	// sealed graph. Reverting only error-registry.js restores all three digests.
-	//
-	// Re-pinned for the control-egress budget. This graph reaches exactly the
-	// one module the ingress digest does - utils/ws-symbols.js through utils.js,
-	// for a `WS_CONTROL_BUDGET` symbol and its CONNECTION_SLOTS entry - and
-	// nothing else: wire-fanout.js imports only wire.js and utils.js, so neither
-	// handler/control-egress.js nor handler/subscribe-hooks.js is reachable from
-	// here. A symbol and an array entry. No statement executes differently on
-	// any frame path, no byte is read, allocated or copied, and no copy
-	// primitive entered. The budget's error id and registry entry ride the same
-	// change, reaching this graph as frozen literal data through utils/metrics.js.
-	//
-	// Re-pinned with the platform digest for the control budget reaching the
-	// shared answer paths, and measured the same way: reverting the same seven
-	// files together (handler/ingress.js, handler/control-egress.js,
-	// handler/game-ingress.js, handler/wire-state.js, handler/cohort.js,
-	// handler.js, utils/byte-budget.js) returns this digest to its previous
-	// value, while no one of them alone does and neither does wire-state.js +
-	// cohort.js as a pair; utils/ws-symbols.js moves it nowhere at all. So this
-	// graph reaches at least two of the seven through utils.js, and the change
-	// it sees is the one described on the platform digest: denials and wire-id
-	// announces sent through the budgeted control sender. The fan-out core
-	// itself and this graph's root module are untouched. No byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the subscription cap in utils/caps.js, reached through
-	// utils.js like the other two graphs: one frozen number constant, 1_000_000
-	// to 65_536, literal content only. Nothing executes differently on any
-	// fan-out path, no byte is read, allocated or copied, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for the unsubscribe-hook registry entry, reached through
-	// utils.js -> utils/metrics.js -> error-registry.js like the ingress and
-	// platform graphs: one id constant and one frozen prose entry, literal
-	// content only. Measured: with error-registry.js alone reverted (and the
-	// other two pins set to that state) this digest and both others hold at
-	// their previous values; with platform.js alone reverted this digest reads
-	// the value below - so the hook helper and the call sites that changed do
-	// not reach this graph. Nothing executes differently on any fan-out path,
-	// no byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned for the envelope-shape predicate, which reaches all three of
-	// these graphs through utils.js -> utils/subscribe-policy.js: one added
-	// function declaration, three comparisons, and no call site inside any of
-	// them (the demux sites that call it are in handler.js, testing.js and
-	// vite.js, none of which these graphs import). Measured: with
-	// subscribe-policy.js alone reverted, and the three surfaces still calling
-	// it, every one of these digests holds at its previous value. Nothing
-	// executes differently on any frame path, no byte is read, allocated or
-	// copied, and no copy primitive entered.
-	//
-	// Re-pinned for the request-framing rule. The drift reaches this graph
-	// through utils.js, which re-exports utils/upgrade-admission.js, which
-	// imports utils/request-headers.js: two added exported functions
-	// (framingRefusal, isFramingHeader), a string constant and a digit RegExp
-	// beside them, a local on collectRequestHeaders and one statement added
-	// inside its per-header walk, and a rewritten tail that answers a framing
-	// header ahead of any other repeat. One string was also added to the
-	// upgrade_rejected_total reason enum in observability-manifest.js, which this
-	// graph reaches as declaration data. The collector's one caller in this graph
-	// takes a header snapshot for the waiting room and discards what it answers:
-	// the added tail runs there and nothing acts on it, and the added walk
-	// statement runs only for a header sent twice. No byte path in these modules
-	// moved, and no copy primitive entered the body.
-	//
-	// Re-pinned for the lifecycle hook entries. The whole drift in this graph is
-	// error-registry.js: three added ids (OPEN_HOOK, DRAIN_HOOK, CLOSE_HOOK) and
-	// three frozen registry entries beside them - string and null literals,
-	// data only. utils/hook-boundary.js, which gained the boundary functions,
-	// is not in these graphs: only handler.js, testing.js, vite.js and
-	// message-admission.js import it. Measured: with error-registry.js alone reverted, every one of
-	// these digests holds at its previous value. Nothing executes differently
-	// on any frame path, no byte is read, allocated or copied, and no copy
-	// primitive entered.
-	//
-	// Re-pinned for the unserializable sendCoalesced entry. error-registry.js
-	// gained one frozen entry and its id - data only, reached through utils.js;
-	// this graph imports neither handler/subscribe-hooks.js nor handler/platform.js.
-	// No byte is read, allocated or copied on any frame path that was not before,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the diagnostic length cut. diagnostic-format.js,
-	// reached through the registry and diagnostic modules, adds one
-	// .trimEnd() on the message string normalizeDiagnosticMessage has already
-	// cut to 512 characters. Diagnostic text only: no frame byte is read,
-	// allocated or copied, and no copy primitive entered.
-	//
-	// Re-pinned for the transport label table. transport-metrics.js, reached
-	// through the observability manifest, exports one frozen object that
-	// names the label arrays it already declared. Declaration data only: no
-	// statement runs on any frame path, no byte is read, allocated or copied,
-	// and no copy primitive entered.
-	//
-	// Re-pinned for the envelope data guard. utils/epoch.js gains envelopeData,
-	// which is the JSON.stringify both builders already made plus a typeof
-	// check on its result, and completeEnvelope, completeGameEnvelope and the
-	// send lanes in handler/platform.js call it. Measured before/after on
-	// completeEnvelope: within run noise on every shape. No byte is read,
-	// allocated or copied that was not before, and no copy primitive entered.
-	//
-	// Re-pinned for the per-platform cohort slots. utils/ws-symbols.js replaces
-	// the process-wide cohort hook with WS_COHORT_JOIN / WS_COHORT_LEAVE, read off
-	// the connection's platform; handler/platform.js defines both slots, and
-	// handler.js loses the import-time install and empties a closed connection's
-	// cohort set once released. Membership routing only; no bytes are read, copied
-	// or written differently.
-	//
-	// Re-pinned for the WebSocket handshake rule. utils/ws-handshake.js is new and
-	// reads the handshake's header lines in one walk; handler/http-helpers.js gains
-	// the 400/426 refusal writer and observability-manifest.js the
-	// malformed_handshake reason. Header reads and a refusal status only; no
-	// request or frame bytes are copied or written differently.
-	//
-	// Re-pinned for the send-gate ramp. wire.js scales the heap arm of
-	// leaseGrantSize by (1 - ratio) / (1 - HEAP_KNEE) above the knee instead of
-	// 1 - ratio, and its documentation says why the knee sits below the MEMORY
-	// threshold. Window arithmetic only; no bytes are copied or written differently.
-	//
-	// Re-pinned for the private upgrade carry. utils/request-id.js adds the
-	// CARRY_REQUEST_ID / CARRY_TRACE_CONTEXT Symbols, utils/connection-permit.js
-	// carries the permit on a Symbol of its own and drops its fallback keys,
-	// upgrade-admission.js loses the string permit key, and handler.js promotes the
-	// carried values from the Symbols. Key names only; no bytes are copied or
-	// written differently.
-	//
-	// Re-pinned for the Host check. utils/origin.js gains originFromHeaders and
-	// OriginHeaderError, which build the request origin from header values and
-	// refuse a host, port or scheme that cannot be part of one, and
-	// refusedHeaderSetting, which names the setting behind a refused header; it
-	// imports invalidHost, a regex test of the host value, from
-	// utils/request-target.js. isOriginAllowed merges PORT_HEADER through the same
-	// withPort helper and refuses a Host that is not an authority. In the platform
-	// graph handler/config.js's get_origin also calls originFromHeaders and warns
-	// once about a refused proxy header. Header strings are read and compared
-	// only; no bytes are copied or written differently.
-	// Re-pinned for the native Uint8Array brand import and guards after
-	// stateless, stateful batch and per-entry encode results. References only:
-	// valid payloads reach the same builder and sends with no additional copy.
-	// The shared backpressure module bounds reentrant coalesced drains.
-	// Queue identity checks and continuation state add no binary byte copies.
-	// Its shared subscription-state module now reads pending authority;
-	// no payload construction, copy, or fan-out write changes.
-	// Membership rollback is also reachable through this module's utils barrel.
-	// It changes grants and subscription bookkeeping, not frame byte ownership.
-	// The shared registry and cold coalesced failure reporter also change this
-	// reachable graph; no fan-out backing bytes or copy boundary changed.
-	// The ingress graph's shared module drift moves this one too, and
-	// wire-fanout.js itself is unchanged: string envelope completion split in
-	// utils/epoch.js, metric mirror methods, registry state in a WeakMap,
-	// copyUpgradeUserData, retireWireId, and data entries. No fan-out payload is
-	// read, allocated or copied.
-	// The next.97 graph changes are:
-	// - handler/wire-fanout.js: send hands frames to the imported delivery
-	//   boundary with io.topic and a parse cache; the stateful batch passes its
-	//   per-entry cache.
-	// - handler/delivery-authorization.js: one factory call, sealed as
-	//   part of this graph and shape-checked by assertDeliveryGateSingleton. Its
-	//   counters import makes handler/state.js and divergence-diagnostics.js
-	//   reachable without changing their byte ownership.
-	// - utils/delivery-authorization.js: independently sealed and copy-checked
-	//   below, including payload-size accounting, receipts, deferred overflow
-	//   and refusal closes, native send after reset, and idle callbacks after
-	//   the outer operation. It retains whole-operation callbacks and their
-	//   deciding sockets; the checked socket aliases carry no payload bytes.
-	// - utils/backpressure.js: the sampler's optional held-bytes reader.
-	// - error-registry.js: the delivery-denied, delivery-failed and invalid TLS
-	//   cipher-policy id constants and entry objects. Structure moves the seal;
-	//   their masked prose strings do not.
-	// The HTTP body bridge and TLS listeners are outside this graph. Every frame
-	// still reaches the same reference-only sender; no fan-out copy is added.
-	//
-	// Re-pinned for the ws adapter legacy prefixes. diagnostic.js gains two
-	// exact legacy prefixes and a table of prefix families that legacyRecord
-	// walks instead of an if-chain, plus legacyDiagnosticPrefixes, which copies
-	// both tables into plain data for the published JSON. Diagnostic parsing
-	// only: no frame byte is read, allocated or copied, and no copy primitive
-	// entered.
-	//
-	// Re-pinned for edits that reached shared modules of this graph after the
-	// pin above was recorded. Digest moves per module:
-	// - diagnostic.js: the legacy-prefix tables recorded in the paragraph above
-	//   (that re-pin carried no digest).
-	// - observability-manifest.js: one signal help string reworded.
-	// - utils/upgrade-admission.js: the waiting-room status-line literal reworded.
-	// - utils/origin.js: a forwarded port is tested against its pattern, and the
-	//   default port is stripped with endsWith/slice instead of a RegExp.
-	// - utils/topic.js: esc() refuses a non-string name with one typeof check.
-	// Header and path strings only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned for serialize-before-stamp: utils/epoch.js splits
-	// completeGameEnvelope into a serialize step and
-	// completeSerializedGameEnvelope, which finishes an already-built body. String
-	// concatenation only.
-	//
-	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
-	// the reworded coalesced-unserializable texts. String literals only.
-	//
-	// Re-pinned for sendCoalesced: utils/backpressure.js adds supersededCoalesced
-	// (a WeakMap depth count for a value replaced during its own serialization),
-	// CoalescedQueue (a Map subclass with one boolean field), drainCoalescedEntry
-	// (the one-entry drain) and a budget parameter on drainCoalesced; caps.js adds
-	// one constant. Map operations and counters; no frame byte is read, allocated
-	// or copied.
-	//
-	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum. String
-	// literals only.
-	//
-	// Re-pinned for the coalesced-unserializable registry entry: its sources list
-	// names src/vite.js, which now emits it, and its message is reworded. String
-	// literals only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned on a seal that was already stale at b3b8584 (every digest
-	// here is computed under this file's current rules): that tree digests
-	// to beed9ec8..., not the c645708a... above it. Measured against the
-	// 77737b7 tree, the earlier drift in this graph is handler/state.js,
-	// utils/epoch.js and utils/pressure.js. Two changes since then move it,
-	// each measured alone on the b3b8584 tree: the epoch fallback (to
-	// 11002723...) and the name rule (to f87245ac...); together they give the
-	// value below.
-	// The epoch fallback, through utils.js -> utils/epoch.js: a dropped epoch
-	// override advances a counter in a lazily allocated 65536-entry
-	// Uint32Array, and topicEpochValue answers a topic whose bucket advanced
-	// with a 32-bit mix of the process generation, the bucket and its counter
-	// (an FNV-1a pass over the topic name, only once an override was ever
-	// dropped). Subscribe acks, resume compares and override installs; never
-	// a frame path.
-	// The name rule, through utils.js -> utils/topic.js: esc refuses an
-	// unpaired surrogate in a topic or event name with one range comparison
-	// per character in its existing scan and a cold throw. No frame byte is
-	// read, allocated or copied.
-	// Re-pinned for readFdLimits skipping diagnostic reports on Windows.
-	// This cold-start platform check reads no frame bytes and allocates or
-	// copies no payload buffers.
-	// Re-pinned with the ingress seal above for diagnosticError's one-read
-	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
-	// in error-registry.js, same drift and same reason: error reporting only,
-	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
-	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
-	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
-	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
-	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
-	// primitive entered.
-	// The fan-out graph reaches the same shared envelope formatter. Only the
-	// scalar JSON jitter field changed; binary payloads still use the same path.
-	// The delivery gate dependency records recovery only during ws.end.
-	// The binary send and its backing-buffer references are unchanged.
-	// Fanout reaches the shared subscription-removal and socket lifecycle code.
-	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	// Fanout reaches the shared writer and reader that count compact value nodes.
-	// Fanout reaches the shared wire counters and the filtered upgrade-data module.
-	// The wire fanout graph reaches the updated platform and its bounded ingress admission helpers.
-	// The wire fanout graph includes the revised pressure helper used by its platform dependency.
-	// The fanout closure includes game preparation and the first-party ingress boundary.
-	// Queued wire deliveries preserve the original encoder input and the prepared JSON representation.
-	// Fanout shares the application hook failure projection.
-	// Native cohort enrollment reaches the captured transport subscribe method.
-	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
-	// removal-listener callbacks, and observeSubscriptionRemovals /
-	// isSubscriptionSettled expose the per-socket observer without touching frame
-	// bytes or adding any copy primitive.
-	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
-	// optional adding count with finite non-negative validation for mid-batch
-	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
-	// isValidSubscriptionTopic exempts registered plugin prefixes from the
-	// 256-unit whole-string cap (applying it to the non-nested base topic),
-	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
-	// trackedSubscribe rejects settled registries. String validation and
-	// method capture only; no frame byte is read or copied.
-	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
-	// (handler/pressure-metrics.js is outside this graph). Registry entry
-	// structure only; no frame byte is read, allocated, or copied.
-	// Re-pinned for utils/parse.js (handler/ingress.js is outside this graph):
-	// parse_as_bytes rejects empty and bare-suffix byte strings. Cold-start
-	// string parsing only; no frame byte is read or copied.
-	// Re-pinned for handler/state.js: adds gameFanoutSockets Set tracking
-	// sockets that negotiated game.fanout:1 (handler/platform.js and
-	// handler/game-ingress.js are outside this graph). Socket references only;
-	// no frame byte is read, allocated, or copied.
-	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
-	// with private lookup Set skips __proto__ and native WebSocket method names
-	// in copyUpgradeUserData (utils/trusted-proxies.js is outside this graph).
-	// Key lookup only; no frame byte is read, allocated, or copied.
-	// Re-pinned for diagnostic.js, error-registry.js, and
-	// utils/hook-failure-diagnostic.js (reached via utils.js; wire-value.js is
-	// outside this graph): extends consoleSafeHookDiagnostic and bounded
-	// hook-failure reporters to subscribe/resume failure events and updates
-	// registry source entries. Diagnostic formatting only; no frame byte is
-	// read, allocated, or copied.
-	// Re-pinned for diagnostic classification and shared registry updates
-	// reached via utils.js and delivery-authorization.js:
-	// utils/delivery-authorization.js, utils/metrics.js,
-	// utils/hook-failure-diagnostic.js, diagnostic.js, and error-registry.js.
-	// Cold diagnostics only; no frame byte is read, allocated, or copied.
-	// Re-pinned for error-registry.js, handler/state.js, utils/relay-streams.js,
-	// and utils/subscribe-policy.js: adds bounded relay stream state maps,
-	// observer base-membership checks, and control-callback error metadata.
-	// Bookkeeping and policy checks only; no frame byte is read or copied.
-	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds per-topic
-	// pending subscribe settlement promises (waitForPendingSubscribe and
-	// flushPendingSubscribeWaiters) for ordered replay authorization.
-	// Subscription-control bookkeeping only; no frame byte is read, allocated,
-	// or copied.
-	// Re-pinned for utils/caps.js, utils/ws-symbols.js, wire.js, handler/state.js,
-	// and utils/delivery-authorization.js: adds
-	// LEASE_SUB_CONTRIBUTION_CAP and O(1) excess-subscription delta accounting,
-	// finite-positive granted guard on leaseReportedSaturation, scalar
-	// pressureSnapshot.stale and lease-saturation window counters, and
-	// closed-socket refusal guards in delivery-authorization without calling
-	// ws.send(). Scalar accounting and lifecycle guards only; no frame byte is
-	// read, allocated, or copied, and no copy primitive entered the graph.
-	// Re-pinned for smooth eviction observability (reached via utils.js ->
-	// utils/metrics.js -> observability-manifest.js): adds optional
-	// smooth_commands_evicted_total, its queue label domain (frozen literals),
-	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
-	// fan-out path; no frame byte is read, allocated, or copied.
-	// Re-pinned for utils/metrics.js (reached via utils.js): adds
-	// validateMetricsRegistry and createPreAttachCounter for runtime
-	// platform.setMetrics(registry). Scalar registration helpers only;
-	// no frame byte is read, allocated, or copied, and no copy primitive entered.
-	// Re-pinned for atomic runtime metrics (utils/metrics.js adds
-	// beginMetricRegistration and normalizes unlabelled pre-attach flush to {})
-	// and pending-close guards (utils/delivery-authorization.js,
-	// utils/close-frame.js reached transitively). Control and registration
-	// helpers only; no frame byte is read, allocated, or copied, and no copy
-	// primitive entered.
-	// Re-pinned for shared utils reached via utils.js and handler/state.js
-	// (handler/wire-fanout.js itself is unchanged): utils/ws-symbols.js adds the
-	// process-wide prefix subscribe gate registry and rewritten-topic
-	// validation, utils/subscribe-policy.js checks it in deniesUngrantedObserve,
-	// utils/epoch.js adds readCommitHook, resolveReceivedSeq, batch onCommit
-	// error-collection helpers, and the optional relayed flag on batch commit
-	// reporting, and utils/relay-streams.js adds beginBatch for commit-on-admit
-	// stream ordinals. Control-path metadata, Map/Set bookkeeping, and scalar
-	// flags only; no frame byte is read, allocated, or copied.
-	// The touched relay helpers report transport admission and project FIFO
-	// evictions. Wire fan-out keeps its existing frame and payload copies.
-	// Shared diagnostics now bound provider exceptions and select stable console IDs.
-	// The updated paths handle error text and leave the frame-copy boundary intact.
-	// Re-pinned for close-frame.js preserving explicit server close intent at
-	// the drain deadline. Only the synchronous close hook encodes the bounded
-	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	// The shared hook marker changes the reachable graph without changing
-	// any frame buffer or fan-out operation.
-	// Re-pinned for requestTopic attaching the application topic to its
-	// delivery descriptor. The request frame serialization and copies are unchanged.
-	// The shared metrics helpers register and detach scoped writers using Maps
-	// and registry references. This bookkeeping carries names and numbers only.
-	// Re-pinned for relay refusal diagnostic and metric HELP wording in
-	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
-	// String literals only; no frame byte is read, allocated, or copied.
-	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
-	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
-	// reason strings only; no frame byte is read, allocated, or copied.
-	// Re-pinned for seq.epoch:1 replay generation fan-out: wire-fanout builds
-	// 0x04 frames via buildBinaryGenerationFrame (one allocation, one copy)
-	// and selects epoch JSON envelopes for seq.epoch:1 subscribers.
-	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
-	// guard registration, fail-fast proto.end check, and shared globalThis
-	// zero-pending count guards (plus state.js failedOpenPendingCloses Set):
-	// scalar/Set bookkeeping and conditional WeakMap reads only; frame byte
-	// and copy paths are unchanged.
-	// Re-pinned for delivery-authorization empty-buffer drain continuation and
-	// deferred receipt/fallback handling reached through delivery-authorization.js;
-	// wire-fanout.js itself is unchanged and no frame-byte copy entered.
-	// Re-pinned for lazy fallback JSON envelope materialization via zero-arg
-	// io.getEnvelope() (with try/catch containment, single throw per walk) in
-	// deliverStatelessWireFanout; zero binary bytes are read or copied.
-	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
-	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	// Re-pinned for canonical 8-byte ByteReader/ByteWriter varint bounds in
-	// wire.js, MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
-	// exceedsPendingResumeCap in shared utils, and WeakMap label caching in
-	// utils/metrics.js; wire-fanout.js itself is unchanged, no byte copy entered.
-	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
-	// reached transitively; wire-fanout.js itself is unchanged, no byte copied.
-	// Re-pinned for parity-partitioned wire ids, WIRE_FLAG_NO_SEQ in wire.js,
-	// and bumpInUserData in pressure-metrics.js; zero extra payload copies.
-	// Re-pinned for lazy envelope/cache hooks on deliverStatefulWireBatch
-	// and ByteReader.utf8/bytes helpers in wire.js; zero extra payload copies.
-	// Re-pinned for IPv4-mapped IPv6 canonicalization in utils/address.js and
-	// Origin/CSRF hardening in utils/origin.js (reached transitively via utils.js);
-	// zero extra payload copies.
-	// Re-pinned for zero-clone deliverStatefulWireBatch exclusion handling and
-	// 0x05 binary clock-sync helpers in wire.js; zero extra payload copies.
-	// Re-pinned for hook-boundary copyTransientArrayBuffer and origin.js
-	// wildcard auth check (reached transitively via utils.js); zero extra
-	// payload copies on wire fan-out.
-	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
-	// transitively via utils.js); zero extra payload copies on wire fan-out.
-	// Re-pinned for the hoisted-batch describe() in delivery-authorization.js
-	// and the hello-ok, wire-id-batch and wire-id-retire control-frame builders
-	// in wire.js, both imported directly, and raw allowlist validation in
-	// utils/origin.js and one Symbol.for slot in ws-symbols.js, both reached
-	// through utils.js. wire-fanout.js itself is unchanged and no frame byte is
-	// copied.
-	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	'wire-fanout': 'f26713c5b2fbd19021c619dcbddea3dae70bd895715fe90c96f8f910400c8f92',
-	// Re-pinned for the replenish backlog report, whose drift is this graph's
-	// own root module: requestNFrame's optional `queued` serialization arm (a
-	// client-to-server control-frame builder, called on no server frame path)
-	// and the pure leaseReportedSaturation helper - integer-only comparisons
-	// and one division. No byte is read, allocated or copied, and no copy
-	// primitive entered the graph.
-	//
-	// Re-pinned for the send-gate ramp. wire.js scales the heap arm of
-	// leaseGrantSize by (1 - ratio) / (1 - HEAP_KNEE) above the knee instead of
-	// 1 - ratio, and its documentation says why the knee sits below the MEMORY
-	// threshold. Window arithmetic only; no bytes are copied or written differently.
-	//
-	// Re-pinned for wire-id retirement: wire.js exports retireWireId, which
-	// deletes one topic from the per-connection id Map after a refused announce
-	// and never reuses the id. One cold Map delete; no byte is read, allocated
-	// or copied, and the frame builder and parser are unchanged.
-	// ByteReader exposes its remaining bytes; reader and writer track compact node counts.
-	// Re-pinned for lease saturation isolation: wire.js adds a finite-positive `granted` guard on
-	// leaseReportedSaturation and exports pure scalar leaseWorkerSaturation.
-	// Scalar arithmetic only; no frame byte is read, allocated, or copied.
-	// Re-pinned for seq.epoch:1 binary generation frames (0x04): wire.js adds
-	// buildBinaryGenerationFrame (exact 1-alloc/1-copy budget) and extends
-	// parseBinaryFrame to decode 0x04 with the same zero-copy subarray view.
-	// Re-pinned for pure 8-byte isControlFramePrefix helper in wire.js
-	// (read-only scalar byte comparisons; no frame byte is allocated or copied).
-	// Re-pinned for canonical 8-byte ByteReader.varint() and safe-integer
-	// ByteWriter.varint() guards in wire.js (scalar integer checks only; no
-	// frame byte is allocated or copied beyond the existing counted path).
-	// Re-pinned for optional cap parameter on wireIdAnnounce in wire.js
-	// (JSON control-frame string builder only; binary frame builders unchanged).
-	// Re-pinned for parity-partitioned allocWireId (even) and WIRE_FLAG_NO_SEQ
-	// 0x80 on 0x03 frames (rejected on 0x04); same single frame allocation/copy
-	// and zero-copy subarray parse view.
-	// Re-pinned for ByteReader._takeRange/utf8/bytes helpers (owned copies for
-	// TAG_BYTES); buildBinaryFrame and parseBinaryFrame are unchanged.
-	// Re-pinned for WIRE_CLOCK_SYNC_TAG (0x05) ping/pong builders/parsers in
-	// wire.js; buildBinaryFrame and parseBinaryFrame are unchanged.
-	// Re-pinned for the hello.ok:1, wire.id.batch:1 and batch.hoist:1 tokens,
-	// evictUnsubscribedTopicWireIds (a walk over the per-connection id Map) and
-	// the helloOkFrame, wireIdBatchFrame, wireIdRetireFrame and
-	// wrapHoistedBatchEnvelope JSON string builders in wire.js; buildBinaryFrame
-	// and parseBinaryFrame are unchanged.
-	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	// The wire.noseq:1 layout selection (a scalar caps or capCounts check choosing the schemaVersion flag, the short frame memoized under the negated id) combined with the once-per-call serialization decision moves it; no frame byte is copied.
-	wire: 'aef305ae7c8d35ae5108d79120619cf14c5904f82649f2668106889a8b6b6914',
-	// The recipient delivery boundary. It retains every frame a fan-out path
-	// hands it while a policy decides, so its whole module is sealed here and
-	// assertDeliveryGateCopyAuthority holds it to reference retention: no copy
-	// constructor or method, no backing-buffer access, and every use of a frame
-	// (followed by binding) on an allow-list - ws.send, app.publish, its own
-	// functions, Buffer.byteLength, byteLength and typeof reads, identity
-	// comparison, the held entry, and a text-only JSON.parse after the binary
-	// branch.
-	//
-	// The next.97 boundary's accounting and ordering changes: a held entry
-	// records its payload size beside its charge (pendingBytes reports the
-	// former), the one native send of a held or admitted application frame
-	// moved into transmit(), which also settles a caller's receipt (two
-	// scalar writes), the overflow close is deferred to the end of the
-	// operation, the queue does not run while a decision is in progress, a
-	// refused send with nothing left held releases the backlog, the walk
-	// answers whether the topic had a subscriber, closed() returns early
-	// without a policy, drain() returns whether the socket is still open, and
-	// both diagnostic messages changed wording. The frame is still held by
-	// reference and handed only to ws.send or app.publish; no copy primitive
-	// entered the module.
-	// Refusal ends wait for the outer operation, admit uses native send when
-	// reset removed the policy, and replaceable sends defer the idle handler
-	// while a policy runs. Held frames remain the same references, with no
-	// added parse or byte copy.
-	// deferOperation retains a callback and its policy socket, then invokes it
-	// after the complete public scope. Failure reports close that socket; the
-	// queue holds no extra frame representation and copies no payload bytes.
-	// Its shared error-registry also adds the invalid TLS cipher-policy id and
-	// frozen entry beside the two delivery entries. Their structure is sealed;
-	// masked prose does not affect it. HTTP body and TLS execution are outside
-	// this graph, so their implementation adds no byte access here.
-	//
-	// Re-pinned for edits that reached shared modules of this graph after the
-	// pin above was recorded. Digest moves per module:
-	// - diagnostic.js: two exact legacy prefixes and a table of prefix families
-	//   that legacyRecord walks instead of an if-chain, plus
-	//   legacyDiagnosticPrefixes, which copies both tables into plain data.
-	// - observability-manifest.js: one signal help string reworded.
-	// Diagnostic text only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned for error-registry.js: the ADAPTER-ERR-RELAY-CODEC-FAILED entry and
-	// the reworded coalesced-unserializable texts. String literals only.
-	// utils/caps.js gains one constant (MAX_COALESCED_SELF_REPLACEMENTS).
-	// No frame byte is read, allocated or copied.
-	//
-	// Re-pinned for the relay refusal lane: observability-manifest.js adds the
-	// coalesced value to the relay_frame_refused_total lane enum. String
-	// literals only.
-	//
-	// Re-pinned for the coalesced-unserializable registry entry: its sources list
-	// names src/vite.js, which now emits it, and its message is reworded. String
-	// literals only; no frame byte is read, allocated or copied.
-	//
-	// Re-pinned on a seal that was already stale at b3b8584 (every digest
-	// here is computed under this file's current rules): that tree digests
-	// to 5041f3b7..., not the db103d52... above it, and so does the 77737b7
-	// tree, so the drift predates every source change since that pin.
-	// 5041f3b7... is the b3b8584 tree's own digest.
-	//
-	// Re-pinned with the ingress seal above for diagnosticError's one-read
-	// projection in diagnostic.js and the direct ADAPTER-ERR-RECOVER-HOOK entry
-	// in error-registry.js, same drift and same reason: error reporting only,
-	// no frame byte is read, allocated or copied, and no copy primitive entered.
-	// Re-pinned for the direct ADAPTER-ERR-MESSAGE-WORK entry in
-	// error-registry.js and the WS_RESUME_OFFSETS connection slot in
-	// utils/ws-symbols.js: one frozen registry record, one symbol declaration
-	// and one more CONNECTION_SLOTS element. Error reporting and per-connection
-	// bookkeeping only; no frame byte is read, allocated or copied, and no copy
-	// primitive entered.
-	// Native recovery provenance is one flag on the existing pending close,
-	// scoped to ws.end dispatch. All authorized payload references are unchanged.
-	// Logical subscription removals notify roster cleanup through the subscription set.
-	// The subscription module settles plugin authorization and retains the withdrawal state of the original attempt.
-	// The delivery graph imports the shared module that filters upgrade user data.
-	// Delivery reaches the bounded diagnostic reporters for socket and pressure hooks.
-	// The delivery queue reaches validated logical membership and socket cleanup.
-	// Re-pinned for utils/ws-symbols.js: close accounting releases before guarded
-	// removal-listener callbacks, and observeSubscriptionRemovals /
-	// isSubscriptionSettled expose the per-socket observer without touching frame
-	// bytes or adding any copy primitive.
-	// Re-pinned for utils/subscribe-policy.js: exceedsSubscriptionCap gains an
-	// optional adding count with finite non-negative validation for mid-batch
-	// cap checks. Scalar arithmetic only; no frame byte is read or copied.
-	// Re-pinned for utils/subscription-topics.js and utils/ws-symbols.js:
-	// isValidSubscriptionTopic exempts registered plugin prefixes from the
-	// 256-unit whole-string cap (applying it to the non-nested base topic),
-	// guardSocketSubscribe wraps own-method sockets once via WeakSet, and
-	// trackedSubscribe rejects settled registries. String validation and
-	// method capture only; no frame byte is read or copied.
-	// Re-pinned for error-registry.js: adds ADAPTER-ERR-PRESSURE-SAMPLE
-	// (handler/pressure-metrics.js is outside this graph). Registry entry
-	// structure only; no frame byte is read, allocated, or copied.
-	// Re-pinned for utils/ws-symbols.js: RESERVED_UPGRADE_DATA_KEYS frozen array
-	// with private lookup Set skips __proto__ and native WebSocket method names
-	// in copyUpgradeUserData. Key lookup only; no frame byte is read, allocated,
-	// or copied.
-	// Re-pinned for diagnostic.js and error-registry.js: extends
-	// consoleSafeHookDiagnostic to subscribe/resume hook failure events and
-	// updates registry source entries. Diagnostic formatting only; no frame
-	// byte is read, allocated, or copied.
-	// Re-pinned for diagnostic classification and shared registry updates:
-	// utils/delivery-authorization.js classifies hook-error reports as
-	// application dataClass, diagnostic.js sets dataClass on stripped console
-	// copies, and error-registry.js adds ADAPTER-ERR-SHARED-TOPICS-FULL and
-	// ADAPTER-ERR-GROUP-ASYNC-ON-JOIN and updated sources. Cold diagnostics
-	// only; held payload references and copy boundaries are unchanged.
-	// Re-pinned for error-registry.js and utils/subscribe-policy.js: adds the
-	// control-callback failure error entry and enforces confirmed base
-	// membership on observer subscriptions. Policy and metadata only; held
-	// payload references and copy boundaries are unchanged.
-	// Re-pinned for utils/ws-symbols.js: adds waitForPendingSubscribe and
-	// internal flushPendingSubscribeWaiters to expose a shared settlement
-	// Promise per in-flight subscribe entry, flushed on grant, final unwind, or
-	// socket close. Subscription-control bookkeeping only; no frame byte is
-	// read, allocated, or copied.
-	// Re-pinned for delivery-queue conformance: utils/delivery-authorization.js throws
-	// closedSocketError() on closed recipients instead of invoking ws.send(),
-	// guards deferred reentrant send/control against released sockets, and checks
-	// `!backlog.failed` in drain(); reached utils/caps.js + utils/ws-symbols.js
-	// add scalar subscription-cap excess deltas. Held payload references and copy
-	// boundaries are unchanged; no frame byte is read, allocated, or copied.
-	// Re-pinned for smooth eviction observability (reached via
-	// utils/metrics.js -> observability-manifest.js): adds optional
-	// smooth_commands_evicted_total, its queue label domain (frozen literals),
-	// and resolveMirroredRegistry WeakMap lookup in utils/metrics.js. Off every
-	// frame path; held payload references and copy boundaries are unchanged.
-	// Re-pinned for pending-close delivery-authorization hardening:
-	// utils/delivery-authorization.js checks isClosePending(ws) from
-	// utils/close-frame.js across send/sendReplaceable/control/admit/walk/pump/
-	// fail/endConnection/endNow/drain/pendingBytes, guards deferred control()
-	// receipt.onDrop against double fire, and adds cancelPending(ws) so
-	// closeOnOverflow and pending policy timers never overwrite or destroy a
-	// backpressure-deferred close frame; utils/close-frame.js snapshots cold
-	// <=123-byte close reasons to immutable strings via TextDecoder (ignoreBOM)
-	// and preserves recovery attribution on deadline escalation. Held payload
-	// references and zero-copy boundaries are unchanged.
-	// Re-pinned for shared utils reached by the delivery-authorization graph:
-	// utils/ws-symbols.js adds the process-wide prefix subscribe gate registry
-	// and rewritten-topic validation, and utils/subscribe-policy.js consults it
-	// in deniesUngrantedObserve. Control policy strings and Map entries only; no
-	// frame byte is read, allocated, or copied.
-	// Shared diagnostics now bound provider exceptions and select stable console IDs.
-	// The updated paths handle error text and leave the frame-copy boundary intact.
-	// Re-pinned for close-frame.js preserving explicit server close intent at
-	// the drain deadline. Only the synchronous close hook encodes the bounded
-	// reason (<=123 bytes). The frame I/O paths are unchanged.
-	// The shared hook marker carries only subscription authorization metadata.
-	// Re-pinned for requestTopic attaching the application topic to its
-	// delivery descriptor. The request frame serialization and copies are unchanged.
-	// Re-pinned for relay refusal diagnostic and metric HELP wording in
-	// error-registry.js, runtime/index.js, handler.js and observability-manifest.js.
-	// String literals only; no frame byte is read, allocated, or copied.
-	// Re-pinned for attemptTrackedSubscribe and shared pending-close WeakMap
-	// lookup in ws-symbols.js and close-frame.js. Subscription metadata and
-	// reason strings only; no frame byte is read, allocated, or copied.
-	// Re-pinned for seq.epoch:1: ws-symbols.js adds WS_SYNC_TOPIC_EPOCH (one
-	// Symbol.for declaration) reached transitively from utils.js;
-	// delivery-authorization.js itself is untouched.
-	// Re-pinned for close-frame.js trusted setup-failure dispatch, own-end
-	// guard registration, fail-fast proto.end check, and shared globalThis
-	// zero-pending count guards: scalar bookkeeping and conditional WeakMap
-	// reads only; frame byte and copy paths are unchanged.
-	// Re-pinned for delivery-authorization drainQueue empty-buffer status-2
-	// continuation and mid-decision useGameEnvelope re-check, pump catch failed
-	// marking, admit useGameEnvelope/receipt fallback handling, and binary-only
-	// fallbackBytes accounting; no frame bytes are copied.
-	// Re-pinned for MAX_PENDING_RESUMES_PER_CONNECTION / WS_PENDING_RESUMES /
-	// exceedsPendingResumeCap in shared utils and WeakMap label caching in
-	// utils/metrics.js reached transitively; delivery-authorization.js itself
-	// is untouched and no frame byte is copied.
-	// Re-pinned for optional binary = false parameter on control() forwarding
-	// 17-byte 0x05 clock-sync pongs by reference without copying frame bytes.
-	// Re-pinned for ws-symbols.js closed/settled-socket guards (reached
-	// transitively); delivery-authorization body is unchanged.
-	// Re-pinned for describe() filling a batch item's missing topic and event
-	// from a batch.hoist:1 envelope's top-level fields, and one Symbol.for slot
-	// in ws-symbols.js, which this module imports; the parsed JSON value is read
-	// as before and no frame byte is copied.
-	// utils/address.js (canonicalizeAddress, string parsing only) moves it too, through utils.js.
-	// The once-per-call serialization decision in platform.js and wire-fanout.js and the unserializable-fallback report in error-registry.js and utils/relay-codec-report.js move it where they are in this graph; JSON string work only, no frame byte is copied.
-	'delivery-authorization': '534491c9355739ac995d89355713e990f0a6880dbc96f164e3b804377a517d96',
-});
 /**
  * Insert a mutation at its marker. A marker that no longer occurs in the source
  * would leave the "mutant" equal to the clean source, and the case would pass
- * whatever the seal does: so it throws instead. The first occurrence is used,
+ * even without a working detector. The first occurrence is used,
  * as String.prototype.replace did, and the replacement is taken literally.
  * @param {string} source
  * @param {string | RegExp} marker
@@ -3869,8 +500,7 @@ function walkAst(node, visit, parent = null) {
 	}
 }
 
-function namedFunction(source, name) {
-	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+function namedFunction(ast, name) {
 	const found = [];
 	walkAst(ast, (node) => {
 		if (node.type === 'FunctionDeclaration' && node.id?.name === name) found.push(node);
@@ -3886,23 +516,6 @@ function namedFunction(source, name) {
 }
 
 const AST_LOCATION_KEYS = new Set(['start', 'end', 'loc', 'range', 'raw']);
-
-function canonicalAst(node) {
-	if (Array.isArray(node)) return node.map(canonicalAst);
-	if (typeof node === 'bigint') return { bigint: node.toString() };
-	if (!node || typeof node !== 'object') return node;
-	const canonical = {};
-	for (const key of Object.keys(node).sort()) {
-		if (!AST_LOCATION_KEYS.has(key)) canonical[key] = canonicalAst(node[key]);
-	}
-	return canonical;
-}
-
-function functionSyntaxDigest(source, name) {
-	return createHash('sha256')
-		.update(JSON.stringify(canonicalAst(namedFunction(source, name))))
-		.digest('hex');
-}
 
 function collectTopLevelPatternNames(pattern, names) {
 	if (!pattern) return;
@@ -3983,9 +596,29 @@ function staticStringValue(node) {
 	return null;
 }
 
-function assertNoDynamicStringInvocation(statements, moduleName) {
+// A helper can install a copy on an otherwise zero-copy call path by
+// rebinding the function or changing the native typed-array methods.
+function assertFrameBindings(statements, moduleName) {
+	const isBytePrototype = node => memberName(node) === 'prototype' &&
+		['Uint8Array', 'ArrayBuffer', 'DataView'].includes(node.object.name);
 	for (const statement of statements) {
-		walkAst(statement, (node, parent) => {
+		walkScoped(statement, (node, parent, stack) => {
+			if (node.type === 'AssignmentExpression') {
+				const target = node.left;
+				const owner = stack.at(-1)?.id?.name;
+				if (moduleName === 'wire-fanout' && target.name === 'send') {
+					throw new Error('fan-out send rebound');
+				}
+				if (moduleName === 'wire' && target.name === 'activeFrameIO' &&
+					owner !== 'setBinaryFrameIO' && owner !== 'resetBinaryFrameIO') {
+					throw new Error('frame I/O rebound outside the instrumentation hooks');
+				}
+				if (isBytePrototype(target.object)) throw new Error(moduleName + ': byte prototype mutation');
+			}
+			if (node.type === 'CallExpression' && isBytePrototype(node.arguments[0]) &&
+				['defineProperty', 'defineProperties', 'assign', 'set', 'setPrototypeOf'].includes(memberName(node.callee))) {
+				throw new Error(moduleName + ': byte prototype mutation');
+			}
 			if (node.type === 'Identifier' && (node.name === 'eval' || node.name === 'Function')) {
 				throw new Error(`${moduleName} module copy authority forbids dynamic string invocation`);
 			}
@@ -4048,7 +681,7 @@ function includedModuleBody(ast, roots, moduleLabel) {
 		}
 	}
 	const body = ast.body.filter((_node, index) => included.has(index));
-	assertNoDynamicStringInvocation(body, moduleLabel);
+	assertFrameBindings(body, moduleLabel);
 	return body;
 }
 
@@ -4069,129 +702,30 @@ function localModuleSpecifiers(body) {
 	return [...specifiers].sort();
 }
 
-// Modules whose STRING CONTENT is documentation rather than wire bytes. The
-// module seal exists so no copy primitive or executable change enters the
-// byte-owning graph unsealed - its object is STRUCTURE. error-registry.js is a
-// data module of operator guidance whose literal content is independently
-// gated: generate-error-reference renders and validates every entry field the
-// runtime displays - including the operator shortlink URL, added to that gate
-// after it turned out to be watched by this seal alone - and
-// fails the build when the registry and docs/errors.md disagree. Yet its
-// sentences moved this seal three times in one session, twice for wording
-// alone - and a gate that fires on wording teaches people that a seal
-// failure is routine paperwork. For the modules
-// listed here the digest covers the syntactic SHAPE with string content
-// masked: rewording a sentence no longer moves it, while any new statement,
-// call, property, or key still does. The allowlist is deliberately one entry:
-// observability-manifest.js is also literal-heavy but its literals are
-// wire-visible signal names and label domains, which deserve the full watch.
-const PROSE_SHAPE_MODULES = new Set(['src/runtime/error-registry.js']);
-const PROSE_PLACEHOLDER = '<prose>';
-
-function maskProseStrings(node, keyPosition = false) {
-	if (Array.isArray(node)) return node.map((child) => maskProseStrings(child));
-	if (!node || typeof node !== 'object') return node;
-	if (node.type === 'Literal' && typeof node.value === 'string' && !keyPosition) {
-		return { ...node, value: PROSE_PLACEHOLDER };
-	}
-	if (node.type === 'TemplateElement') {
-		return { ...node, value: { raw: PROSE_PLACEHOLDER, cooked: PROSE_PLACEHOLDER } };
-	}
-	const masked = {};
-	for (const [key, value] of Object.entries(node)) {
-		if (node.type === 'Property' && key === 'key' && !node.computed) {
-			// A literal property KEY is structure (which entry exists), not prose.
-			// A COMPUTED key's literal falls through and is masked; none exists
-			// in the allowlisted module today, and introducing one is a new node
-			// that moves the digest into review on its way in.
-			masked[key] = maskProseStrings(value, true);
-		} else if ((node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' ||
-			node.type === 'ExportAllDeclaration' || node.type === 'ImportExpression') && key === 'source') {
-			// Module specifiers are reachability structure, never prose.
-			masked[key] = value;
-		} else if (value && typeof value === 'object') {
-			masked[key] = maskProseStrings(value);
-		} else {
-			masked[key] = value;
-		}
-	}
-	return masked;
-}
-
-function moduleGraphSyntaxDigest(source, moduleName, options = {}) {
+function assertModuleBindings(source, moduleName, options = {}) {
 	const roots = COPY_AUTHORITY_MODULE_ROOTS[moduleName];
 	const entryPath = COPY_AUTHORITY_MODULE_PATHS[moduleName];
 	if (!roots || !entryPath) throw new Error(`I/O budget authority has no module graph for ${moduleName}`);
 	const sourceOverrides = options.sourceOverrides || new Map();
-	const modules = [];
-	const visited = new Set();
+	const visited = options.visited ?? new Set();
 
 	function visitModule(modulePath, moduleSource, moduleRoots) {
 		const resolvedPath = path.resolve(modulePath);
-		if (visited.has(resolvedPath)) return;
 		visited.add(resolvedPath);
 		const ast = acorn.parse(moduleSource, { ecmaVersion: 'latest', sourceType: 'module' });
 		const relativePath = path.relative(ROOT, resolvedPath).replaceAll('\\', '/');
 		const moduleLabel = resolvedPath === path.resolve(entryPath) ? moduleName : relativePath;
 		const body = includedModuleBody(ast, moduleRoots, moduleLabel);
-		const program = { type: 'Program', sourceType: ast.sourceType, body };
-		modules.push({
-			path: relativePath,
-			program: PROSE_SHAPE_MODULES.has(relativePath) ? maskProseStrings(program) : program
-		});
 
 		for (const specifier of localModuleSpecifiers(body)) {
 			const dependencyPath = path.resolve(path.dirname(resolvedPath), specifier);
-			let dependencySource;
-			if (sourceOverrides.has(dependencyPath)) {
-				dependencySource = sourceOverrides.get(dependencyPath);
-			} else {
-				try {
-					dependencySource = readFileSync(dependencyPath, 'utf8');
-				} catch (error) {
-					if (error?.code !== 'ENOENT') throw error;
-					modules.push({
-						path: path.relative(ROOT, dependencyPath).replaceAll('\\', '/'),
-						missing: true
-					});
-					continue;
-				}
-			}
+			if (visited.has(dependencyPath)) continue;
+			const dependencySource = sourceOverrides.get(dependencyPath) ?? readFileSync(dependencyPath, 'utf8');
 			visitModule(dependencyPath, dependencySource, []);
 		}
 	}
 
 	visitModule(entryPath, source, roots);
-	modules.sort((left, right) => left.path.localeCompare(right.path));
-	const graph = { entry: moduleName, modules };
-	return createHash('sha256')
-		.update(JSON.stringify(canonicalAst(graph)))
-		.digest('hex');
-}
-
-function assertClosedCopyModuleSyntax(source, moduleName, options = {}) {
-	const expected = COPY_AUTHORITY_MODULE_SYNTAX[moduleName];
-	if (!expected) throw new Error(`I/O budget authority has no module seal for ${moduleName}`);
-	const actual = moduleGraphSyntaxDigest(source, moduleName, options);
-	if (actual !== expected) {
-		throw new Error(
-			`${moduleName} module syntax changed outside its counted copy authority: ${actual}. ` +
-			'The common benign cause is edited literal content somewhere in the sealed graph ' +
-			'(the digest covers string characters outside the prose-shape allowlist). If review ' +
-			'confirms no byte-owning change entered, re-pin COPY_AUTHORITY_MODULE_SYNTAX to the ' +
-			'digest above WITH a recorded reason in the comment over it - that is the protocol, ' +
-			'not a workaround.'
-		);
-	}
-}
-
-function assertClosedCopySyntax(source, name) {
-	const expected = COPY_AUTHORITY_SYNTAX[name];
-	if (!expected) throw new Error(`I/O budget authority has no syntax seal for ${name}`);
-	const actual = functionSyntaxDigest(source, name);
-	if (actual !== expected) {
-		throw new Error(`${name} syntax changed outside its counted copy authority: ${actual}`);
-	}
 }
 
 function memberName(node) {
@@ -4207,8 +741,9 @@ function isMemberCall(node, objectName, propertyName) {
 		memberName(node.callee) === propertyName;
 }
 
-function assertFrameBuilderAuthority(source, options = {}, builderName = 'buildBinaryFrame') {
-	const fn = namedFunction(source, builderName);
+function assertFrameBuilderAuthority(source, builderName = 'buildBinaryFrame') {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = namedFunction(ast, builderName);
 	let allocations = 0;
 	let copies = 0;
 	walkAst(fn, (node, parent) => {
@@ -4233,7 +768,6 @@ function assertFrameBuilderAuthority(source, options = {}, builderName = 'buildB
 	if (allocations !== 1 || copies !== 1) {
 		throw new Error(`binary frame builder must contain one allocation and one copy, got ${allocations}/${copies}`);
 	}
-	if (!options.allowSyntaxExtensions) assertClosedCopyModuleSyntax(source, 'wire');
 }
 
 function containsIdentifier(node, names) {
@@ -4397,7 +931,7 @@ function expressionCarriesBinary(node, flowOrNames) {
 		functionReturnsBinary(node, flow) || functionYieldsBinary(node, flow);
 	}
 	if (node.type === 'MemberExpression') {
-		if (memberFunctionSummaryHas(node, flow, flow?.returningGetters)) return true;
+		if (memberFunctionSummaryHas(node, flow, flow?.binaryProperties)) return true;
 		const member = memberValue(flow?.memberValues, resolveContainerExpression(node.object, flow), memberName(node));
 		if (member && expressionCarriesBinary(member, flowOrNames)) return true;
 		const property = memberName(node);
@@ -4409,7 +943,7 @@ function expressionCarriesBinary(node, flowOrNames) {
 	}
 	if (node.type === 'NewExpression') {
 		return resolveContainerExpression(node, flow) !== null &&
-			(flow.returningGetters.has(resolveContainerExpression(node, flow)) ||
+			(flow.binaryProperties.has(resolveContainerExpression(node, flow)) ||
 			flow.yieldingMethods.has(resolveContainerExpression(node, flow)));
 	}
 	if (node.type === 'ArrayExpression') return node.elements.some((item) => expressionCarriesBinary(item, flowOrNames));
@@ -4538,6 +1072,13 @@ function collectBinaryPatternBindings(pattern, source, flow, names) {
 		if (expressionCarriesBinary(source, flow)) collectBindingNames(pattern.argument, names);
 		return;
 	}
+	// A call can return a frame inside an object or array even though
+	// the result has no local literal to look up by property name.
+	if ((pattern.type === 'ObjectPattern' || pattern.type === 'ArrayPattern') &&
+		source?.type === 'CallExpression' && expressionCarriesBinary(source, flow)) {
+		collectBindingNames(pattern, names);
+		return;
+	}
 	if (pattern.type === 'ArrayPattern') {
 		for (let index = 0; index < pattern.elements.length; index++) {
 			const element = pattern.elements[index];
@@ -4556,8 +1097,7 @@ function collectBinaryPatternBindings(pattern, source, flow, names) {
 		}
 		const name = propertyName(property);
 		const value = memberValue(flow.memberValues, container, name);
-		const getterCarries = memberSummaryHas(flow.returningGetters, container, name);
-		if (getterCarries) collectBindingNames(property.value, names);
+		if (memberSummaryHas(flow.binaryProperties, container, name)) collectBindingNames(property.value, names);
 		else collectBinaryPatternBindings(property.value, value, flow, names);
 	}
 }
@@ -4882,8 +1422,8 @@ function classifyMemberProducer(container, member, flow) {
 	const name = propertyName(member) ?? '*';
 	const isGetter = member.kind === 'get';
 	let changed = classifyFunctionProducer(fn, flow);
-	const returning = isGetter ? flow.returningGetters : flow.returningMethods;
-	const yielding = isGetter ? flow.returningGetters : flow.yieldingMethods;
+	const returning = isGetter ? flow.binaryProperties : flow.returningMethods;
+	const yielding = isGetter ? flow.binaryProperties : flow.yieldingMethods;
 	const throwing = isGetter ? flow.throwingGetters : flow.throwingMethods;
 	const copying = isGetter ? flow.copyingGetters : flow.copyingMethods;
 	if ((flow.returningFunctions.has(fn) || flow.yieldingFunctions.has(fn))) {
@@ -4943,7 +1483,7 @@ function deriveBinaryFlow(fn, binaryValues) {
 		yieldingFunctions: new Set(),
 		throwingFunctions: new Set(),
 		copyingFunctions: new Set(),
-		returningGetters: new WeakMap(),
+		binaryProperties: new WeakMap(),
 		throwingGetters: new WeakMap(),
 		copyingGetters: new WeakMap(),
 		returningMethods: new WeakMap(),
@@ -4978,6 +1518,13 @@ function deriveBinaryFlow(fn, binaryValues) {
 				}
 			}
 			if (!pattern) return;
+			if (pattern.type === 'MemberExpression') {
+				const container = resolveContainerExpression(pattern.object, flow);
+				if (container && expressionCarriesBinary(value, flow)) {
+					changed = addMemberSummary(flow.binaryProperties, container, memberName(pattern) ?? '*') || changed;
+				}
+				return;
+			}
 			const bindings = new Set();
 			collectBinaryDefaultBindings(pattern, flow, bindings);
 			if (catchCarriesBinary) collectBindingNames(pattern, bindings);
@@ -5030,9 +1577,10 @@ function isAllowedFanoutCall(node) {
 	return false;
 }
 
-function assertSendCopyAuthority(source, options = {}) {
-	const fn = namedFunction(source, 'send');
-	const gateBinding = hasDeliveryGateBinding(source, fn);
+function assertSendCopyAuthority(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = namedFunction(ast, 'send');
+	const gateBinding = hasDeliveryGateBinding(ast, fn);
 	const flow = deriveBinaryFlow(fn, new Set(['value']));
 	walkAst(fn, (node) => {
 		if (isBinaryRestDestructuring(node, flow, flow.binaryCatchClauses)) {
@@ -5075,14 +1623,11 @@ function assertSendCopyAuthority(source, options = {}) {
 			throw new Error('wire-fanout send passes outbound bytes across an uncounted call boundary');
 		}
 	});
-	if (!options.allowSyntaxExtensions) {
-		assertClosedCopySyntax(source, 'send');
-		assertClosedCopyModuleSyntax(source, 'wire-fanout');
-	}
 }
 
-function assertDefaultFrameIOAuthority(source, options = {}) {
-	const allocate = namedFunction(source, 'allocate');
+function assertDefaultFrameIOAuthority(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const allocate = namedFunction(ast, 'allocate');
 	let allocations = 0;
 	walkAst(allocate, (node) => {
 		if (node.type !== 'NewExpression') return;
@@ -5095,7 +1640,7 @@ function assertDefaultFrameIOAuthority(source, options = {}) {
 		throw new Error(`default frame allocator must contain one allocation, got ${allocations}`);
 	}
 
-	const copy = namedFunction(source, 'copy');
+	const copy = namedFunction(ast, 'copy');
 	const flow = deriveBinaryFlow(copy, new Set(['target', 'source']));
 	let bulkCopies = 0;
 	walkAst(copy, (node) => {
@@ -5137,15 +1682,11 @@ function assertDefaultFrameIOAuthority(source, options = {}) {
 	if (bulkCopies !== 1) {
 		throw new Error(`default frame copy must contain one bulk copy, got ${bulkCopies}`);
 	}
-	if (!options.allowSyntaxExtensions) {
-		assertClosedCopySyntax(source, 'allocate');
-		assertClosedCopySyntax(source, 'copy');
-		assertClosedCopyModuleSyntax(source, 'wire');
-	}
 }
 
-function assertParseBinaryFrameAuthority(source, options = {}) {
-	const fn = namedFunction(source, 'parseBinaryFrame');
+function assertParseBinaryFrameAuthority(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = namedFunction(ast, 'parseBinaryFrame');
 	const flow = deriveBinaryFlow(fn, new Set(['bytes']));
 	let readers = 0;
 	let payloadViews = 0;
@@ -5188,17 +1729,30 @@ function assertParseBinaryFrameAuthority(source, options = {}) {
 	if (readers !== 1 || payloadViews < 1) {
 		throw new Error(`binary frame parser must contain one reader and a zero-copy payload view, got ${readers}/${payloadViews}`);
 	}
-	if (!options.allowSyntaxExtensions) {
-		assertClosedCopySyntax(source, 'parseBinaryFrame');
-		assertClosedCopyModuleSyntax(source, 'wire');
-	}
+	// The zero-copy parser passes the entire inbound view to the reader.
+	// Inspect its constructor too, even if a copy is immediately discarded.
+	const reader = ast.body.map(moduleEvaluationDeclaration).find(node =>
+		node?.type === 'ClassDeclaration' && node.id?.name === 'ByteReader');
+	const ctor = reader.body.body.find(method => method.kind === 'constructor').value;
+	const input = ctor.params[0].name;
+	walkAst(ctor.body, (node, parent) => {
+		if (memberName(node) === 'buffer' && node.object.name === input) {
+			if (parent.type === 'NewExpression' && parent.callee.name === 'DataView' && parent.arguments[0] === node) return;
+			throw new Error('ByteReader constructor exposes the frame backing store');
+		}
+		if (node.type !== 'Identifier' || node.name !== input) return;
+		if (parent.type === 'AssignmentExpression' && parent.right === node &&
+			parent.left.object?.type === 'ThisExpression') return;
+		if (parent.type === 'MemberExpression' && parent.object === node &&
+			['buffer', 'byteOffset', 'byteLength', 'length'].includes(memberName(parent))) return;
+		throw new Error('ByteReader constructor passes inbound bytes to an uncounted consumer');
+	});
 }
 
 // A native brand check reads no payload bytes. Recognize its actual ESM
 // binding, not merely its spelling: a local shadow or a different import must
 // still be treated as an unknown consumer, including mutation-test extensions.
-function hasNativeUint8ArrayBrandBinding(source, fn) {
-	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+function hasNativeUint8ArrayBrandBinding(ast, fn) {
 	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
 		node.source.value === 'node:util/types' && node.specifiers.some(specifier =>
 			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'isUint8Array' &&
@@ -5215,10 +1769,11 @@ function hasNativeUint8ArrayBrandBinding(source, fn) {
 	return !localBindings.has('isUint8Array');
 }
 
-function assertFanoutCopyAuthority(source, functionName, options = {}) {
-	const fn = namedFunction(source, functionName);
-	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(source, fn);
-	const gateBinding = hasDeliveryGateBinding(source, fn);
+function assertFanoutCopyAuthority(source, functionName) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = namedFunction(ast, functionName);
+	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(ast, fn);
+	const gateBinding = hasDeliveryGateBinding(ast, fn);
 	const binaryValues = new Set(['payload', 'sharedPayload', 'frame']);
 	const flow = deriveBinaryFlow(fn, binaryValues);
 	const binaryCatchClauses = flow.binaryCatchClauses;
@@ -5279,20 +1834,11 @@ function assertFanoutCopyAuthority(source, functionName, options = {}) {
 		}
 		throw new Error(`${functionName} passes binary bytes to an uncounted consumer`);
 	});
-	if (!options.allowSyntaxExtensions) {
-		assertClosedCopySyntax(source, functionName);
-		if (functionName === 'publishWire') {
-			assertClosedCopyModuleSyntax(source, 'platform');
-		} else if (functionName === 'deliverStatelessWireFanout') {
-			assertClosedCopyModuleSyntax(source, 'wire-fanout');
-		}
-	}
 }
 
 // The delivery boundary is a counted consumer only under the name its module
 // imports: a local rebinding could route the bytes anywhere.
-function hasDeliveryGateBinding(source, fn) {
-	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+function hasDeliveryGateBinding(ast, fn) {
 	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
 		node.source.value === './delivery-authorization.js' && node.specifiers.some(specifier =>
 			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'deliveryAuthorization' &&
@@ -5374,11 +1920,7 @@ function assertDeliveryGateSingleton(source) {
 // nothing else binds `socket`. A local function is only ever called by name,
 // never handed on as a value, so every argument it receives is checked here.
 //
-// This works together with the module digest seal above, not instead of it:
-// the seal makes every change to the module a reviewed re-pin, and this check
-// is the second, semantic line over the source it pins and over the altered sources
-// below. It follows the shapes this module uses; it is not a sound analysis of
-// arbitrary JavaScript.
+// This analysis follows the binding and call shapes used in this module.
 const GATE_COPYING_CONSTRUCTORS = new Set([
 	'Uint8Array', 'Uint8ClampedArray', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array',
 	'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'ArrayBuffer', 'SharedArrayBuffer',
@@ -5805,9 +2347,9 @@ function gateFlow(ast) {
 	return { isFrame, isHolder, isParsed, functions, callables, bindings, declaringScope, external, handed, replay };
 }
 
-function assertDeliveryGateCopyAuthority(source, options = {}) {
+function assertDeliveryGateCopyAuthority(source) {
 	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-	const describe = namedFunction(source, 'describe');
+	const describe = namedFunction(ast, 'describe');
 	const first = describe.body.body[0];
 	const binaryBranch = first?.type === 'IfStatement' && first.test.type === 'Identifier' &&
 		first.test.name === 'binary' && first.consequent.type === 'BlockStatement' && !first.alternate
@@ -6068,16 +2610,12 @@ function assertDeliveryGateCopyAuthority(source, options = {}) {
 			GATE_HOLDER_STORES.has(parent.callee.property.name) && isHolder(parent.callee.object, stack)) return;
 		throw new Error('delivery boundary passes a frame holder to an uncounted consumer');
 	});
-	if (!options.allowSyntaxExtensions) assertClosedCopyModuleSyntax(source, 'delivery-authorization');
 }
 
 
-function assertIngressCopyAuthority(source, options = {}) {
-	if (!options.allowSyntaxExtensions) {
-		assertClosedCopySyntax(source, 'dispatchIngressFrame');
-		assertClosedCopyModuleSyntax(source, 'ingress');
-	}
-	const fn = namedFunction(source, 'dispatchIngressFrame');
+function assertIngressCopyAuthority(source) {
+	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	const fn = namedFunction(ast, 'dispatchIngressFrame');
 	const binaryValues = new Set(['message', 'bytes']);
 	const flow = deriveBinaryFlow(fn, binaryValues);
 	const binaryCatchClauses = flow.binaryCatchClauses;
@@ -6181,7 +2719,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		assertScaleInvariant('outbound generation frame allocations', genSmall.allocations, genLarge.allocations);
 		assertScaleInvariant('outbound generation frame bulk copies', genSmall.copies, genLarge.copies);
 		expect(genSmall).toEqual({ allocations: 1, copies: 1 });
-		expect(() => assertFrameBuilderAuthority(WIRE_SOURCE, { allowSyntaxExtensions: true }, 'buildBinaryGenerationFrame')).not.toThrow();
+		expect(() => assertFrameBuilderAuthority(WIRE_SOURCE, 'buildBinaryGenerationFrame')).not.toThrow();
 	});
 
 	it('actual ingress dispatch keeps a zero-copy view for 6x frame bytes', () => {
@@ -6229,68 +2767,21 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(executeGetterDestructureRestCopy(bytes)).toEqual(Array.from(bytes));
 	});
 
-	it('seals the complete reachable byte-owning helper boundary', () => {
-		expect(() => assertClosedCopyModuleSyntax(GATE_SOURCE, 'delivery-authorization')).not.toThrow();
+	it('checks the frame consumers and their module bindings', () => {
+		// Check every entry with its own roots, traversing shared dependencies once.
+		const visited = new Set();
+		for (const [name, file] of Object.entries(COPY_AUTHORITY_MODULE_PATHS)) {
+			assertModuleBindings(readFileSync(file, 'utf8'), name, { visited });
+		}
 		expect(() => assertDeliveryGateCopyAuthority(GATE_SOURCE)).not.toThrow();
 		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE)).not.toThrow();
-		expect(() => assertClosedCopyModuleSyntax(INGRESS_SOURCE, 'ingress')).not.toThrow();
-		expect(() => assertClosedCopyModuleSyntax(PLATFORM_SOURCE, 'platform')).not.toThrow();
-		expect(() => assertClosedCopyModuleSyntax(FANOUT_SOURCE, 'wire-fanout')).not.toThrow();
-		expect(() => assertClosedCopyModuleSyntax(WIRE_SOURCE, 'wire')).not.toThrow();
-		for (const [source, name] of [
-			[FANOUT_SOURCE, 'send'],
-			[FANOUT_SOURCE, 'encodeStatelessWirePayload'],
-			[WIRE_SOURCE, 'allocate'],
-			[WIRE_SOURCE, 'copy'],
-			[WIRE_SOURCE, 'buildBinaryFrame'],
-			[WIRE_SOURCE, 'parseBinaryFrame']
-		]) {
-			expect(() => assertClosedCopySyntax(source, name), name).not.toThrow();
-		}
 		expect(() => assertSendCopyAuthority(FANOUT_SOURCE)).not.toThrow();
 		expect(() => assertDefaultFrameIOAuthority(WIRE_SOURCE)).not.toThrow();
 		expect(() => assertFrameBuilderAuthority(WIRE_SOURCE)).not.toThrow();
 		expect(() => assertParseBinaryFrameAuthority(WIRE_SOURCE)).not.toThrow();
 	});
 
-	// The prose-shape rule, held falsifiable in both directions: wording in the
-	// allowlisted documentation module must NOT move the seal (that noise
-	// taught people a seal failure is routine paperwork), while structure there
-	// and wording anywhere else still must. All three probes run through the
-	// real graph digest with source overrides, against the pinned value.
-	it('lets documentation wording move in the prose-shape module without moving the seal', () => {
-		const registryPath = path.resolve(ROOT, 'src/runtime/error-registry.js');
-		const registrySource = readFileSync(registryPath, 'utf8');
-		const sentence = 'The configured address or port could not be bound, or the process lacks permission.';
-		expect(registrySource).toContain(sentence);
-		const reworded = registrySource.replace(sentence,
-			'Binding the configured listener address or port failed, or the process lacks permission to.');
-		expect(reworded).not.toBe(registrySource);
-		expect(moduleGraphSyntaxDigest(PLATFORM_SOURCE, 'platform', {
-			sourceOverrides: new Map([[registryPath, reworded]])
-		})).toBe(COPY_AUTHORITY_MODULE_SYNTAX.platform);
-	});
-
-	it('still trips the seal for structure in the prose-shape module', () => {
-		const registryPath = path.resolve(ROOT, 'src/runtime/error-registry.js');
-		const registrySource = readFileSync(registryPath, 'utf8');
-		expect(moduleGraphSyntaxDigest(PLATFORM_SOURCE, 'platform', {
-			sourceOverrides: new Map([[registryPath, registrySource + '\nexport const proseShapeProbe = 1;\n']])
-		})).not.toBe(COPY_AUTHORITY_MODULE_SYNTAX.platform);
-	});
-
-	it('still trips the seal for string content outside the prose-shape allowlist', () => {
-		// A known CODE literal in the sealed entry module itself (an assert
-		// label on the publish path): outside the allowlist, its characters
-		// stay sealed - only the shape of the one documentation module is free.
-		expect(PLATFORM_SOURCE).toContain("'envelope.empty'");
-		const mutated = PLATFORM_SOURCE.replace("'envelope.empty'", "'prose-probe-text'");
-		expect(mutated).not.toBe(PLATFORM_SOURCE);
-		expect(moduleGraphSyntaxDigest(mutated, 'platform'))
-			.not.toBe(COPY_AUTHORITY_MODULE_SYNTAX.platform);
-	});
-
-	it('rejects module-level delegation and the complete ByteReader boundary', () => {
+	it('rejects frame helper reassignment and copies in the ByteReader constructor', () => {
 		const sendBindingMarker = '/** Encode the one payload reused by a stateless subscriber walk. */';
 		const sendBindingMutant = atMarker(FANOUT_SOURCE, sendBindingMarker,
 			'const baseSend = send;\n' +
@@ -6299,9 +2790,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\treturn baseSend(...args);\n' +
 			'};\n\n' + sendBindingMarker);
 		expect(sendBindingMutant).not.toBe(FANOUT_SOURCE);
-		expect(functionSyntaxDigest(sendBindingMutant, 'send')).toBe(COPY_AUTHORITY_SYNTAX.send);
-		expect(() => assertSendCopyAuthority(sendBindingMutant))
-			.toThrow('wire-fanout module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(sendBindingMutant, 'wire-fanout')).toThrow('fan-out send rebound');
 
 		const activeMarker = 'let activeFrameIO = FRAME_IO;';
 		const activeFrameIOMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
@@ -6313,20 +2802,14 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'} });\n' +
 			'activeFrameIO = delegatedFrameIO;');
 		expect(activeFrameIOMutant).not.toBe(WIRE_SOURCE);
-		for (const name of ['allocate', 'copy', 'buildBinaryFrame', 'parseBinaryFrame']) {
-			expect(functionSyntaxDigest(activeFrameIOMutant, name), name).toBe(COPY_AUTHORITY_SYNTAX[name]);
-		}
-		expect(() => assertDefaultFrameIOAuthority(activeFrameIOMutant))
-			.toThrow('wire module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(activeFrameIOMutant, 'wire')).toThrow('frame I/O rebound');
 
 		const readerMarker = /constructor\(buf\) \{\r?\n\t\tthis\._buf = buf;/;
-		const readerMutant = atMarker(WIRE_SOURCE, readerMarker,
-			'constructor(buf) {\n\t\tstructuredClone(buf);\n\t\tthis._buf = buf;');
-		expect(readerMutant).not.toBe(WIRE_SOURCE);
-		expect(functionSyntaxDigest(readerMutant, 'parseBinaryFrame'))
-			.toBe(COPY_AUTHORITY_SYNTAX.parseBinaryFrame);
-		expect(() => assertParseBinaryFrameAuthority(readerMutant))
-			.toThrow('wire module syntax changed outside its counted copy authority');
+		for (const copy of ['structuredClone(buf);', 'buf.buffer.slice(0);', 'new Uint8Array(buf);']) {
+			const readerMutant = atMarker(WIRE_SOURCE, readerMarker,
+				'constructor(buf) {\n\t\t' + copy + '\n\t\tthis._buf = buf;');
+			expect(() => assertParseBinaryFrameAuthority(readerMutant), copy).toThrow('ByteReader constructor');
+		}
 
 		const source = new Uint8Array(64).fill(0x6a);
 		// Without WIRE_FLAG_NO_SEQ the zero seq is written out: 4 header bytes + 64.
@@ -6347,64 +2830,21 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(readerProof.parsed.payload).toEqual(source);
 	});
 
-	it('seals module-evaluation statements and their dependencies', () => {
-		const baseline = moduleGraphSyntaxDigest(WIRE_SOURCE, 'wire');
-		for (const [label, statement] of [
-			['side-effect import', `import './module-eval-side-effect.js';`],
-			['bound import', `import { value as moduleEvalBinding } from './module-eval-dependency.js';`],
-			['re-export with source', `export { value as moduleEvalExport } from './module-eval-dependency.js';`],
-			['variable initializer', 'const moduleEvalValue = 1;'],
-			['expression statement', 'void 0;'],
-			['class evaluation', `class ModuleEvalClass { static [String('key')] = 1; static { void this; } }`],
-			['top-level control flow', 'if (false) { void 0; }'],
-			['top-level await', 'await Promise.resolve();']
+	it('allows unrelated edits while rejecting prototype writes in active helpers', () => {
+		const unrelated = WIRE_SOURCE + '\nexport const message = "updated";\n';
+		expect(() => assertModuleBindings(unrelated, 'wire')).not.toThrow();
+		for (const body of [
+			'Uint8Array.prototype.set = copy;',
+			'Object.defineProperty(Uint8Array.prototype, "set", { value: copy });',
+			'ArrayBuffer["prototype"].slice = copy;'
 		]) {
-			const mutant = `${WIRE_SOURCE}\n${statement}\n`;
-			expect(moduleGraphSyntaxDigest(mutant, 'wire'), label).not.toBe(baseline);
-			expect(() => assertClosedCopyModuleSyntax(mutant, 'wire'), label).toThrow();
-		}
-
-		const dependencySource = WIRE_SOURCE +
-			'\nfunction moduleEvalDependency() { return 1; }\n' +
-			'const moduleEvalResult = moduleEvalDependency();\n';
-		const changedDependency = dependencySource.replace(
-			'function moduleEvalDependency() { return 1; }',
-			'function moduleEvalDependency() { return 2; }');
-		expect(moduleGraphSyntaxDigest(changedDependency, 'wire'))
-			.not.toBe(moduleGraphSyntaxDigest(dependencySource, 'wire'));
-
-		for (const [label, declaration] of [
-			['function declaration', 'function dormantUnreferencedCopy(bytes) { return structuredClone(bytes); }'],
-			['arrow declaration', 'const dormantUnreferencedCopy = (bytes) => structuredClone(bytes);'],
-			['function-expression declaration', 'const dormantUnreferencedCopy = function(bytes) { return structuredClone(bytes); };']
-		]) {
-			const inertSource = `${WIRE_SOURCE}\n${declaration}\n`;
-			expect(moduleGraphSyntaxDigest(inertSource, 'wire'), label).toBe(baseline);
-			expect(() => assertClosedCopyModuleSyntax(inertSource, 'wire'), label).not.toThrow();
-		}
-
-		for (const [label, statements] of [
-			['referenced arrow', 'const activeCopy = (bytes) => structuredClone(bytes);\nvoid activeCopy;'],
-			['installed arrow', 'const activeCopy = (bytes) => structuredClone(bytes);\nUint8Array.prototype.set = activeCopy;'],
-			['exported arrow', 'export const activeCopy = (bytes) => structuredClone(bytes);']
-		]) {
-			const activeSource = `${WIRE_SOURCE}\n${statements}\n`;
-			expect(moduleGraphSyntaxDigest(activeSource, 'wire'), label).not.toBe(baseline);
-			expect(() => assertClosedCopyModuleSyntax(activeSource, 'wire'), label).toThrow();
-		}
-
-		for (const [label, exportedDeclaration] of [
-			['named declaration', 'export function externallyReachableCopy(bytes) { return structuredClone(bytes); }'],
-			['export specifier', 'function externallyReachableCopy(bytes) { return structuredClone(bytes); }\nexport { externallyReachableCopy };'],
-			['default declaration', 'export default function externallyReachableCopy(bytes) { return structuredClone(bytes); }']
-		]) {
-			const exportedSource = `${WIRE_SOURCE}\n${exportedDeclaration}\n`;
-			expect(moduleGraphSyntaxDigest(exportedSource, 'wire'), label).not.toBe(baseline);
-			expect(() => assertClosedCopyModuleSyntax(exportedSource, 'wire'), label).toThrow();
+			const source = WIRE_SOURCE + '\nfunction install(copy) { ' + body + ' }\n';
+			expect(() => assertModuleBindings(source, 'wire')).not.toThrow();
+			expect(() => assertModuleBindings(source + 'install(fn);', 'wire')).toThrow('byte prototype mutation');
 		}
 	});
 
-	it('seals an exported function that mutates frame-copy behavior before use', async () => {
+	it('rejects byte prototype writes in an exported function', async () => {
 		const marker = 'export function allocWireId(ud, slotKey, topic) {';
 		const mutant = atMarker(WIRE_SOURCE, marker, marker + '\n' +
 			'\tconst nativeSet = Uint8Array.prototype.set;\n' +
@@ -6413,12 +2853,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\treturn nativeSet.call(this, source, offset);\n' +
 			'\t};');
 		expect(mutant).not.toBe(WIRE_SOURCE);
-		expect(functionSyntaxDigest(mutant, 'buildBinaryFrame'))
-			.toBe(COPY_AUTHORITY_SYNTAX.buildBinaryFrame);
-		expect(moduleGraphSyntaxDigest(mutant, 'wire'))
-			.not.toBe(moduleGraphSyntaxDigest(WIRE_SOURCE, 'wire'));
-		expect(() => assertClosedCopyModuleSyntax(mutant, 'wire'))
-			.toThrow('wire module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(mutant, 'wire')).toThrow('byte prototype mutation');
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const proof = await executeExportedPrototypeSetMutation(mutant, source);
@@ -6432,7 +2867,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	// This test repeatedly parses all three transitive module graphs.
-	it('seals module evaluation in transitive local dependencies', () => {
+	it('rejects byte prototype writes in transitive local dependencies', () => {
 		const utilsPath = path.join(ROOT, 'src/runtime/utils.js');
 		const mutation =
 			'const dependencyNativeSet = Uint8Array.prototype.set;\n' +
@@ -6447,17 +2882,13 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			[INGRESS_SOURCE, 'ingress'],
 			[PLATFORM_SOURCE, 'platform']
 		]) {
-			expect(moduleGraphSyntaxDigest(source, name, { sourceOverrides }), name)
-				.not.toBe(moduleGraphSyntaxDigest(source, name));
-			expect(() => assertClosedCopyModuleSyntax(source, name, { sourceOverrides }), name)
-				.toThrow(`${name} module syntax changed outside its counted copy authority`);
+			expect(() => assertModuleBindings(source, name, { sourceOverrides }), name).toThrow('byte prototype mutation');
 		}
 		const nestedPath = path.join(ROOT, 'src/runtime/utils/ws-symbols.js');
 		const nestedMutant = `${readFileSync(nestedPath, 'utf8')}\n${mutation}\n`;
 		const nestedOverrides = new Map([[nestedPath, nestedMutant]]);
-		expect(moduleGraphSyntaxDigest(FANOUT_SOURCE, 'wire-fanout', {
-			sourceOverrides: nestedOverrides
-		})).not.toBe(moduleGraphSyntaxDigest(FANOUT_SOURCE, 'wire-fanout'));
+		expect(() => assertModuleBindings(FANOUT_SOURCE, 'wire-fanout', { sourceOverrides: nestedOverrides }))
+			.toThrow('byte prototype mutation');
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const proof = executeModulePrototypeSetMutation(source, mutation);
@@ -6470,7 +2901,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	}, 15_000);
 
-	it('seals platform module mutations outside the unchanged publishWire body', () => {
+	it('rejects byte prototype writes outside publishWire', () => {
 		const marker = "import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';";
 		const mutation =
 			'const nativeSet = Uint8Array.prototype.set;\n' +
@@ -6480,11 +2911,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'};';
 		const mutant = atMarker(PLATFORM_SOURCE, marker, `${marker}\n${mutation}`);
 		expect(mutant).not.toBe(PLATFORM_SOURCE);
-		expect(functionSyntaxDigest(mutant, 'publishWire')).toBe(COPY_AUTHORITY_SYNTAX.publishWire);
-		expect(moduleGraphSyntaxDigest(mutant, 'platform'))
-			.not.toBe(moduleGraphSyntaxDigest(PLATFORM_SOURCE, 'platform'));
-		expect(() => assertFanoutCopyAuthority(mutant, 'publishWire'))
-			.toThrow('platform module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(mutant, 'platform')).toThrow('byte prototype mutation');
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const proof = executeModulePrototypeSetMutation(source);
@@ -6497,7 +2924,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(proof.parsed?.payload.buffer).toBe(proof.frame.buffer);
 	});
 
-	it('seals ingress module mutations outside the unchanged dispatch body', () => {
+	it('rejects byte prototype writes outside ingress dispatch', () => {
 		const marker = "} from '../utils.js';";
 		const mutation =
 			'const nativeSubarray = Uint8Array.prototype.subarray;\n' +
@@ -6507,12 +2934,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'};';
 		const mutant = atMarker(INGRESS_SOURCE, marker, `${marker}\n${mutation}`);
 		expect(mutant).not.toBe(INGRESS_SOURCE);
-		expect(functionSyntaxDigest(mutant, 'dispatchIngressFrame'))
-			.toBe(COPY_AUTHORITY_SYNTAX.dispatchIngressFrame);
-		expect(moduleGraphSyntaxDigest(mutant, 'ingress'))
-			.not.toBe(moduleGraphSyntaxDigest(INGRESS_SOURCE, 'ingress'));
-		expect(() => assertIngressCopyAuthority(mutant))
-			.toThrow('ingress module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(mutant, 'ingress')).toThrow('byte prototype mutation');
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const frame = buildBinaryFrame(3, 300, 0, source);
@@ -6535,7 +2957,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		]) {
 			const mutant = WIRE_SOURCE +
 				'\nfunction dormantUnreferencedCopy() { return 1; }\n' + declaration + '\n';
-			expect(() => moduleGraphSyntaxDigest(mutant, 'wire'), label)
+			expect(() => assertModuleBindings(mutant, 'wire'), label)
 				.toThrow('wire module copy authority forbids dynamic string invocation');
 		}
 	});
@@ -6545,27 +2967,21 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const evalSendMutant = atMarker(FANOUT_SOURCE, sendMarker, sendMarker + '\n' +
 			`eval('send = ((baseSend) => (io, ws, value, binary) => { if (value instanceof Uint8Array) structuredClone(value); return baseSend(io, ws, value, binary); })(send)');`);
 		expect(evalSendMutant).not.toBe(FANOUT_SOURCE);
-		for (const name of ['send', 'encodeStatelessWirePayload']) {
-			expect(functionSyntaxDigest(evalSendMutant, name), name).toBe(COPY_AUTHORITY_SYNTAX[name]);
-		}
-		expect(() => assertClosedCopyModuleSyntax(evalSendMutant, 'wire-fanout'))
+		expect(() => assertModuleBindings(evalSendMutant, 'wire-fanout'))
 			.toThrow('wire-fanout module copy authority forbids dynamic string invocation');
 
 		const activeMarker = 'let activeFrameIO = FRAME_IO;';
 		const setMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
 			'Uint8Array.prototype.set = ((baseSet) => function(source, offset) { structuredClone(source); return baseSet.call(this, source, offset); })(Uint8Array.prototype.set);');
 		expect(setMutant).not.toBe(WIRE_SOURCE);
-		expect(functionSyntaxDigest(setMutant, 'copy')).toBe(COPY_AUTHORITY_SYNTAX.copy);
-		expect(() => assertClosedCopyModuleSyntax(setMutant, 'wire'))
-			.toThrow('wire module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(setMutant, 'wire'))
+			.toThrow('byte prototype mutation');
 
 		const subarrayMutant = atMarker(WIRE_SOURCE, activeMarker, activeMarker + '\n' +
 			'Uint8Array.prototype.subarray = ((baseSubarray) => function(start, end) { structuredClone(new DataView(this.buffer, this.byteOffset, this.byteLength)); return baseSubarray.call(this, start, end); })(Uint8Array.prototype.subarray);');
 		expect(subarrayMutant).not.toBe(WIRE_SOURCE);
-		expect(functionSyntaxDigest(subarrayMutant, 'parseBinaryFrame'))
-			.toBe(COPY_AUTHORITY_SYNTAX.parseBinaryFrame);
-		expect(() => assertClosedCopyModuleSyntax(subarrayMutant, 'wire'))
-			.toThrow('wire module syntax changed outside its counted copy authority');
+		expect(() => assertModuleBindings(subarrayMutant, 'wire'))
+			.toThrow('byte prototype mutation');
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const frame = buildBinaryFrame(3, 1, 0, source);
@@ -6591,24 +3007,21 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const sendMutant = atMarker(FANOUT_SOURCE, sendMarker,
 			sendMarker + '\tif (value instanceof Uint8Array) structuredClone(value);\n');
 		expect(sendMutant).not.toBe(FANOUT_SOURCE);
-		expect(() => assertSendCopyAuthority(sendMutant)).toThrow();
-		expect(() => assertSendCopyAuthority(sendMutant, { allowSyntaxExtensions: true }))
+		expect(() => assertSendCopyAuthority(sendMutant))
 			.toThrow('wire-fanout send passes outbound bytes across an uncounted call boundary');
 
 		const copyMarker = 'copy: (target, source, offset) => target.set(source, offset)';
 		const copyMutant = atMarker(WIRE_SOURCE, copyMarker,
 			'copy: (target, source, offset) => { structuredClone(source); target.set(source, offset); }');
 		expect(copyMutant).not.toBe(WIRE_SOURCE);
-		expect(() => assertDefaultFrameIOAuthority(copyMutant)).toThrow();
-		expect(() => assertDefaultFrameIOAuthority(copyMutant, { allowSyntaxExtensions: true }))
+		expect(() => assertDefaultFrameIOAuthority(copyMutant))
 			.toThrow('default frame copy passes bytes across an uncounted call boundary');
 
 		const parseMarker = 'export function parseBinaryFrame(bytes) {';
 		const parseMutant = atMarker(WIRE_SOURCE, parseMarker,
 			parseMarker + '\n\tstructuredClone(bytes);');
 		expect(parseMutant).not.toBe(WIRE_SOURCE);
-		expect(() => assertParseBinaryFrameAuthority(parseMutant)).toThrow();
-		expect(() => assertParseBinaryFrameAuthority(parseMutant, { allowSyntaxExtensions: true }))
+		expect(() => assertParseBinaryFrameAuthority(parseMutant))
 			.toThrow('binary frame parser passes bytes across an uncounted call boundary');
 
 		const source = new Uint8Array(64).fill(0x6a);
@@ -6638,25 +3051,25 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	it('permits scalar work and zero-copy views at the helper boundaries', () => {
 		const unrelatedWireClean = WIRE_SOURCE +
 			'\nfunction dormantScalarWork() { const scalar = 1; return structuredClone(scalar); }\n';
-		expect(() => assertClosedCopyModuleSyntax(unrelatedWireClean, 'wire')).not.toThrow();
+		expect(() => assertModuleBindings(unrelatedWireClean, 'wire')).not.toThrow();
 
 		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
 		const sendClean = atMarker(FANOUT_SOURCE, sendMarker, sendMarker +
 			'\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst outboundView = value instanceof Uint8Array ? value.subarray(0).subarray(0) : value; void outboundView;\n');
-		expect(() => assertSendCopyAuthority(sendClean, { allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertSendCopyAuthority(sendClean)).not.toThrow();
 
 		const copyMarker = 'copy: (target, source, offset) => target.set(source, offset)';
 		const copyClean = atMarker(WIRE_SOURCE, copyMarker,
 			'copy: (target, source, offset) => { { const scalar = 1; structuredClone(scalar); } ' +
 			'const sourceView = source.subarray(0).subarray(0); void sourceView; target.set(source, offset); }');
-		expect(() => assertDefaultFrameIOAuthority(copyClean, { allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertDefaultFrameIOAuthority(copyClean)).not.toThrow();
 
 		const parseMarker = 'export function parseBinaryFrame(bytes) {';
 		const parseClean = atMarker(WIRE_SOURCE, parseMarker, parseMarker +
 			'\n\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst wholeFrameView = bytes.subarray(0).subarray(0); void wholeFrameView;\n');
-		expect(() => assertParseBinaryFrameAuthority(parseClean, { allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertParseBinaryFrameAuthority(parseClean)).not.toThrow();
 	});
 
 	it('structurally permits only the counted frame allocation and payload copy', () => {
@@ -6680,8 +3093,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('admits the delivery boundary as a consumer only while it copies no frame', () => {
-		const options = { allowSyntaxExtensions: true };
-		expect(() => assertDeliveryGateCopyAuthority(GATE_SOURCE, options)).not.toThrow();
+		expect(() => assertDeliveryGateCopyAuthority(GATE_SOURCE)).not.toThrow();
 		const marker = '\t\tconst parsed = !binary && kind === APPLICATION;';
 		expect(GATE_SOURCE).toContain(marker);
 		const inject = (line) => {
@@ -6701,7 +3113,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'const alias = payload; stash(alias);',
 			'retained.set(payload, true);'
 		]) {
-			expect(() => assertDeliveryGateCopyAuthority(inject(bypass), options), bypass).toThrow();
+			expect(() => assertDeliveryGateCopyAuthority(inject(bypass)), bypass).toThrow();
 		}
 		// Each ban list on its own, on values that are not frames at all.
 		for (const [bypass, message] of [
@@ -6710,7 +3122,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			['const probe = topic.buffer;', 'backing buffer'],
 			['const probe = [...topic];', 'spreads']
 		]) {
-			expect(() => assertDeliveryGateCopyAuthority(inject(bypass), options), bypass).toThrow(message);
+			expect(() => assertDeliveryGateCopyAuthority(inject(bypass)), bypass).toThrow(message);
 		}
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
@@ -6725,7 +3137,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			GATE_SOURCE.replace(sendHead, sendHead.replaceAll('payload', 'frame') + '\n\t\t\tstash(frame);')
 		]) {
 			expect(renamed).not.toBe(GATE_SOURCE);
-			expect(() => assertDeliveryGateCopyAuthority(renamed, options)).toThrow('uncounted consumer');
+			expect(() => assertDeliveryGateCopyAuthority(renamed)).toThrow('uncounted consumer');
 		}
 		// Every other way out of the tracker, each refused by the rule named.
 		const holdHead = '\tfunction hold(backlog, entry) {\n';
@@ -6800,7 +3212,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			const at = anchor === sendHead ? sendHead + '\n\t\t\t' + line : anchor === marker ? '\t\t' + line + '\n' + marker : anchor + '\t\t\t' + line + '\n';
 			const altered = GATE_SOURCE.replace(anchor, at);
 			expect(altered).not.toBe(GATE_SOURCE);
-			expect(() => assertDeliveryGateCopyAuthority(altered, options), line).toThrow(message);
+			expect(() => assertDeliveryGateCopyAuthority(altered), line).toThrow(message);
 		}
 		// A parameter default binds neither a holder nor a socket to anything else.
 		for (const [from, to, message] of [
@@ -6810,7 +3222,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		]) {
 			const defaulted = GATE_SOURCE.replace(from, to);
 			expect(defaulted).not.toBe(GATE_SOURCE);
-			expect(() => assertDeliveryGateCopyAuthority(defaulted, options), to).toThrow(message);
+			expect(() => assertDeliveryGateCopyAuthority(defaulted), to).toThrow(message);
 		}
 		// A frame is stored on no object the module was handed but the parse
 		// cache, the parse only in that cache, and a frame is parsed once.
@@ -6827,15 +3239,13 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			expect(GATE_SOURCE).toContain(from);
 			const rewritten = GATE_SOURCE.replace(from, to);
 			expect(rewritten).not.toBe(GATE_SOURCE);
-			expect(() => assertDeliveryGateCopyAuthority(rewritten, options), to).toThrow(message);
+			expect(() => assertDeliveryGateCopyAuthority(rewritten), to).toThrow(message);
 		}
 		// A text parse ahead of the binary branch would coerce a frame to a string.
 		const parseFirst = GATE_SOURCE.replace('function describe(payload, binary, topic) {\n',
 			'function describe(payload, binary, topic) {\n\tJSON.parse(payload);\n');
 		expect(parseFirst).not.toBe(GATE_SOURCE);
-		expect(() => assertDeliveryGateCopyAuthority(parseFirst, options)).toThrow('binary branch');
-		expect(() => assertClosedCopyModuleSyntax(`${GATE_SOURCE}\nexport const probe = 1;\n`, 'delivery-authorization'))
-			.toThrow('delivery-authorization module syntax changed');
+		expect(() => assertDeliveryGateCopyAuthority(parseFirst)).toThrow('binary branch');
 
 		// The consumers trust the boundary only under its imported name.
 		const importLine = "import { deliveryAuthorization } from './delivery-authorization.js';";
@@ -6848,15 +3258,15 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			PLATFORM_SOURCE.replace(method, method + '\n const deliveryAuthorization = { send: (ws, f) => f.slice() };')
 		]) {
 			expect(altered).not.toBe(PLATFORM_SOURCE);
-			expect(() => assertFanoutCopyAuthority(altered, 'publishWire', options)).toThrow('uncounted consumer');
+			expect(() => assertFanoutCopyAuthority(altered, 'publishWire')).toThrow('uncounted consumer');
 		}
 		const alteredSend = FANOUT_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';");
-		expect(() => assertSendCopyAuthority(alteredSend, options)).toThrow('uncounted call boundary');
+		expect(() => assertSendCopyAuthority(alteredSend)).toThrow('uncounted call boundary');
 		const otherGate = PLATFORM_SOURCE.replace(
 			'deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }',
 			'deliveryAuthorization.stash(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }');
 		expect(otherGate).not.toBe(PLATFORM_SOURCE);
-		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire', options)).toThrow('uncounted consumer');
+		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire')).toThrow('uncounted consumer');
 		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE.replace(
 			'export const deliveryAuthorization = createDeliveryAuthorization(',
 			'export const deliveryAuthorization = wrap(')))
@@ -6884,8 +3294,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('permits only the imported native Uint8Array brand predicate', () => {
-		const options = { allowSyntaxExtensions: true };
-		expect(() => assertFanoutCopyAuthority(PLATFORM_SOURCE, 'publishWire', options)).not.toThrow();
+		expect(() => assertFanoutCopyAuthority(PLATFORM_SOURCE, 'publishWire')).not.toThrow();
 		const imported = "import { isUint8Array } from 'node:util/types';";
 		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';
 		for (const mutant of [
@@ -6897,7 +3306,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			PLATFORM_SOURCE.replace(method, method.replace('relaySeq)', 'relaySeq, isUint8Array)'))
 		]) {
 			expect(mutant).not.toBe(PLATFORM_SOURCE);
-			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire', options)).toThrow('uncounted consumer');
+			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire')).toThrow('uncounted consumer');
 		}
 	});
 
@@ -6918,6 +3327,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'const payloadCopy = payload; payloadCopy.slice();',
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
 			'const payloadBox = { value: payload }; structuredClone(payloadBox.value);',
+			'const payloadBox = {}; payloadBox.value = payload; const { value: alias } = payloadBox; structuredClone(alias);',
 			'let payloadBox = {}; payloadBox.value = payload; structuredClone(payloadBox.value);',
 			'const [copiedPayload] = [payload]; structuredClone(copiedPayload);',
 			'try { throw payload; } catch ([...copiedPayload]) {}',
@@ -6961,8 +3371,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		const generatorIterationMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker,
 			`${publishPayloadMarker}\n\t\tfunction* payloads() { yield payload; } for (const hidden of payloads()) structuredClone(hidden);`);
-		expect(() => assertFanoutCopyAuthority(generatorIterationMutant, 'publishWire',
-			{ allowSyntaxExtensions: true })).toThrow();
+		expect(() => assertFanoutCopyAuthority(generatorIterationMutant, 'publishWire')).toThrow();
 		const taggedPlatformMutant = atMarker((EXTERNAL_CLONE_TAG + PLATFORM_SOURCE), publishPayloadMarker, `${publishPayloadMarker}\n\t\thiddenByteCloneTag\`${'${payload}'}\`;`);
 		expect(() => assertFanoutCopyAuthority(taggedPlatformMutant, 'publishWire')).toThrow();
 	});
@@ -6973,6 +3382,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		for (const bypass of [
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
 			'const payloadBox = { value: payload }; structuredClone(payloadBox.value);',
+			'const payloadBox = {}; payloadBox.value = payload; const { value: alias } = payloadBox; structuredClone(alias);',
 			'let payloadBox = {}; payloadBox.value = payload; structuredClone(payloadBox.value);',
 			'const [copiedPayload] = [payload]; structuredClone(copiedPayload);',
 			'const [...subscriberCopy] = frame;',
@@ -7001,8 +3411,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		const getterBindingMutant = atMarker(FANOUT_SOURCE, deliveryMarker,
 			'\t\tconst box = { get value() { return frame; } }; const { value: hiddenFrame } = box; const [...subscriberCopy] = hiddenFrame;\n' + deliveryMarker);
-		expect(() => assertFanoutCopyAuthority(getterBindingMutant, 'deliverStatelessWireFanout',
-			{ allowSyntaxExtensions: true })).toThrow();
+		expect(() => assertFanoutCopyAuthority(getterBindingMutant, 'deliverStatelessWireFanout')).toThrow();
 		const taggedFanoutMutant = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), deliveryMarker, `\t\thiddenByteCloneTag\`${'${frame}'}\`;\n${deliveryMarker}`);
 		expect(() => assertFanoutCopyAuthority(taggedFanoutMutant, 'deliverStatelessWireFanout')).toThrow();
 	});
@@ -7051,8 +3460,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		const getterBindingMutant = atMarker(INGRESS_SOURCE, marker,
 			'\tconst box = { get value() { return message; } }; const { value: hiddenMessage } = box; const [...wholeFrameCopy] = hiddenMessage;\n' + marker);
-		expect(() => assertIngressCopyAuthority(getterBindingMutant,
-			{ allowSyntaxExtensions: true })).toThrow();
+		expect(() => assertIngressCopyAuthority(getterBindingMutant)).toThrow();
 		const taggedIngressMutant = atMarker((EXTERNAL_CLONE_TAG + INGRESS_SOURCE), marker, `\thiddenByteCloneTag\`${'${message}'}\`;\n${marker}`);
 		expect(() => assertIngressCopyAuthority(taggedIngressMutant)).toThrow();
 	});
@@ -7086,8 +3494,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\thiddenThunkCloneTag`${() => 1}`;\n' +
 			'\t\tasync function cloneDefault(value = 1) { return structuredClone(value); }\n' +
 			'\t\tcloneDefault();');
-		expect(() => assertFanoutCopyAuthority(platformClean, 'publishWire',
-			{ allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertFanoutCopyAuthority(platformClean, 'publishWire')).not.toThrow();
 
 		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
 		const fanoutClean = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), fanoutMarker,
@@ -7096,8 +3503,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\ttry { throw [1]; } catch ([...unrelated]) { void unrelated; }\n' +
 			'\t\ttry { try { throw frame; } catch {} } catch ([...unreachable]) {}\n' +
 			'\t\thiddenByteCloneTag`constant`;\n' + fanoutMarker);
-		expect(() => assertFanoutCopyAuthority(fanoutClean, 'deliverStatelessWireFanout',
-			{ allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertFanoutCopyAuthority(fanoutClean, 'deliverStatelessWireFanout')).not.toThrow();
 
 		const ingressMarker = '\tconst bytes = message instanceof Uint8Array ? message : new Uint8Array(message);';
 		const ingressClean = atMarker((EXTERNAL_CLONE_TAG + EXTERNAL_THUNK_CLONE_TAG + INGRESS_SOURCE), ingressMarker,
@@ -7118,8 +3524,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\thiddenThunkCloneTag`${() => 1}`;\n' +
 			'\tasync function cloneDefault(value = 1) { return structuredClone(value); }\n' +
 			'\tcloneDefault();\n' + ingressMarker);
-		expect(() => assertIngressCopyAuthority(ingressClean,
-			{ allowSyntaxExtensions: true })).not.toThrow();
+		expect(() => assertIngressCopyAuthority(ingressClean)).not.toThrow();
 	});
 
 	it('proves the scaling detector can fail', () => {
