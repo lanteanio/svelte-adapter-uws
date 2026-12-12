@@ -55,6 +55,7 @@ const denialKeys = {
   UNAUTHENTICATED: 'subscription.denied.unauthenticated',
   FORBIDDEN: 'subscription.denied.forbidden',
   INVALID_TOPIC: 'subscription.denied.invalid-topic',
+  INTERNAL_ERROR: 'subscription.denied.internal-error',
   RATE_LIMITED: 'subscription.denied.rate-limited'
 };
 

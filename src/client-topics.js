@@ -173,10 +173,16 @@ function createTopicPlane(connection, link) {
 	// exposed via the `denials` Readable for consumers that want to show
 	// a banner ("Access denied") or reason-coded retry.
 	let nextSubscribeRef = 1;
-	// Match opted-in retries to the active subscription. A late reply for a
-	// released topic must not start a retry on its replacement.
-	/** @type {Map<string, number> | null} */
-	const subscribeRefs = link.retryInternalError ? new Map() : null;
+	// A late reply for a released topic must neither start nor cancel a
+	// retry on its replacement, including the default RATE_LIMITED policy.
+	/** @type {Map<string, number>} */
+	const subscribeRefs = new Map();
+	/** @param {{ topic: string, ref?: number | string }} ack */
+	function currentSubscribeAck(ack) {
+		// Older peers may omit the ref. Preserve that default behavior.
+		if (ack.ref === undefined) return !link.retryInternalError;
+		return subscribeRefs.get(ack.topic) === ack.ref;
+	}
 	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }) => void>} */
 	const subscribeAckListeners = new Set();
 
@@ -267,7 +273,7 @@ function createTopicPlane(connection, link) {
 			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
 		}
 	}
-	// Gate one flow-controlled send. Returns true if it went out immediately.
+	// Gate one flow-controlled send. Return false only when the queue drops it.
 	function _flowSend(doSend) {
 		if (!_flowActive) { doSend(); return true; }
 		if (_flowFresh()) { _flowAvail--; doSend(); _maybeReplenish(); return true; }
@@ -276,7 +282,7 @@ function createTopicPlane(connection, link) {
 			_setFlowDegraded(true);
 			_maybeReplenish();
 			_reportDeeperBacklog();
-			return false;
+			return true;
 		}
 		// Bounded queue full: drop quietly, surface only as degraded.
 		_setFlowDegraded(true);
@@ -362,7 +368,7 @@ function createTopicPlane(connection, link) {
 				lastSeenSeqs.set(topic, frame.recover[topic].offset);
 			}
 		}
-		if (subscribeRefs) for (const topic of frame.topics) subscribeRefs.set(topic, frame.ref);
+		for (const topic of frame.topics) subscribeRefs.set(topic, frame.ref);
 		ws.send(text);
 	}
 
@@ -410,7 +416,7 @@ function createTopicPlane(connection, link) {
 			_flowSend(() => {
 				if (!subscribedTopics.has(topic) || managedTopics.has(topic)) return;
 				const ref = nextSubscribeRef++;
-				subscribeRefs?.set(topic, ref);
+				subscribeRefs.set(topic, ref);
 				socket().send(JSON.stringify({ type: 'subscribe', topic, ref }));
 			});
 			return;
@@ -475,7 +481,7 @@ function createTopicPlane(connection, link) {
 	// request must never be resent by a different topic's retry timer.
 	/** @type {Map<string, number>} */
 	const retrySteps = new Map();
-	/** @type {Map<number, { topics: Set<string>, timer: ReturnType<typeof setTimer> }>} */
+	/** @type {Map<number, { topics: Map<string, string>, timer: ReturnType<typeof setTimer> }>} */
 	const retryGroups = new Map();
 	/** @type {Map<string, number>} */
 	const pendingRetryRefs = new Map();
@@ -493,9 +499,9 @@ function createTopicPlane(connection, link) {
 		}
 	}
 
-	/** @param {Set<string>} group */
+	/** @param {Map<string, string>} group */
 	function flushRetries(group) {
-		const topics = [...group].filter(t => subscribedTopics.has(t) && !managedTopics.has(t));
+		const topics = [...group.keys()].filter(t => subscribedTopics.has(t) && !managedTopics.has(t));
 		if (topics.length === 0) return;
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
@@ -511,10 +517,13 @@ function createTopicPlane(connection, link) {
 			if (debug) console.log('[ws] subscribe-batch retry ->', chunk, recover ? '(+recover)' : '');
 			const generation = connectionGeneration();
 			for (const topic of chunk) pendingRetryRefs.set(topic, frame.ref);
-			_flowSend(() => {
+			const accepted = _flowSend(() => {
 				if (generation !== connectionGeneration()) return;
-				const wanted = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic) && pendingRetryRefs.get(topic) === frame.ref);
-				for (const topic of wanted) pendingRetryRefs.delete(topic);
+				const wanted = chunk.filter(topic => {
+					if (pendingRetryRefs.get(topic) !== frame.ref) return false;
+					pendingRetryRefs.delete(topic);
+					return subscribedTopics.has(topic) && !managedTopics.has(topic);
+				});
 				if (wanted.length === 0) return;
 				if (wanted.length !== chunk.length) {
 					frame.topics = wanted;
@@ -526,6 +535,17 @@ function createTopicPlane(connection, link) {
 				}
 				sendRecoveryFrame(frame);
 			});
+			if (accepted) continue;
+			// A full lease queue discarded the closure. Spend the next backoff
+			// step, or tell replay the original denial is now final.
+			for (const topic of chunk) {
+				if (pendingRetryRefs.get(topic) !== frame.ref) continue;
+				pendingRetryRefs.delete(topic);
+				const reason = group.get(topic);
+				if (!reason || retryDeniedSubscribe(topic, reason)) continue;
+				subscribeRefs.delete(topic);
+				notifySubscribeAck({ type: 'subscribe-denied', topic, reason, retrying: false });
+			}
 		}
 	}
 
@@ -552,8 +572,8 @@ function createTopicPlane(connection, link) {
 		if (!group) {
 			const base = 250 * 2 ** prior;
 			const generation = connectionGeneration();
-			/** @type {Set<string>} */
-			const topics = new Set();
+			/** @type {Map<string, string>} */
+			const topics = new Map();
 			const timer = setTimer(() => {
 				if (generation !== connectionGeneration()) return;
 				retryGroups.delete(step);
@@ -562,7 +582,7 @@ function createTopicPlane(connection, link) {
 			group = { topics, timer };
 			retryGroups.set(step, group);
 		}
-		group.topics.add(topic);
+		group.topics.set(topic, reason);
 		return true;
 	}
 
@@ -571,7 +591,7 @@ function createTopicPlane(connection, link) {
 		retryGroups.clear();
 		retrySteps.clear();
 		pendingRetryRefs.clear();
-		subscribeRefs?.clear();
+		subscribeRefs.clear();
 	}
 
 	/**
@@ -649,7 +669,7 @@ function createTopicPlane(connection, link) {
 		subscribedTopics.delete(topic);
 		frames.retainInactive(topic);
 		pendingRecoveries.delete(topic);
-		subscribeRefs?.delete(topic);
+		subscribeRefs.delete(topic);
 		cancelRetry(topic);
 		topicStores.delete(topic);
 		// Clean up topic+event filtered stores for this topic
@@ -983,8 +1003,8 @@ function createTopicPlane(connection, link) {
 				return true;
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
-				if (subscribeRefs && subscribeRefs.get(msg.topic) !== msg.ref) return true;
-				subscribeRefs?.delete(msg.topic);
+				if (!currentSubscribeAck(msg)) return true;
+				subscribeRefs.delete(msg.topic);
 				finishRecovery(msg, true);
 				if (typeof msg.epoch === 'number') {
 					const prevEpoch = lastSeenEpochs.get(msg.topic);
@@ -1006,9 +1026,9 @@ function createTopicPlane(connection, link) {
 				return true;
 			}
 			if (msg.type === 'subscribe-denied' && typeof msg.topic === 'string' && typeof msg.reason === 'string') {
-				const current = !subscribeRefs || (typeof msg.ref === 'number' && subscribeRefs.get(msg.topic) === msg.ref);
+				const current = currentSubscribeAck(msg);
 				const retrying = current && retryDeniedSubscribe(msg.topic, msg.reason);
-				if (current && !retrying) subscribeRefs?.delete(msg.topic);
+				if (current && !retrying) subscribeRefs.delete(msg.topic);
 				finishRecovery(msg, false);
 				console.warn(formatDiagnostic({
 					source: 'svelte-adapter-uws',

@@ -1095,12 +1095,14 @@ before creating any stores with `connect({ retryDenied: ['INTERNAL_ERROR'] })`.
 Omitting `retryDenied` or passing `[]` keeps the default. Any other list
 throws a `TypeError`.
 
-Each retry runs authorization again. A topic can retry `INTERNAL_ERROR` on
-its first three retry attempts and `RATE_LIMITED` on its first six. The two
-reasons share a counter. The first retry group waits 250 to 500 ms, then the
-delay range doubles at each step. Topics at the same step retry together,
-including their recovery offsets after reconnect. Every denial still reaches
-`denials`, even if a later attempt succeeds.
+Each retry sent to the server runs authorization again. A topic can retry
+`INTERNAL_ERROR` on its first three retry attempts and `RATE_LIMITED` on
+its first six. The two reasons share a counter. The first retry group waits
+250 to 500 ms, then the delay range doubles at each step. Topics at the same
+step retry together, including their recovery offsets after reconnect.
+If the lease queue is full, a dropped retry consumes one attempt. The
+client schedules the next step if the topic has attempts left. Every
+denial still reaches `denials`, even if a later attempt succeeds.
 
 `FORBIDDEN`, `UNAUTHENTICATED`, `INVALID_TOPIC` and custom reasons are final.
 Reserve `INTERNAL_ERROR` for failures you want to retry if you enable this

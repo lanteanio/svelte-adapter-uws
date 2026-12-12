@@ -384,7 +384,8 @@ export const status: Readable<'connecting' | 'open' | 'suspended' | 'disconnecte
  * Canonical reasons for a `subscribe-denied` server response. The
  * server's `subscribe` hook may return any of these or any custom
  * string; the framework also emits `'INVALID_TOPIC'` automatically
- * when a client sends a malformed topic.
+ * when a client sends a malformed topic and `'INTERNAL_ERROR'` when a
+ * subscription hook throws or rejects.
  */
 export type SubscribeDenialReason =
 	| 'UNAUTHENTICATED'

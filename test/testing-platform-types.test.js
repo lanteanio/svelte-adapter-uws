@@ -5,8 +5,16 @@ import { expect, it } from 'vitest';
 it('types only the worker and connection capabilities the test server supplies', () => {
 	const fixture = fileURLToPath(new URL('./testing-platform-consumer.mts', import.meta.url));
 	const source = `
-import type { WebSocketHandler } from 'svelte-adapter-uws';
+import type { WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-uws';
+import type { SubscribeDenialReason as ClientReason } from 'svelte-adapter-uws/client';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+
+const transient: ServerReason = 'INTERNAL_ERROR';
+declare const serverReason: ServerReason, clientReason: ClientReason;
+const incoming: ClientReason = serverReason;
+const outgoing: ServerReason = clientReason;
+// @ts-expect-error Custom hook text is outside the canonical denial codes.
+const custom: ServerReason = 'CUSTOM';
 
 // An async callback is assignable even to a void-only hook. Check the
 // declared return values themselves on both public handler types.

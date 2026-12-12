@@ -137,6 +137,70 @@ describe('subscription retry policy', () => {
 		expect(socket.requests).toHaveLength(6);
 	});
 
+	it.each([{}, { retryDenied: [] }])('ignores stale replies while a replacement rate-limit retry is pending (%j)', async options => {
+		await start(['feed'], options);
+		const first = socket.requests[0].ref;
+		connection.unsubscribe('feed');
+		connection.subscribe('feed');
+		await vi.advanceTimersByTimeAsync(0);
+		socket.deny('feed', 'RATE_LIMITED');
+		socket.deny('feed', 'FORBIDDEN', first);
+		socket.receive({ type: 'subscribed', topic: 'feed', ref: first });
+		await vi.advanceTimersByTimeAsync(375);
+		expect(socket.requests.slice(2).map(r => r.topics)).toEqual([['feed']]);
+	});
+
+	it('preserves rate-limit retries for legacy replies without a ref by default', async () => {
+		await start(['feed'], {});
+		socket.receive({ type: 'subscribe-denied', topic: 'feed', reason: 'RATE_LIMITED' });
+		await vi.advanceTimersByTimeAsync(375);
+		expect(socket.requests.slice(1).map(r => r.topics)).toEqual([['feed']]);
+	});
+
+	async function fillLeaseQueue(count) {
+		socket.receive({ type: 'lease-ok' });
+		socket.receive({ type: 'lease', count: 0, ttlMs: 60000 });
+		for (let i = 0; i < count; i++) {
+			connection.subscribe('blocked-' + i);
+			await Promise.resolve(); // separate frames, not a coalesced batch
+		}
+		expect(socket.requests).toHaveLength(1);
+	}
+
+	it('retries a dropped batch after the lease queue drains without duplicating queued work', async () => {
+		await start(['queued', 'dropped', 'stop']);
+		await fillLeaseQueue(255);
+		socket.deny('queued');
+		await vi.advanceTimersByTimeAsync(375);
+		socket.deny('dropped');
+		socket.deny('stop');
+		await vi.advanceTimersByTimeAsync(375);
+		connection.unsubscribe('stop');
+		socket.receive({ type: 'lease', count: 256, ttlMs: 60000 });
+		expect(socket.requests).toHaveLength(257);
+		expect(socket.requests.at(-1).topics).toEqual(['queued']);
+		socket.receive({ type: 'lease', count: 5, ttlMs: 60000 });
+		await vi.advanceTimersByTimeAsync(749);
+		expect(socket.requests).toHaveLength(257);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(socket.requests.slice(257).map(r => r.topics)).toEqual([['dropped']]);
+	});
+
+	it('settles replay listeners once if every retry meets a full lease queue', async () => {
+		await start(['feed']);
+		const acks = [];
+		const stop = connection._onSubscribeAck(ack => acks.push(ack));
+		await fillLeaseQueue(256);
+		socket.deny('feed');
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(acks).toEqual([true, false].map(retrying => ({
+			type: 'subscribe-denied', topic: 'feed', reason: 'INTERNAL_ERROR', retrying
+		})));
+		socket.receive({ type: 'lease', count: 257, ttlMs: 60000 });
+		expect(socket.requests).toHaveLength(257);
+		stop();
+	});
+
 	it('cancels retries before the timer and during flow control', async () => {
 		await start(['drop', 'accept', 'stop', 'managed', 'ok']);
 		socket.receive({ type: 'lease-ok' });

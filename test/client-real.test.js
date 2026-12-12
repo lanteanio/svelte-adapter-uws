@@ -3117,9 +3117,10 @@ describe('client.js (real module)', () => {
 			const unsub = store.subscribe(() => {});
 			await vi.advanceTimersByTimeAsync(0);
 			const ws = MockWebSocket._last;
+			const ref = ws._sent.map(text => JSON.parse(text)).find(frame => frame.topics?.includes('capped')).ref;
 			ws._sent.length = 0;
 
-			ws._receive({ type: 'subscribe-denied', topic: 'capped', ref: 3, reason: 'RATE_LIMITED' });
+			ws._receive({ type: 'subscribe-denied', topic: 'capped', ref, reason: 'RATE_LIMITED' });
 			// Not immediate: the retry is deliberately delayed and jittered, so
 			// every connection refused by one full server does not refill it in
 			// the same instant.
@@ -3152,15 +3153,17 @@ describe('client.js (real module)', () => {
 			const ws = MockWebSocket._last;
 
 			let rounds = 0;
+			let ref = ws._sent.map(text => JSON.parse(text)).find(frame => frame.topics?.includes('always-capped')).ref;
 			for (let i = 0; i < 12; i++) {
 				ws._sent.length = 0;
-				ws._receive({ type: 'subscribe-denied', topic: 'always-capped', ref: 100 + i, reason: 'RATE_LIMITED' });
+				ws._receive({ type: 'subscribe-denied', topic: 'always-capped', ref, reason: 'RATE_LIMITED' });
 				// Generous enough to cover the whole backoff ladder including jitter.
 				await vi.advanceTimersByTimeAsync(120_000);
 				const retried = ws._sent
 					.map((s) => JSON.parse(s))
 					.filter((m) => m.type === 'subscribe-batch' || m.type === 'subscribe');
 				if (retried.length === 0) break;
+				ref = retried[0].ref;
 				rounds++;
 			}
 
@@ -3397,9 +3400,10 @@ describe('client.js (real module)', () => {
 			const unsub = store.subscribe(() => {});
 			await vi.advanceTimersByTimeAsync(0);
 			const ws = MockWebSocket._last;
+			const ref = ws._sent.map(text => JSON.parse(text)).find(frame => frame.topics?.includes('transient')).ref;
 			ws._sent.length = 0;
 
-			ws._receive({ type: 'subscribe-denied', topic: 'transient', ref: 5, reason: 'RATE_LIMITED' });
+			ws._receive({ type: 'subscribe-denied', topic: 'transient', ref, reason: 'RATE_LIMITED' });
 			// The application stops wanting the topic while the retry is armed:
 			// the retry must not resurrect a released subscription.
 			unsub();
