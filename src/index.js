@@ -29,6 +29,14 @@ import { describeValue } from './runtime/utils/option-values.js';
 
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
 
+const VITE_WS_CONFIG_HINT =
+	'Keep your adapter options and add uws() after sveltekit(...) in vite.config.ts. For a minimal WebSocket setup, use this configuration.\n' +
+	"  import adapter from 'svelte-adapter-uws';\n" +
+	"  import { sveltekit } from '@sveltejs/kit/vite';\n" +
+	"  import uws from 'svelte-adapter-uws/vite';\n" +
+	'  export default { plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()] };\n' +
+	'For a SvelteKit 2 project with adapter options in svelte.config.js, keep sveltekit() without arguments.';
+
 // Empty default WebSocket handler - subscribe/unsubscribe is handled
 // by handler.js for ALL messages regardless of user handler.
 const DEFAULT_WS_HANDLER = '// Built-in: subscribe/unsubscribe handled by the runtime\n';
@@ -988,7 +996,7 @@ export default function (opts = {}) {
 							build.onLoad({ filter: /.*/, namespace: 'sveltekit' }, (args) => {
 								if (flatConfig) {
 									throw new Error('SvelteKit 3 virtual imports in server modules require the Vite plugin. ' +
-										"Add uws() from 'svelte-adapter-uws/vite' after sveltekit() in vite.config.js.");
+										"Add uws() from 'svelte-adapter-uws/vite' after sveltekit(...) in vite.config.ts.");
 								}
 								if (args.path === '$app/environment') {
 									return { contents: `export const dev = false;\nexport const building = false;\nexport const version = ${JSON.stringify(version)};` };
@@ -1050,9 +1058,8 @@ export default function (opts = {}) {
 						await esbuildServerModule(moduleOptionPath(handlerFile), `${tmp}/ws-handler.js`);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
-							'Add the Vite plugin to share modules between hooks.ws and the server bundle:\n' +
-							"  import uws from 'svelte-adapter-uws/vite';\n" +
-							'  export default { plugins: [sveltekit(), uws()] };'
+							'Add the Vite plugin to share modules between hooks.ws and the server bundle.\n' +
+							VITE_WS_CONFIG_HINT
 						);
 					} else {
 						// No handler found - use built-in default (subscribe/unsubscribe only)
@@ -1506,10 +1513,7 @@ export default function (opts = {}) {
 
 					// WebSocket IS configured but plugin is missing - return a
 					// helpful proxy that throws only when actually used
-					const msg =
-						'WebSocket platform not available in dev. Add the Vite plugin to your vite.config.js:\n\n' +
-						"  import uws from 'svelte-adapter-uws/vite';\n" +
-						'  export default { plugins: [sveltekit(), uws()] };';
+					const msg = 'WebSocket platform not available in dev. Add the Vite plugin.\n' + VITE_WS_CONFIG_HINT;
 					return new Proxy(/** @type {any} */ ({}), {
 						get(_, prop) {
 							if (typeof prop === 'symbol' || prop === 'then') return undefined;

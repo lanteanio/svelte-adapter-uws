@@ -538,6 +538,7 @@ application authorization separately.
 import adapter from "svelte-adapter-uws";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
+import uws from "svelte-adapter-uws/vite";
 
 export default defineConfig({
   plugins: [
@@ -546,6 +547,7 @@ export default defineConfig({
         websocket: true,
       }),
     }),
+    uws(),
   ],
 });
 ```
@@ -580,14 +582,15 @@ In development, unpinned `allowedOrigins: 'same-origin'` checks the host of WebS
 
 The dev server also serves a built-in, loopback-only diagnostics dashboard at `/__uws/dashboard` - live connections, topics, presence, pressure, and versions over Server-Sent Events, with a downloadable static report for bug reports. See [docs/dev-dashboard.md](docs/dev-dashboard.md) for the access-control design, the `dashboard` plugin option, and the extension-section registry.
 
-**vite.config.js**
+**vite.config.ts**
 
-```js
+```ts
+import adapter from "svelte-adapter-uws";
 import { sveltekit } from "@sveltejs/kit/vite";
 import uws from "svelte-adapter-uws/vite";
 
 export default {
-  plugins: [sveltekit(), uws()],
+  plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()],
 };
 ```
 
@@ -3796,14 +3799,15 @@ The event carries `source`, `severity`, `level`, `event`, `component`, and `attr
 
 You need the Vite plugin. Without it, there's no WebSocket server running during `npm run dev`.
 
-**vite.config.js**
+**vite.config.ts**
 
-```js
+```ts
+import adapter from "svelte-adapter-uws";
 import { sveltekit } from "@sveltejs/kit/vite";
 import uws from "svelte-adapter-uws/vite";
 
 export default {
-  plugins: [sveltekit(), uws()],
+  plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()],
 };
 ```
 
