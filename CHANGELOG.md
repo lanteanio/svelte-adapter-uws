@@ -52,6 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recovery stops when the socket closes, including in Vite and the test
+  server. An upgrade failure after a response starts no longer writes a
+  second status. Simulated draining cannot reopen a closed test server.
+- Game delivery counts exclude dropped sends. A reconnecting sender no
+  longer receives its own excluded events. Binary sends check topic and
+  event names before running a codec.
+- Cluster relays forward complete frames together and preserve queued
+  bytes when a sender reuses a Buffer.
+
 - TypeScript accepts async `open`, `message`, `drain` and `close` handlers
   on both the server and `createTestServer`. Existing synchronous callbacks
   keep their return types. Hook scheduling is unchanged.
