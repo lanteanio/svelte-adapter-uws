@@ -17,9 +17,8 @@ describe('2-level envelopePrefixCache', () => {
 		clearEnvelopePrefixCache();
 	});
 
-	it('uses a cap of at least 4096 and stores entries in Map<event, Map<topic, string>>', () => {
+	it('stores entries in Map<event, Map<topic, string>>', () => {
 		expect(ENVELOPE_CACHE_MAX).toBeGreaterThanOrEqual(4096);
-		expect(ENVELOPE_CACHE_MAX).toBe(4096);
 
 		const p1 = envelopePrefix('cell:0:0', 'update');
 		const p2 = envelopePrefix('cell:0:1', 'update');
@@ -67,54 +66,25 @@ describe('2-level envelopePrefixCache', () => {
 		expect(envelopePrefixCache.size).toBe(4);
 	});
 
-	it('enforces ENVELOPE_CACHE_MAX across many topics under one event (FIFO)', () => {
-		for (let i = 0; i < ENVELOPE_CACHE_MAX + 500; i++) {
-			envelopePrefix('cell:' + i, 'update');
+	it.each(['topic', 'event'])('serves uncached %s misses at capacity until the sweep', (axis) => {
+		const pair = i => axis === 'topic' ? ['cell:' + i, 'update'] : ['cell', 'ev:' + i];
+		const has = ([topic, event]) => envelopePrefixCache.get(event)?.has(topic) ?? false;
+		for (let i = 0; i < ENVELOPE_CACHE_MAX * 3; i++) {
+			const [topic, event] = pair(i);
+			expect(envelopePrefix(topic, event)).toBe('{"topic":"' + topic + '","event":"' + event + '","data":');
 		}
 		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-		expect(envelopePrefixCache.size).toBe(1);
-		const bucket = /** @type {any} */ (envelopePrefixCache.get('update'));
-		expect(bucket.size).toBe(ENVELOPE_CACHE_MAX);
-		// Oldest 500 topics evicted; newest 4096 retained.
-		expect(bucket.has('cell:0')).toBe(false);
-		expect(bucket.has('cell:499')).toBe(false);
-		expect(bucket.has('cell:500')).toBe(true);
-		expect(bucket.has('cell:' + (ENVELOPE_CACHE_MAX + 499))).toBe(true);
-	});
-
-	it('enforces ENVELOPE_CACHE_MAX across adversarial unique events and deletes empty outer buckets', () => {
-		for (let i = 0; i < ENVELOPE_CACHE_MAX + 500; i++) {
-			envelopePrefix('room', 'ev:' + i);
-		}
-		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-		expect(envelopePrefixCache.size).toBe(ENVELOPE_CACHE_MAX);
-		expect(envelopePrefixCache.has('ev:0')).toBe(false);
-		expect(envelopePrefixCache.has('ev:499')).toBe(false);
-		expect(envelopePrefixCache.has('ev:500')).toBe(true);
-		expect(envelopePrefixCache.has('ev:' + (ENVELOPE_CACHE_MAX + 499))).toBe(true);
-		for (const inner of /** @type {any} */ (envelopePrefixCache.values())) {
-			expect(inner.size).toBeGreaterThan(0);
-		}
-	});
-
-	it('handles evicting the oldest single-entry event bucket when inserting a new topic into that same event', () => {
-		envelopePrefix('t0', 'oldest-ev');
-		for (let i = 0; i < ENVELOPE_CACHE_MAX - 1; i++) {
-			envelopePrefix('other:' + i, 'bulk-ev');
-		}
-		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-
-		// Inserting a second topic under 'oldest-ev' evicts ('t0', 'oldest-ev'), removes
-		// the empty 'oldest-ev' outer bucket, and re-inserts 'oldest-ev' with 't1'.
-		const p = envelopePrefix('t1', 'oldest-ev');
-		expect(p).toBe('{"topic":"t1","event":"oldest-ev","data":');
-		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-		const bucket = /** @type {any} */ (envelopePrefixCache.get('oldest-ev'));
-		expect(bucket).toBeInstanceOf(Map);
-		expect(bucket.size).toBe(1);
-		expect(bucket.has('t0')).toBe(false);
-		expect(bucket.get('t1')).toBe(p);
-		expect(envelopePrefix('t1', 'oldest-ev')).toBe(p);
+		expect(has(pair(0))).toBe(true);
+		expect(has(pair(ENVELOPE_CACHE_MAX))).toBe(false);
+		expect(() => envelopePrefix('bad"topic', 'update')).toThrow('invalid character');
+		trimEnvelopePrefixCache();
+		expect(has(pair(0))).toBe(false);
+		expect(has(pair(ENVELOPE_CACHE_MAX - 1))).toBe(true);
+		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX / 2);
+		const [topic, event] = pair(ENVELOPE_CACHE_MAX);
+		envelopePrefix(topic, event);
+		expect(has([topic, event])).toBe(true);
+		for (const bucket of envelopePrefixCache.values()) expect(bucket.size).toBeGreaterThan(0);
 	});
 
 	it('trims by pair count at capacity and continues draining the oldest bucket after refill', () => {
@@ -137,19 +107,6 @@ describe('2-level envelopePrefixCache', () => {
 		expect(envelopePrefixCacheSize()).toBe(half);
 		expect(envelopePrefixCache.get('update')?.keys().next().value).toBe('fresh:1');
 		expect(envelopePrefixCache.get('ack')?.has('c')).toBe(true);
-	});
-
-	it('keeps evicting across map resizes and discards an active walk on clear', () => {
-		for (const clear of [clearEnvelopePrefixCache, () => envelopePrefixCache.clear()]) {
-			for (let i = 0; i < ENVELOPE_CACHE_MAX * 3; i++) envelopePrefix('item:' + i, 'update');
-			expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-			expect(envelopePrefixCache.get('update')?.keys().next().value).toBe('item:' + ENVELOPE_CACHE_MAX * 2);
-			clear();
-			for (let i = 0; i <= ENVELOPE_CACHE_MAX; i++) envelopePrefix('item:' + i, 'remove');
-			expect(envelopePrefixCache.get('remove')?.size).toBe(ENVELOPE_CACHE_MAX);
-			expect(envelopePrefixCache.get('remove')?.has('item:0')).toBe(false);
-			clearEnvelopePrefixCache();
-		}
 	});
 
 	it('resynchronizes tracked size after external clear or bucket deletion', () => {

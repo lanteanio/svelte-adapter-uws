@@ -457,13 +457,12 @@ describe('envelopePrefix', () => {
 		expect(a).not.toBe(b);
 	});
 
-	it('evicts oldest entry when cache is full', () => {
+	it('continues building valid prefixes when the cache is full', () => {
 		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) {
 			envelopePrefix(`topic${i}`, 'event');
 		}
-		// One more evicts topic0/event
-		envelopePrefix('topic_new', 'event');
-		// topic0/event can still be computed (cache miss)
+		// Misses still produce a prefix even before the next sweep.
+		expect(envelopePrefix('topic_new', 'event')).toBe('{"topic":"topic_new","event":"event","data":');
 		expect(envelopePrefix('topic0', 'event'))
 			.toBe('{"topic":"topic0","event":"event","data":');
 	});

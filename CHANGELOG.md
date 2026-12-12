@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numbered live messages carry their replay generation in JSON and binary
   without a separate handshake. Upgrade clients and servers together.
 
-- The envelope prefix cache evicts by topic and event pair count. Raw socket
+- A full envelope prefix cache serves misses without replacing entries
+  until the next maintenance sweep. Raw socket
   publishes reuse the original publish function captured on the connection.
 
 - A stateful codec that declines a publish can use native JSON fan-out.
@@ -41,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data flow and prototype writes without requiring source hashes.
 
 ### Fixed
+
+- Startup rejects values other than 0 or 1 for `PROXY_PROTOCOL`, `WS_DEBUG`,
+  `RESTART_ON_STATE_DIVERGENCE` and `SSL_WATCH`. `RECONNECT_DISPERSAL_MS`
+  requires a nonnegative safe decimal integer.
 
 - TLS startup identifies the setting and path for unreadable files, invalid
   PEM data, and mismatched certificates and keys before opening a listener.
