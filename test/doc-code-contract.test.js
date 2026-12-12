@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	checkExamples,
@@ -103,6 +105,36 @@ describe('README code-block contract', () => {
 		expect(errors).toContainEqual(expect.stringContaining('has no declared export withLock'));
 		expect(errors).toContainEqual(expect.stringContaining('declaration does not mention member nonexistent'));
 		expect(errors).toContainEqual(expect.stringContaining('README.md:5: typescript failed: TS2322'));
+	}, 60000);
+
+	it('isolates declarations across fences and reloads them for the next check', () => {
+		const root = mkdtempSync(join(tmpdir(), 'doc-types-'));
+		try {
+			const pkg = { name: 'example', exports: { '.': { types: './index.d.ts' } } };
+			writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
+			const declaration = join(root, 'index.d.ts');
+			writeFileSync(declaration, 'export declare const amount: number;');
+			const fence = code => '~~~ts\n' + code + '\n~~~\n';
+			const sources = sampleSources([
+				'<!-- doc-code: ambient names="currentItem" -->',
+				fence('const first = currentItem;'),
+				fence('const second = currentItem;'),
+				fence("import { one } from './app.js'; one();"),
+				fence("import { two } from './app.js'; two();"),
+				'<!-- doc-code: no-run reason="app-context: declaration-only package" -->',
+				fence("import { amount } from 'example'; const total: number = amount;")
+			].join('\n'));
+			expect(checkExamples(sources, root).errors).toEqual([
+				expect.stringContaining("Cannot find name 'currentItem'")
+			]);
+			writeFileSync(declaration, 'export declare const amount: string;');
+			expect(checkExamples(sources, root).errors).toEqual([
+				expect.stringContaining("Cannot find name 'currentItem'"),
+				expect.stringContaining('TS2322')
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	}, 60000);
 
 	it('distinguishes standalone syntax, intentional fragments, and manual commands', () => {

@@ -506,8 +506,6 @@ export function memberSurfaceProblems(block, rootDirectory = root) {
 // Real TypeScript checking for the 'typescript' channel.
 // ---------------------------------------------------------------------------
 
-let previousProgram = null;
-
 /**
  * Type-check a TS block with a real program: package imports resolve to this
  * repo's own .d.ts files, node builtins to @types/node, third-party modules to
@@ -515,7 +513,7 @@ let previousProgram = null;
  * must be declared via <!-- doc-code: ambient names="..." -->; tutorial blocks
  * may import unresolvable app modules, which are shimmed as any.
  */
-export function typeCheckProblem(block, { ambientNames = [], tutorial = false } = {}, rootDirectory = root) {
+export function typeCheckProblem(block, { ambientNames = [], tutorial = false } = {}, rootDirectory = root, context = {}) {
 	const pkg = packageMeta(rootDirectory);
 	const virtualDirectory = join(rootDirectory, '.doc-code-virtual');
 	const blockPath = join(virtualDirectory, 'block.ts');
@@ -548,6 +546,15 @@ export function typeCheckProblem(block, { ambientNames = [], tutorial = false } 
 		const virtual = virtualFiles.get(normalizePath(path));
 		if (virtual !== undefined) {
 			return ts.createSourceFile(path, virtual, languageVersionOrOptions, true, ts.ScriptKind.TS);
+		}
+		// A check reads the same disk declarations for each fence. Only
+		// reuse those parsed declarations within that check. The fence,
+		// its ambient declarations and tutorial shims are always fresh.
+		if (!shouldCreate) {
+			const cached = context.previousProgram?.getSourceFile(path);
+			if (cached && cached.isDeclarationFile && !normalizePath(path).startsWith(normalizePath(virtualDirectory) + '/')) {
+				return cached;
+			}
 		}
 		return realGetSourceFile(path, languageVersionOrOptions, onError, shouldCreate);
 	};
@@ -587,8 +594,8 @@ export function typeCheckProblem(block, { ambientNames = [], tutorial = false } 
 	});
 	const rootNames = [blockPath];
 	if (ambientNames.length) rootNames.push(ambientPath);
-	const program = ts.createProgram({ rootNames, options, host, oldProgram: previousProgram ?? undefined });
-	previousProgram = program;
+	const program = ts.createProgram({ rootNames, options, host, oldProgram: context.previousProgram });
+	context.previousProgram = program;
 	const blockSource = program.getSourceFile(blockPath);
 	const diagnostics = [
 		...program.getSyntacticDiagnostics(blockSource),
@@ -802,6 +809,7 @@ export function classifyExamples(sources, rootDirectory = root) {
 
 export function checkExamples(sources, rootDirectory = root) {
 	const { blocks, errors } = classifyExamples(sources, rootDirectory);
+	const context = {};
 	for (const block of blocks) {
 		if (!['syntax', 'executed', 'tutorial'].includes(block.classification)) continue;
 		const where = block.document + ':' + block.line;
@@ -818,7 +826,7 @@ export function checkExamples(sources, rootDirectory = root) {
 			const problem = typeCheckProblem(block, {
 				ambientNames: ambientNamesOf(block),
 				tutorial: block.classification === 'tutorial'
-			}, rootDirectory);
+			}, rootDirectory, context);
 			if (problem !== null) errors.push(where + ': typescript failed: ' + problem);
 		}
 	}
