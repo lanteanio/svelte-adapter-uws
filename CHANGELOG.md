@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The application upgrade guide covers installing all three 0.6 packages
+  together, checking the native dependency and restoring a previous build.
+  The README links directly to the packaged operations guide.
+
 - Concurrent requests sharing one public render also share the compressed
   bytes for each negotiated encoding. Each request keeps its own headers.
 - Programmatic subscriptions take effect before the returned promise

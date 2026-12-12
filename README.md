@@ -109,7 +109,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | Serve the first HTTP route | First success | [Quick start: HTTP](#quick-start-http) | `README.md` |
 | Choose a supported version tuple | Compatibility | [Version compatibility](#version-compatibility) | `README.md` |
 | Learn the ecosystem end to end | Tutorial | [Interactive tutorial](https://svelte-realtime.dev/tutorial) | `svelte-realtime.dev` |
-| Solve a deployment or application task | How-to | [Guides](https://svelte-realtime.dev/guides) | `svelte-realtime.dev` |
+| Troubleshoot a production incident | How-to | [Operations pack](./docs/operations/v1/README.md) | This package |
 | Look up adapter behavior and APIs | Reference | [Adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter) | `svelte-realtime.dev` |
 | Understand boundaries and architecture | Explanation | [Architecture](https://svelte-realtime.dev/docs/architecture) | `svelte-realtime.dev` |
 | Run the adapter in production | Operations | [Adapter deployment](https://svelte-realtime.dev/docs/ecosystem/adapter/deployment) | `svelte-realtime.dev` |
@@ -209,6 +209,16 @@ Kit versions in [installTuple](./docs/releasing.md#install-tuples).
 npm install svelte-adapter-uws@next
 npm exec -- svelte-adapter-uws-preflight
 ```
+
+If your app also uses extensions and realtime, use this command **instead**
+to resolve their peers together. Omit packages you do not use.
+
+```bash
+npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@next svelte-realtime@next
+```
+
+Follow the [application upgrade guide](./docs/migrations/ecosystem-0.5-to-0.6.md)
+for native dependency cleanup, preflight and rollback.
 
 The 0.6 adapter fetches uWebSockets.js **v20.72.0** from the upstream GitHub
 release archive. It supports the 20.x API from v20.69.0 on platforms with a
