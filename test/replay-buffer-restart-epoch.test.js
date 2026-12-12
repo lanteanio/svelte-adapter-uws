@@ -55,6 +55,23 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = null;
 	});
 
+	it.each([4095, 4096, 8192])('rejects the old cursor after %i unrelated topics', async (count) => {
+		server = await createTestServer({});
+		const topic = topicName('churn');
+		const first = createReplay();
+		publish(first, server.platform, topic, 1);
+		const oldEpoch = first.currentEpoch(topic);
+		const other = createReplay({ size: 1, maxTopics: count });
+		for (let i = 0; i < count; i++) other.publish(server.platform, topic + ':' + i, 'row', i);
+
+		const second = createReplay();
+		publish(second, server.platform, topic, 2);
+		expect(second.read(topic, 1, oldEpoch)).toMatchObject({ complete: false, events: [] });
+		expect(second.currentEpoch(topic)).not.toBe(oldEpoch);
+		expect(server.platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
+		expect(second.read(topic, 1, second.currentEpoch(topic))).toMatchObject({ complete: true, seq: 2 });
+	});
+
 	it('numbers the topic under a new epoch even after it passes the old cursor', async () => {
 		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
 		const topic = topicName('caught-up');

@@ -44,28 +44,58 @@ import { readPluginOptions } from '../_shared/options.js';
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
-// The highest seq a buffer delivered on each topic and the epoch it delivered
-// it under, shared by every buffer in the process as the platform's topic
-// epochs are. A buffer that starts a topic adopts the platform's epoch for it
-// only when no buffer already delivered the seq it is about to issue under
-// that epoch: such an epoch names a sequence, and reusing it lets a cursor read
-// in the old sequence continue in the new one with matching numbers. Bounded
-// like the platform's per-topic epoch overrides; an evicted topic reverts to
-// adopting.
+// Recent sequence bounds are exact. Once a topic leaves this fixed queue,
+// the platform may still advertise its original generation. Remember every
+// displaced (topic, epoch) in a non-expiring Bloom filter. A collision costs
+// a cold rehydrate. Dropping a bit could instead join unrelated histories.
+// The filter uses 256 KiB per process, allocated on the first displacement.
 const MAX_DELIVERED_TOPICS = 4096;
-/** @type {Map<string, { epoch: number, seq: number }>} */
+/** @typedef {{ epoch: number, seq: number }} Delivery */
+/** @type {Map<string, Delivery>} */
 const deliveredSeqs = new Map();
+/** @type {string[]} */
+const deliveryKeys = [];
+let deliveryHead = 0;
+/** @type {Uint32Array | undefined} */
+let displaced;
+
+/** @param {string} topic @param {number} epoch @param {boolean} add */
+function displacedGeneration(topic, epoch, add) {
+	if (typeof topic !== 'string') return false;
+	const bits = displaced ??= new Uint32Array(65536);
+	let hash = 0x811c9dc5 ^ epoch;
+	for (let i = 0; i < topic.length; i++) hash = Math.imul(hash ^ topic.charCodeAt(i), 0x01000193);
+	const stride = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) | 1;
+	for (let i = 0; i < 4; i++, hash = (hash + stride) | 0) {
+		const index = (hash >>> 5) & 0xffff;
+		const mask = 1 << (hash & 31);
+		if (add) bits[index] |= mask;
+		else if (!(bits[index] & mask)) return false;
+	}
+	return true;
+}
 
 /** @param {string} topic @param {number} epoch @param {number} seq */
 function noteDelivered(topic, epoch, seq) {
 	const last = deliveredSeqs.get(topic);
-	if (last !== undefined && last.epoch === epoch) {
-		if (seq > last.seq) last.seq = seq;
-		return;
+	if (last !== undefined) {
+		if (last.epoch === epoch) {
+			if (seq > last.seq) last.seq = seq;
+			return last;
+		}
+		displacedGeneration(topic, last.epoch, true);
+	} else if (deliveryKeys.length < MAX_DELIVERED_TOPICS) {
+		deliveryKeys.push(topic);
+	} else {
+		const oldest = deliveryKeys[deliveryHead];
+		displacedGeneration(oldest, deliveredSeqs.get(oldest).epoch, true);
+		deliveredSeqs.delete(oldest);
+		deliveryKeys[deliveryHead] = topic;
+		deliveryHead = (deliveryHead + 1) % MAX_DELIVERED_TOPICS;
 	}
-	deliveredSeqs.delete(topic);
-	deliveredSeqs.set(topic, { epoch, seq });
-	if (deliveredSeqs.size > MAX_DELIVERED_TOPICS) deliveredSeqs.delete(deliveredSeqs.keys().next().value);
+	const record = { epoch, seq };
+	deliveredSeqs.set(topic, record);
+	return record;
 }
 
 /**
@@ -91,7 +121,8 @@ function platformTopicEpoch(platform, topic) {
  */
 function namesDeliveredSequence(topic, epoch, firstSeq) {
 	const last = deliveredSeqs.get(topic);
-	return last !== undefined && last.epoch === epoch && last.seq >= firstSeq;
+	if (last !== undefined && last.epoch === epoch && last.seq >= firstSeq) return true;
+	return displaced !== undefined && displacedGeneration(topic, epoch, false);
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -325,7 +356,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & { topic: string, retired: boolean, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & { topic: string, retired: boolean, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -820,7 +851,11 @@ export function createReplay(options = {}) {
 		// A clear or eviction during fan-out already retired this generation.
 		// Do not reinstall its epoch over the one a nested publish delivered.
 		if (state.retired) return;
-		noteDelivered(state.topic, state.epoch, seq);
+		// Keep only the small shared record, never the ring or its payloads.
+		// Once displaced its entire generation is already fenced.
+		const last = state.delivery;
+		if (last === null || last.epoch !== state.epoch) state.delivery = noteDelivered(state.topic, state.epoch, seq);
+		else if (seq > last.seq) last.seq = seq;
 		syncPlatformEpoch(platform, state.topic, state.epoch, state);
 	}
 
@@ -934,7 +969,7 @@ export function createReplay(options = {}) {
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, retired: false, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);

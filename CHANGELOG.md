@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A replacement replay buffer rejects cursors from an earlier history even
+  after thousands of unrelated topics have been published. A bounded record
+  of older generations can conservatively request a fresh snapshot.
+
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression
