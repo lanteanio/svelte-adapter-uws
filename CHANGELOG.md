@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In Vite development, a failed initial handler load reports a load error.
+  Another request can retry after cleanup and a short backoff.
+- Stateless codecs with `shared: true` can register topic prefixes through
+  `registerWireCodec(prefix, wire)`, `sharedPrefix` or `sharedPrefixes`.
+  The longest of up to 128 prefixes per worker wins. Late registration
+  preserves existing subscribers. Conflicting capabilities fall back to JSON.
+- Treat the updates and payloads passed to batch encoders as read-only.
+  Subscribers can now share those inputs.
+
 - Numbered live messages carry their replay generation in JSON and binary
   without a separate handshake. Upgrade clients and servers together.
 
