@@ -660,14 +660,14 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		handlerRef.current = { ...handlerRef.current };
 		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler' });
 		dev.server.ws.send({ type: 'full-reload' });
-		await until(() => events.some((e) => e.event === 'vite.handler.reload-failed'));
+		await until(() => events.filter((e) => e.event === 'vite.handler.load-failed').length === 2);
 		handlerRef.current = { ...handlerRef.current };
 		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler' });
 		dev.server.ws.send({ type: 'full-reload' });
 		await until(() => events.filter((e) => e.event.startsWith('vite.handler.')).length >= 3);
-		const reloads = events.filter((e) => e.event === 'vite.handler.reload-failed' || e.event === 'vite.handler.recovered');
-		expect(reloads.map((e) => e.event)).toEqual(['vite.handler.reload-failed', 'vite.handler.recovered']);
-		expect(reloads[0].attributes.error.message).toBe('first init fails after installing its policy');
+		const loads = events.filter((e) => e.event.startsWith('vite.handler.'));
+		expect(loads.map((e) => e.event)).toEqual(['vite.handler.load-failed', 'vite.handler.load-failed', 'vite.handler.recovered']);
+		expect(loads[1].attributes.error.message).toBe('first init fails after installing its policy');
 		expect(attempts).toBe(2);
 		const reader = await client(dev.url, { 'x-id': 'reader' });
 		opened.push(reader);

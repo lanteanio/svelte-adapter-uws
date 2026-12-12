@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, rmdirSync,
 import { tmpdir } from 'node:os';
 import WebSocket from 'ws';
 import uws from '../src/vite.js';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { WS_SUBSCRIPTIONS, WS_PLATFORM } from '../src/runtime/utils/ws-symbols.js';
 
 function viteServer(httpServer, kitVersion, loadModule, root = process.cwd()) {
@@ -414,6 +415,110 @@ describe('development handler lifecycle', () => {
 			expect(server.ssrLoadModule).not.toHaveBeenCalled();
 			expect(await globalThis.__uws_dev_platform.checkSubscribe({ getUserData: () => ({}) }, 'room')).toBeNull();
 		} finally {
+			await closeLifecycle(plugin, server);
+			await close(httpServer, []);
+		}
+	});
+
+	it.each([2, 3])('shares one Kit %i init retry across authentication and upgrade without a file edit', async (kitVersion) => {
+		let clock = 0;
+		setRuntimeEnv({ clock: { monotonic: () => clock } });
+		onTestFinished(resetRuntimeEnv);
+		const gate = deferred();
+		const init = vi.fn().mockRejectedValueOnce(new Error('query_wait_timeout')).mockReturnValue(gate.promise);
+		const handler = { init, shutdown: vi.fn(), authenticate: vi.fn(() => Response.json({ ready: true })), upgrade: vi.fn(() => ({})) };
+		const httpServer = createServer();
+		const server = viteServer(httpServer, kitVersion, async () => handler);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const clients = [];
+		try {
+			await plugin.configureServer(server);
+			const url = await listen(httpServer);
+			const auth = () => fetch(url.replace('ws:', 'http:').replace('/ws', '/__ws/auth'), {
+				method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000)
+			});
+			const upgrade = () => new Promise((resolve, reject) => {
+				const ws = new WebSocket(url);
+				clients.push(ws);
+				ws.once('unexpected-response', (_, res) => { res.resume(); resolve(res.statusCode); });
+				ws.once('open', () => resolve(101));
+				ws.once('error', reject);
+			});
+			expect((await auth()).status).toBe(500);
+			expect(await upgrade()).toBe(500);
+			expect(errors).toHaveBeenCalledWith('[adapter-uws] handler load error detail:', expect.any(Error));
+			expect(handler.shutdown).toHaveBeenCalledOnce();
+			clock = 999;
+			expect((await auth()).status).toBe(500);
+			expect(init).toHaveBeenCalledOnce();
+
+			// Each transport can initiate recovery. The other arrives while
+			// initialization is still pending and waits for that same attempt.
+			clock = 1000;
+			const first = kitVersion === 2 ? auth() : upgrade();
+			await vi.waitFor(() => expect(init).toHaveBeenCalledTimes(2));
+			const incoming = once(httpServer, kitVersion === 2 ? 'upgrade' : 'request');
+			const second = kitVersion === 2 ? upgrade() : auth();
+			await incoming;
+			expect(handler.authenticate).not.toHaveBeenCalled();
+			expect(handler.upgrade).not.toHaveBeenCalled();
+			gate.resolve();
+			const [response, status] = await Promise.all(kitVersion === 2 ? [first, second] : [second, first]);
+			expect(status).toBe(101);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ ready: true });
+			expect(init).toHaveBeenCalledTimes(2);
+			expect(init.mock.calls[0][0].platform).not.toBe(init.mock.calls[1][0].platform);
+		} finally {
+			gate.resolve();
+			errors.mockRestore();
+			await closeLifecycle(plugin, server);
+			await close(httpServer, clients);
+		}
+		expect(handler.shutdown).toHaveBeenCalledTimes(2);
+	});
+
+	it('backs off repeated init failures and requires an edit after failed cleanup', async () => {
+		let clock = 0;
+		setRuntimeEnv({ clock: { monotonic: () => clock } });
+		onTestFinished(resetRuntimeEnv);
+		const handler = {
+			init: vi.fn(() => { throw new Error('offline'); }),
+			shutdown: vi.fn()
+		};
+		const httpServer = createServer();
+		const server = viteServer(httpServer, 2, async () => handler);
+		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await plugin.configureServer(server);
+			const url = (await listen(httpServer)).replace('ws:', 'http:').replace('/ws', '/__ws/auth');
+			const auth = async () => (await fetch(url, {
+				method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' }, signal: AbortSignal.timeout(5000)
+			})).status;
+			expect(await auth()).toBe(500);
+			let attempts = 1;
+			const intervals = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
+			for (const interval of intervals) {
+				clock += interval - 1;
+				expect(await auth()).toBe(500);
+				expect(handler.init).toHaveBeenCalledTimes(attempts);
+				if (attempts === intervals.length) handler.shutdown.mockRejectedValueOnce(new Error('cleanup failed'));
+				clock++;
+				expect(await auth()).toBe(500);
+				attempts++;
+				expect(handler.init).toHaveBeenCalledTimes(attempts);
+			}
+			clock += 60000;
+			expect(errors.mock.calls.flat().join(' ')).toContain('After a lifecycle timeout or failed cleanup');
+			expect(await auth()).toBe(500);
+			expect(handler.init).toHaveBeenCalledTimes(attempts);
+			server.ssrLoadModule.mockResolvedValue({ authenticate: () => Response.json({ ready: true }) });
+			await hotUpdate(plugin, server);
+			expect(await auth()).toBe(200);
+		} finally {
+			errors.mockRestore();
 			await closeLifecycle(plugin, server);
 			await close(httpServer, []);
 		}

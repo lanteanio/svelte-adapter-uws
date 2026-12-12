@@ -227,14 +227,16 @@ describe('action-oriented operational diagnostics', () => {
 		await plugin.configureServer(server);
 		await settle();
 
-		// First recovery attempt: init throws. That must be a LOUD reload
-		// failure with the raw detail line, and no recovered event.
+		// A successful import followed by a failed init is still an initial
+		// load failure. There has never been a working handler.
+		errorLog.mockClear();
 		hotUpdate(plugin, server);
 		await settle();
 		await settle();
-		const failed = recordFromCalls(errorLog, 'vite.handler.reload-failed');
+		const failed = recordFromCalls(errorLog, 'vite.handler.load-failed');
 		expect(failed.attributes.error.message).toContain('init exploded');
-		expect(errorLog.mock.calls.flat()).toContain('[adapter-uws] handler reload error detail:');
+		expect(errorLog.mock.calls.flat()).toContain('[adapter-uws] handler load error detail:');
+		expect(() => recordFromCalls(errorLog, 'vite.handler.reload-failed')).toThrow();
 		expect(() => recordFromCalls(infoLog, 'vite.handler.recovered')).toThrow();
 
 		// Second attempt: the once-latch must NOT have burned on the throw -
@@ -267,6 +269,24 @@ describe('action-oriented operational diagnostics', () => {
 		expect(failed.attributes.effect).toContain('keep the previous handler');
 		expect(failed.attributes.action).toContain('save the handler');
 		expect(failed.attributes.problem).not.toContain(process.cwd());
+	});
+
+	it('reports that a replacement init failed after the previous instance shut down', async () => {
+		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const shutdown = vi.fn();
+		const load = vi.fn().mockResolvedValueOnce({ shutdown }).mockResolvedValue({
+			init() { throw new Error('replacement unavailable'); }
+		});
+		const server = viteServer(load);
+		const { default: uws } = await import('../src/vite.js');
+		const plugin = uws();
+		await plugin.configureServer(server);
+		await settle();
+		hotUpdate(plugin, server);
+		await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+		const failed = recordFromCalls(errorLog, 'vite.handler.reload-failed');
+		expect(failed.attributes.effect).toContain('previous handler has shut down');
+		expect(failed.attributes.recovery).toContain('authentication POST or upgrade');
 	});
 
 	it('reports recovery when a failed reload is followed by the handler it kept', async () => {

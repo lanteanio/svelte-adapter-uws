@@ -28,7 +28,7 @@ close frames onto Node's `net.Socket` writable buffer past backpressure rather
 than dropping them, matching the backpressure-safe close delivery that the
 production runtime and `createTestServer` enforce over `uWebSockets.js`.
 
-An edit that fails to load keeps the loaded handler serving the connections it
+An import failure keeps the loaded handler serving the connections it
 accepted, while authentication and new upgrades answer 500 until a later save
 loads. Deleting the handler file retires it: its sockets close and shutdown
 runs. The server then behaves exactly as a fresh start without that file would:
@@ -38,6 +38,22 @@ behaviour and subscription checks allow; a configured handler fails closed
 until its file exists again. Creating a candidate with higher precedence than
 the discovered one, as `src/hooks.ws.js` has over `src/hooks.ws.ts`, switches
 to it, as the build would.
+
+If `init` throws or rejects, authentication and upgrades fail closed. The
+plugin calls `shutdown` on that attempt before trying again. After successful
+cleanup, the next authentication POST or WebSocket upgrade at least one
+second later retries initialization without a file edit. Requests during the
+delay receive HTTP 500. Concurrent requests during the retry wait for its
+result. Each repeated failure doubles the delay up to 30 seconds. No
+background retry runs while the server is idle.
+
+An edit can trigger a reload immediately. A lifecycle timeout or a failed
+cleanup requires a module graph change or server restart before another
+attempt, because application resources may still be in use. Each attempt gets
+a fresh platform, but module state can persist. Keep `init` repeatable and
+release partial setup in `shutdown`. Until initialization first succeeds,
+failures report `ADAPTER-ERR-VITE-LOAD`. Later failures report
+`ADAPTER-ERR-VITE-RELOAD`.
 
 Each instance has its own platform. Built-in methods start fresh after normal
 replacement. Init, shutdown, the platforms hooks and requests receive, and

@@ -3010,6 +3010,7 @@ export default function uws(options = {}) {
 	}
 
 	function advanceGeneration(state) {
+		state.initRetry = null;
 		return ++state.generation;
 	}
 
@@ -3066,7 +3067,7 @@ export default function uws(options = {}) {
 		const cleanup = async () => {
 			if (!instance.epoch.abandoned) instance.epoch.handlers = instance.handlers;
 			try { await runLifecycleHook(instance, 'shutdown'); }
-			catch (error) { reportShutdownHookError(error); }
+			catch (error) { instance.cleanupFailed = true; reportShutdownHookError(error); }
 			finally {
 				if (instance.epoch.handlers === instance.handlers) instance.epoch.handlers = retiredHandlers;
 				replacePlatform(instance);
@@ -3425,15 +3426,26 @@ export default function uws(options = {}) {
 		});
 	}
 
-	function reloadHandlers(state, gate = Promise.resolve()) {
+	// Retry only on demand. reloadHandlers clears the pending retry and
+	// publishes its readiness promise synchronously, so concurrent requests
+	// wait for the same attempt. An edit or server close cancels the retry.
+	function retryFailedInit(state) {
+		const retry = state.initRetry;
+		if (retry && handlersSettled && lifecycleState === state && !state.closed && monotonicNow() >= retry.at) {
+			void reloadHandlers(state, undefined, retry.delay);
+		}
+	}
+
+	function reloadHandlers(state, gate = Promise.resolve(), retryDelay = 0) {
 		const generation = advanceGeneration(state);
 		state.reconcilingSplits?.clear();
 		const activeLoad = { generation, seenInvalidations: new Set(), splitNodes: new Set() };
 		if (state.active || state.started) state.activeLoad = activeLoad;
-		// A retry a created file triggered reports a failure only when it changed.
-		const retry = state.retryOnCreate;
+		// Report a repeated failure on a retry only if it changed.
+		const retry = state.retryOnCreate || retryDelay > 0;
 		state.retryOnCreate = false;
 		let initFailed = false;
+		let retryable = false;
 		const work = devLifecycle.exit(() => (async () => {
 			await gate;
 			await state.listening;
@@ -3583,9 +3595,6 @@ export default function uws(options = {}) {
 			await enqueueLifecycle(state, async () => {
 				if (!isCurrent(state, generation)) return;
 				const handlers = extractHandlers(mod);
-				// A module that imported counts as loaded: a failure from here on,
-				// such as its init throwing, is a reload failure.
-				handlerEverLoaded = true;
 				if (state.active && handlers === state.active.handlers && metrics === state.active.epoch.configuredMetrics) {
 					// The loaded handler kept its sockets through a failed reload and
 					// now admits new ones again.
@@ -3613,6 +3622,9 @@ export default function uws(options = {}) {
 					state.active = null;
 					initFailed = true;
 					await shutdownInstance(instance, state);
+					// Never repeat setup on demand after a lifecycle timeout or
+					// failed cleanup. The app can still own external resources.
+					retryable = !instance.epoch.abandoned && !instance.cleanupFailed;
 					throw error;
 				}
 				if (!isCurrent(state, generation)) {
@@ -3621,6 +3633,7 @@ export default function uws(options = {}) {
 					return;
 				}
 				userHandlers = handlers;
+				handlerEverLoaded = !!state.path;
 				reportAttributionFailureV.reset();
 				handlerFailed = false;
 				// A handler file stays file-backed after it is deleted, even when a
@@ -3640,15 +3653,20 @@ export default function uws(options = {}) {
 				// A failed edit leaves the loaded handler serving the connections
 				// it accepted while new upgrades are refused. A deleted handler
 				// file retires it.
-				const missing = !!state.path && !existsSync(state.path);
+				const missing = !initFailed && !!state.path && !existsSync(state.path);
 				if (!state.active || (state.fileBacked && missing)) await retireHandlers(state);
+				if (!isCurrent(state, generation)) return;
+				if (retryable) {
+					const delay = retryDelay === 0 ? 1000 : Math.min(retryDelay * 2, 30000);
+					state.initRetry = { delay, at: monotonicNow() + delay };
+				}
 				const phase = handlerEverLoaded ? 'reload' : 'load';
-				const failure = phase + ': ' + (error?.message ?? String(error));
+				const failure = phase + ':' + retryable + ': ' + (error?.message ?? String(error));
 				const repeated = retry && failure === state.lastFailure;
 				state.lastFailure = failure;
 				if (repeated) return;
 				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
-					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error, missing
+					phase, source: state.from ?? state.path, ...viteDiagnosticEndpoint(state.server), error, missing, initFailed, retryable
 				}));
 				console.error(`[adapter-uws] handler ${phase} error detail:`, error);
 				if (error instanceof TypeError && /redefine property|read[- ]only|cannot delete property|only a getter|trap returned falsish/i.test(error.message)) {
@@ -4125,6 +4143,7 @@ export default function uws(options = {}) {
 			await retireHandlers(state);
 			if (lifecycleState !== state || state.closed || state.path) return;
 			handlerFailed = false;
+			handlerEverLoaded = false;
 			platformEpoch.handlers = {};
 		});
 		state.ready = work;
@@ -4731,6 +4750,7 @@ export default function uws(options = {}) {
 				};
 			}
 			handlerFailed = false;
+			handlerEverLoaded = false;
 			setHandlerReady(Promise.resolve());
 			server.httpServer.once('close', () => {
 				stopLifecycle(state).catch(error => console.error('[adapter-uws] Retiring the WebSocket handler on server close failed:', error));
@@ -5034,6 +5054,7 @@ export default function uws(options = {}) {
 				// and hands every other spelling to the application.
 				if (targetPath(authTarget) !== wsAuthPath) { next(); return; }
 				req.on('error', ignoreRequestError);
+				if (req.method === 'POST') retryFailedInit(state);
 				const authHandlers = await waitForHandlers();
 				if (req.aborted || res.destroyed) return;
 				if (!currentHandlers(state, authHandlers) || handlerFailed) {
@@ -5495,6 +5516,7 @@ export default function uws(options = {}) {
 					// that window used to observe an empty userHandlers object and get 403,
 					// even though the same request is accepted once the hook has loaded (and
 					// by production, whose handler is static before it begins listening).
+					retryFailedInit(state);
 					const upgradeHandlers = await waitForHandlers();
 					if (!currentHandlers(state, upgradeHandlers)) {
 						socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nWebSocket handler reloading');

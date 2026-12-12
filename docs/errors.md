@@ -265,10 +265,10 @@ searchable log prefix is:
 
 - **Code/event:** `vite.handler.load-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=vite.websocket event=vite.handler.load-failed severity=error] vite.handler.load-failed: Initial loading of the WebSocket handler`
-- **Cause:** The initial development WebSocket handler or one of its imports failed to load.
-- **Consequence:** The Vite HTTP server stays active, but WebSocket upgrades return HTTP 500 until a handler loads.
-- **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Cause:** The development WebSocket handler failed to load or initialize before its first successful start.
+- **Consequence:** The Vite HTTP server stays active. WebSocket upgrades return HTTP 500 and authentication is unavailable until a handler initializes.
+- **Automatic recovery:** Vite retries on module graph changes. After an init rejection and successful cleanup, an authentication POST or upgrade also retries after one second. Repeated failures double the delay up to 30 seconds.
+- **Next action:** Check the handler and its dependencies. Fix the error and save the handler or a dependency. A dev-server restart is not required for a module error.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-load`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
@@ -279,9 +279,9 @@ searchable log prefix is:
 - **Code/event:** `vite.handler.reload-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=vite.websocket event=vite.handler.reload-failed severity=error] vite.handler.reload-failed: Hot reloading of the WebSocket handler`
 - **Cause:** A development handler hot reload failed after an earlier handler had loaded.
-- **Consequence:** Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.
-- **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Consequence:** Existing WebSocket connections keep the previous handler after an import failure. They close before a replacement initializes. New upgrades and authentication return HTTP 500 until recovery.
+- **Automatic recovery:** Vite retries on module graph changes. After an init rejection and successful cleanup, an authentication POST or upgrade also retries after one second. Repeated failures double the delay up to 30 seconds.
+- **Next action:** Check the handler and its dependencies. Fix the error and save the handler or a dependency. A dev-server restart is not required for a module error.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-reload`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
