@@ -328,6 +328,45 @@ describeUWS('built production runtime crash-safety invariants', () => {
 		return { ...conn, ud: upgradedUd };
 	}
 
+	it('drains a partial first chunk before sending a ready second chunk of a declared response', async () => {
+		const state = { aborted: false, responseStarted: false, closedByServer: false, cancelResponse: null };
+		const attempts = [];
+		let wire = '';
+		let writable;
+		const res = {
+			cork(fn) { fn(); return this; },
+			writeStatus() { return this; },
+			writeHeader() { return this; },
+			tryEnd(bytes, total) {
+				const chunk = Buffer.from(bytes).toString();
+				attempts.push([chunk, total]);
+				if (attempts.length === 1) {
+					wire += chunk.slice(0, 2);
+					return [false, false];
+				}
+				wire += chunk;
+				return [true, wire.length === total];
+			},
+			onWritable(callback) { writable = callback; return this; },
+			close: vi.fn()
+		};
+		const stream = new ReadableStream({
+			start(controller) {
+				controller.enqueue(Buffer.from('hello '));
+				controller.enqueue(Buffer.from('world!'));
+				controller.close();
+			}
+		});
+		const done = writeResponse(res, new Response(stream, { headers: { 'content-length': '12' } }), state);
+		await new Promise((resolve) => setImmediate(resolve));
+		const beforeDrain = attempts.slice();
+		expect(writable(2)).toBe(true);
+		await done;
+		expect(beforeDrain).toEqual([['hello ', 12]]);
+		expect(wire).toBe('hello world!');
+		expect(res.close).not.toHaveBeenCalled();
+	});
+
 	describe('1. synchronous onAborted inside res.write / res.tryEnd never calls res.onWritable', () => {
 		it('ssr.js startBoundedBody/endBoundedBody does not call res.onWritable when tryEnd aborts synchronously', async () => {
 			vi.useFakeTimers();
