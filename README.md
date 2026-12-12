@@ -1082,7 +1082,10 @@ export async function subscribeBatch(ws, topics, { platform }) {
 }
 ```
 
-If you only export `subscribe`, the framework still loops it per topic for batch-subscribes (no behaviour change). Export `subscribeBatch` only when you need the single-query optimization. The hook is sync in this version; for async lookups, pre-cache user grants on `userData` during `upgrade`.
+The framework awaits `subscribeBatch` before applying its decisions. If the
+hook throws or its promise rejects, every topic passed to it is denied with
+`INTERNAL_ERROR`. If you export only `subscribe`, the framework calls it once
+per topic.
 
 ### Message protocol
 
