@@ -43,7 +43,7 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
-import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { assertStampableSeq, captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
@@ -1451,13 +1451,15 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function send(ws, topic, event, data, options) {
+		const target = wsWrappers.get(ws) || ws;
+		assertSendSocket(target);
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 		const payload = completeSerializedEnvelope(body, seq, null, epoch);
-		const result = sendAuthorizedV(wsWrappers.get(ws) || ws, payload, false, false) ?? 1;
-		if (result !== 2) bumpOutV(ws.getUserData(), payload);
+		const result = sendAuthorizedV(target, payload, false, false) ?? 1;
+		if (result !== 2) bumpOutV(target.getUserData?.(), payload);
 		return result;
 	}
 
@@ -1579,6 +1581,7 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function sendTo(filter, topic, event, data) {
+		assertSendFilter(filter);
 		const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
 		// Filter pass first, sends after: the dev-live egress decision is
 		// pre-hoc over the whole recipient set, as production.
@@ -2056,15 +2059,9 @@ export default function uws(options = {}) {
 			// surface in parity (see the contract above) without dead machinery.
 			registerWireCodec(_wireOrPrefix, _maybeWire) {},
 			batch(messages, options) {
-				const onCommit = readCommitHook(options, 'batch');
-				// Every message's options are snapshotted and its value vetted
-				// before the first publish, as production's batch does: a bad value
-				// on message k would otherwise throw from inside publish() with
-				// 0..k-1 already delivered, and an accessor answering the check
-				// with one value and the delivery with another would do the same.
-				const snapshots = snapshotBatchOptions(messages);
+				const { entries, onCommit } = snapshotBatchEntries(messages, options);
 				if (deliveryAuthorization.deciding) {
-					const captured = messages.map((message, i) => ({ topic: message.topic, event: message.event, data: message.data, options: snapshots[i] }));
+					const captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 					const deferredOpts = onCommit === undefined ? undefined : { onCommit };
 					deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, deferredOpts));
@@ -2073,15 +2070,16 @@ export default function uws(options = {}) {
 				const results = [];
 				const bodies = deferredBodies(messages);
 				if (bodies) {
-					for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
+					for (let i = 0; i < entries.length; i++) rememberPreparedBody(entries[i].options ??= {}, bodies[i]);
 				}
 				const fanout = deliveryAuthorization.begin();
 				try {
 					/** @type {unknown[] | null} */
 					let commitErrors = null;
-					for (let i = 0; i < messages.length; i++) {
-						const { topic, event, data } = messages[i];
-						let snap = snapshots[i];
+					for (let i = 0; i < entries.length; i++) {
+						const { topic, event, message } = entries[i];
+						const data = message.data;
+						let snap = entries[i].options;
 						const perCommit = snap?.onCommit;
 						if (onCommit !== undefined || perCommit !== undefined) {
 							if (commitErrors === null) commitErrors = [];

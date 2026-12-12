@@ -1501,6 +1501,8 @@ export const actions = {
 
 Send a message to a single WebSocket connection. Wraps in the same `{ topic, event, data }` envelope as `publish()`. `options.seq` stamps an explicit sequence number on the envelope - the gap-fill channel a resume hook replays history through, so each replayed frame carries the seq the client keys its watermark off instead of an unmarked body. Number or bigint, validated exactly as the publish lanes' explicit authority; `false`/`null`/absent means no seq (today's frame, byte-identical); `true` throws, because this lane has no counter to draw and gap-fill replays history that is already accounted. An explicitly-seq'd send stays side-effect-free: no counter advance, no max-seen record, no resume capture. The same option rides `platform.sendWire`, filling the binary frame's seq slot and the JSON fallback identically.
 
+Pass the WebSocket from your `open` or `message` hook as `ws`. A missing socket or a plain object without a send method raises a `TypeError`. A socket that has since closed returns `2` (DROPPED).
+
 This is useful when you store WebSocket references (e.g. in a `Map`) and need to message specific connections from SvelteKit handlers:
 
 ```js run
@@ -1586,7 +1588,7 @@ The cluster half of a coalesced topic: carries one latest value to every **other
 
 ### `platform.sendTo(filter, topic, event, data)`
 
-Send a message to all connections whose `userData` matches a filter function. Returns the number of connections the message was sent to.
+Pass a synchronous `filter(userData)` function that returns `true` for each connection that should receive the message. A non-function raises a `TypeError` even when no connections are open. The return value is the number of connections the message was sent to.
 
 This is simpler than manually maintaining a `Map` of connections - no `hooks.ws.js` needed:
 
@@ -1933,7 +1935,7 @@ Every scoped method accepts the same publish options as its final argument. In a
 
 ### `platform.batch(messages)`
 
-Publish multiple messages in a single call. Useful when an action updates several topics at once:
+Pass an array of messages, even for one message. Each entry must have string `topic` and `event` fields. A missing entry or a non-string topic or event raises a `TypeError` naming its index before the first publish. Name character checks and payload serialization still run per publish. An empty array returns `[]`.
 
 ```js
 platform.batch([

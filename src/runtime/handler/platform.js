@@ -1,5 +1,6 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WS_OPTIONS */
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
@@ -625,6 +626,7 @@ export const platform = {
 	 * shared state, and that invariant is load-bearing.
 	 */
 	send(ws, topic, event, data, options) {
+		if (!wsConnections.has(ws)) assertSendSocket(ws);
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -2091,6 +2093,7 @@ export const platform = {
 	 * Returns the number of connections the message was sent to.
 	 */
 	sendTo(filter, topic, event, data, options) {
+		assertSendFilter(filter);
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		// Opt-in compression (default off): sendTo frames target a filtered
 		// recipient set and are often one-off, so the safe default is
@@ -3010,32 +3013,15 @@ export const platform = {
 	 * @returns {boolean[]} publish result for each message (false = no subscribers)
 	 */
 	batch(messages, options) {
-		const onCommit = readCommitHook(options, 'batch');
-		// All-or-nothing authority validation: do not publish a safe prefix and
-		// then discover an implicit sequence later in the same cluster batch.
-		// Field reads into plain snapshots, once per message: the value this
-		// pre-pass judged must be the value publish() stamps, or a stateful
-		// accessor could pass the atomic check and then hand the per-message
-		// publish a different one - which would throw mid-batch and leave a
-		// published prefix, the exact outcome the pre-pass exists to prevent.
-		const snapshots = new Array(messages.length);
-		for (let i = 0; i < messages.length; i++) {
-			const o = messages[i].options;
-			const snap = o == null
-				? o
-				: { seq: o.seq, epoch: resolvePublishEpoch(o.epoch), relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, 'batch') };
-			assertClusterSequenceAuthority(snap);
-			assertStampableSeq(snap?.seq);
-			snapshots[i] = snap;
-		}
+		const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);
 		const results = [];
 		if (deliveryAuthorization.deciding) {
-			const captured = messages.map((message, i) => {
-				let snap = snapshots[i];
+			const captured = entries.map(({ topic, event, message, options }) => {
+				let snap = options;
 				if ((snap == null || (snap.seq !== false && snap.seq !== null)) && snap?.epoch == null) {
-					snap = { ...(snap || {}), epoch: readPublishEpoch(this, message.topic, topicEpochValue) };
+					snap = { ...(snap || {}), epoch: readPublishEpoch(this, topic, topicEpochValue) };
 				}
-				return { topic: message.topic, event: message.event, data: message.data, options: snap };
+				return { topic, event, data: message.data, options: snap };
 			});
 			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			const deferredOpts = onCommit === undefined ? undefined : { onCommit };
@@ -3046,13 +3032,14 @@ export const platform = {
 		try {
 			const bodies = fanout ? deferredBodies(messages) : undefined;
 			if (bodies) {
-				for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
+				for (let i = 0; i < entries.length; i++) rememberPreparedBody(entries[i].options ??= {}, bodies[i]);
 			}
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
-			for (let i = 0; i < messages.length; i++) {
-				const { topic, event, data } = messages[i];
-				let snap = snapshots[i];
+			for (let i = 0; i < entries.length; i++) {
+				const { topic, event, message } = entries[i];
+				const data = message.data;
+				let snap = entries[i].options;
 				const perCommit = snap?.onCommit;
 				if (onCommit !== undefined || perCommit !== undefined) {
 					if (commitErrors === null) commitErrors = [];

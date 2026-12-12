@@ -7,7 +7,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
-import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -2222,6 +2222,7 @@ export async function createTestServer(options = {}) {
 			}
 		},
 		send(ws, topic, event, data, options) {
+			if (!wsConnections.has(ws)) assertSendSocket(ws);
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
 			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -3122,6 +3123,7 @@ export async function createTestServer(options = {}) {
 			return true;
 		},
 		sendTo(filter, topic, event, data, options) {
+			assertSendFilter(filter);
 			void options; // Platform-shape parity; the test server configures no compressor.
 			const msg = envelope(topic, event, data);
 			// Filter pass first, sends after: the egress decision is pre-hoc
@@ -3473,15 +3475,14 @@ export async function createTestServer(options = {}) {
 			return publishGameToRoom(senderWs, topic, event, data, id, null);
 		},
 		batch(messages, options) {
-			const onCommit = readCommitHook(options, 'batch');
-			const snapshots = snapshotBatchOptions(messages);
+			const { entries, onCommit } = snapshotBatchEntries(messages, options);
 			if (deliveryAuthorization.deciding) {
-				const captured = messages.map((message, i) => {
-					let snap = snapshots[i];
+				const captured = entries.map(({ topic, event, message, options }) => {
+					let snap = options;
 					if ((snap == null || (snap.seq !== false && snap.seq !== null)) && snap?.epoch == null) {
-						snap = { ...(snap || {}), epoch: readPublishEpoch(this, message.topic, topicEpochValue) };
+						snap = { ...(snap || {}), epoch: readPublishEpoch(this, topic, topicEpochValue) };
 					}
-					return { topic: message.topic, event: message.event, data: message.data, options: snap };
+					return { topic, event, data: message.data, options: snap };
 				});
 				captureDeferredBodies(captured, ({ topic, event, data }) => envelopeBody(topic, event, data));
 				const deferredOpts = onCommit === undefined ? undefined : { onCommit };
@@ -3490,14 +3491,15 @@ export async function createTestServer(options = {}) {
 			}
 			const bodies = deferredBodies(messages);
 			if (bodies) {
-				for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
+				for (let i = 0; i < entries.length; i++) rememberPreparedBody(entries[i].options ??= {}, bodies[i]);
 			}
 			const fanout = deliveryAuthorization.begin();
 			try {
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
-				const results = messages.map(({ topic, event, data }, i) => {
-					let snap = snapshots[i];
+				const results = entries.map(({ topic, event, message }, i) => {
+					const data = message.data;
+					let snap = entries[i].options;
 					const perCommit = snap?.onCommit;
 					if (onCommit !== undefined || perCommit !== undefined) {
 						if (commitErrors === null) commitErrors = [];
