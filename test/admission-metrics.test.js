@@ -142,6 +142,53 @@ describeUWS('admission metrics on createTestServer', () => {
 		expect(metrics.counterTotal('upgrade_admission_recoveries_total')).toBe(1);
 	}, 15000);
 
+	it.each(['pending', 'deferred'])('recovers once after aborting a %s upgrade', async (phase) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/runtime/runtime.js');
+		const { WebSocket } = await import('ws');
+		const metrics = recordingRegistry();
+		const turns = [];
+		const held = Promise.withResolvers();
+		let blocker, socket;
+		server = await createTestServer({
+			upgradeAdmission: { maxConcurrent: 1, perTickBudget: 1 },
+			handler: { upgrade: () => phase === 'pending' ? held.promise : {} },
+			metrics
+		});
+		// Freeze only the pacing turn. Native sockets and hook promises stay live.
+		setRuntimeEnv({ timers: { setImmediate(fn) { turns.push(fn); return fn; } } });
+		try {
+			if (phase === 'deferred') {
+				blocker = (await attemptUpgrade(server.wsUrl)).ws;
+				expect(blocker).toBeTruthy();
+			}
+			socket = new WebSocket(server.wsUrl);
+			socket.on('error', () => {});
+			await vi.waitFor(() => {
+				expect(metrics.gaugeValue('upgrade_inflight')).toBe(1);
+				expect(metrics.gaugeValue('upgrade_deferred_depth')).toBe(phase === 'pending' ? 0 : 1);
+			});
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(503);
+			expect(metrics.gaugeValue('upgrade_admission_saturated')).toBe(1);
+			socket.terminate();
+			await vi.waitFor(() => expect(metrics.gaugeValue('upgrade_inflight')).toBe(0));
+			expect(metrics.counterTotal('upgrade_admission_recoveries_total')).toBe(1);
+			held.resolve({});
+			await held.promise;
+			while (turns.length) turns.shift()();
+			expect(metrics.gaugeValue('upgrade_inflight')).toBe(0);
+			expect(metrics.gaugeValue('upgrade_deferred_depth')).toBe(0);
+			expect(metrics.gaugeValue('upgrade_deferred_oldest_age_seconds')).toBe(0);
+			expect(metrics.gaugeValue('upgrade_admission_saturated')).toBe(0);
+			expect(metrics.counterTotal('upgrade_admission_recoveries_total')).toBe(1);
+		} finally {
+			resetRuntimeEnv();
+			held.resolve({});
+			socket?.terminate();
+			blocker?.terminate();
+		}
+	}, 15000);
+
 	it('counts gate sheds as over_capacity and accounts for every attempt', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const metrics = recordingRegistry();

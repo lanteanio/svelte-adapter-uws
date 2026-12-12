@@ -20,6 +20,12 @@ it('keeps native requirements complete while an explicit transport inventory sel
 	expect(Object.isFrozen(METRIC_SOURCE_GROUPS.relay)).toBe(true);
 });
 
+it('includes the pacing budget independently of the concurrent limit', () => {
+	const names = source => createMetricProfile({ sources: [source] }).signals.map(signal => signal.name);
+	expect(names('upgrade-pacing')).toContain('upgrade_per_tick_budget');
+	expect(names('upgrade-admission')).not.toContain('upgrade_per_tick_budget');
+});
+
 it('omits unsupported measurements without inventing zero or marking an otherwise complete profile incomplete', () => {
 	const report = transportReport();
 	report.samples.push({ name: 'relay_gap_frames_total', value: 999, labels: {} });

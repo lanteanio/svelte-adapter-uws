@@ -44,6 +44,7 @@ describeUWS('live upgrade gauges on a built server', () => {
 					const idle = await read();
 					expect(idle.upgrade_inflight).toBe(0);
 					expect(idle.upgrade_deferred_depth).toBe(0);
+					expect(idle.upgrade_deferred_oldest_age_seconds).toBe(0);
 					expect(idle.upgrade_admission_saturated).toBe(0);
 					expect(idle.upgrade_admission_recoveries_total).toBe(abort ? 2 : 1);
 					expect(idle.upgrade_max_concurrent).toBe(2);
