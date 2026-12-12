@@ -73,7 +73,9 @@ describe('packed README examples', () => {
 		consumer = path.join(temp, 'consumer');
 		const installed = path.join(consumer, 'node_modules', 'svelte-adapter-uws');
 		mkdirSync(installed, { recursive: true });
-		execFileSync('tar', [
+		// Git Bash's GNU tar interprets a Windows drive letter as a remote host.
+		const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+		execFileSync(tar, [
 			'-xzf', tarball, '-C', installed, '--strip-components=1'
 		], { encoding: 'utf8', timeout: 120000 });
 		for (const [document, source] of Object.entries(sources)) {
