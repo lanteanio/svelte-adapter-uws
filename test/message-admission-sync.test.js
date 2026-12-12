@@ -343,8 +343,8 @@ describe('built runtime bumpInUserData and synchronous handler.js message path',
 		expect(ingressOutcome).toBeUndefined();
 		expect(isThenable(ingressOutcome)).toBe(false);
 		expect(routed).toEqual([77]);
-		// One call hoisted in message() + one call inside the pinned runIngressApplicationWork helper.
-		expect(getUserDataCalls).toBe(2);
+		// The same user data reaches dispatch, including through the metrics wrapper.
+		expect(getUserDataCalls).toBe(1);
 		expect(stats.messagesIn).toBe(1);
 		expect(stats.bytesIn).toBe(ingressBuf.byteLength);
 
@@ -359,7 +359,7 @@ describe('built runtime bumpInUserData and synchronous handler.js message path',
 		expect(measuredOutcome).toBeUndefined();
 		expect(isThenable(measuredOutcome)).toBe(false);
 		expect(routed).toEqual([77, 77]);
-		expect(getUserDataCalls).toBe(2);
+		expect(getUserDataCalls).toBe(1);
 		expect(metricIncs).toEqual([{ kind: 'binary', outcome: 'ok' }]);
 		expect(stats.messagesIn).toBe(2);
 		expect(stats.bytesIn).toBe(ingressBuf.byteLength * 2);

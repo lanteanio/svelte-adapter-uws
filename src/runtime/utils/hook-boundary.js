@@ -29,8 +29,8 @@ async function invokeMessageHook(hook, ws, context, span) {
 /**
  * Invoke the app/plugin message hook inside the runtime's exception boundary.
  *
- * Socket message callbacks are async on all three server surfaces, but their
- * hosts do not await the returned Promise. Letting a hook throw or reject out
+ * Production dispatches synchronous routes inline. None of the three socket
+ * hosts await async hooks. Letting a hook throw or reject out
  * of that callback therefore becomes an unhandled rejection and, under Node's
  * default policy, terminates the worker. A bad frame or plugin bug must take
  * down only the connection that triggered it.

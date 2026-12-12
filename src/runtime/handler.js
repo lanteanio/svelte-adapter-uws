@@ -910,7 +910,7 @@ if (WS_ENABLED) {
 		sendControl(ws, messageOverloadedFrame(rejection));
 	};
 	const runIngressApplicationWork = (ws, context) =>
-		dispatchIngressFrame(ws, ws.getUserData(), context.data, context.platform, sendControl);
+		dispatchIngressFrame(ws, context.ud, context.data, context.platform, sendControl);
 	const runGameApplicationWork = (ws, context) => {
 		const msg = context.msg;
 		const gud = ws.getUserData();
@@ -2707,7 +2707,7 @@ if (WS_ENABLED) {
 				if (isBinary && msgBytes[0] === 0x03 /* WIRE_BINARY_TAG, ingress direction */) {
 					const icaps = ud[WS_CAPS];
 					if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
-						return runAdmittedMessageWork(messageAdmission, ws, { data: msgBytes, platform: connPlatform }, runIngressApplicationWork, rejectApplicationMessage);
+						return runAdmittedMessageWork(messageAdmission, ws, { data: msgBytes, platform: connPlatform, ud }, runIngressApplicationWork, rejectApplicationMessage);
 					}
 				}
 				// Oversized control-shaped frame: a text frame beginning `{"type":`

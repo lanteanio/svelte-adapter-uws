@@ -282,7 +282,7 @@ describe('every surface hands its control sender to the shared routes', () => {
 	it('the three ingress dispatch sites pass the surface sender', () => {
 		expectStatementBlock(read('../src/runtime/handler.js'), [
 			'const runIngressApplicationWork = (ws, context) =>',
-			'dispatchIngressFrame(ws, ws.getUserData(), context.data, context.platform, sendControl);'
+			'dispatchIngressFrame(ws, context.ud, context.data, context.platform, sendControl);'
 		], 'handler.js');
 		expectStatementBlock(read('../src/testing.js'), [
 			'const runIngressApplicationWorkT = (ws, context) =>',
