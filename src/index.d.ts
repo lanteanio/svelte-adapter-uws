@@ -1070,7 +1070,7 @@ export interface WebSocketOptions {
 			 *
 			 * @example
 			 * ```js
-			 * // svelte.config.js
+			 * // Adapter options in vite.config.ts
 			 * waitingRoom: { renderer: './src/lib/server/waiting-room.js' }
 			 *
 			 * // waiting-room.js
@@ -1353,7 +1353,7 @@ export interface WebSocketOptions {
 	 *
 	 * This is a **module path** (like `handler`), not a live object: adapter
 	 * options are serialized into the build, so a registry constructed in
-	 * `svelte.config.js` could never reach the production runtime. Point it at a
+	 * the adapter configuration could never reach the production runtime. Point it at a
 	 * module whose default export (or a named `metrics` / `registry` export) is
 	 * the registry; the adapter populates it and exposes it on
 	 * `platform.metrics`.
@@ -1363,7 +1363,7 @@ export interface WebSocketOptions {
 	 * 'svelte-adapter-uws/vite'` - the standard setup, it also provides dev
 	 * WebSockets), the registry is bundled into the app's own server graph and
 	 * deduplicated with every route that imports it, so `platform.metrics` and a
-	 * direct `import { metrics } from '$lib/server/metrics.js'` read the SAME
+	 * direct `import { metrics } from '#lib/server/metrics.js'` read the SAME
 	 * instance and either read point works. Without the plugin the adapter falls
 	 * back to a standalone bundle, which instantiates the module a second time:
 	 * adapter counters then land on a copy that only `platform.metrics` can
@@ -1381,7 +1381,7 @@ export interface WebSocketOptions {
 	 * import { createMetrics } from 'svelte-adapter-uws-extensions/prometheus';
 	 * export const metrics = createMetrics();
 	 *
-	 * // svelte.config.js
+	 * // Adapter options in vite.config.ts
 	 * adapter({
 	 *   websocket: {
 	 *     upgradeAdmission: { maxConcurrent: 1000, maxConnections: 50000 },
@@ -1407,7 +1407,7 @@ export interface WebSocketOptions {
 	 *
 	 * This is a **module path** (like `metrics`), not a live function: adapter
 	 * options are serialized into the build, so a function written in
-	 * `svelte.config.js` could never reach the production runtime. Point it at a
+	 * the adapter configuration could never reach the production runtime. Point it at a
 	 * module whose default export (or a named `primaryInit` export) is
 	 * `({ env }) => any`. The return value is attached to every worker's
 	 * `workerData` and surfaced to the `init` hook as `workerData`; it is replayed
@@ -1427,7 +1427,7 @@ export interface WebSocketOptions {
 	 *   return { world };   // -> every worker's init({ workerData }) sees the same buffer
 	 * }
 	 *
-	 * // svelte.config.js
+	 * // Adapter options in vite.config.ts
 	 * adapter({ websocket: { primaryInit: './src/lib/server/cluster.js', workers: { compute: 2 } } });
 	 *
 	 * // src/hooks.ws.js
@@ -1790,7 +1790,7 @@ export interface WebSocketOptions {
 	 * `platform.authorizeWireSubscribe()`; direct adapter apps set it here.
 	 * The Vite dev server has a separate, flat option bag: repeat this as
 	 * `uws({ authorizeWireSubscribe: true })` in `vite.config.js`. Security flags
-	 * are not copied from `svelte.config.js` into the already-created dev plugin.
+	 * are not copied from `adapter()` into the already-created dev plugin.
 	 *
 	 * @default false
 	 */
@@ -4303,7 +4303,7 @@ export interface Platform {
 	 * protocols) to size payloads against the actual cap rather than
 	 * guessing or piggybacking the value on the wire.
 	 *
-	 * Configured via `websocket.maxPayloadLength` in `svelte.config.js`;
+	 * Configured via `websocket.maxPayloadLength` in the adapter options;
 	 * defaults to 1 MB.
 	 *
 	 * @example
@@ -4735,7 +4735,7 @@ export interface Platform {
 	 * @example
 	 * ```js
 	 * // src/hooks.ws.js
-	 * import { metrics } from '$lib/server/metrics.js';
+	 * import { metrics } from '#lib/server/metrics.js';
 	 *
 	 * export function init({ platform }) {
 	 *   platform.setMetrics(metrics);

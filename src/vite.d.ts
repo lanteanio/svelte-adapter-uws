@@ -83,18 +83,22 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
  *
  * Required when using WebSockets. Handles two things:
  * - Dev: spins up a WebSocket server so `event.platform` works during `npm run dev`
- * - Build: injects `hooks.ws` into Vite's SSR pipeline so `$lib`, `$env`, and `$app` resolve correctly
+ * - Build: injects `hooks.ws` into Vite's SSR pipeline so application aliases, `$env`, and `$app` resolve correctly
  *
  * The plugin's dev options are separate from `adapter({ websocket: ... })`.
  * Repeat shared security flags explicitly; they are not inherited from
- * `svelte.config.js`.
+ * `adapter()`.
  *
  * ```js
  * import { sveltekit } from '@sveltejs/kit/vite';
+ * import adapter from 'svelte-adapter-uws';
  * import uws from 'svelte-adapter-uws/vite';
  *
  * export default {
- *   plugins: [sveltekit(), uws({ authorizeWireSubscribe: true })]
+ *   plugins: [
+ *     sveltekit({ adapter: adapter({ websocket: { authorizeWireSubscribe: true } }) }),
+ *     uws({ authorizeWireSubscribe: true })
+ *   ]
  * };
  * ```
  */

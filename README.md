@@ -92,6 +92,11 @@ SvelteKit 3 stops the build with `config_file_unsupported` if it finds one.
 SvelteKit 2.62 and later in the 2.x line warn and ignore that file when
 you pass options to `sveltekit(...)`.
 
+The examples use the SvelteKit 3 scaffold's `#lib/*` imports. In `package.json`,
+`"imports": { "#lib/*": "./src/lib/*" }` maps `#lib/server/auth.js` to
+`src/lib/server/auth.js`. On SvelteKit 2, use `$lib/` instead or add
+`alias: { "#lib": "src/lib" }` to the Kit options to keep the imports as written.
+
 ### Adding the adapter
 
 For the 0.6 prerelease, run this in the application directory. If you also
@@ -298,9 +303,9 @@ The `uws()` entry in the preceding `vite.config.ts` is **required** when using
 WebSockets. It does two things:
 
 1. **Dev mode** - spins up a WebSocket server so `event.platform` works during `npm run dev`
-2. **Production builds** - runs your `hooks.ws` file through Vite's pipeline so `$lib`, `$env`, and `$app` imports resolve correctly
+2. **Production builds** - runs your `hooks.ws` file through Vite's pipeline so application aliases, `$env`, and `$app` imports resolve correctly
 
-Without it, your `hooks.ws` file won't be able to import from `$lib` or use `$env` variables, and `event.platform` won't work in dev. On SvelteKit 3, server modules that import `$app` or `$env` require `uws()`; the standalone build fallback refuses those imports with a configuration hint.
+Without it, `event.platform` won't work in dev. On SvelteKit 3, server modules that import `$app` or `$env` require `uws()`; the standalone build fallback refuses those imports with a configuration hint.
 
 The plugin reads `websocket.handler`, `websocket.path` and `websocket.authPath`
 from the adapter. Repeat security and traffic limits directly on `uws()`
@@ -1176,7 +1181,7 @@ adapter({
 });
 ```
 
-Name it here and you are done: the Vite dev plugin reads the value from SvelteKit's resolved configuration (whether it came from `svelte.config.js` or the direct `sveltekit(config)` form), so the module the dev server runs is the module the build bundles. Adapter handler paths keep the adapter's project-working-directory base even when Vite has an explicit `root`. The path may also be written with a SvelteKit alias, `$lib/server/websocket.js` or a `kit.alias` entry (plain or `key/*`), and resolves as SvelteKit resolves that alias for imports, with the plugin and without it; the same holds for `websocket.metrics`. The plugin also accepts a `handler` of its own (`uws({ handler })`); naming a _different_ module on both fails the build rather than one of them quietly winning, and the build log names the module it actually bundled.
+Name it here and you are done: the Vite dev plugin reads the value from SvelteKit's resolved configuration (whether it came from `svelte.config.js` or the direct `sveltekit(config)` form), so the module the dev server runs is the module the build bundles. Adapter handler paths keep the adapter's project-working-directory base even when Vite has an explicit `root`. For `handler` and `websocket.metrics`, use a filesystem path as shown above or an explicit SvelteKit alias (plain or `key/*`). SvelteKit 2 also supports `$lib/server/websocket.js`. The `#lib` package import map is for imports in application code. The plugin also accepts a `handler` of its own (`uws({ handler })`); naming a _different_ module on both fails the build rather than one of them quietly winning, and the build log names the module it actually bundled.
 
 ### What the handler gets
 
@@ -1217,7 +1222,7 @@ Here's the full flow from login to authenticated WebSocket:
 **src/routes/login/+page.server.js**
 
 ```js
-import { authenticate, createSession } from "$lib/server/auth.js";
+import { authenticate, createSession } from "#lib/server/auth.js";
 
 export const actions = {
   default: async ({ request, cookies }) => {
@@ -1249,7 +1254,7 @@ export const actions = {
 **src/hooks.ws.js**
 
 ```js
-import { getSession } from "$lib/server/auth.js";
+import { getSession } from "#lib/server/auth.js";
 
 export async function upgrade({ cookies }) {
   // Same cookie that SvelteKit set during login
@@ -1369,7 +1374,7 @@ The optional `authenticate` hook runs as a normal HTTP POST **before** the WebSo
 
 ```js
 // src/hooks.ws.js
-import { getSession, renewSession } from "$lib/server/auth.js";
+import { getSession, renewSession } from "#lib/server/auth.js";
 
 // Runs as POST /__ws/auth, before the WebSocket upgrade.
 // cookies.set() becomes Set-Cookie on a standard 204 response.
@@ -1653,7 +1658,7 @@ Opt-in recipient policy for revoking access after a connection was admitted. Eve
 
 ```js
 // src/hooks.ws.js
-import { canReceive } from "$lib/server/access.js";
+import { canReceive } from "#lib/server/access.js";
 export function init({ platform }) {
   platform.authorizeDelivery((ws, { topic, kind }) => {
     if (kind === "request" && topic === null) return true;
@@ -2191,7 +2196,7 @@ Tracing is opt-in. Point the top-level adapter option at a server module whose
 default or named `tracing` export implements `startSpan(name, options)`:
 
 ```js
-// svelte.config.js (or the adapter call in vite.config.ts)
+// Adapter call in vite.config.ts
 adapter({
   websocket: true,
   tracing: "./src/lib/server/tracing.js",
@@ -3287,7 +3292,7 @@ Per-worker limitations (acceptable for most apps):
 
 By default every worker is an island - there is no seam to hand them shared state, and every worker listens, so a latency-critical compute loop competes with connection I/O on the same thread. Two options change that.
 
-**`primaryInit`** runs once in the primary thread, before any worker spawns. Use it to allocate cross-worker shared memory - a `SharedArrayBuffer`, SPSC/MPSC rings, a `MessagePort` - that every worker then receives with the same references, no race. Its return value is surfaced to the `init` hook as `workerData`, and is replayed _identically_ when a crashed worker respawns (a fresh buffer would be a different world). It is a **module path** (like `metrics`), not a live function: adapter options are serialized into the build, so a function written in `svelte.config.js` could never reach the runtime. The module is bundled as its own isolated entry, so the primary loads only it - never the app graph - and a top-level side effect in `hooks.ws` never runs in the supervisor.
+**`primaryInit`** runs once in the primary thread, before any worker spawns. Use it to allocate cross-worker shared memory - a `SharedArrayBuffer`, SPSC/MPSC rings, a `MessagePort` - that every worker then receives with the same references, no race. Its return value is surfaced to the `init` hook as `workerData`, and is replayed _identically_ when a crashed worker respawns (a fresh buffer would be a different world). It is a **module path** (like `metrics`), not a live function: adapter options are serialized into the build, so a function passed inline to `adapter()` could never reach the runtime. The module is bundled as its own isolated entry, so the primary loads only it - never the app graph - and a top-level side effect in `hooks.ws` never runs in the supervisor.
 
 **`workers: { compute }`** splits the `CLUSTER_WORKERS` pool into I/O workers (listen + serve) and `compute` dedicated compute workers that fire `init` (receiving the shared memory via `workerData`) but never bind a listen socket - so a tick loop pays no connection-I/O jitter - all under the same lifecycle (drain, crash-respawn with identical `workerData`, heartbeat, metrics). I/O workers = total - compute.
 
@@ -3763,7 +3768,7 @@ export default {
 **src/routes/todos/+page.server.js**
 
 ```js
-import { db } from "$lib/server/db.js";
+import { db } from "#lib/server/db.js";
 
 export async function load() {
   return { todos: await db.getTodos() };

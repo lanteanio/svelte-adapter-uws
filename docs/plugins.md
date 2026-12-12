@@ -2,6 +2,8 @@
 
 [Package overview](../README.md)
 
+Application imports use the [SvelteKit 3 `#lib` mapping](../README.md#starting-from-scratch). On SvelteKit 2 you can also use `$lib`.
+
 Opt-in modules that build on top of the adapter's public API. They don't change any core behavior - if you don't import them, they don't exist. Each plugin ships in its own subdirectory under `plugins/` with separate server and client entry points. A plugin of your own that joins or leaves a connection's topics outside the wire protocol should do it through `trackedSubscribe(ws, topic)` / `trackedUnsubscribe(ws, topic)` from `svelte-adapter-uws/subscriptions`, the helpers the bundled plugins use: calling `ws.subscribe` directly changes native membership without updating the adapter registry, subscription caps or binary cohorts; editing the registry by hand can instead create `subs.total-mismatch` and, when close releases an uncounted entry, `subs.total-negative`. These helpers record membership without minting an authorization grant: when a server grant must survive a denied wire attempt already awaiting its hook, `await platform.subscribe(ws, topic)` instead; once the application hook allows it, the grant it records survives that denial. For rollback after an admitted loader or setup fails, see [subscription rollback](./subscription-lifecycle.md).
 
 When a join needs the refusal reason rather than a boolean, use `attemptTrackedSubscribe(ws, topic)` from the same entry. It performs the actual native, registry, accounting and shared-cohort attempt once and returns `{ ok: true }` for a successful or already-held join, or `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`. This is not a separate cap or close precheck, so callers do not need private registry symbols or cap constants. `trackedSubscribe(ws, topic)` is unchanged and answers the attempt's `ok` value.
@@ -117,7 +119,7 @@ export const pipeline = createMiddleware(
 
 ```js
 // src/hooks.ws.js
-import { pipeline } from "$lib/server/pipeline";
+import { pipeline } from "#lib/server/pipeline.js";
 
 export async function message(ws, { data, platform }) {
   const msg = JSON.parse(Buffer.from(data).toString());
@@ -183,7 +185,7 @@ Use it when publishing:
 
 ```js
 // src/routes/chat/+page.server.js
-import { replay } from "$lib/server/replay";
+import { replay } from "#lib/server/replay.js";
 
 export async function load() {
   const messages = await db.getRecentMessages();
@@ -204,7 +206,7 @@ Handle replay requests in your WebSocket handler:
 
 ```js
 // src/hooks.ws.js
-import { replay } from "$lib/server/replay";
+import { replay } from "#lib/server/replay.js";
 
 // Authorizes each replay request (waiting for any in-flight subscribe on the
 // same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
@@ -423,7 +425,7 @@ export const messages = createDedup({ ttl: 5 * 60 * 1000 });
 
 ```js
 // src/hooks.ws.js
-import { messages } from "$lib/server/dedup";
+import { messages } from "#lib/server/dedup.js";
 
 export function message(ws, { data }) {
   const msg = JSON.parse(Buffer.from(data).toString());
@@ -513,7 +515,7 @@ Wire it into your WebSocket hooks:
 
 ```js
 // src/hooks.ws.js
-import { presence } from "$lib/server/presence";
+import { presence } from "#lib/server/presence.js";
 
 export function upgrade({ cookies }) {
   const user = validateSession(cookies.session_id);
@@ -588,7 +590,7 @@ Use `presence.list()` in load functions for SSR:
 
 ```js
 // +page.server.js
-import { presence } from "$lib/server/presence";
+import { presence } from "#lib/server/presence.js";
 
 export async function load() {
   return { users: presence.list("room"), online: presence.count("room") };
@@ -760,7 +762,7 @@ export const todos = createChannel("todos", {
 #### Server API
 
 ```js
-import { todos } from "$lib/server/channels";
+import { todos } from "#lib/server/channels.js";
 
 // In a form action or API route:
 export async function POST({ request, platform }) {
@@ -839,7 +841,7 @@ const positions = throttle(50, { maxTopics: 10_000 });
 
 ```js
 // In hooks.ws.js
-import { mouse, search } from "$lib/server/rate-limiters";
+import { mouse, search } from "#lib/server/rate-limiters.js";
 
 export function message(ws, { data, platform }) {
   const msg = JSON.parse(Buffer.from(data).toString());
@@ -929,7 +931,7 @@ export const limiter = createRateLimit({
 
 ```js
 // src/hooks.ws.js
-import { limiter } from "$lib/server/ratelimit";
+import { limiter } from "#lib/server/ratelimit.js";
 
 export function message(ws, { data, platform }) {
   const { allowed, remaining, resetMs } = limiter.consume(ws);
@@ -1120,7 +1122,7 @@ Use the `hooks` helper for zero-config cursor handling. The `message` hook handl
 
 ```js
 // src/hooks.ws.js
-import { cursors } from "$lib/server/cursors";
+import { cursors } from "#lib/server/cursors.js";
 
 export function message(ws, ctx) {
   if (cursors.hooks.message(ws, ctx)) return;
@@ -1730,7 +1732,7 @@ export const queue = createQueue({ maxSize: 100 });
 
 ```js
 // src/hooks.ws.js
-import { queue } from "$lib/server/queue";
+import { queue } from "#lib/server/queue.js";
 
 export async function message(ws, { data, platform }) {
   const msg = JSON.parse(Buffer.from(data).toString());
@@ -1849,7 +1851,7 @@ export const locks = createLock();
 
 ```js
 // src/routes/account/+page.server.js
-import { locks } from "$lib/server/locks";
+import { locks } from "#lib/server/locks.js";
 
 export const actions = {
   topUp: async ({ request, locals }) => {
@@ -1932,7 +1934,7 @@ export const sessions = createSession({ ttl: 30 * 60 * 1000 });
 
 ```js
 // src/hooks.server.js - populate on login.
-import { sessions } from "$lib/server/sessions";
+import { sessions } from "#lib/server/sessions.js";
 
 export const handle = async ({ event, resolve }) => {
   if (event.url.pathname === "/login" && event.request.method === "POST") {
@@ -1950,7 +1952,7 @@ export const handle = async ({ event, resolve }) => {
 
 ```js
 // src/hooks.ws.js - read on upgrade, refresh on every message.
-import { sessions } from "$lib/server/sessions";
+import { sessions } from "#lib/server/sessions.js";
 
 export function upgrade({ cookies }) {
   const token = cookies.session_id;
@@ -2024,7 +2026,7 @@ Use the `hooks` helper for ready-made admission and membership wiring. The `subs
 
 ```js
 // src/hooks.ws.js
-import { lobby } from "$lib/server/lobby";
+import { lobby } from "#lib/server/lobby.js";
 
 export const { subscribe, unsubscribe, close } = lobby.hooks;
 ```
@@ -2035,7 +2037,7 @@ Prefer `onJoin` for group-specific role selection and admission. If you need a c
 
 ```js
 // src/hooks.ws.js
-import { lobby } from "$lib/server/lobby";
+import { lobby } from "#lib/server/lobby.js";
 
 export function subscribe(ws, topic, ctx) {
   if (topic === "__group:lobby") {

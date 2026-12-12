@@ -446,7 +446,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * @example
 	 * ```js
 	 * // src/hooks.ws.js
-	 * import { presence } from '$lib/server/presence';
+	 * import { presence } from '#lib/server/presence.js';
 	 * export const { subscribe, unsubscribe, message, close } = presence.hooks;
 	 * ```
 	 */
