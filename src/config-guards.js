@@ -117,6 +117,45 @@ export function assertProtectiveNumber(
 }
 
 /**
+ * @param {any} workers
+ * @param {string} surface
+ * @param {string} [envPrefix]
+ */
+export function computeWorkerCount(workers, surface, envPrefix = '') {
+	if (workers == null) return 0;
+	if (typeof workers !== 'object' || Array.isArray(workers)) {
+		throw new Error(`${surface} must be an object, e.g. { compute: 2 }.`);
+	}
+	const count = workers.compute ?? 0;
+	if (!Number.isInteger(count) || count < 0) {
+		throw new Error(
+			`${surface}.compute must be a non-negative integer (how many of the ` +
+			`${envPrefix}CLUSTER_WORKERS total are compute workers), got ${describeValue(count, { min: 0 })}.`
+		);
+	}
+	return count;
+}
+
+/**
+ * Validate production upgrade limits, including when forwarded to a test server.
+ * @param {Record<string, any> | null | undefined} bag
+ * @param {(key: string) => string} surfaceFor
+ */
+export function assertUpgradeLimits(bag, surfaceFor) {
+	for (const key of ['upgradeRateLimit', 'authPathRateLimit', 'upgradeTimeout']) {
+		assertProtectiveNumber(bag, key, surfaceFor(key));
+	}
+	// A zero rate disables the limiter. A zero window breaks its estimate.
+	const ZERO_WINDOW =
+		'A zero WINDOW does not disable the limiter, it breaks it: every request then looks ' +
+		'like a fresh window, the estimate evaluates to NaN, and NaN >= limit is false - so ' +
+		'everything is admitted. Set the limit itself to 0 to disable it deliberately.';
+	for (const key of ['upgradeRateLimitWindow', 'authPathRateLimitWindow']) {
+		assertProtectiveNumber(bag, key, surfaceFor(key), { allowZero: false, zeroMeans: ZERO_WINDOW });
+	}
+}
+
+/**
  * Validate the graduated protection posture level.
  *
  * The runtime reads this with `value || 'normal'` and builds the posture
@@ -271,7 +310,7 @@ export function assertIntervalMs(bag, key, surface = `websocket.${key}`) {
 
 /**
  * The documented keys of the `pressure` section. The adapter's nested
- * unknown-key walk (`KNOWN_NESTED_WEBSOCKET_OPTION_KEYS` in src/index.js)
+ * unknown-key walk (`KNOWN_NESTED_WEBSOCKET_OPTION_KEYS` in websocket-option-keys.js)
  * reads this same set, so the value judgment below and the unknown-key
  * warning can never recognize different keys.
  */
@@ -348,8 +387,7 @@ export function assertPressureSection(bag, key = 'pressure', surface = `websocke
 /**
  * The documented keys of the `egress` section and its two scope sub-sections.
  * The adapter's nested unknown-key walk (`KNOWN_NESTED_WEBSOCKET_OPTION_KEYS`
- * in src/index.js) reads these same sets, so the unknown-key warning and the
- * value guard below can never recognize different keys.
+ * in websocket-option-keys.js) and the guard below use the same sets.
  */
 export const KNOWN_EGRESS_OPTION_KEYS = new Set(['windowMs', 'maxKeys', 'evictionSample', 'topic', 'tenant']);
 export const KNOWN_EGRESS_CEILING_KEYS = new Set(['messages', 'bytes', 'deliveries']);

@@ -160,11 +160,11 @@ describeUWS('attribution on createTestServer', () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const events = [];
 		setOperationalEventSink((record) => { events.push(record); });
-		server = await createTestServer({
-			handler: {
-				attribution: /** @type {any} */ ({ tenantId: 'acme' })
-			}
-		});
+		const handler = { attribution: () => null };
+		server = await createTestServer({ handler });
+		// Startup rejects malformed hooks. Keep exercising the connection-time
+		// check when the application changes its resolver after startup.
+		handler.attribution = /** @type {any} */ ({ tenantId: 'acme' });
 		client = await connect(server.wsUrl);
 		const closed = await client.closedPromise;
 		expect(closed.code).toBe(1008);

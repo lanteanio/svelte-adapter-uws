@@ -13,11 +13,11 @@ import {
 	assertProtectiveNumber,
 	assertSharedOptionValues,
 	describeUnknownOptionKeys,
-	KNOWN_PRESSURE_OPTION_KEYS,
-	KNOWN_EGRESS_OPTION_KEYS,
-	KNOWN_EGRESS_CEILING_KEYS,
+	assertUpgradeLimits,
+	computeWorkerCount,
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
+import { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys } from './websocket-option-keys.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { serverBundleResolver } from './build-resolve.js';
@@ -26,6 +26,9 @@ import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-ro
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { describeValue } from './runtime/utils/option-values.js';
+
+export { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys };
+export { KNOWN_NESTED_WEBSOCKET_OPTION_KEYS } from './websocket-option-keys.js';
 
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
 
@@ -83,29 +86,8 @@ function detectSetCookieOnUpgrade(source) {
 }
 
 /**
- * Every `websocket.*` option key the adapter consumes - either serialized
- * into `wsOpts` (see {@link serializeWsOptions}) or used at build time
- * (handler / path / authPath / metrics / primaryInit / workers). Options
- * are baked into the build, so a key the adapter does not know is dropped
- * SILENTLY; the build warns on any key outside this set so a typo'd or
- * renamed option is loud instead of dead config.
- */
-export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
-	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers',
-	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'closeDrainTimeoutMs', 'maxTopicSeqEntries',
-	'sendPingsAutomatically', 'compression', 'allowedOrigins',
-	'upgradeTimeout', 'upgradeRateLimit', 'upgradeRateLimitWindow', 'upgradeAdmission',
-	'messageAdmission', 'egress',
-	'authPathRateLimit', 'authPathRateLimitWindow',
-	'pressure', 'protection', 'stateHashIntervalMs', 'consistencyAuditIntervalMs',
-	'resourceGrowthAuditIntervalMs', 'postureExport',
-	'allowSystemTopicSubscribe', 'authorizeWireSubscribe', 'allowNonAsciiTopics',
-	'authPathRequireOrigin', 'compressCredentialedResponses', 'unsafeSameOriginWithoutHostPin'
-]);
-
-/**
  * Every top-level option key the adapter factory consumes. The same policy as
- * the `websocket.*` set above: a key outside this set warns and is ignored
+ * the `websocket.*` set: a key outside this set warns and is ignored
  * rather than refused, because an app pinning an older adapter must still
  * build with a config that carries a newer version's key - only a KNOWN key
  * with an unusable VALUE fails the build.
@@ -129,84 +111,6 @@ export function unknownAdapterOptionKeys(opts) {
 	return describeUnknownOptionKeys(opts, KNOWN_ADAPTER_OPTION_KEYS, (key) =>
 		KNOWN_WEBSOCKET_OPTION_KEYS.has(key) ? `websocket.${key}` : null
 	);
-}
-
-/**
- * Object-valued options whose CONTENTS are also checked, keyed by dotted path.
- *
- * A top-level-only walk cannot see a typo one level down, and for
- * `upgradeAdmission` that is not cosmetic: `maxConcurent: 500` leaves the
- * handshake ceiling and cursor lane switched off (and the waiting room too
- * unless the separate `maxConnections` ceiling is enabled), silently. The
- * whole-lifetime socket bound is a separate option by design.
- *
- * `pressure` is milder - its thresholds are merged over defaults, so a typo
- * leaves the default threshold rather than "off" - but a dropped key there
- * still means the operator's tuning silently did nothing.
- */
-export const KNOWN_NESTED_WEBSOCKET_OPTION_KEYS = {
-	upgradeAdmission: new Set(['maxConcurrent', 'maxConnections', 'perTickBudget', 'maxDeferred', 'cursorLane', 'waitingRoom']),
-	'upgradeAdmission.cursorLane': new Set(['fraction']),
-	'upgradeAdmission.waitingRoom': new Set([
-		'path', 'admitCheckPath', 'pollIntervalMs', 'retryAfterSeconds', 'template',
-		'renderer', 'appName', 'statusUrl', 'supportUrl', 'incidentId'
-	]),
-	messageAdmission: new Set([
-		'perConnectionRate', 'globalRate',
-		'perConnectionBytesRate', 'globalBytesRate', 'rateWindowMs',
-		'perConnectionConcurrent', 'globalConcurrent', 'maxQueue'
-	]),
-	// One set with the value judgment in config-guards.js, so the unknown-key
-	// warning and the threshold guard can never recognize different keys.
-	pressure: KNOWN_PRESSURE_OPTION_KEYS,
-	// Same sharing rule for the egress ledger: the guard and the walk read one
-	// key set. A typo'd ceiling (`deliverys`) would otherwise leave that
-	// ceiling silently open while the operator believes it is enforced.
-	egress: KNOWN_EGRESS_OPTION_KEYS,
-	'egress.topic': KNOWN_EGRESS_CEILING_KEYS,
-	'egress.tenant': KNOWN_EGRESS_CEILING_KEYS,
-	// `workers: { comptue: 2 }` silently runs zero compute workers - the same
-	// failure class, one level down, on a different option.
-	workers: new Set(['compute']),
-	postureExport: new Set(['path'])
-};
-
-/**
- * Keys present on the user's `websocket` option that the adapter does not
- * recognize, as dotted paths. The adapt step warns on every returned key.
- *
- * @param {Record<string, unknown> | null} websocket - normalized websocket options
- * @returns {string[]}
- */
-export function unknownWebsocketOptionKeys(websocket) {
-	if (!websocket || typeof websocket !== 'object') return [];
-	/** @type {string[]} */
-	const out = [];
-	collectUnknownKeys(websocket, KNOWN_WEBSOCKET_OPTION_KEYS, '', out);
-	return out;
-}
-
-/**
- * @param {Record<string, unknown>} bag
- * @param {Set<string>} known
- * @param {string} prefix
- * @param {string[]} out
- */
-function collectUnknownKeys(bag, known, prefix, out) {
-	for (const key of Object.keys(bag)) {
-		const path = prefix ? `${prefix}.${key}` : key;
-		if (!known.has(key)) {
-			out.push(path);
-			continue;
-		}
-		const nested = KNOWN_NESTED_WEBSOCKET_OPTION_KEYS[path];
-		const value = bag[key];
-		// `false` disables a whole section (waitingRoom, pressure) and an array
-		// is never a section - neither has keys worth walking.
-		if (nested && value && typeof value === 'object' && !Array.isArray(value)) {
-			collectUnknownKeys(/** @type {Record<string, unknown>} */ (value), nested, path, out);
-		}
-	}
 }
 
 /**
@@ -416,20 +320,7 @@ export function serializeWsOptions(websocket, adminPath) {
 	// coerce safely because coercing them yields the SAFE state; this one is
 	// the inverted case, so a misshaped value is a build error instead.
 	assertWireSubscribeAuthorization(websocket, 'authorizeWireSubscribe');
-	// The same inversion in the numeric options that size the two doors: a
-	// non-number does not fall back to the default, it disables the limiter.
-	assertProtectiveNumber(websocket, 'upgradeRateLimit');
-	assertProtectiveNumber(websocket, 'authPathRateLimit');
-	// The WINDOWS additionally refuse 0. It reads like "disable", and it does
-	// the opposite of what the limit's own 0 does: a zero window makes every
-	// request a fresh window, the sliding estimate evaluates to NaN, and
-	// `NaN >= limit` is false - so everything is admitted, silently.
-	const ZERO_WINDOW =
-		'A zero WINDOW does not disable the limiter, it breaks it: every request then looks ' +
-		'like a fresh window, the estimate evaluates to NaN, and NaN >= limit is false - so ' +
-		'everything is admitted. Set the limit itself to 0 to disable it deliberately.';
-	assertProtectiveNumber(websocket, 'upgradeRateLimitWindow', 'websocket.upgradeRateLimitWindow', { allowZero: false, zeroMeans: ZERO_WINDOW });
-	assertProtectiveNumber(websocket, 'authPathRateLimitWindow', 'websocket.authPathRateLimitWindow', { allowZero: false, zeroMeans: ZERO_WINDOW });
+	assertUpgradeLimits(websocket, key => `websocket.${key}`);
 	// The SIZE and TIMEOUT bounds are protective too, and they are handed
 	// straight to uWS. The guard covered only the rate limits, so
 	// `maxPayloadLength: '1000'` serialized into the build as a STRING with no
@@ -453,7 +344,6 @@ export function serializeWsOptions(websocket, adminPath) {
 	// validated via assertSharedOptionValues below so every surface shares the
 	// same native uWS bounds.
 	const idleTimeout = websocket?.idleTimeout ?? 120;
-	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	// 0 genuinely disables here (an unbounded registry is the pre-existing
 	// behavior an operator may deliberately keep), so 0 stays legal.
 	assertProtectiveNumber(websocket, 'maxTopicSeqEntries');
@@ -1178,22 +1068,7 @@ export default function (opts = {}) {
 			// the primaryInit shared memory). io = total - compute. Serialized into the
 			// primary-visible WORKERS_CONFIG placeholder (plain data - the count - so it
 			// rides the JSON cleanly, unlike primaryInit).
-			let computeWorkers = 0;
-			if (websocket?.workers != null) {
-				const w = websocket.workers;
-				if (typeof w !== 'object' || Array.isArray(w)) {
-					throw new Error('websocket.workers must be an object, e.g. { compute: 2 }.');
-				}
-				if (w.compute != null) {
-					if (!Number.isInteger(w.compute) || w.compute < 0) {
-						throw new Error(
-							`websocket.workers.compute must be a non-negative integer (how many of the ` +
-							`${envPrefix}CLUSTER_WORKERS total are compute workers), got ${describeValue(w.compute, { min: 0 })}.`
-						);
-					}
-					computeWorkers = w.compute;
-				}
-			}
+			const computeWorkers = computeWorkerCount(websocket?.workers, 'websocket.workers', envPrefix);
 
 			const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 

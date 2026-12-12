@@ -44,6 +44,7 @@ import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
+import { readTestServerOptions, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -243,11 +244,14 @@ function probeMounted(value) {
  * @param {unknown} healthCheckPath
  * @param {unknown} readinessCheckPath
  * @param {any} upgradeAdmission
+ * @param {any} options
  */
-function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission) {
+function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options) {
+	const wsOption = 'the createTestServer option wsPath';
+	assertMountPath(wsOption, wsPath, TypeError);
 	/** @type {Array<[string, string]>} */
 	const exact = [];
-	for (const [option, value] of [['wsPath', wsPath], ['healthCheckPath', healthCheckPath], ['readinessCheckPath', readinessCheckPath]]) {
+	for (const [option, value] of [['healthCheckPath', healthCheckPath], ['readinessCheckPath', readinessCheckPath]]) {
 		if (option === 'healthCheckPath' ? !probeMounted(value) : option === 'readinessCheckPath' && value === false) continue;
 		assertMountPath('the createTestServer option ' + option, value, TypeError);
 		exact.push(['the createTestServer option ' + option, /** @type {string} */ (value)]);
@@ -263,7 +267,21 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
 		}
 	}
 	if (adminPath !== false) assertMountPath('the createTestServer option adminPath', adminPath, TypeError, { prefix: true });
-	assertDistinctMounts(exact, adminPath !== false ? [['the createTestServer option adminPath', /** @type {string} */ (adminPath)]] : [], TypeError);
+	/** @type {Array<[string, string]>} */
+	const prefixes = adminPath !== false ? [['the createTestServer option adminPath', /** @type {string} */ (adminPath)]] : [];
+	assertDistinctMounts([[wsOption, /** @type {string} */ (wsPath)], ...exact], prefixes, TypeError);
+
+	// A forwarded production path is checked against its own auth route,
+	// probes and admin prefix. Only wsPath is mounted by this server.
+	if (options.path != null || options.authPath != null) {
+		const path = options.path ?? '/ws';
+		const auth = options.authPath ?? '/__ws/auth';
+		const pathOption = 'the createTestServer option path';
+		const authOption = 'the createTestServer option authPath';
+		assertMountPath(pathOption, path, TypeError);
+		assertMountPath(authOption, auth, TypeError);
+		assertDistinctMounts([[pathOption, path], [authOption, auth], ...exact], prefixes, TypeError);
+	}
 }
 
 /**
@@ -272,10 +290,11 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
  * Starts on a random port and provides a Platform-compatible API for
  * publishing, sending, and asserting on WebSocket behavior.
  *
- * @param {import('./testing.js').TestServerOptions} [options]
+ * @param {import('./testing.js').TestServerOptions} [input]
  * @returns {Promise<import('./testing.js').TestServer>}
  */
-export async function createTestServer(options = {}) {
+export async function createTestServer(input = {}) {
+	const { options, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
 	// A permissive test double for a restrictive production deployment creates a
 	// false-green authorization test. Apply the same value guard as the adapter
 	// and Vite surfaces before the option is normalized with `=== true`.
@@ -309,8 +328,8 @@ export async function createTestServer(options = {}) {
 		onDeferClose: (ws) => deliveryAuthorization.cancelPending(ws)
 	});
 	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
-	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
-	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
+	const { wsPath = '/ws', upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz' } = options;
+	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options);
 	const http = { inflightRequests: 0 };
 	const guardFramingMirror = (handler) => trackHttp(http, checkHttpFraming(handler));
 	// Read with `??`, not as a destructuring default. Every other surface folds
@@ -505,11 +524,6 @@ export async function createTestServer(options = {}) {
 	// production refuses at startup. Per server, so test servers stay
 	// isolated. The live totals below are cumulative (this harness runs no
 	// pressure sampler), exposed through the fabricated pressure snapshot.
-	if (handler.egressTenantOf !== undefined && handler.egressTenantOf !== null && typeof handler.egressTenantOf !== 'function') {
-		throw new TypeError(
-			'the egressTenantOf export must be a function (topic) => tenantId | null; got ' + typeof handler.egressTenantOf
-		);
-	}
 	const egressLiveT = { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 };
 	/** @type {Map<string, number>} */
 	const egressWarnAtT = new Map();
@@ -517,7 +531,7 @@ export async function createTestServer(options = {}) {
 	const egressEvictWarnAtT = new Map();
 	const egressAccountT = createEgressAccount({
 		options: normalizeEgressOptions(options.egress),
-		tenantOf: typeof handler.egressTenantOf === 'function' ? handler.egressTenantOf : null,
+		tenantOf: egressTenantOf ?? null,
 		clock: monotonicNow,
 		onEvicted: (scope) => {
 			mEgressEvictedT?.inc({ scope });
@@ -928,6 +942,8 @@ export async function createTestServer(options = {}) {
 		const payload = JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason });
 		return sendControlStatusT(ws, payload);
 	}
+
+	warnUnknownTestServerOptions(options, handler);
 
 	// The simulator injects an in-memory app + a uWS helper bundle via the
 	// internal __app / __uws options so the same dispatch runs over the virtual
@@ -5801,14 +5817,11 @@ export async function createTestServer(options = {}) {
 		app.head(readinessCheckPath, guardFramingMirror(readiness));
 	}
 
-	if (host !== undefined && (typeof host !== 'string' || host.length === 0)) {
-		throw new TypeError('createTestServer host must be a non-empty string');
-	}
 	const address = host === undefined ? 'localhost' : (host.includes(':') ? '[' + host + ']' : host);
-	const listen = host === undefined ? app.listen.bind(app, port) : app.listen.bind(app, host, port);
+	const endpoint = host === undefined ? '*' : address;
 	return new Promise((resolve, reject) => {
-		listen(async (listenSocket) => {
-			if (!listenSocket) return reject(new Error('Failed to listen'));
+		const onListen = async (listenSocket, cause) => {
+			if (!listenSocket) return reject(testServerListenError(endpoint, port, cause));
 			const boundPort = uWS.us_socket_local_port(listenSocket);
 
 			// Fire the user's `init` hook once the test server is listening,
@@ -5820,11 +5833,11 @@ export async function createTestServer(options = {}) {
 			// single-process mode which has no primary thread.
 			try {
 				if (metrics != null) bindMetricsT(metrics);
-				if (typeof handler.init === 'function') {
+				if (init) {
 					const testWorkerData = typeof primaryInit === 'function'
 						? ((await primaryInit({ env: process.env })) ?? null)
 						: null;
-					await handler.init({ platform, workerData: testWorkerData });
+					await Reflect.apply(init, handler, [{ platform, workerData: testWorkerData }]);
 				}
 			} catch (err) {
 				lifecycleT = 'closed';
@@ -6025,6 +6038,12 @@ export async function createTestServer(options = {}) {
 					});
 				}
 			});
-		});
+		};
+		try {
+			if (host === undefined) app.listen(port, onListen);
+			else app.listen(host, port, onListen);
+		} catch (error) {
+			reject(testServerListenError(endpoint, port, error));
+		}
 	});
 }

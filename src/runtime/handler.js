@@ -49,7 +49,7 @@ import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
-import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
+import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketTopics, sendWireRetirement } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
@@ -690,12 +690,6 @@ if (WS_ENABLED) {
 		dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 	registerCursorMoveIngress();
 	// Warn about unrecognized exports - catches typos like "mesage" or "opn"
-	const knownWsExports = new Set([
-		'init', 'shutdown',
-		'open', 'message', 'upgrade', 'close', 'drain',
-		'subscribe', 'subscribeBatch', 'unsubscribe',
-		'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
-	]);
 	for (const name of Object.keys(wsModule)) {
 		if (!knownWsExports.has(name)) {
 			console.warn(

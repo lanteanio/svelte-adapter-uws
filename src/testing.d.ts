@@ -10,7 +10,7 @@ import type {
 } from './index.js';
 
 export interface TestServerOptions<UserData = unknown> {
-	/** Port to listen on. Defaults to 0 (random available port). */
+	/** Integer port from 0 to 65535. The default 0 selects an available port. */
 	port?: number;
 	/** Optional bind address. Omit to preserve the native wildcard listener. */
 	host?: string;

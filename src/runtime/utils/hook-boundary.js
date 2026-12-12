@@ -3,6 +3,13 @@ import { recordTraceException, traceOperation, tracingEnabled } from '../tracing
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
+export const knownWsExports = new Set([
+	'init', 'shutdown',
+	'open', 'message', 'upgrade', 'close', 'drain',
+	'subscribe', 'subscribeBatch', 'unsubscribe',
+	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
+]);
+
 const MESSAGE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.MESSAGE_HOOK);
 const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
 const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);

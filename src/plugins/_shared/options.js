@@ -95,7 +95,7 @@ function describeSuggestedKey(key, known, prefix) {
  * @param {string} types
  * @param {string[]} described
  */
-function warnUnknown(factory, types, described) {
+export function warnUnknown(factory, types, described) {
 	const id = `${factory}\0${described.slice().sort().join('\0')}`;
 	if (warnedUnknownKeySets.has(id)) return;
 	if (warnedUnknownKeySets.size >= MAX_WARNED_UNKNOWN_KEY_SETS) warnedUnknownKeySets.clear();
