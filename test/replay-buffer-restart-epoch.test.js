@@ -56,6 +56,77 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = null;
 	});
 
+	it.each(['currentEpoch', 'cachedEpoch', 'read', 'since'])('rechecks a locally observed vacant epoch after %s', async (observe) => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const ws = { send() { return 1; }, getUserData() { return {}; } };
+		for (const reset of ['new', 'earlier publisher', 'clear', 'clearTopic', 'evict']) {
+			for (const nested of [false, true]) {
+				const topic = topicName(observe + '-' + reset);
+				const observer = createReplay({ maxTopics: 1 });
+				const publisher = createReplay();
+				if (reset === 'earlier publisher') publish(createReplay(), platform, topic, 1);
+				else if (reset !== 'new') {
+					publish(observer, platform, topic, 1);
+					if (reset === 'evict') publish(observer, platform, topic + '-other', 1);
+					else observer[reset](topic);
+				}
+				observer[observe](topic, 0);
+				if (reset === 'new' || reset === 'earlier publisher') observer.replay(ws, topic, 0, platform);
+				const stamp = platform.topicEpoch(topic);
+				const wrapped = Object.create(platform);
+				wrapped.publish = (...args) => {
+					const result = platform.publish(...args);
+					if (nested) publish(observer, platform, topic, 1, 202);
+					return result;
+				};
+				publish(publisher, wrapped, topic, 1, 101);
+				if (!nested) publish(observer, platform, topic, 1, 202);
+				expect(publisher.currentEpoch(topic)).toBe(stamp);
+				expect(observer.read(topic, 1, stamp), reset).toMatchObject({ complete: false, events: [], seq: 1 });
+				expect(platform.topicEpoch(topic)).toBe(observer.currentEpoch(topic));
+			}
+		}
+	});
+
+	it('fences a local replay token even after its publisher leaves the exact queue', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('advertised-then-displaced');
+		const observer = createReplay();
+		const ws = { send() { return 1; }, getUserData() { return {}; } };
+		publish(createReplay(), platform, topic, 1);
+		observer.replay(ws, topic, 0, platform);
+		const stamp = observer.currentEpoch(topic);
+		const publisher = createReplay({ size: 1, maxTopics: 4101 });
+		publish(publisher, platform, topic, 1, 101);
+		expect(publisher.currentEpoch(topic)).toBe(stamp);
+		for (let i = 0; i < 4100; i++) publisher.publish(platform, topic + '-' + i, 'row', i);
+		publish(observer, platform, topic, 1, 202);
+		expect(observer.read(topic, 1, stamp)).toMatchObject({ complete: false, events: [], seq: 1 });
+		expect(platform.topicEpoch(topic)).toBe(observer.currentEpoch(topic));
+	});
+
+	it('rejects a cursor from a failed first send even when the provider cannot sync a new epoch', () => {
+		const topic = topicName('cold-rollback');
+		const first = createReplay();
+		const second = createReplay();
+		let sent;
+		const platform = {
+			topicEpoch: () => 42,
+			[WS_SYNC_TOPIC_EPOCH]() { throw new Error('sync unavailable'); },
+			publish(_topic, _event, data, stamp) {
+				if (data !== 'uncertain') return true;
+				sent = stamp;
+				throw new Error('uncertain');
+			}
+		};
+		expect(first.publish(platform, topic, 'row', 'uncertain')).toMatchObject({ outcome: 'indeterminate', persisted: false });
+		expect(sent).toEqual({ seq: 1, epoch: 42 });
+		publish(second, platform, topic, 2);
+		expect(second.read(topic, 1, 42)).toMatchObject({ complete: false, events: [], seq: 2 });
+	});
+
 	it.each([false, true])('fences a generation while another buffer takes over, existing topic %s', async (existing) => {
 		server = await createTestServer({});
 		const topic = topicName('handoff');

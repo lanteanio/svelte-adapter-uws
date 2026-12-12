@@ -59,6 +59,7 @@ const deliveryKeys = [];
 let deliveryHead = 0;
 /** @type {Uint32Array | undefined} */
 let displaced;
+let displacementCount = 0;
 
 // A synchronous platform callback can start a replacement buffer before
 // returning. Reserve the proposed cursor across that callback without
@@ -83,6 +84,7 @@ function releaseDelivery(current) {
 /** @param {string} topic @param {number} epoch @param {boolean} add */
 function displacedGeneration(topic, epoch, add) {
 	if (typeof topic !== 'string') return false;
+	if (add) displacementCount++;
 	const bits = displaced ??= new Uint32Array(65536);
 	let hash = 0x811c9dc5 ^ epoch;
 	for (let i = 0; i < topic.length; i++) hash = Math.imul(hash ^ topic.charCodeAt(i), 0x01000193);
@@ -139,14 +141,15 @@ function platformTopicEpoch(platform, topic) {
  * @param {string} topic
  * @param {number} epoch
  * @param {number} firstSeq
+ * @param {boolean} [checkDisplaced]
  */
-function namesDeliveredSequence(topic, epoch, firstSeq) {
+function namesDeliveredSequence(topic, epoch, firstSeq, checkDisplaced = true) {
 	for (let pending = inFlight; pending !== null; pending = pending.previous) {
 		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq) return true;
 	}
 	const last = deliveredSeqs.get(topic);
 	if (last !== undefined && last.epoch === epoch && last.seq >= firstSeq) return true;
-	return displaced !== undefined && displacedGeneration(topic, epoch, false);
+	return checkDisplaced && displaced !== undefined && displacedGeneration(topic, epoch, false);
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -603,6 +606,8 @@ export function createReplay(options = {}) {
 		return ((l << 16) | r) >>> 0;
 	}
 	let vacantEpoch = token(restarts);
+	/** @type {number | undefined} Displacement count when this token was first shared. */
+	let vacantSharedAt;
 	/** @type {Map<string, number | null>} A platform epoch or null for the buffer's own vacant token. */
 	const observedVacantTopics = new Map();
 
@@ -628,10 +633,17 @@ export function createReplay(options = {}) {
 			if (observedVacantTopics.has(topic)) epoch = observedVacantTopics.get(topic);
 		}
 		epoch ??= null;
-		// Another buffer may have numbered the platform epoch since the cold
-		// reply. Locally generated tokens do not share that sequence space.
-		if (epoch !== null && namesDeliveredSequence(topic, epoch, firstSeq)) {
-			if (epoch === vacantEpoch) nextVacantEpoch(epoch);
+		// Replay and reset can advertise our own token on the platform.
+		// Another buffer may then have numbered it, just as it could have
+		// numbered a platform token. Recheck both before starting a ring.
+		if (epoch !== null && epoch !== vacantEpoch && namesDeliveredSequence(topic, epoch, firstSeq)) epoch = null;
+		if (epoch === null || epoch === vacantEpoch) {
+			// A fresh token cannot have been displaced before it was issued.
+			// Even a full filter must not reject it on every cold read.
+			if ((epoch !== null || vacantSharedAt !== undefined) &&
+				namesDeliveredSequence(topic, vacantEpoch, firstSeq, vacantSharedAt !== displacementCount)) {
+				nextVacantEpoch(vacantEpoch);
+			}
 			epoch = null;
 		}
 		if (remember) noteVacantObserved(topic, epoch);
@@ -650,6 +662,7 @@ export function createReplay(options = {}) {
 	function nextVacantEpoch(avoid) {
 		observedVacantTopics.clear();
 		vacantEpoch = freshEpoch(avoid);
+		vacantSharedAt = undefined;
 		return vacantEpoch;
 	}
 
@@ -666,7 +679,12 @@ export function createReplay(options = {}) {
 			// A provider getter can replace the topic or rotate its epoch.
 			const live = state ?? topics.get(topic);
 			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return;
-			if (typeof sync === 'function') sync.call(platform, topic, epoch);
+			if (typeof sync === 'function') {
+				// Mark sharing before the callback. A provider can publish through
+				// another buffer while synchronizing, or throw after doing so.
+				if (!live && epoch === vacantEpoch) vacantSharedAt ??= displacementCount;
+				sync.call(platform, topic, epoch);
+			}
 		} catch { /* best effort */ }
 	}
 
@@ -915,10 +933,10 @@ export function createReplay(options = {}) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
-		// A nested failure can rotate the outer ring while its first
-		// send is still on the stack. A provider whose sync failed can
-		// still advertise the old token, so fence it before rotating.
-		if (reservation.previous !== null) displacedGeneration(state.topic, previous, true);
+		// Even a first send can throw after reaching a peer. If the
+		// provider cannot sync the rotation it still advertises this
+		// token to other buffers, so fence it before rotating.
+		displacedGeneration(state.topic, previous, true);
 		state.epoch = vacant && previous === vacantEpoch
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
