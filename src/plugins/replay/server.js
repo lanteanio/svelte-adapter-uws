@@ -608,7 +608,10 @@ export function createReplay(options = {}) {
 	function syncPlatformEpoch(platform, topic, epoch, state = undefined) {
 		try {
 			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
-			if (typeof sync === 'function' && !state?.retired) sync.call(platform, topic, epoch);
+			// A provider getter can replace the topic or rotate its epoch.
+			const live = state ?? topics.get(topic);
+			if (live && (live.retired || live.epoch !== epoch)) return;
+			if (typeof sync === 'function') sync.call(platform, topic, epoch);
 		} catch { /* best effort */ }
 	}
 
@@ -845,7 +848,7 @@ export function createReplay(options = {}) {
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
 		if (vacant) noteVacantObserved(state.topic, state.epoch);
-		syncPlatformEpoch(platform, state.topic, state.epoch);
+		syncPlatformEpoch(platform, state.topic, state.epoch, vacant ? undefined : state);
 	}
 
 	/**
@@ -1077,7 +1080,7 @@ export function createReplay(options = {}) {
 			touchTopic(topic);
 			const state = topics.get(topic);
 			const effectiveEpoch = state ? state.epoch : vacantTopicEpoch(topic, platform);
-			syncPlatformEpoch(platform, topic, effectiveEpoch);
+			syncPlatformEpoch(platform, topic, effectiveEpoch, state);
 			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
