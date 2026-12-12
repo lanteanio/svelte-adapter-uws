@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Concurrent requests sharing one public render also share the compressed
+  bytes for each negotiated encoding. Each request keeps its own headers.
+- Programmatic subscriptions take effect before the returned promise
+  settles when no hook, prefix check or pending grant delays the join.
+
 - In Vite development, a failed initial handler load reports a load error.
   Another request can retry after cleanup and a short backoff.
 - Stateless codecs with `shared: true` can register topic prefixes through
