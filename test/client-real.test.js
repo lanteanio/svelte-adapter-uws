@@ -2915,6 +2915,52 @@ describe('client.js (real module)', () => {
 			vi.useRealTimers();
 		});
 
+		it('keeps active and recent recovery offsets while retiring both halves of older cursors', async () => {
+			vi.useFakeTimers();
+			const conn = clientModule.connect();
+			const watch = (topic) => conn.on(topic).subscribe(() => {});
+			const active = watch('active');
+			const otherRef = watch('active');
+			const old = watch('old');
+			const recent = watch('recent');
+			await vi.advanceTimersByTimeAsync(0);
+			const ws = MockWebSocket._last;
+			ws._receive({ type: 'welcome', sessionId: 'churn' });
+			const event = (topic, seq, epoch) => ws._receive({ topic, event: 'x', data: null, seq, epoch });
+			event('active', 12, 1);
+			event('old', 90, 2);
+			event('recent', 14, 3);
+			otherRef();
+			old();
+			const releases = Array.from({ length: 512 }, (_, i) => watch('room-' + i));
+			await vi.advanceTimersByTimeAsync(0);
+			for (let i = 0; i < releases.length; i++) {
+				const topic = 'room-' + i;
+				if (i % 2 === 0) event(topic, 1, 7);
+				releases[i]();
+				// A subscribe reply may still arrive after the final local release.
+				if (i % 2) ws._receive({ type: 'subscribed', topic, epoch: 7 });
+			}
+			recent();
+			const rejoinRecent = watch('recent');
+			const rejoinOld = watch('old');
+			event('old', 1, 4);
+			await vi.advanceTimersByTimeAsync(0);
+			ws.close();
+			await vi.advanceTimersByTimeAsync(10_000);
+			const batch = MockWebSocket._last._sent.map((s) => JSON.parse(s)).find((m) => m.type === 'subscribe-batch');
+			expect(batch.recover).toEqual({
+				active: { offset: 12, epoch: 1 },
+				recent: { offset: 14, epoch: 3 },
+				old: { offset: 1, epoch: 4 }
+			});
+			active();
+			rejoinRecent();
+			rejoinOld();
+			conn.close();
+			vi.useRealTimers();
+		});
+
 		it('attaches recover to the resubscribe on reconnect (no separate resume frame)', async () => {
 			vi.useFakeTimers();
 			const store = clientModule.on('topic-x');

@@ -89,7 +89,7 @@ function createTopicPlane(connection, link) {
 	const subscribedTopics = new Set();
 
 	/** @type {Map<string, number>} */
-	const topicRefCounts = new Map();
+	const topicRefCounts = frames.topicRefCounts;
 
 	// The binary topic-ids, per-topic seqs and epochs, the flow-control window
 	// and the latest event live in the connection's frame state, which the core
@@ -582,6 +582,7 @@ function createTopicPlane(connection, link) {
 		const count = topicRefCounts.get(topic) || 0;
 		topicRefCounts.set(topic, count + 1);
 		if (count > 0) return; // Already subscribed at WS level
+		frames.inactiveTopics.delete(topic);
 		// __-prefixed topics are framework broadcast taps, not wire subscriptions:
 		// the plugin or extension that owns the topic manages server-side subscriber
 		// membership directly (via ws.subscribe / platform.subscribe), and the client
@@ -639,6 +640,7 @@ function createTopicPlane(connection, link) {
 		// the set bounded across churn of dynamic topics.
 		if (singleton === connection) managedTopics.delete(topic);
 		subscribedTopics.delete(topic);
+		frames.retainInactive(topic);
 		pendingRecoveries.delete(topic);
 		pendingRetryRefs.delete(topic);
 		rateLimitedTopics.delete(topic);
@@ -826,7 +828,7 @@ function createTopicPlane(connection, link) {
 				} else {
 					const prev = lastSeenSeqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
-					if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
+					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
 				}
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
@@ -842,7 +844,7 @@ function createTopicPlane(connection, link) {
 			const pending = pendingRecoveries.get(baseTopic);
 			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
-				lastSeenEpochs.set(baseTopic, msg.data.epoch);
+				frames.recordEpoch(baseTopic, msg.data.epoch);
 			}
 		}
 		latestEvent = wsEvent;
@@ -978,7 +980,7 @@ function createTopicPlane(connection, link) {
 				if (typeof msg.epoch === 'number') {
 					const prevEpoch = lastSeenEpochs.get(msg.topic);
 					if (prevEpoch !== undefined && prevEpoch !== msg.epoch) lastSeenSeqs.delete(msg.topic);
-					lastSeenEpochs.set(msg.topic, msg.epoch);
+					frames.recordEpoch(msg.topic, msg.epoch);
 				}
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.

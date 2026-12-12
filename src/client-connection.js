@@ -388,6 +388,29 @@ function createFrameState(debug) {
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
+		/** @type {Map<string, number>} */
+		topicRefCounts: new Map(),
+		/** @type {Set<string>} */
+		inactiveTopics: new Set(),
+		// Frames can arrive before a topic plane attaches, after the last
+		// release, or for a server-managed topic. Keep a bounded window for
+		// quick re-entry without ever evicting an active subscriber's offset.
+		/** @param {string} topic @param {number} epoch */
+		recordEpoch(topic, epoch) {
+			frames.epochs.set(topic, epoch);
+			if (!frames.topicRefCounts.has(topic)) frames.retainInactive(topic);
+		},
+		/** @param {string} topic */
+		retainInactive(topic) {
+			if (!frames.epochs.has(topic)) return;
+			frames.inactiveTopics.add(topic);
+			if (frames.inactiveTopics.size > 512) {
+				const oldest = frames.inactiveTopics.values().next().value;
+				frames.inactiveTopics.delete(oldest);
+				frames.seqs.delete(oldest);
+				frames.epochs.delete(oldest);
+			}
+		},
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
@@ -424,14 +447,14 @@ function createFrameState(debug) {
 				if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
 					const prev = frames.seqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
-					if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
+					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
 				}
 			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
 				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
 				const baseTopic = msg.topic.slice('__replay:'.length);
 				frames.seqs.delete(baseTopic);
-				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.epochs.set(baseTopic, msg.data.epoch);
+				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.recordEpoch(baseTopic, msg.data.epoch);
 			}
 			frames.latest = wsEvent;
 		},
