@@ -159,7 +159,7 @@ export type MetricSource = 'http' | 'upgrade' | 'upgrade-rate-limit' | 'upgrade-
 	| 'upgrade-pacing' | 'waiting-room' | 'protection-posture' | 'websocket'
 	| 'message-admission' | 'subscriptions' | 'publish' | 'backpressure' | 'drops'
 	| 'egress' | 'pressure' | 'process-memory' | 'os-pressure' | 'descriptors'
-	| 'state-audit' | 'relay' | 'framework-assertions' | 'resource-audit';
+	| 'state-audit' | 'relay' | 'framework-assertions' | 'resource-audit' | 'smooth';
 export type DroppedFrameCoverage = 'all-deliveries' | 'direct-sends' | 'unavailable';
 export interface MetricProfile {
 	readonly schemaVersion: 1;

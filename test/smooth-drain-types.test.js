@@ -32,6 +32,10 @@ import {
 	type SmoothEntityEvictionStats,
 	type SmoothEvictReason
 } from '../src/plugins/smooth/server.js';
+import { createMetricProfile, METRIC_SOURCE_GROUPS, type MetricSource } from '../src/observability.js';
+const source: MetricSource = 'smooth';
+const signals = METRIC_SOURCE_GROUPS.smooth;
+createMetricProfile({ sources: [source] });
 type State = { x: number };
 const evictionFlag: true = features.evictionStats;
 const authority = createSmoothAuthority<State, number>({
