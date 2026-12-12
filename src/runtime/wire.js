@@ -746,11 +746,14 @@ export function hoistedBatchParts(eventEnvelopes, topic, event = null) {
 		: '{"type":"batch","topic":' + topicJson + ',"events":[';
 	const stripLen = stripPrefix.length;
 	const items = new Array(eventEnvelopes.length);
+	let units = header.length + 2 + items.length;
 	for (let i = 0; i < eventEnvelopes.length; i++) {
 		const env = eventEnvelopes[i];
-		items[i] = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+		const item = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+		items[i] = item;
+		units += item.length;
 	}
-	return { header, items };
+	return { header, items, units };
 }
 
 /**

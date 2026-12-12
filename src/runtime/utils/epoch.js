@@ -843,16 +843,20 @@ const MAX_BATCH_BYTES = 1_048_576;
  * @returns {string[]}
  */
 export function wrapBatchEnvelopes(envelopes, topic = null, event = null) {
-	let header = BATCH_HEADER;
-	let items = envelopes;
-	if (topic !== null) ({ header, items } = hoistedBatchParts(envelopes, topic, event));
-
 	// UTF-8 needs at most three bytes per UTF-16 code unit. Avoid byte
 	// scans for small batches and never join an unbounded input first.
-	let units = header.length + 2 + items.length;
-	for (let i = 0; i < items.length && units * 3 <= MAX_BATCH_BYTES; i++) units += items[i].length;
-	if (units * 3 <= MAX_BATCH_BYTES) return [header + items.join(',') + ']}'];
+	if (topic !== null) {
+		const { header, items, units } = hoistedBatchParts(envelopes, topic, event);
+		if (units * 3 <= MAX_BATCH_BYTES) return [header + items.join(',') + ']}'];
+		return splitBatchFrames(header, items, envelopes);
+	}
+	let units = BATCH_HEADER.length + 2 + envelopes.length;
+	for (let i = 0; i < envelopes.length; i++) units += envelopes[i].length;
+	if (units * 3 <= MAX_BATCH_BYTES) return [wrapBatchEnvelope(envelopes)];
+	return splitBatchFrames(BATCH_HEADER, envelopes, envelopes);
+}
 
+function splitBatchFrames(header, items, envelopes) {
 	const frames = [];
 	const overhead = Buffer.byteLength(header) + 2;
 	let bytes = overhead;
