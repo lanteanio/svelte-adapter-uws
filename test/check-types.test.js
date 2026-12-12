@@ -210,3 +210,12 @@ it('does not accept an interface as the declaration of a runtime value', () => {
 	expect(result.status).toBe(1);
 	expect(result.output).toContain('exports `value` but ./src/index.d.ts does not declare it');
 });
+
+it('refuses a named re-export whose declaration target does not exist', () => {
+	const result = check(typed, {}, {
+		'src/index.d.ts': "export { missing as value } from './leaf.js';",
+		'src/leaf.d.ts': 'export declare const other: number;'
+	});
+	expect(result.status).toBe(1);
+	expect(result.output).toContain('cannot resolve declaration export value');
+});

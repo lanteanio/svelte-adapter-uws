@@ -266,7 +266,12 @@ function declaredValues(file, seen = new Set()) {
 	// TypeScript includes names inherited via export type * in the namespace
 	// type. Collect local declarations and aliases, then follow value stars only.
 	for (const value of checker.getPropertiesOfType(values)) {
-		if (value.declarations?.some((node) => node.getSourceFile() === ast)) names.add(value.name);
+		if (!value.declarations?.some((node) => node.getSourceFile() === ast)) continue;
+		if (value.flags & ts.SymbolFlags.Alias && !checker.getAliasedSymbol(value).declarations?.length) {
+			errors.push(file + ': cannot resolve declaration export ' + value.name);
+			continue;
+		}
+		names.add(value.name);
 	}
 	for (const node of ast.statements) {
 		if (!ts.isExportDeclaration(node) || !node.moduleSpecifier) continue;
