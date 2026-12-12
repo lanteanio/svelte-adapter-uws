@@ -218,9 +218,19 @@ export function createPredictor(options) {
 	// from a steady-state lag correction (ease).
 	let lastAckMono = -1;
 
-	/** @type {Array<{ id: number, cmd: any, sentMono: number }>} */
-	let pending = [];
-	let head = 0;
+	// Start with an already consumed slot so the first command takes the
+	// same path as later ones. Only entries from head onward are live.
+	/** @returns {Array<{ id: number, cmd: any, sentMono: number }>} */
+	function emptyWindow() {
+		return [{ id: 0, cmd: undefined, sentMono: 0 }];
+	}
+	let pending = emptyWindow();
+	let head = 1;
+
+	function clearWindow() {
+		pending = emptyWindow();
+		head = 1;
+	}
 
 	// The decaying visual error offset (positional). The rendered position is
 	// `predicted` plus this offset scaled by the remaining decay fraction.
@@ -324,8 +334,7 @@ export function createPredictor(options) {
 	}
 
 	function killPrediction() {
-		pending = [];
-		head = 0;
+		clearWindow();
 		predicted = base;
 		errorOffset.x = 0;
 		errorOffset.y = 0;
@@ -561,15 +570,18 @@ export function createPredictor(options) {
 			const watermark = typeof ackedId === 'number' && ackedId >= 0 ? ackedId : 0;
 			lastAckedId = Math.min(watermark, firstUnsent - 1);
 			while (head < pending.length && pending[head].id < firstUnsent) head++;
-			pending = pending.slice(head);
-			head = 0;
-			try {
-				for (const entry of pending) predicted = runApply(predicted, entry.id, entry.cmd, false);
-			} catch {
-				// A failed correction still leaves the wire inputs ready to send.
-				reportStoreFailure();
-				predicted = base;
-				pending = [];
+			if (head === pending.length) clearWindow();
+			else {
+				pending = pending.slice(head);
+				head = 0;
+				try {
+					for (const entry of pending) predicted = runApply(predicted, entry.id, entry.cmd, false);
+				} catch {
+					// A failed correction still leaves the wire inputs ready to send.
+					reportStoreFailure();
+					predicted = base;
+					clearWindow();
+				}
 			}
 			errorOffset.x = 0;
 			errorOffset.y = 0;
@@ -692,8 +704,7 @@ export function createPredictor(options) {
 			base = initial === undefined ? options.initial : initial;
 			predicted = base;
 			lastAckedId = 0;
-			pending = [];
-			head = 0;
+			clearWindow();
 			errorOffset.x = 0;
 			errorOffset.y = 0;
 			errAtMono = -1;
