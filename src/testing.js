@@ -137,7 +137,12 @@ function envelope(topic, event, data, seq) {
 
 /** @param {string} topic @param {string} event @param {unknown} data */
 function envelopeBody(topic, event, data) {
-	return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+	return envelopePrefixT(topic, event) + envelopeData(data);
+}
+
+/** @param {string} topic @param {string} event */
+function envelopePrefixT(topic, event) {
+	return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 }
 
 /**
@@ -1768,10 +1773,11 @@ export async function createTestServer(options = {}) {
 	// design; this mirror runs over the createTestEnv-local topicSeqs + sendOutboundT.
 	const resumeBuffersT = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_T = 4096;
-	function captureResumeFrameT(topic, seq, env, epoch = null) {
+	function captureResumeFrameT(topic, seq, env, epoch = null, excludeWs = null) {
 		const set = resumeBuffersT.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
+			if (excludeWs !== null && b.ws === excludeWs) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_T) { b.overflow = true; continue; }
 			b.frames.push({ seq, epoch, env });
 		}
@@ -1779,7 +1785,7 @@ export async function createTestServer(options = {}) {
 	function beginResumeCaptureT(topics, ws) {
 		const entries = [];
 		for (const topic of topics) {
-			const buffer = { frames: [], overflow: false };
+			const buffer = { ws, frames: [], overflow: false };
 			let set = resumeBuffersT.get(topic);
 			if (set === undefined) { set = new Set(); resumeBuffersT.set(topic, set); }
 			set.add(buffer);
@@ -1934,7 +1940,7 @@ export async function createTestServer(options = {}) {
 		const epoch = seq !== null ? (captured?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue)) : null;
 		const env = finishGameEnvelope(prepared.body, seq, prepared.idTail, epoch);
 		chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
-		if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
+		if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch, senderWs);
 
 		const seqOnWire = seq == null ? 0 : seq;
 		/** @type {Map<number, Uint8Array> | null} */
@@ -1950,8 +1956,7 @@ export async function createTestServer(options = {}) {
 					const ws = jsonTargets[i];
 					const subs = jsonSubs[i];
 					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
-					sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
-					delivered++;
+					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
 				}
 			} else if (sharedPayload === null) {
 				for (const ws of wsConnections) {
@@ -1960,8 +1965,7 @@ export async function createTestServer(options = {}) {
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!subs || !subs.has(topic)) continue;
-					sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache);
-					delivered++;
+					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
 				}
 			} else {
 				for (const ws of wsConnections) {
@@ -1977,8 +1981,7 @@ export async function createTestServer(options = {}) {
 						const wid = ensureWireIdT(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache);
-							delivered++;
+							if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache) !== 2) delivered++;
 							continue;
 						}
 						let frame;
@@ -1995,12 +1998,10 @@ export async function createTestServer(options = {}) {
 								sharedFrameById.set(wid, frame);
 							}
 						}
-						sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame));
-						delivered++;
+						if (sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame)) !== 2) delivered++;
 						continue;
 					}
-					sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache);
-					delivered++;
+					if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache) !== 2) delivered++;
 				}
 			}
 		} finally {
@@ -2913,13 +2914,14 @@ export async function createTestServer(options = {}) {
 		sendWire(ws, topic, event, data, wire, options) {
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
 			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
+			const prefix = envelopePrefixT(topic, event);
 			if (deliveryAuthorization.deciding) {
 				const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				const captured = { seq: seq === null ? false : seq, epoch: capturedEpoch, compress: options?.compress };
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisonedT(ud, wire.capability)) {
-					rememberPreparedBody(captured, envelopeBody(topic, event, data));
+					rememberPreparedBody(captured, prefix + envelopeData(data));
 				}
 				deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 				return 0;
@@ -2942,13 +2944,13 @@ export async function createTestServer(options = {}) {
 					}
 				}
 				if (payload == null) {
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq, null, epoch));
+					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (prefix + envelopeData(data)), seq, null, epoch));
 				}
 				if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 				const id = ensureWireIdT(ws, ud, topic);
 				if (id === -1) {
 					poisonWireStateT(ws, ud, wire.capability);
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (envelopeBody(topic, event, data)), seq, null, epoch));
+					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (prefix + envelopeData(data)), seq, null, epoch));
 				}
 				const frame = epoch !== null && seq !== null
 					? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
@@ -2967,12 +2969,13 @@ export async function createTestServer(options = {}) {
 			// envelopes otherwise, poison-on-drop.
 			void options;
 			if (!Array.isArray(entries) || entries.length === 0) return 1;
+			const prefix = envelopePrefixT(topic, event);
 			if (deliveryAuthorization.deciding) {
 				const captured = entries.map((entry) => ({ data: entry.data }));
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				if (!wire.state || !ud[WS_CAPS]?.has(wire.capability) || wireStatePoisonedT(ud, wire.capability)) {
-					captureDeferredBodies(captured, ({ data }) => envelopeBody(topic, event, data));
+					captureDeferredBodies(captured, ({ data }) => prefix + envelopeData(data));
 				}
 				deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, wire, options));
 				return 0;
@@ -2993,7 +2996,7 @@ export async function createTestServer(options = {}) {
 				const sendJsonFromT = (i, source, prior = 1) => {
 					let result = prior;
 					for (; i < count; i++) {
-						result = sendOutboundT(ws, bodies ? bodies[i] + '}' : envelope(topic, event, source === null ? entries[i].data : source[i]));
+						result = sendOutboundT(ws, bodies ? bodies[i] + '}' : prefix + envelopeData(source === null ? entries[i].data : source[i]) + '}');
 					}
 					return result;
 				};
@@ -3015,7 +3018,7 @@ export async function createTestServer(options = {}) {
 					let result = 1;
 					for (let i = 0; i < count; i++) {
 						const p = wire.encode(event, datas[i], state);
-						if (p == null) { result = sendOutboundT(ws, bodies ? bodies[i] + '}' : envelope(topic, event, datas[i])); continue; }
+						if (p == null) { result = sendOutboundT(ws, bodies ? bodies[i] + '}' : prefix + envelopeData(datas[i]) + '}'); continue; }
 						if (!isUint8Array(p)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
 						const id = ensureWireIdT(ws, ud, topic);
 						if (id === -1) { poisonWireStateT(ws, ud, wire.capability); return sendJsonFromT(i, datas); }

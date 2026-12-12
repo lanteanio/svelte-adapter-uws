@@ -78,6 +78,10 @@ export function upgrade({ cookies }) {
 // at all, which is exactly what this fixture had; echoing the filtered list is
 // what makes the grant filter observable.
 export async function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
+	if (lastSeenSeqs?.['game-resume'] != null) {
+		platform.publishGame(ws, 'game-resume', 'own-game', 1);
+		platform.publishGame(null, 'game-resume', 'server-game', 2);
+	}
 	// Both maps are echoed. They arrive on the same frame keyed the same way, and
 	// an app checking for an epoch mismatch reads the epoch map rather than the
 	// seq map - so a filter applied to one and not the other hands the hook the

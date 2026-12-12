@@ -67,6 +67,56 @@ for (const surface of ['production', 'testing']) {
 			expect(await target.client.waitFor(frame => frame?.event === event, 2000)).not.toBeNull();
 		}
 
+		it.each([false, true])('counts accepted and backpressured sends but excludes drops with compact=%s', async (compact) => {
+			const room = 'game:count:' + ++serial;
+			const caps = compact ? ['game.fanout:1'] : [];
+			const peers = [await connect([room], caps), await connect([room], caps), await connect([room], caps)];
+			const original = peers.map(peer => peer.socket.send);
+			const attempts = [];
+			try {
+				for (const [status, peer] of peers.entries()) {
+					peer.socket.send = function (payload, binary, compress) {
+						if (Boolean(binary) !== compact) return original[status].call(this, payload, binary, compress);
+						attempts.push(status);
+						if (status !== 2) original[status].call(this, payload, binary, compress);
+						return status;
+					};
+				}
+				const result = platform.publishGame(null, room, 'move', {});
+				expect(attempts.sort()).toEqual([0, 1, 2]);
+				expect(result.delivered).toBe(2);
+			} finally {
+				for (const [i, peer] of peers.entries()) {
+					peer.socket.send = original[i];
+					peer.client.close();
+				}
+			}
+		});
+
+		it('validates binary sendWire names before attaching or encoding', async () => {
+			const room = 'game:names:' + ++serial;
+			const target = await connect([room]);
+			let calls = 0;
+			const wire = {
+				capability: 'game.fanout:1', schemaVersion: 1,
+				state: { onAttach() { calls++; return {}; } },
+				encode(event, data) { calls++; return encodeGameFanoutPayload(event, data); }
+			};
+			try {
+				for (const bad of ['"', '\\', '\n', '\ud800']) {
+					expect(() => platform.sendWire(target.socket, room + bad, 'ok', {}, wire)).toThrow(/Topic\/event/);
+					expect(() => platform.sendWire(target.socket, room, 'bad' + bad, {}, wire)).toThrow(/Topic\/event/);
+					expect(() => platform.sendWireBatch(target.socket, room + bad, 'ok', [{ data: {} }], wire)).toThrow(/Topic\/event/);
+					expect(() => platform.sendWireBatch(target.socket, room, 'bad' + bad, [{ data: {} }], wire)).toThrow(/Topic\/event/);
+				}
+				expect(calls).toBe(0);
+				platform.sendWire(target.socket, room, 'ok', {}, wire);
+				await barrier(target);
+				expect(calls).toBe(2);
+				expect(target.compact.map(frame => frame.value)).toEqual([['ok', {}]]);
+			} finally { target.client.close(); }
+		});
+
 		it('shares frames only between peers with the same topic id', async () => {
 			const room = 'game:ids:' + ++serial;
 			const other = room + ':other';

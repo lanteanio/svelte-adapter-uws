@@ -1758,13 +1758,14 @@ export const platform = {
 	sendWire(ws, topic, event, data, wire, options) {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
+		const prefix = envelopePrefix(topic, event);
 		if (deliveryAuthorization.deciding) {
 			const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			const captured = { seq: seq === null ? false : seq, epoch: capturedEpoch, compress: options?.compress };
 			let ud;
 			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
-				rememberPreparedBody(captured, envelopePrefix(topic, event) + envelopeData(data));
+				rememberPreparedBody(captured, prefix + envelopeData(data));
 			}
 			deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 			return 0;
@@ -1788,7 +1789,7 @@ export const platform = {
 				}
 			}
 			if (payload == null) {
-				const body = (operation ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));
+				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
 				const json = completeSerializedEnvelope(body, seq, null, epoch);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
@@ -1799,7 +1800,7 @@ export const platform = {
 			const id = ensureWireId(ws, ud, topic);
 			if (id === -1) {
 				poisonWireState(ws, ud, wire.capability);
-				const body = (operation ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));
+				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
 				const json = completeSerializedEnvelope(body, seq, null, epoch);
 				let result;
 				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
@@ -1845,13 +1846,14 @@ export const platform = {
 	 */
 	sendWireBatch(ws, topic, event, entries, wire, options) {
 		if (!Array.isArray(entries) || entries.length === 0) return 1;
+		const prefix = envelopePrefix(topic, event);
 		if (deliveryAuthorization.deciding) {
 			const captured = entries.map((entry) => ({ data: entry.data }));
 			const capturedOptions = { compress: options?.compress };
 			let ud;
 			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			if (!wire.state || !ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
-				captureDeferredBodies(captured, ({ data }) => envelopePrefix(topic, event) + envelopeData(data));
+				captureDeferredBodies(captured, ({ data }) => prefix + envelopeData(data));
 			}
 			deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, wire, capturedOptions));
 			return 0;
@@ -1880,7 +1882,7 @@ export const platform = {
 				let result = prior;
 				for (; i < count; i++) {
 					const d = source === null ? entries[i].data : source[i];
-					const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(d)) + '}';
+					const json = (bodies ? bodies[i] : prefix + envelopeData(d)) + '}';
 					try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 					if (result !== 2) bumpOutUserData(ud, json);
 				}
@@ -1908,7 +1910,7 @@ export const platform = {
 				for (let i = 0; i < count; i++) {
 					const p = wire.encode(event, datas[i], state);
 					if (p == null) {
-						const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(datas[i])) + '}';
+						const json = (bodies ? bodies[i] : prefix + envelopeData(datas[i])) + '}';
 						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 						if (result !== 2) bumpOutUserData(ud, json);
 						continue;
@@ -2849,7 +2851,7 @@ export const platform = {
 		// subscriber would receive (compact-binary subscribers recover via their own
 		// wire-id announce on join, not this buffer). One guarded size check.
 		if (resumeBuffers.size > 0) {
-			captureResumeFrame(topic, seq, envelope, false, epoch);
+			captureResumeFrame(topic, seq, envelope, false, epoch, senderWs);
 		}
 
 		let delivered = 0;
@@ -2862,7 +2864,7 @@ export const platform = {
 				try { ud = ws.getUserData(); } catch { continue; }
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (!subs || !subs.has(topic)) continue;
-				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOutUserData(ud, envelope); delivered++; }
+				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 				catch { counters.closedWsAborts++; }
 			}
 		} finally {
@@ -3702,7 +3704,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 		// recipients are charged the envelope size too: the binary form is
 		// per-capability and assembled before the stamp only when a peer negotiated it.
 		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false, epoch);
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, false, epoch, senderWs);
 
 		const seqOnWire = seq == null ? 0 : seq;
 		/** @type {Map<number, Uint8Array> | null} */
@@ -3722,8 +3724,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
 					try {
 						const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache);
-						if (result !== 2) bumpOut(ws, envelope);
-						delivered++;
+						if (result !== 2) { bumpOut(ws, envelope); delivered++; }
 					}
 					catch { counters.closedWsAborts++; }
 				}
@@ -3734,7 +3735,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!subs || !subs.has(topic)) continue;
-					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOutUserData(ud, envelope); delivered++; }
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 					catch { counters.closedWsAborts++; }
 				}
 			} else {
@@ -3749,7 +3750,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						const wid = ensureWireId(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOutUserData(ud, envelope); delivered++; }
+							try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 							catch { counters.closedWsAborts++; }
 							continue;
 						}
@@ -3775,13 +3776,12 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						try {
 							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-							else bumpOutUserData(ud, frame);
-							delivered++;
+							else { bumpOutUserData(ud, frame); delivered++; }
 						}
 						catch { counters.closedWsAborts++; }
 						continue;
 					}
-					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) bumpOutUserData(ud, envelope); delivered++; }
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 					catch { counters.closedWsAborts++; }
 				}
 			}

@@ -102,6 +102,10 @@ function grantHandler() {
 		// runs. Both must stay the same shape or the differential is comparing
 		// three servers that were asked different questions.
 		async resume(ws, { lastSeenSeqs, platform }) {
+			if (lastSeenSeqs?.['game-resume'] != null) {
+				platform.publishGame(ws, 'game-resume', 'own-game', 1);
+				platform.publishGame(null, 'game-resume', 'server-game', 2);
+			}
 			platform.send(ws, 'probe', 'resume-topics', { topics: Object.keys(lastSeenSeqs || {}) });
 		},
 		async message(ws, { data, platform }) {
@@ -307,6 +311,15 @@ function clientApi(raw) {
 				revoked: revoked === null ? null : Boolean((revoked.parsed ?? revoked).data?.revoked),
 				denial: result === null ? '(no answer)' : ((result.parsed ?? result).data?.denial ?? null)
 			};
+		},
+		async gameRecovery(topic, ref) {
+			raw.send({ type: 'subscribe', topic, ref, recover: { offset: 0 } });
+			expect(await raw.waitFor(p => p?.ref === ref && p.type === 'subscribed', 2000)).not.toBeNull();
+			expect(await raw.waitFor(p => p?.event === 'server-game', 2000)).not.toBeNull();
+			return raw.frames.flatMap(frame => {
+				const p = JSON.parse(frame);
+				return p.topic === topic && p.event ? [p.event] : [];
+			});
 		},
 		/**
 		 * Subscribe WITH a recover offset, and report both the answer and whether
@@ -1064,6 +1077,14 @@ async function assertDifferential(adapters, scenario, firstSurface) {
 // ceiling in front of the canonical one would refuse a sub-canonical size here
 // while every armed suite and every platform-lane probe stayed green.
 const OPEN_SCENARIOS = [
+	{
+		name: 'game recovery excludes the sender while capturing another publication',
+		expected: ['server-game'],
+		async run(surface) {
+			const client = await surface.client();
+			return client.gameRecovery('game-resume', 34);
+		}
+	},
 	{
 		name: 'a client without a hello receives the subscribed epoch only on numbered sends',
 		expected: { seq: 7, matchesEpoch: true, plain: { topic: 'epoch-test', event: 'plain', data: 2 } },

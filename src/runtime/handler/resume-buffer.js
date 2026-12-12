@@ -22,7 +22,7 @@ import { isClosePending } from '../utils/close-frame.js';
 // window only ever holds frames behind a network-backed resume.
 
 /**
- * @typedef {{ topic: string, buffer: { frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }, before: number }} ResumeCaptureEntry
+ * @typedef {{ topic: string, buffer: { ws: any, frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }, before: number }} ResumeCaptureEntry
  * @typedef {{ ws: any, entries: ResumeCaptureEntry[] }} ResumeCaptureHandle
  */
 
@@ -38,7 +38,7 @@ export function beginResumeCapture(topics, ws) {
 	/** @type {ResumeCaptureEntry[]} */
 	const entries = [];
 	for (const topic of topics) {
-		const buffer = { frames: [], overflow: false };
+		const buffer = { ws, frames: [], overflow: false };
 		let set = resumeBuffers.get(topic);
 		if (set === undefined) { set = new Set(); resumeBuffers.set(topic, set); }
 		set.add(buffer);

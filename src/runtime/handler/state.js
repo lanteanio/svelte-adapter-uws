@@ -829,7 +829,7 @@ export const topicSubscriberCounts = new Map();
  * idle server pays a single size check. A synchronous (in-memory) resume never
  * yields a macrotask, so its buffer stays empty and the flush is a no-op - the
  * window only ever captures anything behind an async (network-backed) resume.
- * @type {Map<string, Set<{ frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }>>}
+ * @type {Map<string, Set<{ ws: any, frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }>>}
  */
 export const resumeBuffers = new Map();
 
@@ -849,12 +849,15 @@ const MAX_RESUME_BUFFERED_FRAMES = 4096;
  * @param {number | null} seq
  * @param {string} envelope
  * @param {boolean} compress
+ * @param {number | null} [epoch]
+ * @param {any} [excludeWs] Publishing game socket, excluded just as on the live path.
  * @returns {void}
  */
-export function captureResumeFrame(topic, seq, envelope, compress, epoch = null) {
+export function captureResumeFrame(topic, seq, envelope, compress, epoch = null, excludeWs = null) {
 	const set = resumeBuffers.get(topic);
 	if (set === undefined) return;
 	for (const b of set) {
+		if (excludeWs !== null && b.ws === excludeWs) continue;
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
 		b.frames.push({ seq, epoch, envelope, compress });
 	}

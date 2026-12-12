@@ -1689,10 +1689,11 @@ export default function uws(options = {}) {
 	// its buffer stays empty and this is a no-op.
 	const resumeBuffersV = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_V = 4096;
-	function captureResumeFrameV(topic, env, seq = null, epoch = null) {
+	function captureResumeFrameV(topic, env, seq = null, epoch = null, excludeWs = null) {
 		const set = resumeBuffersV.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
+			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
 			b.frames.push({ env, seq, epoch });
 		}
@@ -1700,7 +1701,7 @@ export default function uws(options = {}) {
 	function beginResumeCaptureV(topics, ws) {
 		const entries = [];
 		for (const topic of topics) {
-			const buffer = { frames: [], overflow: false };
+			const buffer = { ws, frames: [], overflow: false };
 			let set = resumeBuffersV.get(topic);
 			if (set === undefined) { set = new Set(); resumeBuffersV.set(topic, set); }
 			set.add(buffer);
@@ -1795,7 +1796,7 @@ export default function uws(options = {}) {
 			if (egressAccountV.enabled) {
 				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch, senderWs);
 			let delivered = 0;
 			const fanout = deliveryAuthorization.begin();
 			try {
@@ -1803,8 +1804,10 @@ export default function uws(options = {}) {
 					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
 					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
-					if (result !== 2) bumpOutV(/** @type {any} */ (ws).__userData, env);
-					delivered++;
+					if (result !== 2) {
+						bumpOutV(/** @type {any} */ (ws).__userData, env);
+						delivered++;
+					}
 				}
 			} finally {
 				deliveryAuthorization.finish(fanout);
