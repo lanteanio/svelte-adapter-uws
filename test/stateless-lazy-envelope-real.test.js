@@ -8,7 +8,6 @@ import { createSharedWireIdTable, sharedTopicAvailable, MAX_SHARED_TOPICS } from
 import { deliverStatelessWireFanout } from '../src/runtime/handler/wire-fanout.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
 import { observeSubscriptionRemovals } from '../src/subscriptions.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { createCellWireCodec, CELL_CAPABILITY } from '../src/plugins/smooth/cell-codec.js';
 import { decodeCell } from '../src/plugins/smooth/cell-decode.js';
 
@@ -246,7 +245,7 @@ for (const surface of ['production', 'testing']) {
 			}
 		});
 
-		it('preserves whole-batch refusal on shared codecs with mixed excludeWs and handles seq.epoch:1 lazily', async () => {
+		it('preserves whole-batch refusal on shared codecs with mixed excludeWs and handles epoch lazily', async () => {
 			const sharedCap = 'custom.shared-mixed:1';
 			const sharedCodec = {
 				capability: sharedCap,
@@ -258,8 +257,8 @@ for (const surface of ['production', 'testing']) {
 			// cold shared path (which requires a JSON envelope), so unserializable
 			// data on entry 1 must fail the entire batch before entry 0 delivers.
 			const coldTopic = 'shared-cold-mixed-' + ++serial;
-			const p1 = await connect([coldTopic], [sharedCap, REPLAY_GENERATION_CAP]);
-			const p2 = await connect([coldTopic], [sharedCap, REPLAY_GENERATION_CAP]);
+			const p1 = await connect([coldTopic], [sharedCap]);
+			const p2 = await connect([coldTopic], [sharedCap]);
 			try {
 				expect(() => platform.publishWireBatch(coldTopic, 'tick', [
 					{ data: { n: 1 }, excludeWs: p1.socket },
@@ -270,7 +269,7 @@ for (const surface of ['production', 'testing']) {
 				expect(p1.binaryFrames.length).toBe(0);
 				expect(p2.binaryFrames.length).toBe(0);
 
-				// Promote topic, then verify seq.epoch:1 binary-only publish pays 0 outer JSON.stringify and delivers 0x04 epoch frames.
+				// Promote topic, then verify numbered binary-only publish pays 0 outer JSON.stringify and delivers 0x04 epoch frames.
 				platform.publishWire(coldTopic, 'tick', { n: 0 }, sharedCodec);
 				await barrier(p1);
 				await barrier(p2);
@@ -288,7 +287,7 @@ for (const surface of ['production', 'testing']) {
 				expect(p1.binaryFrames[1].seq).toBe(2);
 				expect(p1.binaryFrames[1].epoch).toBe(p1.binaryFrames[0].epoch);
 
-				// Non-shared all-capable seq.epoch:1 walk with dropped wire-id lazily builds epoch JSON fallback.
+				// Non-shared all-capable walk with dropped wire-id lazily builds epoch JSON fallback.
 				const walkTopic = 'epoch-walk-' + ++serial;
 				const walkCodec = { capability: sharedCap, schemaVersion: 8, encode: () => Uint8Array.of(5) };
 				for (const peer of [p1, p2]) {

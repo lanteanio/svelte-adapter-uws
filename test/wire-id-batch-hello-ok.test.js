@@ -1280,15 +1280,14 @@ const { pathToFileURL } = require('node:url');
 		const after = await rpc({ cmd: 'sharedSize' });
 		expect(after.sharedSize).toBe(0);
 
-		// Mixed-hoist + all-epoch WS_SUBSCRIPTIONS with a raw ws.subscribe() legacy socket (no seq.epoch:1)
-		// must not null-deref legacySlice in platform.publishBatched.
+		// Keep the epoch on hoisted and ordinary frames, including a raw subscription.
 		const e1 = await connectRaw(wsUrl);
 		const e2 = await connectRaw(wsUrl);
 		const e3 = await connectRaw(wsUrl);
 		openSockets.push(e1, e2, e3);
 		await until(() => e1.json.length >= 1 && e2.json.length >= 1 && e3.json.length >= 1, 'mixed welcomes');
-		e1.ws.send(JSON.stringify({ type: 'hello', caps: ['batch', BATCH_HOIST_CAP, 'seq.epoch:1', HELLO_OK_CAP] }));
-		e2.ws.send(JSON.stringify({ type: 'hello', caps: ['batch', 'seq.epoch:1', HELLO_OK_CAP] }));
+		e1.ws.send(JSON.stringify({ type: 'hello', caps: ['batch', BATCH_HOIST_CAP, HELLO_OK_CAP] }));
+		e2.ws.send(JSON.stringify({ type: 'hello', caps: ['batch', HELLO_OK_CAP] }));
 		e3.ws.send(JSON.stringify({ type: 'hello', caps: ['batch', 'direct.marker:1', HELLO_OK_CAP] }));
 		await until(() =>
 			e1.json.some((f) => f.type === 'hello-ok') &&
@@ -1329,7 +1328,7 @@ const { pathToFileURL } = require('node:url');
 		expect(typeof eb2.events[0].epoch).toBe('number');
 		expect(eb3.topic).toBeUndefined();
 		expect(eb3.events[0].topic).toBe('prod:mixed');
-		expect(eb3.events[0].epoch).toBeUndefined();
+		expect(eb3.events[0].epoch).toBe(eb1.events[0].epoch);
 
 		await rpc({ cmd: 'stop' });
 	}, REAL_TEST_BUDGET_MS);

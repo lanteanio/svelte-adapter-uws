@@ -28,7 +28,6 @@ import {
 	CELL_TOPIC_PREFIX
 } from '../src/plugins/smooth/server.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
@@ -185,15 +184,15 @@ describeUWS('prefix-registered sharedTopics cohort enrollment (createTestServer)
 		server.platform.registerWireCodec(cellCodec);
 
 		const binA = await connectClient(server.wsUrl, { caps: [CELL_CAPABILITY] });
-		const binEpoch = await connectClient(server.wsUrl, { caps: [CELL_CAPABILITY, REPLAY_GENERATION_CAP] });
+		const binB = await connectClient(server.wsUrl, { caps: [CELL_CAPABILITY] });
 		const jsonPeer = await connectClient(server.wsUrl, { caps: [] });
-		clients.push(binA, binEpoch, jsonPeer);
+		clients.push(binA, binB, jsonPeer);
 
 		const cellTopic = `${CELL_TOPIC_PREFIX}arena#3,4`;
 		binA.send({ type: 'sub-platform', topic: cellTopic, nonce: 1 });
 		await until(() => binA.frames.probes.some((p) => p.data.nonce === 1), 'binA subscribe');
-		binEpoch.send({ type: 'sub-tracked', topic: cellTopic, nonce: 2 });
-		await until(() => binEpoch.frames.probes.some((p) => p.data.nonce === 2), 'binEpoch tracked subscribe');
+		binB.send({ type: 'sub-tracked', topic: cellTopic, nonce: 2 });
+		await until(() => binB.frames.probes.some((p) => p.data.nonce === 2), 'binB tracked subscribe');
 		jsonPeer.send({ type: 'sub-platform', topic: cellTopic, nonce: 3 });
 		await until(() => jsonPeer.frames.probes.some((p) => p.data.nonce === 3), 'jsonPeer subscribe');
 
@@ -201,8 +200,8 @@ describeUWS('prefix-registered sharedTopics cohort enrollment (createTestServer)
 		expect(binA.frames.wireIds).toHaveLength(1);
 		expect(binA.frames.wireIds[0].topic).toBe(cellTopic);
 		expect(binA.frames.wireIds[0].id % 2).toBe(1);
-		expect(binEpoch.frames.wireIds).toHaveLength(1);
-		expect(binEpoch.frames.wireIds[0].id).toBe(binA.frames.wireIds[0].id);
+		expect(binB.frames.wireIds).toHaveLength(1);
+		expect(binB.frames.wireIds[0].id).toBe(binA.frames.wireIds[0].id);
 		expect(jsonPeer.frames.wireIds).toHaveLength(0);
 
 		let walks = 0;
@@ -219,7 +218,7 @@ describeUWS('prefix-registered sharedTopics cohort enrollment (createTestServer)
 
 		expect(walks, 'first publishWire on prefix-registered shared topic must not walk wsConnections').toBe(0);
 
-		await until(() => binA.frames.binary.length === 1 && binEpoch.frames.binary.length === 1 && jsonPeer.frames.json.length === 1, 'first cell fan-out');
+		await until(() => binA.frames.binary.length === 1 && binB.frames.binary.length === 1 && jsonPeer.frames.json.length === 1, 'first cell fan-out');
 		const frameA = parseBinaryFrame(binA.frames.binary[0]);
 		expect(frameA.topicId).toBe(binA.frames.wireIds[0].id);
 		expect(decodeCell(frameA.payload, frameA.schemaVersion)).toEqual({
@@ -228,10 +227,10 @@ describeUWS('prefix-registered sharedTopics cohort enrollment (createTestServer)
 			t: 100
 		});
 
-		const frameEpoch = parseBinaryFrame(binEpoch.frames.binary[0]);
-		expect(frameEpoch.topicId).toBe(binEpoch.frames.wireIds[0].id);
-		expect(typeof frameEpoch.epoch).toBe('number');
-		expect(frameEpoch.seq).toBe(frameA.seq);
+		const frameB = parseBinaryFrame(binB.frames.binary[0]);
+		expect(frameB.topicId).toBe(binB.frames.wireIds[0].id);
+		expect(typeof frameB.epoch).toBe('number');
+		expect(frameB.seq).toBe(frameA.seq);
 
 		expect(jsonPeer.frames.binary).toHaveLength(0);
 		expect(jsonPeer.frames.json[0].seq).toBe(frameA.seq);

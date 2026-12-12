@@ -2,7 +2,6 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { deliverStatefulWireBatch } from '../src/runtime/handler/wire-fanout.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { WS_SUBSCRIPTIONS, WS_CAPS } from '../src/runtime/utils/ws-symbols.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -170,7 +169,7 @@ describe('deliverStatefulWireBatch zero-clone exclusion pass', () => {
 				return Uint8Array.of(data.code);
 			}
 		};
-		const ws = makeMockWs(TOPIC, [CAP, REPLAY_GENERATION_CAP]);
+		const ws = makeMockWs(TOPIC, [CAP]);
 		const datas = [
 			{ id: 'skip0', code: 10 },
 			{ id: 'decl1', code: 20, decline: true },
@@ -191,9 +190,9 @@ describe('deliverStatefulWireBatch zero-clone exclusion pass', () => {
 			epoch: 99,
 			excludes,
 			includedCount: 3,
-			getEnvelope: (i, useEpoch) => {
-				requestedEnvs.push([i, useEpoch]);
-				return JSON.stringify({ idx: i, seq: seqs[i], epoch: useEpoch ? 99 : null });
+			getEnvelope: (i) => {
+				requestedEnvs.push(i);
+				return JSON.stringify({ idx: i, seq: seqs[i], epoch: 99 });
 			},
 			state: { schemaVersion: 2 },
 			ws,
@@ -213,7 +212,7 @@ describe('deliverStatefulWireBatch zero-clone exclusion pass', () => {
 		});
 
 		expect(encodedSingle).toEqual(['decl1', 'bin2']);
-		expect(requestedEnvs).toEqual([[1, true], [4, true]]);
+		expect(requestedEnvs).toEqual([1, 4]);
 		expect(poisoned).toBe(1);
 		expect(binarySends).toBe(1);
 		expect(ws.sent.binary).toHaveLength(1);

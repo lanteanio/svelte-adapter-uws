@@ -12,7 +12,6 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 import { setOperationalEventSink } from '../src/observability.js';
@@ -212,7 +211,7 @@ for (const surface of ['production', 'testing']) {
 			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });
 			const topic = 'stateful-json-form-' + ++serial;
 			const p1 = await connect([topic], [SMOOTH_CAPABILITY]);
-			const p2 = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);
+			const p2 = await connect([topic], [SMOOTH_CAPABILITY]);
 			const dict1 = new SmoothDecodeDict();
 			const dict2 = new SmoothDecodeDict();
 			try {
@@ -340,7 +339,7 @@ for (const surface of ['production', 'testing']) {
 			const cap = 'stateful.fallback:1';
 			const topic = 'stateful-fallback-' + ++serial;
 			const p1 = await connect([topic], [cap]);
-			const p2 = await connect([topic], [cap, REPLAY_GENERATION_CAP]);
+			const p2 = await connect([topic], [cap]);
 			try {
 				const decliningCodec = {
 					capability: cap,
@@ -367,7 +366,7 @@ for (const surface of ['production', 'testing']) {
 			const capPartial = 'stateful.partial:1';
 			const topicPartial = 'stateful-partial-' + ++serial;
 			const q1 = await connect([topicPartial], [capPartial]);
-			const q2 = await connect([topicPartial], [capPartial, REPLAY_GENERATION_CAP]);
+			const q2 = await connect([topicPartial], [capPartial]);
 			try {
 				const partialCodec = {
 					capability: capPartial,
@@ -406,7 +405,7 @@ for (const surface of ['production', 'testing']) {
 			const capBaseline = 'stateful.baseline:1';
 			const topicBase = 'stateful-base-' + ++serial;
 			const b1 = await connect([topicBase], [capBaseline]);
-			const b2 = await connect([topicBase], [capBaseline, REPLAY_GENERATION_CAP]);
+			const b2 = await connect([topicBase], [capBaseline]);
 			try {
 				const baselineCodec = {
 					capability: capBaseline,
@@ -432,7 +431,7 @@ for (const surface of ['production', 'testing']) {
 					expect(await peer.client.waitFor((f) => f?.type === 'subscribed' && f.ref === 55, 2000)).not.toBeNull();
 				}
 				b1.client.send({ type: 'hello', caps: [capBaseline, capDrop] });
-				b2.client.send({ type: 'hello', caps: [capBaseline, capDrop, REPLAY_GENERATION_CAP] });
+				b2.client.send({ type: 'hello', caps: [capBaseline, capDrop] });
 				await barrier(b1);
 				await barrier(b2);
 				const statefulCodec = {

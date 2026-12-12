@@ -3,11 +3,9 @@
 // runtime (`handler/platform.js`).
 //
 // When every entry targets one topic, no delivery policy is armed, and every
-// connected socket advertises `batch` without a mixed `seq.epoch:1` split on
-// sequenced entries, `publishBatched` dispatches a single native `app.publish`
+// connected sockets all agree on batch layout, `publishBatched` uses one native `app.publish`
 // with ZERO `wsConnections` iteration and ZERO `ws.getUserData()` reads.
-// Whenever a socket lacks `batch`, mixed `seq.epoch:1` peers subscribe to a
-// sequenced batch, a delivery policy is armed, or multiple topics are batched,
+// Whenever a socket lacks `batch`, a policy is armed, or multiple topics are batched,
 // the existing fallback paths preserve exact delivery semantics.
 
 import { describe, it, expect, afterEach, afterAll, vi } from 'vitest';
@@ -16,7 +14,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasUWS, freePort, EVAL_TIME_ENV, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const { createTestServer } = hasUWS ? await import('../src/testing.js') : {};
@@ -139,16 +136,16 @@ describeUWS('platform.publishBatched O(1) single-topic fast path (createTestServ
 				['tick', 2, 2],
 				['tick', 3, 3]
 			]);
-			expect(msg.events.every((e) => e.epoch === undefined)).toBe(true);
+			expect(msg.events.every((e) => typeof e.epoch === 'number')).toBe(true);
 		}
 		await sleep(40);
 		expect(bystander.frames.messages).toHaveLength(0);
 	});
 
-	it('takes the O(1) fast path with zero walks when all sockets advertise batch + seq.epoch:1', async () => {
+	it('takes the O(1) fast path with zero walks when all sockets advertise batch and only one entry is numbered', async () => {
 		server = await createTestServer({});
-		const a = await connectClient(server.wsUrl, { caps: ['batch', REPLAY_GENERATION_CAP], topics: ['room:epoch'] });
-		const b = await connectClient(server.wsUrl, { caps: ['batch', REPLAY_GENERATION_CAP], topics: ['room:epoch'] });
+		const a = await connectClient(server.wsUrl, { caps: ['batch'], topics: ['room:epoch'] });
+		const b = await connectClient(server.wsUrl, { caps: ['batch'], topics: ['room:epoch'] });
 		clients.push(a, b);
 
 		const { walks, userDataReads } = measureWalksAndUserData(server.wsConnections, () => {
@@ -230,26 +227,25 @@ describeUWS('platform.publishBatched O(1) single-topic fast path (createTestServ
 		expect(batchPeer.frames.messages[beforeClean].events.map((e) => e.data.i)).toEqual([10, 11]);
 	});
 
-	it('falls back safely when mixed seq.epoch:1 and legacy peers share a sequenced batch, and stays O(1) when all entries have seq:false', async () => {
+	it('keeps native fan-out for numbered and unnumbered batches across peers with different caps', async () => {
 		server = await createTestServer({});
-		const epochPeer = await connectClient(server.wsUrl, { caps: ['batch', REPLAY_GENERATION_CAP], topics: ['room:mix-epoch'] });
-		const legacyPeer = await connectClient(server.wsUrl, { caps: ['batch'], topics: ['room:mix-epoch'] });
-		clients.push(epochPeer, legacyPeer);
+		const resyncPeer = await connectClient(server.wsUrl, { caps: ['batch', 'relay.resync:1'], topics: ['room:mix-epoch'] });
+		const batchPeer = await connectClient(server.wsUrl, { caps: ['batch'], topics: ['room:mix-epoch'] });
+		clients.push(resyncPeer, batchPeer);
 
-		// Sequenced batch with mixed peers -> must deliver epoch only to epochPeer and legacy frame to legacyPeer.
 		const seqMeasure = measureWalksAndUserData(server.wsConnections, () => {
 			server.platform.publishBatched([
 				{ topic: 'room:mix-epoch', event: 'tick', data: { i: 1 } },
 				{ topic: 'room:mix-epoch', event: 'tick', data: { i: 2 } }
 			]);
 		});
-		expect(seqMeasure.walks).toBeGreaterThan(0);
+		expect(seqMeasure.walks).toBe(0);
 
-		await until(() => epochPeer.frames.messages.length === 1 && legacyPeer.frames.messages.length === 1, 'mixed epoch batch frames');
-		expect(epochPeer.frames.messages[0].type).toBe('batch');
-		expect(epochPeer.frames.messages[0].events.every((e) => typeof e.epoch === 'number')).toBe(true);
-		expect(legacyPeer.frames.messages[0].type).toBe('batch');
-		expect(legacyPeer.frames.messages[0].events.every((e) => e.epoch === undefined)).toBe(true);
+		await until(() => resyncPeer.frames.messages.length === 1 && batchPeer.frames.messages.length === 1, 'numbered batch frames');
+		expect(resyncPeer.frames.messages[0].type).toBe('batch');
+		expect(resyncPeer.frames.messages[0].events.every((e) => typeof e.epoch === 'number')).toBe(true);
+		expect(batchPeer.frames.messages[0].type).toBe('batch');
+		expect(batchPeer.frames.messages[0]).toEqual(resyncPeer.frames.messages[0]);
 
 		// Unsequenced batch ({ seq: false } on every entry) carries no epoch -> takes the O(1) fast path with 0 walks!
 		const unseqMeasure = measureWalksAndUserData(server.wsConnections, () => {
@@ -261,9 +257,9 @@ describeUWS('platform.publishBatched O(1) single-topic fast path (createTestServ
 		expect(unseqMeasure.walks).toBe(0);
 		expect(unseqMeasure.userDataReads).toBe(0);
 
-		await until(() => epochPeer.frames.messages.length === 2 && legacyPeer.frames.messages.length === 2, 'unsequenced batch frames');
-		expect(epochPeer.frames.messages[1].events.map((e) => e.data.i)).toEqual([3, 4]);
-		expect(legacyPeer.frames.messages[1].events.map((e) => e.data.i)).toEqual([3, 4]);
+		await until(() => resyncPeer.frames.messages.length === 2 && batchPeer.frames.messages.length === 2, 'unsequenced batch frames');
+		expect(resyncPeer.frames.messages[1].events.map((e) => e.data.i)).toEqual([3, 4]);
+		expect(batchPeer.frames.messages[1].events.map((e) => e.data.i)).toEqual([3, 4]);
 	});
 
 	it('preserves authorizeDelivery policy enforcement when delivery authorization is armed', async () => {

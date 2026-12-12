@@ -9,7 +9,6 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { WS_CAPS, WS_STATS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 import { createTestServer } from '../src/testing.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -97,21 +96,17 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		await server?.stop();
 	});
 
-	it('createSharedTopicEntry caches capability and all 4 cohort topic strings', () => {
+	it('createSharedTopicEntry caches capability and both cohort topic strings', () => {
 		const topic = 'world:alpha';
 		const entry = cohort.createSharedTopicEntry(topic, CAP);
 		const expected = cohort.cohortTopics(topic);
 		expect(entry).toEqual({
 			capability: CAP,
 			bin: expected.bin,
-			binEpoch: expected.binEpoch,
-			json: expected.json,
-			jsonEpoch: expected.jsonEpoch
+			json: expected.json
 		});
 		expect(entry.bin).toBe(topic + '\0bin');
-		expect(entry.binEpoch).toBe(topic + '\0bin4');
 		expect(entry.json).toBe(topic + '\0json');
-		expect(entry.jsonEpoch).toBe(topic + '\0json4');
 	});
 
 	it('joinSharedCohort and leaveSharedCohort accept both cached entry objects and legacy string capabilities', () => {
@@ -120,25 +115,19 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		const entry = cohort.createSharedTopicEntry(topicEntry, CAP);
 
 		const binEntry = makeFakeSocket({ caps: [CAP] });
-		const binEpochEntry = makeFakeSocket({ caps: [CAP, REPLAY_GENERATION_CAP] });
 		const jsonEntry = makeFakeSocket({ caps: [] });
-		const jsonEpochEntry = makeFakeSocket({ caps: [REPLAY_GENERATION_CAP] });
 
 		const binStr = makeFakeSocket({ caps: [CAP] });
 		const jsonStr = makeFakeSocket({ caps: [] });
 
 		try {
 			cohort.joinSharedCohort(binEntry.ws, binEntry.ud, topicEntry, entry);
-			cohort.joinSharedCohort(binEpochEntry.ws, binEpochEntry.ud, topicEntry, entry);
 			cohort.joinSharedCohort(jsonEntry.ws, jsonEntry.ud, topicEntry, entry);
-			cohort.joinSharedCohort(jsonEpochEntry.ws, jsonEpochEntry.ud, topicEntry, entry);
 
 			expect(binEntry.cohorts()).toEqual(['bin']);
-			expect(binEpochEntry.cohorts()).toEqual(['bin4']);
 			expect(jsonEntry.cohorts()).toEqual(['json']);
-			expect(jsonEpochEntry.cohorts()).toEqual(['json4']);
-			expect(wireIds.sharedWireIdRefs(topicEntry)).toBe(2);
-			expect(wireIds.sharedJsonCohortRefs(topicEntry)).toBe(2);
+			expect(wireIds.sharedWireIdRefs(topicEntry)).toBe(1);
+			expect(wireIds.sharedJsonCohortRefs(topicEntry)).toBe(1);
 
 			cohort.joinSharedCohort(binStr.ws, binStr.ud, topicString, CAP);
 			cohort.joinSharedCohort(jsonStr.ws, jsonStr.ud, topicString, CAP);
@@ -148,13 +137,9 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 			expect(wireIds.sharedJsonCohortRefs(topicString)).toBe(1);
 
 			cohort.leaveSharedCohort(binEntry.ws, binEntry.ud, topicEntry, entry);
-			cohort.leaveSharedCohort(binEpochEntry.ws, binEpochEntry.ud, topicEntry, entry);
 			cohort.leaveSharedCohort(jsonEntry.ws, jsonEntry.ud, topicEntry, entry);
-			cohort.leaveSharedCohort(jsonEpochEntry.ws, jsonEpochEntry.ud, topicEntry, entry);
 			expect(binEntry.cohorts()).toEqual([]);
-			expect(binEpochEntry.cohorts()).toEqual([]);
 			expect(jsonEntry.cohorts()).toEqual([]);
-			expect(jsonEpochEntry.cohorts()).toEqual([]);
 			expect(wireIds.sharedWireIdRefs(topicEntry)).toBe(0);
 			expect(wireIds.sharedJsonCohortRefs(topicEntry)).toBe(0);
 
@@ -166,15 +151,13 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 			expect(wireIds.sharedJsonCohortRefs(topicString)).toBe(0);
 		} finally {
 			cohort.leaveSharedCohort(binEntry.ws, binEntry.ud, topicEntry, entry);
-			cohort.leaveSharedCohort(binEpochEntry.ws, binEpochEntry.ud, topicEntry, entry);
 			cohort.leaveSharedCohort(jsonEntry.ws, jsonEntry.ud, topicEntry, entry);
-			cohort.leaveSharedCohort(jsonEpochEntry.ws, jsonEpochEntry.ud, topicEntry, entry);
 			cohort.leaveSharedCohort(binStr.ws, binStr.ud, topicString);
 			cohort.leaveSharedCohort(jsonStr.ws, jsonStr.ud, topicString);
 		}
 	});
 
-	it('caches the 4-string entry in sharedTopics and skips native app.publish on empty JSON cohorts even when envelope is materialized', async () => {
+	it('caches the two-cohort entry in sharedTopics and skips native app.publish on empty JSON cohorts even when envelope is materialized', async () => {
 		const topic = 'perf:empty-json-cohort';
 		const codec = {
 			capability: CAP,
@@ -210,7 +193,6 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		const firstTopics = publishSpy.mock.calls.map((c) => c[0]);
 		expect(firstTopics).toContain(cached.bin);
 		expect(firstTopics).not.toContain(cached.json);
-		expect(firstTopics).not.toContain(cached.jsonEpoch);
 		expect(outcomes).toEqual([true, false]);
 
 		// 2. Active resume buffer forces envelope materialization: resume buffer gets
@@ -231,7 +213,6 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		const resumeTopics = publishSpy.mock.calls.map((c) => c[0]);
 		expect(resumeTopics).toContain(cached.bin);
 		expect(resumeTopics).not.toContain(cached.json);
-		expect(resumeTopics).not.toContain(cached.jsonEpoch);
 		expect(outcomes).toEqual([true, false]);
 
 		// 3. deliverReceived with wire (relay-receive / preparedBody path) forces envelope
@@ -242,24 +223,21 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		const deliveredTopics = publishSpy.mock.calls.map((c) => c[0]);
 		expect(deliveredTopics).toContain(cached.bin);
 		expect(deliveredTopics).not.toContain(cached.json);
-		expect(deliveredTopics).not.toContain(cached.jsonEpoch);
 		expect(outcomes).toEqual([true, false]);
 
-		// 4. Add a second binary client advertising seq.epoch:1 (still zero JSON cohort
-		//    members) + active resume buffer: BOTH bin and binEpoch publish, NEITHER
-		//    json nor jsonEpoch calls app.publish, and both false outcomes fire.
-		const epochBinClient = await connectRealClient(server.wsUrl);
-		clients.push(epochBinClient);
-		const epochBinFrames = [];
-		epochBinClient.ws.on('message', (bytes, isBinary) => {
+		// Both binary clients share a single native publish even with an active resume buffer.
+		const secondBinClient = await connectRealClient(server.wsUrl);
+		clients.push(secondBinClient);
+		const secondBinFrames = [];
+		secondBinClient.ws.on('message', (bytes, isBinary) => {
 			if (!isBinary) return;
 			const parsed = parseBinaryFrame(new Uint8Array(bytes));
-			if (parsed) epochBinFrames.push(parsed);
+			if (parsed) secondBinFrames.push(parsed);
 		});
-		expect(await epochBinClient.waitFor((f) => f?.type === 'welcome', 2000)).not.toBeNull();
-		epochBinClient.send({ type: 'hello', caps: [CAP, REPLAY_GENERATION_CAP] });
-		epochBinClient.send({ type: 'subscribe', topic, ref: 2 });
-		expect(await epochBinClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 2000)).not.toBeNull();
+		expect(await secondBinClient.waitFor((f) => f?.type === 'welcome', 2000)).not.toBeNull();
+		secondBinClient.send({ type: 'hello', caps: [CAP] });
+		secondBinClient.send({ type: 'subscribe', topic, ref: 2 });
+		expect(await secondBinClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 2000)).not.toBeNull();
 
 		const resumeBuf2 = { frames: [], overflow: false };
 		state.resumeBuffers.set(topic, new Set([resumeBuf2]));
@@ -271,12 +249,8 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 			state.resumeBuffers.delete(topic);
 		}
 		expect(resumeBuf2.frames).toHaveLength(1);
-		const mixedEpochTopics = publishSpy.mock.calls.map((c) => c[0]);
-		expect(mixedEpochTopics).toContain(cached.bin);
-		expect(mixedEpochTopics).toContain(cached.binEpoch);
-		expect(mixedEpochTopics).not.toContain(cached.json);
-		expect(mixedEpochTopics).not.toContain(cached.jsonEpoch);
-		expect(outcomes).toEqual([true, true, false, false]);
+		expect(publishSpy.mock.calls.map((c) => c[0])).toEqual([cached.bin]);
+		expect(outcomes).toEqual([true, false]);
 
 		// 5. Once a JSON-only client subscribes, app.publish DOES publish to the JSON cohort.
 		const jsonClient = await connectRealClient(server.wsUrl);
@@ -293,11 +267,11 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 
 		// Wait for binary deliveries to confirm end-to-end delivery.
 		const deadline = Date.now() + 2000;
-		while ((binFrames.length < 5 || epochBinFrames.length < 2) && Date.now() < deadline) {
+		while ((binFrames.length < 5 || secondBinFrames.length < 2) && Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 15));
 		}
 		expect(binFrames.map((f) => f.payload[0])).toEqual([1, 2, 3, 4, 5]);
-		expect(epochBinFrames.map((f) => f.payload[0])).toEqual([4, 5]);
+		expect(secondBinFrames.map((f) => f.payload[0])).toEqual([4, 5]);
 	});
 
 	it('sendControl crosses ws.getUserData() at most once on delivery and on budget exhaustion', () => {
@@ -331,18 +305,21 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		expect(sock.getUserDataCalls).toBe(1);
 		reqPromise.catch(() => {});
 
-		// Mixed-epoch publishJsonFanout walk touches ws.getUserData() once per socket.
-		const epochSock = makeFakeSocket({ caps: [REPLAY_GENERATION_CAP], subs: [topic] });
+		// Native JSON fan-out must never walk connections to choose an epoch layout.
+		const batchSock = makeFakeSocket({ caps: ['batch'], subs: [topic] });
 		state.wsConnections.add(sock.ws);
-		state.wsConnections.add(epochSock.ws);
-		state.capCounts.adjust(null, epochSock.ud[WS_CAPS]);
+		state.wsConnections.add(batchSock.ws);
+		state.capCounts.adjust(null, batchSock.ud[WS_CAPS]);
 		try {
 			sock.resetGetUserDataCalls();
-			epochSock.resetGetUserDataCalls();
-			const env = JSON.stringify({ topic, event: 'e', data: 1, seq: 1 });
-			expect(platformMod.publishJsonFanout(topic, env, 42, false)).toBe(true);
-			expect(sock.getUserDataCalls).toBe(1);
-			expect(epochSock.getUserDataCalls).toBe(1);
+			batchSock.resetGetUserDataCalls();
+			const env = JSON.stringify({ topic, event: 'e', data: 1, seq: 1, epoch: 42 });
+			const publish = vi.spyOn(config.app, 'publish').mockReturnValueOnce(true);
+			expect(platformMod.publishJsonFanout(topic, env, false)).toBe(true);
+			expect(publish).toHaveBeenCalledOnce();
+			expect(publish.mock.calls[0].slice(0, 2)).toEqual([topic, env]);
+			expect(sock.getUserDataCalls).toBe(0);
+			expect(batchSock.getUserDataCalls).toBe(0);
 
 			// signalRelayGaps walk touches ws.getUserData() once per socket.
 			const resyncSock = makeFakeSocket({ caps: [lifecycle.RELAY_RESYNC_CAP], subs: [topic] });
@@ -358,9 +335,9 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 				state.maxSeenSeq.delete(topic);
 			}
 		} finally {
-			state.capCounts.adjust(epochSock.ud[WS_CAPS], null);
+			state.capCounts.adjust(batchSock.ud[WS_CAPS], null);
 			state.wsConnections.delete(sock.ws);
-			state.wsConnections.delete(epochSock.ws);
+			state.wsConnections.delete(batchSock.ws);
 		}
 	});
 
