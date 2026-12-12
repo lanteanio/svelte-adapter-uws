@@ -1500,6 +1500,35 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
 
+#### Binary state and spatial cells
+
+Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
+use their existing schema 1 capabilities. Update all workers and browser
+assets together when moving from an earlier prerelease.
+
+- Pass `encodeBinary(state)` to `createSmoothWireCodec` or
+  `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
+  for an application-specific state layout. Return a nonempty `Uint8Array`
+  for states you encode, or `null` to use the built-in representation.
+  The decoder receives its own copy. With `wire.state`, encode the packed
+  value and return that packed shape from the decoder for `unpack`.
+  Only use an application encoder when every subscriber has its decoder.
+- Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
+  Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
+  a previous cell cannot remove an entity that has already moved.
+- To use `entityId` in place of `key`, give each room a
+  `createEntityIdRegistry()` and assign ids with `getOrAssign(key)`.
+  Send the mapping to every viewer before the first update that uses it,
+  including on join and resync. Resolve ids on the channel with
+  `resolveEntityKey(id)` so they match the sync roster and the owner's
+  key. Unmapped ids use their decimal string. Release departed keys and
+  avoid reusing ids while late frames can arrive.
+- The short cell timestamp uses the nearest millisecond in the server's
+  clock estimate modulo 65536. For delays or clock error of 32768 ms or
+  more, or a synthetic clock without a matching reference, configure
+  `fullTimestamp: true`. Direct callers of `decodeCell` can set
+  `refEpochMs` explicitly.
+
 #### Binary command batches
 
 Use one `createCommandBundler` per ordered `smooth.command:2` binding. The

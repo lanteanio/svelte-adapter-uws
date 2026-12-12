@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Smooth updates, acknowledgements and cell batches support application
+  state bytes. Acknowledgements can use field deltas. Cell updates can
+  share a timestamp and use numeric ids. Upgrade clients and servers
+  together when moving from an earlier 0.6 prerelease.
+- A Smooth command binding uses an absolute first id until the preceding
+  command batch is acknowledged. Use `sendAction` and `onAction` for the
+  application-defined action on the version 2 command binding.
+- Smooth push consumers own frame advancement while attached. Use pull mode
+  to drive sampling from your own frame loop. The authority's opt-in
+  `drain({ reuse: true })` lends a read-only view until the next drain.
+  Copy entries you retain. Ordinary drains still return detached results.
+- Reliable binary CRDT updates use `crdt.update:1`. The client transport
+  can provide `ingress` and `canSendBinaryUpdate`. Pending edits are
+  accounted for separately so unrelated changes can proceed without
+  rebuilding the integrated document.
+- Presence shares field updates across subscribers using opcode 4 in
+  schema 1. Use `PRESENCE_CAPABILITY` and `PRESENCE_SCHEMA_VERSION` in
+  place of the earlier prerelease's version 2 constants.
+- Logical subscriptions are indexed by topic. The server groups eligible
+  writes to one socket and reuses the connection data read on ingress.
+  Cluster relays copy pending data in blocks and drain contiguous frames.
+
 - An in-memory replay requested with a stale epoch ends with `rehydrate`
   and the current epoch. The `onReplay` store keeps its `truncated` signal.
 
