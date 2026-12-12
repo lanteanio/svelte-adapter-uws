@@ -3925,6 +3925,27 @@ describe('client.js (real module)', () => {
 			}
 		});
 
+		it('closes a stuck handshake even when its close callback throws', async () => {
+			vi.useFakeTimers();
+			MockWebSocket._holdHandshake = true;
+			const conn = clientModule.connect();
+			try {
+				await vi.advanceTimersByTimeAsync(0);
+				const stuck = MockWebSocket._last;
+				const retire = stuck.onclose;
+				stuck.onclose = (event) => {
+					retire(event);
+					throw new Error('close callback failed');
+				};
+				await expect(vi.advanceTimersByTimeAsync(15_000)).rejects.toThrow('close callback failed');
+				expect(stuck.readyState).toBe(MockWebSocket.CLOSED);
+			} finally {
+				conn.close();
+				MockWebSocket._holdHandshake = false;
+				vi.useRealTimers();
+			}
+		});
+
 		it('abandons a handshake the network never answers and tries again', async () => {
 			// No open, no error, no close ever arrives for this socket; without a
 			// bound the client would sit in 'connecting' for good.

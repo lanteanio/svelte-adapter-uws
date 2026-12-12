@@ -1623,8 +1623,10 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		const sock = ws;
 		if (!sock) return;
 		// Retire the socket before close(), which can synchronously re-enter onerror.
-		sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
-		try { sock.close(); } catch { /* already closing */ }
+		try { sock.onclose?.(/** @type {any} */ ({ code: 1006, reason })); }
+		finally {
+			try { sock.close(); } catch { /* already closing */ }
+		}
 	}
 
 	function clearLiveness() {
