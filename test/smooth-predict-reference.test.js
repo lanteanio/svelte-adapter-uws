@@ -213,8 +213,10 @@ describe('repeated and extreme motion against the whole-window reference', () =>
 		for (let k = 0; k < 30; k++) step(4, 5, 17, 0);
 		// Slot 31 at gap 17: 315 is between T4 (301.32) and T3 (320.16), so it MUST ease via catchUpPeak().
 		step(4, 5, 17, 315, false);
-		// Clear errorOffset with a snap on slot 32 (now the gap-16 peak has expired!).
-		step(4, 5, 17, 800, true);
+		// The previous offset still contributes 315 * 0.83. Adding 54 puts
+		// this correction at 315.45, between the limits. It must snap on
+		// slot 32 itself, the first interval without the gap-16 peak.
+		step(4, 5, 17, 54, true);
 		// Post-expiry: 315 > T4 (301.32) MUST now snap, while 295 < T4 MUST still ease.
 		step(4, 5, 17, 315, true);
 		step(4, 5, 17, 295, false);

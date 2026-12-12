@@ -297,13 +297,13 @@ export function createPredictor(options) {
 		return key;
 	};
 
-	function runApply(state, entry, firstTime) {
+	function runApply(state, commandId, command, firstTime) {
 		ctx.firstTime = firstTime;
 		ctx.key = self === undefined ? null : self();
-		currentId = entry.id;
+		currentId = commandId;
 		eventOrdinal = 0;
-		rng.reseed(entry.id);
-		return apply(state, entry.cmd, ctx);
+		rng.reseed(commandId);
+		return apply(state, command, ctx);
 	}
 
 	/** The remaining decay fraction at `monoNow`, clearing the offset at zero. */
@@ -375,16 +375,24 @@ export function createPredictor(options) {
 				fromX = prev.x - sweepDelta.x * rem;
 				fromY = prev.y - sweepDelta.y * rem;
 			}
-			const entry = { id, cmd, sentMono: monoNow };
 			const emittedBefore = eventSink.length;
-			try { predicted = runApply(predicted, entry, true); }
+			try { predicted = runApply(predicted, id, cmd, true); }
 			catch {
 				eventSink.length = emittedBefore;
 				killPrediction();
 				reportStoreFailure();
 				return id;
 			}
-			pending.push(entry);
+			// When each command is acknowledged before the next, reuse
+			// the single consumed slot. Write it only after apply succeeds,
+			// and never overwrite a command that still needs replay.
+			if (head === 1 && pending.length === 1) {
+				const slot = pending[0];
+				slot.id = id;
+				slot.cmd = cmd;
+				slot.sentMono = monoNow;
+				head = 0;
+			} else pending.push({ id, cmd, sentMono: monoNow });
 			const next = predicted;
 			const gap = lastApplyMono >= 0 ? monoNow - lastApplyMono : -1;
 			lastApplyMono = monoNow;
@@ -481,7 +489,8 @@ export function createPredictor(options) {
 			const before = predicted;
 			let next = state;
 			for (let i = head; i < pending.length; i++) {
-				next = runApply(next, pending[i], false);
+				const entry = pending[i];
+				next = runApply(next, entry.id, entry.cmd, false);
 			}
 			predicted = next;
 
@@ -555,7 +564,7 @@ export function createPredictor(options) {
 			pending = pending.slice(head);
 			head = 0;
 			try {
-				for (const entry of pending) predicted = runApply(predicted, entry, false);
+				for (const entry of pending) predicted = runApply(predicted, entry.id, entry.cmd, false);
 			} catch {
 				// A failed correction still leaves the wire inputs ready to send.
 				reportStoreFailure();

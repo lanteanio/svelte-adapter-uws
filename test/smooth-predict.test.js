@@ -14,6 +14,29 @@ function moveApply(s, c) {
 const out = { x: 0, y: 0 };
 
 describe('createPredictor - zero-divergence path', () => {
+	it('keeps command ids and send times when single acknowledgements give way to a replay tail', () => {
+		const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 } });
+		for (let i = 1; i <= 40; i++) {
+			const sent = i * 16;
+			const id = p.command({ dx: 1, dy: 0 }, sent);
+			expect(p.ack(id, { x: i, y: 0 }, sent + 1)).toEqual({ divergence: 0, sentMono: sent });
+			expect(p.windowSize).toBe(0);
+		}
+		const first = p.command({ dx: 2, dy: 1 }, 660);
+		const second = p.command({ dx: 4, dy: 2 }, 676);
+		const third = p.command({ dx: 8, dy: 4 }, 692);
+		expect(p.ack(first - 1, { x: 0, y: 0 }, 693)).toBeNull();
+		expect(p.ack(first, { x: 50, y: 1 }, 694).sentMono).toBe(660);
+		expect(p.predicted).toEqual({ x: 62, y: 7 });
+		expect(p.windowSize).toBe(2);
+
+		p.sync({ x: 57, y: 3 }, second, third);
+		expect(p.predicted).toEqual({ x: 65, y: 7 });
+		expect(p.windowSize).toBe(1);
+		expect(p.ack(third, p.predicted, 710)).toEqual({ divergence: 0, sentMono: 692 });
+		expect(p.windowSize).toBe(0);
+	});
+
 	it('in-order acks matching the prediction leave it unchanged and drain the window', () => {
 		const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 } });
 		let server = { x: 0, y: 0 };
