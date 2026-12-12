@@ -185,10 +185,9 @@ describeReal('real clustered relay frame ceiling', () => {
 			// and an entry whose emission never fires documents a silence.
 			// Asserted on the cluster child's own output, because the worker
 			// that refused is the one that reports.
-			expect(output(), 'the refusal must reach the operator; nothing on the wire says it happened')
-				.toContain('event=cluster-relay.frame-refused');
-			expect(output(), 'and it is a warning, not an error - local delivery succeeded')
-				.toContain('severity=warn');
+			// The socket fence orders relay traffic, but the worker's diagnostic
+			// travels on an independent pipe. Wait for this event's own severity.
+			await expect.poll(output, { timeout: 5000 }).toContain('event=cluster-relay.frame-refused severity=warn');
 		} finally {
 			a.close();
 			b.close();
