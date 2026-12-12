@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { FIXTURE_VARIANTS } from './fixture/variants.js';
 import { computeSourceDigest } from './helpers/fixture-build.js';
 
 it('hashes adapter build sources and ignores generated fixture output', () => {
@@ -14,6 +15,16 @@ it('hashes adapter build sources and ignores generated fixture output', () => {
 		writeFileSync(join(root, 'package.json'), '{}');
 		for (const file of ['package.json', 'variants.js', 'svelte.config.js', 'vite.config.js']) {
 			writeFileSync(join(fixture, file), '{}');
+		}
+
+		const options = FIXTURE_VARIANTS.posture.websocket;
+		const original = options.postureExport;
+		const prior = computeSourceDigest('posture', root);
+		try {
+			options.postureExport = original + '-alternate';
+			expect(computeSourceDigest('posture', root)).not.toBe(prior);
+		} finally {
+			options.postureExport = original;
 		}
 
 		for (const name of ['build-config.js', 'build-resolve.js', 'build-rollup-lifecycle.js']) {

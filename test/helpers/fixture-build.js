@@ -81,6 +81,10 @@ export function computeSourceDigest(variant, root = repoRoot) {
 	// The variant name and the table that maps it to an adapter config both
 	// change what gets baked into the handler, so both key the digest.
 	hash.update(`variant:${variant}\0`);
+	// The socket path is computed from the process temp directory and baked
+	// into the posture server, even when the variant source has not changed.
+	const socket = FIXTURE_VARIANTS[variant]?.websocket?.postureExport;
+	if (socket) hash.update(`posture:${socket}\0`);
 	digestFile(hash, 'fixture/variants.js', join(fixture, 'variants.js'));
 	digestTree(hash, join(root, 'src'), 'adapter/src');
 	// Fixture outputs sit beside these input directories and are never walked.
