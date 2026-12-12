@@ -9,6 +9,9 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { variantOut } from './fixture/variants.js';
 import { hasUWS, startRealRuntime, rawUpgrade } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -19,8 +22,12 @@ describeUWS('live upgrade gauges on a built server', () => {
 		const { WebSocket } = await import('ws');
 		const read = async () => (await (await fetch(server.httpUrl + '/runtime-metrics')).json()).series;
 		const held = [];
+		const runtime = await import(pathToFileURL(path.join(import.meta.dirname, 'fixture', variantOut('admissionmetrics'), 'runtime.js')).href);
+		const turns = [];
 		try {
-			for (const abort of [false, true]) {
+			let episodes = 0;
+			for (const phase of ['complete', 'pending', 'deferred']) {
+				episodes++;
 				const pair = Array.from({ length: 2 }, () => {
 					const ws = new WebSocket('ws://127.0.0.1:' + server.port + '/ws?hold=1');
 					ws.on('error', () => {});
@@ -34,24 +41,45 @@ describeUWS('live upgrade gauges on a built server', () => {
 				expect(full.upgrade_max_concurrent).toBe(2);
 				expect(full.upgrade_per_tick_budget).toBe(1);
 				expect(full.upgrade_admission_saturated).toBe(1);
-				expect(full['upgrade_rejected_total{reason="over_capacity"}']).toBe(abort ? 200 : 100);
-				if (abort) {
+				expect(full['upgrade_rejected_total{reason="over_capacity"}']).toBe(100 * episodes);
+				if (phase === 'pending') {
 					pair[0].terminate();
 					await vi.waitFor(async () => expect((await read()).upgrade_inflight).toBe(1), { timeout: 5000 });
 				}
+				if (phase === 'deferred') {
+					// Hold only the pacing turn. Both hooks resolve together,
+					// leaving one socket upgraded and the other still queued.
+					runtime.setRuntimeEnv({ timers: { setImmediate(fn, ...args) {
+						// Hook results cross a separate immediate before pacing.
+						if (args.length) return setImmediate(fn, ...args);
+						turns.push(fn);
+						return fn;
+					} } });
+				}
 				await (await fetch(server.httpUrl + '/runtime-metrics?release=1')).text();
+				if (phase === 'deferred') {
+					await vi.waitFor(async () => {
+						expect((await read()).upgrade_deferred_depth).toBe(1);
+						expect(pair.filter(ws => ws.readyState === WebSocket.OPEN)).toHaveLength(1);
+					}, { timeout: 5000 });
+					pair.find(ws => ws.readyState === WebSocket.CONNECTING).terminate();
+					await vi.waitFor(async () => expect((await read()).upgrade_inflight).toBe(0), { timeout: 5000 });
+					runtime.resetRuntimeEnv();
+					for (const run of turns) run();
+				}
 				await vi.waitFor(async () => {
 					const idle = await read();
 					expect(idle.upgrade_inflight).toBe(0);
 					expect(idle.upgrade_deferred_depth).toBe(0);
 					expect(idle.upgrade_deferred_oldest_age_seconds).toBe(0);
 					expect(idle.upgrade_admission_saturated).toBe(0);
-					expect(idle.upgrade_admission_recoveries_total).toBe(abort ? 2 : 1);
+					expect(idle.upgrade_admission_recoveries_total).toBe(episodes);
 					expect(idle.upgrade_max_concurrent).toBe(2);
 					expect(idle.upgrade_per_tick_budget).toBe(1);
 				}, { timeout: 5000 });
 			}
 		} finally {
+			runtime.resetRuntimeEnv();
 			for (const ws of held) ws.terminate();
 			await server.stop();
 		}
