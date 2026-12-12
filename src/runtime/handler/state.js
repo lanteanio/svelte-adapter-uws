@@ -21,7 +21,7 @@ export const statePool = [];
  */
 export const requestSignals = new Set();
 
-/** Cache of pre-built JSON envelope prefixes, keyed topic\0event. @type {Map<string, string>} */
+/** Envelope prefixes by event and then topic. @type {Map<string, Map<string, string>>} */
 export const envelopePrefixCache = new Map();
 
 /** In-memory static file cache, keyed by URL path (StaticEntry values). @type {Map<string, any>} */

@@ -3,6 +3,7 @@ import {
 	ENVELOPE_CACHE_MAX,
 	envelopePrefix,
 	clearEnvelopePrefixCache,
+	trimEnvelopePrefixCache,
 	envelopePrefixCacheSize
 } from '../src/runtime/handler/envelope-cache.js';
 import { envelopePrefixCache } from '../src/runtime/handler/state.js';
@@ -116,13 +117,48 @@ describe('2-level envelopePrefixCache', () => {
 		expect(envelopePrefix('t1', 'oldest-ev')).toBe(p);
 	});
 
-	it('resynchronizes tracked size after direct external clear or periodic outer-key trim', () => {
+	it('trims by pair count at capacity and continues draining the oldest bucket after refill', () => {
+		const half = ENVELOPE_CACHE_MAX / 2;
+		envelopePrefix('a', 'remove');
+		envelopePrefix('b', 'remove');
+		for (let i = 0; i < ENVELOPE_CACHE_MAX - 3; i++) envelopePrefix('t' + i, 'update');
+		trimEnvelopePrefixCache();
+		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX - 1);
+
+		envelopePrefix('c', 'ack');
+		trimEnvelopePrefixCache();
+		expect(envelopePrefixCacheSize()).toBe(half);
+		expect(envelopePrefixCache.has('remove')).toBe(false);
+		expect(envelopePrefixCache.get('update')?.keys().next().value).toBe('t' + (half - 2));
+		expect(envelopePrefixCache.get('ack')?.has('c')).toBe(true);
+
+		for (let i = 0; i < half; i++) envelopePrefix('fresh:' + i, 'update');
+		trimEnvelopePrefixCache();
+		expect(envelopePrefixCacheSize()).toBe(half);
+		expect(envelopePrefixCache.get('update')?.keys().next().value).toBe('fresh:1');
+		expect(envelopePrefixCache.get('ack')?.has('c')).toBe(true);
+	});
+
+	it('keeps evicting across map resizes and discards an active walk on clear', () => {
+		for (const clear of [clearEnvelopePrefixCache, () => envelopePrefixCache.clear()]) {
+			for (let i = 0; i < ENVELOPE_CACHE_MAX * 3; i++) envelopePrefix('item:' + i, 'update');
+			expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
+			expect(envelopePrefixCache.get('update')?.keys().next().value).toBe('item:' + ENVELOPE_CACHE_MAX * 2);
+			clear();
+			for (let i = 0; i <= ENVELOPE_CACHE_MAX; i++) envelopePrefix('item:' + i, 'remove');
+			expect(envelopePrefixCache.get('remove')?.size).toBe(ENVELOPE_CACHE_MAX);
+			expect(envelopePrefixCache.get('remove')?.has('item:0')).toBe(false);
+			clearEnvelopePrefixCache();
+		}
+	});
+
+	it('resynchronizes tracked size after external clear or bucket deletion', () => {
 		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) {
 			envelopePrefix('room', 'ev:' + i);
 		}
 		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
 
-		// Simulate handler.js 60s maintenance sweep deleting half of outer keys directly.
+		// A direct deletion bypasses the normal per-pair accounting.
 		let removed = 0;
 		for (const k of envelopePrefixCache.keys()) {
 			if (removed++ >= ENVELOPE_CACHE_MAX / 2) break;

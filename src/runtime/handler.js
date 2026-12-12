@@ -29,7 +29,7 @@ import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
 import { now, monotonicNow, processMonotonicNow, wallEpoch, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
-import { statePool, envelopePrefixCache, staticCache, prerenderedDirStyle, wsConnections, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
+import { statePool, staticCache, prerenderedDirStyle, wsConnections, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
 import { createConsistencyAuditor } from './auditor.js';
@@ -39,7 +39,7 @@ import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanCl
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
-import { ENVELOPE_CACHE_MAX, envelopePrefix } from './handler/envelope-cache.js';
+import { envelopePrefix, envelopePrefixCacheSize, trimEnvelopePrefixCache } from './handler/envelope-cache.js';
 import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
 import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
@@ -1478,9 +1478,9 @@ if (WS_ENABLED) {
 		const growthAuditor = createResourceGrowthAuditor({
 			// Self-healing / bounded collections only, so a rising trend really is a
 			// leak: wsConnections shrinks as clients disconnect, topicPublishStats is
-			// cleared every pressure tick, and lastPublishWarnAt / decodeCache /
-			// envelopePrefixCache evict their oldest insertion when full (FIFO: a hit
-			// does not refresh an entry) while staticCache plateaus at the
+			// cleared every pressure tick, and lastPublishWarnAt and decodeCache evict
+			// their oldest entries. Envelope prefixes are bounded by pair count
+			// and drain the oldest event first. staticCache plateaus at the
 			// finite asset set. The per-topic registries topicSeqs and sharedTopics
 			// grow with topic cardinality BY DESIGN, so probing them here would
 			// self-fire a false leak: topicSeqs is held to its configured ceiling by
@@ -1491,7 +1491,7 @@ if (WS_ENABLED) {
 				topicPublishStats,
 				lastPublishWarnAt,
 				decodeCache,
-				envelopePrefixCache,
+				envelopePrefixCache: envelopePrefixCacheSize,
 				staticCache
 			}),
 			intervalMs: RESOURCE_GROWTH_AUDIT_INTERVAL_MS,
@@ -1607,10 +1607,8 @@ if (WS_ENABLED) {
 		const t = now();
 		upgradeRateLimiter.sweep(t);
 		authRateLimiter.sweep(t);
-		// 2. Trim module-level FIFO caches if they are full. When a cache is at
-		//    capacity it evicts one entry per insertion, but traffic patterns can
-		//    shift and leave the cache full of stale entries. Clearing the oldest
-		//    half every 60 s lets hot entries reclaim the freed slots.
+		// 2. Free half of each full cache. Decode entries expire in insertion
+		//    order. Envelope prefixes drain topics from the oldest event first.
 		if (decodeCache.size >= DECODE_CACHE_MAX) {
 			let i = 0;
 			for (const k of decodeCache.keys()) {
@@ -1618,13 +1616,7 @@ if (WS_ENABLED) {
 				decodeCache.delete(k);
 			}
 		}
-		if (envelopePrefixCache.size >= ENVELOPE_CACHE_MAX) {
-			let i = 0;
-			for (const k of envelopePrefixCache.keys()) {
-				if (i++ >= ENVELOPE_CACHE_MAX / 2) break;
-				envelopePrefixCache.delete(k);
-			}
-		}
+		trimEnvelopePrefixCache();
 	}, 60000).unref();
 
 	// - Authenticate endpoint (pre-upgrade HTTP hook) ---------------------

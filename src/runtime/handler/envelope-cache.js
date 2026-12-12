@@ -7,26 +7,43 @@ import { envelopePrefixCache } from './state.js';
 // pairs across all inner maps are bounded by ENVELOPE_CACHE_MAX.
 export const ENVELOPE_CACHE_MAX = 4096;
 
-// Total cached (event, topic) entries across all inner topic maps, plus the
-// last observed outer map size so external trims (handler's 60s maintenance
-// sweep or test resets calling `envelopePrefixCache.clear()`) resynchronize
-// `totalSize` lazily on the next miss without adding any cost to cache hits.
 let totalSize = 0;
 let lastOuterSize = 0;
+/** @type {Generator<void> | undefined} */
+let evictions;
 
-/**
- * Recompute total cached entries across all inner topic maps when external
- * code mutated `envelopePrefixCache` directly (e.g. `.clear()` or periodic trim).
- */
-function syncTotalSize() {
-	totalSize = 0;
-	for (const [ev, inner] of /** @type {Map<string, any>} */ (envelopePrefixCache)) {
-		if (inner instanceof Map && inner.size > 0) {
-			totalSize += inner.size;
-		} else {
-			envelopePrefixCache.delete(ev);
+// A fresh keys().next() per miss repeatedly scans deleted slots at the
+// front of a full Map. Keep both iterators live so they advance once per
+// entry, including new topics appended while draining the oldest event.
+function* evictPrefixes() {
+	for (const [event, topics] of envelopePrefixCache) {
+		for (const topic of topics.keys()) {
+			topics.delete(topic);
+			if (topics.size === 0) envelopePrefixCache.delete(event);
+			totalSize--;
+			yield;
 		}
 	}
+}
+
+// Test/runtime resets can clear the shared Map directly. Discard both
+// iterators along with the old count if its event set changed externally.
+function syncTotalSize() {
+	evictions = undefined;
+	totalSize = 0;
+	for (const topics of envelopePrefixCache.values()) totalSize += topics.size;
+	lastOuterSize = envelopePrefixCache.size;
+}
+
+function evictOldest() {
+	evictions ??= evictPrefixes();
+	evictions.next();
+}
+
+/** The 60-second maintenance sweep frees half the pairs only at capacity. */
+export function trimEnvelopePrefixCache() {
+	if (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;
+	while (totalSize > ENVELOPE_CACHE_MAX / 2) evictOldest();
 	lastOuterSize = envelopePrefixCache.size;
 }
 
@@ -39,38 +56,19 @@ function syncTotalSize() {
 export function envelopePrefix(topic, event) {
 	// Check before key coercion, including when a string equivalent is cached.
 	if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
-	/** @type {Map<string, string> | undefined} */
-	let byTopic = /** @type {any} */ (envelopePrefixCache.get(event));
-	if (byTopic !== undefined) {
-		const hit = byTopic.get(topic);
-		if (hit !== undefined) return hit;
-	}
+	let byTopic = envelopePrefixCache.get(event);
+	const hit = byTopic?.get(topic);
+	if (hit !== undefined) return hit;
 	const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
-	while (totalSize >= ENVELOPE_CACHE_MAX) {
-		const oldestEventEntry = envelopePrefixCache.entries().next();
-		if (oldestEventEntry.done) {
-			totalSize = 0;
-			break;
-		}
-		const [oldestEvent, oldestTopics] = /** @type {[string, Map<string, string>]} */ (/** @type {unknown} */ (oldestEventEntry.value));
-		const oldestTopicKey = oldestTopics.keys().next();
-		if (oldestTopicKey.done) {
-			envelopePrefixCache.delete(oldestEvent);
-			continue;
-		}
-		oldestTopics.delete(oldestTopicKey.value);
-		totalSize--;
-		if (oldestTopics.size === 0) {
-			envelopePrefixCache.delete(oldestEvent);
-		}
+	if (totalSize >= ENVELOPE_CACHE_MAX) {
+		evictOldest();
+		// The evicted topic might have been this event's last one.
+		if (byTopic?.size === 0) byTopic = undefined;
 	}
-	// Re-fetch after eviction in case `event` was the oldest single-entry bucket
-	// and was removed above.
-	byTopic = /** @type {any} */ (envelopePrefixCache.get(event));
 	if (byTopic === undefined) {
 		byTopic = new Map();
-		envelopePrefixCache.set(event, /** @type {any} */ (byTopic));
+		envelopePrefixCache.set(event, byTopic);
 	}
 	byTopic.set(topic, prefix);
 	totalSize++;
@@ -83,6 +81,7 @@ export function envelopePrefix(topic, event) {
  */
 export function clearEnvelopePrefixCache() {
 	envelopePrefixCache.clear();
+	evictions = undefined;
 	totalSize = 0;
 	lastOuterSize = 0;
 }

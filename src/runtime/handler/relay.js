@@ -308,7 +308,7 @@ function flushRelayBatch(commit) {
 				} else {
 					let dataInEnvelope = false;
 					if (m.data !== undefined && typeof m.event === 'string' && typeof m.topic === 'string' && typeof m.envelope === 'string') {
-						const byTopic = /** @type {Map<string, string> | undefined} */ (/** @type {any} */ (envelopePrefixCache.get(m.event)));
+						const byTopic = envelopePrefixCache.get(m.event);
 						const prefix = byTopic !== undefined ? byTopic.get(m.topic) : undefined;
 						if (prefix !== undefined && m.envelope.startsWith(prefix)) dataInEnvelope = true;
 					}
