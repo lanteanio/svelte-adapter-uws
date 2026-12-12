@@ -34,7 +34,7 @@
 /** Leading byte of a binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_TAG = 0x03;
 
-/** Leading byte of a generation-stamped binary topic-PAYLOAD frame (`seq.epoch:1`). */
+/** Leading byte of a generation-stamped binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_GENERATION_TAG = 0x04;
 
 /** Leading byte of a binary clock-sync ping/pong frame (provisional `liveness:1`). */
@@ -397,7 +397,7 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 }
 
 /**
- * Build a complete `0x04` generation-stamped topic-PAYLOAD frame (`seq.epoch:1`).
+ * Build a complete `0x04` generation-stamped topic-PAYLOAD frame.
  * Layout: `[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload...]`.
  * Keeps the exact single allocation and single bulk copy budget of `buildBinaryFrame`.
  *

@@ -1,7 +1,7 @@
 // Cohort membership for shared binary fan-out. A topic published through a
 // `shared: true` stateless codec splits its subscribers into two uWS cohort topics
 // so one publish is two native app.publish calls instead of a per-connection walk:
-// binary-capable clients receive the byte-identical 0x03 frame on `topic\0bin`,
+// binary-capable clients receive the same binary frame on `topic\0bin`,
 // JSON-only clients receive the envelope on `topic\0json`. The logical `topic` stays
 // the WS_SUBSCRIPTIONS anchor (and still carries any ordinary, non-shared publish);
 // each client is on `topic` plus exactly one cohort. `\0` can never appear in a user
@@ -13,7 +13,6 @@ import { subscribeToCohort } from '../utils/subscription-topics.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CAP, WIRE_ID_BATCH_CHUNK_SIZE, wireIdAnnounce, wireIdBatchFrame, wireIdRetireFrame } from '../wire.js';
-import { REPLAY_GENERATION_CAP } from '../replay-generation.js';
 import { counters, sharedTopics, topicSubscriberCounts, MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix } from './state.js';
 
 export { MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix };
@@ -100,10 +99,9 @@ function planAnnouncedEvictions(announced, cohorts, newEntries, excludeTopics) {
  * @param {any} ud
  * @param {string} topic
  * @param {number} id
- * @param {{ bin: string, binEpoch: string, json: string, jsonEpoch: string }} names
- * @param {boolean} wantsEpoch
+ * @param {{ bin: string, json: string }} names
  */
-function commitBinaryCohort(ws, ud, topic, id, names, wantsEpoch) {
+function commitBinaryCohort(ws, ud, topic, id, names) {
 	let announced = ud[WS_ANNOUNCED_SHARED_IDS];
 	if (!announced) { announced = new Map(); ud[WS_ANNOUNCED_SHARED_IDS] = announced; }
 	announced.delete(topic);
@@ -112,59 +110,44 @@ function commitBinaryCohort(ws, ud, topic, id, names, wantsEpoch) {
 	if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
 	cohorts.add(topic);
 	leaveJsonCohortRef(ud, topic);
-	const targetBin = wantsEpoch ? names.binEpoch : names.bin;
-	const otherBin = wantsEpoch ? names.bin : names.binEpoch;
 	try { ws.unsubscribe(names.json); } catch { counters.closedWsAborts++; }
-	try { ws.unsubscribe(names.jsonEpoch); } catch { counters.closedWsAborts++; }
-	try { ws.unsubscribe(otherBin); } catch { counters.closedWsAborts++; }
-	try { subscribeToCohort(ws, targetBin); } catch { counters.closedWsAborts++; }
+	try { subscribeToCohort(ws, names.bin); } catch { counters.closedWsAborts++; }
 }
 
 /**
- * The cohort topic names for a shared logical topic: legacy and `seq.epoch:1`
- * variants for both binary and JSON fan-out.
+ * The binary and JSON cohort topic names for a shared logical topic.
  * @param {string} topic
- * @returns {{ bin: string, binEpoch: string, json: string, jsonEpoch: string }}
+ * @returns {{ bin: string, json: string }}
  */
 export function cohortTopics(topic) {
 	return {
 		bin: topic + '\0bin',
-		binEpoch: topic + '\0bin4',
-		json: topic + '\0json',
-		jsonEpoch: topic + '\0json4'
+		json: topic + '\0json'
 	};
 }
 
 /**
  * Build a cached shared-topic registry entry holding the codec capability and
- * all four precomputed cohort topic strings (legacy and `seq.epoch:1` for
- * binary and JSON). Stored once in `sharedTopics` at promotion so hot-path
+ * both precomputed cohort names. Stored once in `sharedTopics` so hot-path
  * publishes and cohort joins/leaves do zero per-call string allocations.
  * @param {string} topic
  * @param {string} capability
- * @returns {{ capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }}
+ * @returns {{ capability: string, bin: string, json: string }}
  */
 export function createSharedTopicEntry(topic, capability) {
-	return {
-		capability,
-		bin: topic + '\0bin',
-		binEpoch: topic + '\0bin4',
-		json: topic + '\0json',
-		jsonEpoch: topic + '\0json4'
-	};
+	return { capability, ...cohortTopics(topic) };
 }
 
 /**
  * Subscribe a connection to the cohort matching its capabilities for a shared topic,
  * exactly once per (connection, topic). A binary-capable, un-poisoned connection is
- * announced the topic's server-wide wire-id and joins the binary cohort (`binEpoch`
- * when it advertised `seq.epoch:1`, else `bin`); everyone else joins the matching
- * JSON cohort (`jsonEpoch` or `json`). A dropped announce demotes the connection to
+ * announced the topic's server-wide wire-id and joins the binary cohort. Other
+ * connections join the JSON cohort. A dropped announce demotes the connection to
  * its JSON cohort and releases the id reference it would have held.
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
- * @param {string | { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }} entryOrCap
+ * @param {string | { capability: string, bin: string, json: string }} entryOrCap
  */
 export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 	if (isClosePending(ws)) return;
@@ -173,33 +156,24 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 	const isEntry = typeof entryOrCap === 'object' && entryOrCap !== null;
 	const capability = isEntry ? entryOrCap.capability : entryOrCap;
 	const names = isEntry ? entryOrCap : cohortTopics(topic);
-	const { bin, binEpoch, json, jsonEpoch } = names;
+	const { bin, json } = names;
 	const caps = ud[WS_CAPS];
-	const wantsEpoch = Boolean(caps && caps.has(REPLAY_GENERATION_CAP));
-	const targetBin = wantsEpoch ? binEpoch : bin;
-	const otherBin = wantsEpoch ? bin : binEpoch;
-	const targetJson = wantsEpoch ? jsonEpoch : json;
-	const otherJson = wantsEpoch ? json : jsonEpoch;
 	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability)) {
 		const held = ud[WS_SHARED_COHORTS];
 		if (held && held.has(topic)) {
-			// Already holds the shared wire-id ref; migrate between legacy and
-			// epoch binary cohorts if a re-sent hello toggled `seq.epoch:1`.
 			const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 			if (announced && announced.has(topic)) {
 				const curId = announced.get(topic);
 				announced.delete(topic);
 				announced.set(topic, curId);
 			}
-			try { ws.unsubscribe(otherBin); } catch { counters.closedWsAborts++; }
-			try { subscribeToCohort(ws, targetBin); } catch { counters.closedWsAborts++; }
 			return;
 		}
 		const id = acquireSharedWireId(topic);
 		const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 		if (announced !== undefined && announced.get(topic) === id) {
 			// Still-live shared ID already announced to this socket; skip re-announce.
-			commitBinaryCohort(ws, ud, topic, id, names, wantsEpoch);
+			commitBinaryCohort(ws, ud, topic, id, names);
 			return;
 		}
 		const staleId = announced !== undefined ? announced.get(topic) : undefined;
@@ -221,8 +195,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 		if (sent !== CONTROL_DELIVERED) {
 			releaseSharedWireId(topic);
 			if (sent === CONTROL_REFUSED && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
-				try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
-				try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
+				try { if (subscribeToCohort(ws, json)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
 			}
 			pruneSharedTopic(topic);
 			return;
@@ -230,13 +203,12 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 		if (announced !== undefined) {
 			for (let i = 0; i < evict.topics.length; i++) announced.delete(evict.topics[i]);
 		}
-		commitBinaryCohort(ws, ud, topic, id, names, wantsEpoch);
+		commitBinaryCohort(ws, ud, topic, id, names);
 	} else {
 		const held = ud[WS_SHARED_COHORTS];
 		if (held && held.delete(topic)) {
 			const retiredId = releaseSharedWireId(topic);
 			try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
-			try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 			if (retiredId !== undefined) {
 				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 				if (announced && announced.get(topic) === retiredId) announced.delete(topic);
@@ -249,8 +221,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 				return;
 			}
 		}
-		try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
-		try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
+		try { if (subscribeToCohort(ws, json)) joinJsonCohortRef(ud, topic); } catch { counters.closedWsAborts++; }
 	}
 }
 
@@ -264,7 +235,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
- * @param {Array<{ topic: string, entry: { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string } }>} items
+ * @param {Array<{ topic: string, entry: { capability: string, bin: string, json: string } }>} items
  */
 export function joinSharedCohortsBatch(ws, ud, items) {
 	if (items.length === 0 || isClosePending(ws)) return;
@@ -277,10 +248,9 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 		}
 		return;
 	}
-	const wantsEpoch = caps.has(REPLAY_GENERATION_CAP);
 	/** @type {Set<string>} */
 	const seen = new Set();
-	/** @type {Array<{ topic: string, id: number, entry: { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }, staleId: number | undefined }>} */
+	/** @type {Array<{ topic: string, id: number, entry: { capability: string, bin: string, json: string }, staleId: number | undefined }>} */
 	const pending = [];
 	const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 	const held = ud[WS_SHARED_COHORTS];
@@ -309,7 +279,7 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 		const liveId = getSharedWireId(topic);
 		if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 			const id = acquireSharedWireId(topic);
-			commitBinaryCohort(ws, ud, topic, id, entry, wantsEpoch);
+			commitBinaryCohort(ws, ud, topic, id, entry);
 			continue;
 		}
 		const id = acquireSharedWireId(topic);
@@ -350,7 +320,7 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 			}
 			for (let i = start; i < end; i++) {
 				const item = pending[i];
-				commitBinaryCohort(ws, ud, item.topic, item.id, item.entry, wantsEpoch);
+				commitBinaryCohort(ws, ud, item.topic, item.id, item.entry);
 			}
 		} else {
 			const fallbackJson = sent === CONTROL_REFUSED && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs));
@@ -358,10 +328,7 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 				const item = pending[i];
 				releaseSharedWireId(item.topic);
 				if (fallbackJson) {
-					const targetJson = wantsEpoch ? item.entry.jsonEpoch : item.entry.json;
-					const otherJson = wantsEpoch ? item.entry.json : item.entry.jsonEpoch;
-					try { ws.unsubscribe(otherJson); } catch { counters.closedWsAborts++; }
-					try { if (subscribeToCohort(ws, targetJson)) joinJsonCohortRef(ud, item.topic); } catch { counters.closedWsAborts++; }
+					try { if (subscribeToCohort(ws, item.entry.json)) joinJsonCohortRef(ud, item.topic); } catch { counters.closedWsAborts++; }
 				}
 				pruneSharedTopic(item.topic);
 			}
@@ -383,16 +350,14 @@ export function joinSharedCohortsBatch(ws, ud, items) {
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
- * @param {{ bin: string, binEpoch: string, json: string, jsonEpoch: string }} [entry]
+ * @param {{ bin: string, json: string }} [entry]
  * @param {boolean} [deferRetire] - when true, return the retired id instead of emitting `wire-id-retire` immediately
  * @returns {number | undefined} retired dead shared wire-id, if reclaiming the last ref
  */
 export function leaveSharedCohort(ws, ud, topic, entry, deferRetire = false) {
-	const { bin, binEpoch, json, jsonEpoch } = entry ?? cohortTopics(topic);
+	const { bin, json } = entry ?? cohortTopics(topic);
 	try { ws.unsubscribe(bin); } catch { counters.closedWsAborts++; }
-	try { ws.unsubscribe(binEpoch); } catch { counters.closedWsAborts++; }
 	try { ws.unsubscribe(json); } catch { counters.closedWsAborts++; }
-	try { ws.unsubscribe(jsonEpoch); } catch { counters.closedWsAborts++; }
 	let retiredId;
 	const cohorts = ud[WS_SHARED_COHORTS];
 	if (cohorts && cohorts.delete(topic)) retiredId = releaseSharedWireId(topic);

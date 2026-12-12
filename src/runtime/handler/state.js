@@ -862,8 +862,8 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null)
 
 /**
  * Topics that have been published through a `shared: true` wire codec, mapped to
- * the cached entry holding the codec's capability and its four precomputed cohort
- * topic strings (`bin`, `binEpoch`, `json`, `jsonEpoch`). The registry admits at
+ * the cached entry holding the codec's capability and its two precomputed cohort
+ * topic strings (`bin`, `json`). The registry admits at
  * most MAX_SHARED_TOPICS entries.
  * A topic enters on its first admitted shared publish (which also
  * migrates the topic's current subscribers into cohorts); the subscribe path reads
@@ -872,7 +872,7 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null)
  * topic's wire-id reference. Per worker (one process/worker per module instance),
  * which is all the single-instance fan-out needs: a client only ever talks to its
  * home worker, so each worker's cohort topics + wire-ids are self-consistent.
- * @type {Map<string, { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }>}
+ * @type {Map<string, { capability: string, bin: string, json: string }>}
  */
 export const sharedTopics = new Map();
 

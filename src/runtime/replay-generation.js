@@ -2,17 +2,11 @@
  * Per-frame replay generation helpers shared across the production handler,
  * the in-process test server, the Vite dev plugin, and the replay plugin.
  *
- * A connection that advertises `seq.epoch:1` in `hello.caps` receives the
- * topic's uint32 sequence-space generation on every numbered live frame
- * (`epoch` on JSON data-events, and the `0x04` binary topic frame when
- * `seq > 0`). Peers that did not advertise `seq.epoch:1` keep the legacy
- * envelope and `0x03` binary frame unchanged.
+ * Numbered live frames carry their topic's uint32 generation, as `epoch` on
+ * JSON data-events and as a varint on `0x04` binary frames.
  *
  * @module svelte-adapter-uws/src/runtime/replay-generation
  */
-
-/** Capability token opting a connection into generation-stamped live frames. */
-export const REPLAY_GENERATION_CAP = 'seq.epoch:1';
 
 /**
  * Whether `value` is an unsigned 32-bit integer generation token.
@@ -73,16 +67,4 @@ export function readPublishEpoch(platform, topic, fallback) {
 		} catch { /* fall back to the surface's epoch authority */ }
 	}
 	return fallback(topic);
-}
-
-/**
- * Append `"epoch":<uint32>` to a complete JSON data-event envelope produced
- * without an epoch field. Uses a single slice and concat with zero JSON parse.
- *
- * @param {string} legacyEnvelope
- * @param {number} epoch
- * @returns {string}
- */
-export function withEnvelopeEpoch(legacyEnvelope, epoch) {
-	return legacyEnvelope.slice(0, -1) + ',"epoch":' + epoch + '}';
 }

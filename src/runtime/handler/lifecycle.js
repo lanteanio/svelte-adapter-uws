@@ -11,7 +11,7 @@ import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTime
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
-import { REPLAY_GENERATION_CAP, isReplayGenerationEpoch, withEnvelopeEpoch } from '../replay-generation.js';
+import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { bumpOutUserData, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
@@ -820,7 +820,7 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 			return;
 		}
 		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
-		const result = publishJsonFanout(topic, envelope, validEpoch, WS_COMPRESSION_ON && compress === true);
+		const result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
 		counters.publishOutcomeHook?.(result);
 	} finally {
 		deliveryAuthorization.finish(fanout);
@@ -880,8 +880,6 @@ export function relayPublishBatched(events, compress) {
 
 	let allSeeAll = true;
 	let everyoneCapable = true;
-	let anyEpochPeer = false;
-	let allEpochPeers = true;
 	let batchTopics = null;
 	if (!allSameTopic) {
 		batchTopics = new Set();
@@ -908,8 +906,6 @@ export function relayPublishBatched(events, compress) {
 		if (!touchesAny) continue;
 		const caps = ud[WS_CAPS];
 		if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-		if (caps.has(REPLAY_GENERATION_CAP)) anyEpochPeer = true;
-		else allEpochPeers = false;
 	}
 
 	const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
@@ -920,7 +916,7 @@ export function relayPublishBatched(events, compress) {
 			for (let i = 0; i < events.length; i++) {
 				const ep = epochAt(i);
 				if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true, ep);
-				const result = publishJsonFanout(events[i].topic, events[i].env, ep, WS_COMPRESSION_ON && compress === true);
+				const result = publishJsonFanout(events[i].topic, events[i].env, WS_COMPRESSION_ON && compress === true);
 				counters.publishOutcomeHook?.(result);
 			}
 		} finally {
@@ -934,55 +930,8 @@ export function relayPublishBatched(events, compress) {
 	}
 	const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
 	const compressBatch = WS_COMPRESSION_ON && compress === true;
-	let hasAnyEpoch = false;
-	if (anyEpochPeer) {
-		for (let i = 0; i < events.length; i++) {
-			if (epochAt(i) !== null) { hasAnyEpoch = true; break; }
-		}
-	}
-	if (hasAnyEpoch && !allEpochPeers) {
-		const legacySlice = new Array(events.length);
-		const epochSlice = new Array(events.length);
-		for (let i = 0; i < events.length; i++) {
-			const ep = epochAt(i);
-			legacySlice[i] = events[i].env;
-			epochSlice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
-		}
-		const legacyBatchEnv = wrapBatchEnvelope(legacySlice);
-		const epochBatchEnv = wrapBatchEnvelope(epochSlice);
-		const legacyCache = deliveryAuthorization.cache();
-		const epochCache = deliveryAuthorization.cache();
-		let delivered = false;
-		const fanout = deliveryAuthorization.begin();
-		try {
-			for (const ws of wsConnections) {
-				if (isClosePending(ws)) continue;
-				let ud;
-				try {
-					if (!ws.isSubscribed(fanoutTopic)) continue;
-					ud = ws.getUserData();
-				} catch { continue; }
-				const wantsEpoch = Boolean(ud[WS_CAPS]?.has(REPLAY_GENERATION_CAP));
-				const frame = wantsEpoch ? epochBatchEnv : legacyBatchEnv;
-				try {
-					const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, wantsEpoch ? epochCache : legacyCache);
-					if (res !== 2) {
-						bumpOutUserData(ud, frame);
-						delivered = true;
-					}
-				} catch { counters.closedWsAborts++; }
-			}
-		} finally {
-			deliveryAuthorization.finish(fanout);
-		}
-		counters.publishOutcomeHook?.(delivered);
-		return;
-	}
 	const slice = new Array(events.length);
-	for (let i = 0; i < events.length; i++) {
-		const ep = anyEpochPeer ? epochAt(i) : null;
-		slice[i] = ep !== null ? withEnvelopeEpoch(events[i].env, ep) : events[i].env;
-	}
+	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
 	const sharedBatchEnv = wrapBatchEnvelope(slice);
 	const result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, compressBatch);
 	counters.publishOutcomeHook?.(result);

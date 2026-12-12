@@ -97,7 +97,7 @@ export const SHARED_TOPICS_FULL_REPORT_INTERVAL_MS = 60_000;
  * entry (no native subscribers and no live binary or JSON cohort refs). An occupied slot
  * keeps its cached entry (capability + cohort strings) and current binary wire-id. If a window is occupied, the
  * next admission starts with the following window.
- * @param {Map<string, string | { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }>} topics
+ * @param {Map<string, string | { capability: string, bin: string, json: string }>} topics
  * @param {string} topic
  * @param {{numSubscribers(topic: string): number}} app
  * @param {(topic: string) => number} refs
