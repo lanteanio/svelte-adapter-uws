@@ -253,9 +253,10 @@ npm install
 
 Current `sv create` projects keep SvelteKit options in `vite.config.ts`. After
 installing the adapter below, edit that existing file using the consolidated
-[HTTP example](#quick-start-http). Do not add a second `svelte.config.js`: when
-configuration is passed to `sveltekit(...)`, SvelteKit intentionally ignores
-the sidecar file.
+[HTTP example](#quick-start-http). Do not add a separate `svelte.config.js`.
+SvelteKit 3 stops the build with `config_file_unsupported` if it finds one.
+SvelteKit 2.62 and later in the 2.x line warn and ignore that file when
+you pass options to `sveltekit(...)`.
 
 ### Adding the adapter
 
@@ -352,10 +353,10 @@ export default {
 };
 ```
 
-Do not create this sidecar in a current `sv` project. A direct
-`sveltekit({ ... })` value in `vite.config.ts` takes precedence and ignores a
-separate `svelte.config.js`, so editing only the ignored file can leave
-adapter-auto active and produce no runnable `build/index.js`.
+If your project already passes options to `sveltekit(...)`, replace the
+adapter in `vite.config.ts`. On SvelteKit 2.62 and later in the 2.x line,
+editing the ignored `svelte.config.js` can leave adapter-auto active and
+produce no runnable `build/index.js`. SvelteKit 3 rejects the separate file.
 
 To change the host or port:
 
@@ -558,9 +559,9 @@ export default defineConfig({
 ```
 
 On SvelteKit 2.61 and earlier, put the same `adapter({ websocket: true })` call
-under `kit.adapter` in `svelte.config.js` instead. Do not add that sidecar to a
-current `sv` project: the value passed to `sveltekit(...)` takes precedence and
-the separate file is ignored.
+under `kit.adapter` in `svelte.config.js` and keep `uws()` after `sveltekit()`
+in the Vite config. With the setup above, SvelteKit 3 rejects a separate
+`svelte.config.js` and SvelteKit 2.62 or later in the 2.x line ignores it.
 
 ```bash
 npm run build
