@@ -92,7 +92,17 @@ export function authenticate() { return Response.json(snapshot()); }
 // Replace a complete source file so the watcher never reads a truncated save.
 async function saveSource(file, source) {
 	await writeFile(file + '.next', source);
-	await rename(file + '.next', file);
+	// Windows can briefly deny replacement while a watcher has the target
+	// open. Retry only the atomic rename, preserving the original save.
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await rename(file + '.next', file);
+			return;
+		} catch (error) {
+			if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+			await delay(20 * 2 ** attempt);
+		}
+	}
 }
 
 async function createFixture(hmr = true, handler = handlerSource(1), options = { allowedOrigins: '*' }, plugins = [], initialRoute = routeSource(1)) {
