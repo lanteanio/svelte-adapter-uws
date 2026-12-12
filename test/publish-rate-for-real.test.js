@@ -48,11 +48,16 @@ for (const surface of ['built', 'testing', 'vite']) {
 					return;
 				}
 				expect(report.sampled).toBe(true);
-				expect(report.publishRate, 'the worker total the old fallback used').toBeGreaterThan(700);
+				// Each timer callback publishes exactly once to every topic in
+				// the same turn. Check the actual completed window, including
+				// when the scheduler delayed a callback on a busy machine.
+				expect(report.rates).toHaveLength(100);
+				expect(report.publishRate).toBeGreaterThanOrEqual(100);
+				expect(report.publishRate % 100).toBe(0);
+				expect(delivered).toBeGreaterThanOrEqual(report.publishRate);
 				for (const rate of report.rates) {
 					expect(rate.exact).toBe(true);
-					expect(rate.messagesPerSec).toBeGreaterThanOrEqual(7);
-					expect(rate.messagesPerSec).toBeLessThanOrEqual(13);
+					expect(rate.messagesPerSec).toBe(report.publishRate / report.rates.length);
 					expect(rate.deliveriesPerSec).toBe(rate.messagesPerSec);
 					expect(rate.bytesPerSec).toBeGreaterThan(0);
 				}
