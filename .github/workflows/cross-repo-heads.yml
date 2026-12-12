@@ -279,7 +279,9 @@ jobs:
 
   realtime-e2e:
     name: realtime browser E2E
-    runs-on: ubuntu-latest
+    # Playwright builds Chromium per Ubuntu release, and ubuntu-latest can move
+    # to a release it has no build for. Move this label with Playwright.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out adapter event revision

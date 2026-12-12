@@ -655,3 +655,72 @@ describe('the declared support floor is executed, not just declared', () => {
 		}
 	});
 });
+
+// Playwright builds its Chromium per Ubuntu release, so a job that installs one
+// has to name the release it runs on. On ubuntu-latest the install fails as
+// soon as GitHub moves that label to a release Playwright has no build for.
+describe('browser installs run on a named Ubuntu release', () => {
+	const workflowDir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
+	const workflows = readdirSync(workflowDir)
+		.filter((f) => /\.ya?ml$/.test(f))
+		.map((f) => [f, readFileSync(workflowDir + f, 'utf8')]);
+
+	/** Every job that runs `playwright install`, with the runner labels it can land on. */
+	function browserJobs(file, text) {
+		const out = [];
+		for (const [id, job] of Object.entries(parse(text).jobs ?? {})) {
+			const installs = (job.steps ?? []).some((step) => /\bplaywright\s+install\b/.test(String(step.run ?? '')));
+			if (!installs) continue;
+			const runsOn = String(job['runs-on'] ?? '');
+			const matrix = job.strategy?.matrix ?? {};
+			const labels = runsOn === '${{ matrix.os }}'
+				? [...[matrix.os ?? []].flat(), ...(matrix.include ?? []).map((leg) => leg.os).filter(Boolean)]
+				: [runsOn];
+			out.push({ job: `${file} ${id}`, labels });
+		}
+		return out;
+	}
+
+	function floatingLabels(file, text) {
+		const problems = [];
+		for (const { job, labels } of browserJobs(file, text)) {
+			if (labels.length === 0) problems.push(`${job} installs a browser on a runner this check cannot resolve`);
+			for (const label of labels) {
+				if (/^(windows|macos)-/.test(String(label))) continue;
+				if (!/^ubuntu-\d{2}\.04$/.test(String(label))) problems.push(`${job} installs a browser on ${label}`);
+			}
+		}
+		return problems;
+	}
+
+	it('pins every job that installs a browser to an Ubuntu release', () => {
+		expect(workflows.flatMap(([f, text]) => browserJobs(f, text)).length).toBeGreaterThan(0);
+		expect(workflows.flatMap(([f, text]) => floatingLabels(f, text))).toEqual([]);
+	});
+
+	it('fails when the browser job floats on ubuntu-latest', () => {
+		const text = read('.github/workflows/cross-repo-heads.yml').replace(/\r\n/g, '\n');
+		const from = '    runs-on: ubuntu-24.04\n';
+		expect(text).toContain(from);
+		expect(floatingLabels('cross-repo-heads.yml', text.replace(from, '    runs-on: ubuntu-latest\n')))
+			.toEqual(['cross-repo-heads.yml realtime-e2e installs a browser on ubuntu-latest']);
+	});
+
+	it('fails when a matrix leg puts the browser job on ubuntu-latest', () => {
+		const text = [
+			'on: push',
+			'jobs:',
+			'  e2e:',
+			'    strategy:',
+			'      matrix:',
+			'        os: [ubuntu-24.04]',
+			'        include:',
+			'          - os: ubuntu-latest',
+			'    runs-on: ${{ matrix.os }}',
+			'    steps:',
+			'      - run: npx playwright install --with-deps chromium',
+			''
+		].join('\n');
+		expect(floatingLabels('m.yml', text)).toEqual(['m.yml e2e installs a browser on ubuntu-latest']);
+	});
+});
