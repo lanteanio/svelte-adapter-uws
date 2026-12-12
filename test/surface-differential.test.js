@@ -24,7 +24,7 @@
 // suite still runs the two in-process surfaces against each other rather than
 // skipping wholesale, and says so.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { createGroup } from '../src/plugins/groups/server.js';
@@ -1006,12 +1006,13 @@ const SCENARIOS = [
  * differential: all surfaces agree, and the agreed answer is the right one.
  * @param {Array<{label: string, boot: () => Promise<any>}>} adapters
  * @param {{run: (surface: any) => Promise<any>, expected: any}} scenario
+ * @param {any} firstSurface - booted during setup
  */
-async function assertDifferential(adapters, scenario) {
+async function assertDifferential(adapters, scenario, firstSurface) {
 	/** @type {Record<string, any>} */
 	const answers = {};
-	for (const { label, boot } of adapters) {
-		const surface = await boot();
+	for (const [index, { label, boot }] of adapters.entries()) {
+		const surface = index === 0 ? firstSurface : await boot();
 		answers[label] = await scenario.run(surface);
 		// Tear down between surfaces so ports and modules do not pile up.
 		for (const fn of teardown.reverse()) {
@@ -1085,28 +1086,39 @@ const OPEN_SCENARIOS = [
 	}
 ];
 
-describe('the three socket surfaces answer identically with the wire gate disarmed', () => {
-	for (const scenario of OPEN_SCENARIOS) {
-		it(scenario.name, () => assertDifferential(OPEN_ADAPTERS, scenario), 60000);
+function differentialScenarios(adapters, scenarios) {
+	// Production runs first when available. A cold fixture build and import
+	// can outlive a scenario's deadline, letting its eventual teardown close
+	// the next scenario's sockets. Start each fresh server on the same setup
+	// budget as the other real-runtime suites.
+	let firstSurface;
+	beforeEach(async () => {
+		firstSurface = await adapters[0].boot();
+	}, 400000);
+
+	for (const scenario of scenarios) {
+		it(scenario.name, () => assertDifferential(adapters, scenario, firstSurface), 60000);
 	}
+}
+
+describe('the three socket surfaces answer identically with the wire gate disarmed', () => {
+	differentialScenarios(OPEN_ADAPTERS, OPEN_SCENARIOS);
 });
 
 describe('the three socket surfaces answer identically', () => {
-	for (const scenario of SCENARIOS) {
-		it(scenario.name, () => assertDifferential(ADAPTERS, scenario), 60000);
-	}
+	differentialScenarios(ADAPTERS, SCENARIOS);
+});
 
-	// Guard for the harness. Without the native binding this suite silently
-	// becomes a testing-vs-dev comparison and stops covering the runtime that
-	// actually ships. An assertion MESSAGE cannot say so, because vitest never
-	// prints it on a pass - the check would report green while production was
-	// absent, under a name asserting the opposite. A conditional skip is
-	// visible in the reporter; a passing test is not.
-	const itProd = hasUWS ? it : it.skip;
-	itProd('runs production, not just the two in-process surfaces', () => {
-		expect(
-			ADAPTERS.map((a) => a.label),
-			'production must be in the matrix when uWS is loadable'
-		).toContain('production');
-	});
+// Guard for the harness. Without the native binding this suite silently
+// becomes a testing-vs-dev comparison and stops covering the runtime that
+// actually ships. An assertion MESSAGE cannot say so, because vitest never
+// prints it on a pass - the check would report green while production was
+// absent, under a name asserting the opposite. A conditional skip is
+// visible in the reporter; a passing test is not.
+const itProd = hasUWS ? it : it.skip;
+itProd('runs production, not just the two in-process surfaces', () => {
+	expect(
+		ADAPTERS.map((a) => a.label),
+		'production must be in the matrix when uWS is loadable'
+	).toContain('production');
 });
