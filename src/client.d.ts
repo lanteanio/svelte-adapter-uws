@@ -195,6 +195,8 @@ export interface WSEvent<T = unknown> {
 	event: string;
 	/** The event payload. */
 	data: T;
+	/** Client input id echoed on game fan-out when the sender supplied one. */
+	id?: number | string;
 	/**
 	 * Monotonic per-topic sequence number stamped by the server on every
 	 * `platform.publish()` (omitted when the publisher opts out via

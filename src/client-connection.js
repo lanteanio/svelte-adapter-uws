@@ -331,13 +331,12 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	// twin - the client advertised game.fanout:1 and the server
 	// sends binary only for negotiated caps, so by elimination
 	// this is a value-codec [event, data, id?] relay. Decode it
-	// and dispatch exactly as the JSON game envelope would (the
-	// JSON path drops id at the store, so this one does too - the
-	// two paths stay byte-identical).
+	// and dispatch the same event, data and optional id as JSON.
 	let value;
 	try { value = decodeValue(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && typeof value[0] === 'string') {
 		const out = { topic: entry.topic, event: value[0], data: value[1] };
+		if (value.length === 3) out.id = value[2];
 		if (parsed.seq > 0) {
 			out.seq = parsed.seq;
 			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
@@ -410,6 +409,7 @@ function createFrameState(debug) {
 		event(msg, json) {
 			/** @type {import('./client.js').WSEvent} */
 			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
+			if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
 			if (typeof msg.seq === 'number') {
 				wsEvent.seq = msg.seq;

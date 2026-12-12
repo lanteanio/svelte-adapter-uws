@@ -1,8 +1,7 @@
 // The browser client recognises an external-source gap notice (PROTOCOL.md
 // section 4.1) on the frame as it arrives and marks the dispatched event
-// `sourceGap: true`. The dispatched event keeps only numeric `seq` and `j` and
-// drops `type` and `id`, so a consumer cannot tell a notice from a same-name
-// event that carried one of them; the mark is the only way to. The first block
+// `sourceGap: true`. The dispatched event omits `type` and malformed fields,
+// so the mark distinguishes a notice from same-name events. The first block
 // runs the real client over a real server socket, with the protocol schema
 // deciding each hand-written frame independently of the client code. The last
 // block covers frames that arrive before the topic plane attaches, through a
@@ -146,6 +145,8 @@ const FRAMES = [
 		expect(got).toHaveLength(FRAMES.length);
 		FRAMES.forEach(([label, text, expected], i) => {
 			const sent = JSON.parse(text);
+			if (typeof sent.id === 'number' || typeof sent.id === 'string') expect(got[i].id).toBe(sent.id);
+			else expect(got[i]).not.toHaveProperty('id');
 			expect(isNotice(sent), label + ' (schema)').toBe(expected);
 			expect(got[i].sourceGap === true, label).toBe(expected);
 			if (!expected) expect(got[i], label).not.toHaveProperty('sourceGap');
@@ -203,7 +204,7 @@ const FRAMES = [
 				sender.send(JSON.stringify({ type: 'game', event: GAP, data: { source: 'database-notify' } }));
 			}, (fresh) => fresh.length >= 2);
 			expect(compact).toEqual([
-				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number) },
+				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number), id: 'input-1' },
 				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: expect.any(Number), epoch: expect.any(Number) }
 			]);
 
@@ -296,7 +297,7 @@ const FRAMES = [
 		});
 		expect(got).toEqual([
 			{ topic: 'todos', event: GAP, data: { source: 'database-notify' } },
-			{ topic: 'todos', event: GAP, data: { source: 'database-notify' } }
+			{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, id: 'input-2' }
 		]);
 	});
 
@@ -330,7 +331,7 @@ if (last === 'binary') {
 	const { buildBinaryFrame } = await import(new URL('runtime/wire.js', src).href);
 	const { encodeValue } = await import(new URL('runtime/wire-value.js', src).href);
 	sock.onmessage({ data: JSON.stringify({ type: 'wire-id', topic: 'todos', id: 5 }) });
-	const bytes = buildBinaryFrame(1, 5, 0, encodeValue([notice.event, notice.data]));
+	const bytes = buildBinaryFrame(1, 5, 0, encodeValue([notice.event, notice.data, 0]));
 	sock.onmessage({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
 } else {
 	sock.onmessage({ data: JSON.stringify(frames[last]) });
@@ -356,6 +357,6 @@ describe('a topic plane that attaches after the notice arrived', () => {
 
 	it('starts from an unmarked same-name event', () => {
 		expect(latest('typed')).toEqual({ topic: 'todos', event: GAP, data: { source: 'database-notify' } });
-		expect(latest('binary')).toEqual({ topic: 'todos', event: GAP, data: { source: 'database-notify' } });
+		expect(latest('binary')).toEqual({ topic: 'todos', event: GAP, data: { source: 'database-notify' }, id: 0 });
 	});
 });

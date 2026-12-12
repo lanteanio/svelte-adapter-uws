@@ -804,6 +804,7 @@ function createTopicPlane(connection, link) {
 		// codec-reconstructed server stamp (the time axis interpolation
 		// ingests), `seq` the per-topic sequence. Consumers that never read
 		// them are unaffected - the store merges ignore extra fields.
+		if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
 		if (typeof msg.t === 'number') wsEvent.t = msg.t;
 		if (typeof msg.seq === 'number') {
 			wsEvent.seq = msg.seq;
