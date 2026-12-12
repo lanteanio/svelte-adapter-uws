@@ -79,7 +79,7 @@ export interface ReplayPublishOptions {
 	 * one numbering for good: the buffer forgets which one a topic used when
 	 * its generation ends.
 	 */
-	seq?: number | bigint;
+	seq?: number | bigint | undefined;
 }
 
 /**
@@ -168,8 +168,9 @@ export type ReplayPublishPhase = 'storage' | 'retention' | 'fanout' | 'complete'
  * `broadcasted` are nullable only where the backend cannot know: a lost storage
  * acknowledgement leaves `persisted: null`, and a transport throw leaves
  * `broadcasted: null` because part of the fan-out may already have escaped.
- * A false `broadcasted` is the legacy platform answer (normally no local
- * recipients), not a storage failure and not a reason to publish again.
+ * A boolean `broadcasted` reports the platform's answer. Acceptance can
+ * precede deferred delivery. No recipients or refused egress can return
+ * false. Neither value proves receipt or justifies publishing again.
  *
  * - `committed`: storage committed and the publish attempt completed. The row is
  *   committed even when `broadcasted` is false. In-memory storage is volatile.
@@ -251,7 +252,7 @@ export interface ReplayOutcomePublisher<
 > {
 	/** Absent on providers that make no promise about caller numbering. */
 	readonly features?: Readonly<{ callerSeq?: boolean }>;
-	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): Outcome;
+	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions | null): Outcome;
 }
 
 export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcome> {
@@ -282,7 +283,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * blind retry. Only `storage-rejected` allows a local-only fallback.
 	 * The buffer never retries or sends a second time.
 	 */
-	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): ReplayPublishOutcome;
+	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions | null): ReplayPublishOutcome;
 
 	/**
 	 * Get the current sequence number for a topic.

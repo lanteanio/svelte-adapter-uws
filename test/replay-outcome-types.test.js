@@ -26,6 +26,10 @@ void supported;
 
 // Synchronous ReplayBuffer.publish returns ReplayPublishOutcome directly (never a Promise union).
 const syncOutcome: ReplayPublishOutcome = replay.publish(platform, 'chat', 'created', { id: 1 });
+replay.publish(platform, 'chat', 'created', null, null);
+replay.publish(platform, 'chat', 'created', null, { seq: undefined });
+// @ts-expect-error null is permitted for the options object only.
+replay.publish(platform, 'chat', 'created', null, { seq: null });
 const phase: ReplayPublishPhase = syncOutcome.phase;
 const maybeErr: unknown = syncOutcome.error;
 
