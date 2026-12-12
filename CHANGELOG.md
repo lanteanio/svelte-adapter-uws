@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Verification scripts work in checkouts reached through a directory link.
+- Binary strings and object keys preserve an initial U+FEFF, so distinct keys
+  survive decoding. The protocol guide clarifies prerelease compatibility.
+- The default upstream parser refuses ambiguous request framing on static
+  assets, prerendered pages and health probes without a JavaScript header walk.
+- The migration guide imports `WS_SUBSCRIPTIONS` from the public testing entry.
+  Installation guidance explains peer ranges, and the testing guide identifies
+  commands that need a repository checkout.
 - Builds require a dedicated relative `out` directory below the project root.
   Absolute paths, parent segments and links are refused before clearing output.
 - `precompress` requires a boolean. `websocket` accepts a boolean or options

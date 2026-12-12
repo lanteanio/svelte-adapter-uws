@@ -219,7 +219,11 @@ npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
 ```
 <!-- compatibility:end -->
 
-Mixed-version installs are rejected at install time with a peer-dep warning.
+Choose compatible release lines for the adapter, realtime and extensions.
+npm can reject a cross-series combination when the adapter falls outside a
+declared peer range. Other package managers may only warn. Two prereleases
+can satisfy those ranges without having been tested together. Check the
+versions in the startup banner after upgrading.
 
 Every production boot also prints the versions the process can actually see:
 the adapter package metadata that produced the build, the wire revision parsed
@@ -813,7 +817,7 @@ profile. This row is generated from that fixture's package metadata:
 |---|---|---|---|---|---|---|
 | Locked Svelte 4 | `4.2.20` | `2.70.4` | `3.1.2` | `5.4.21` | `4.7.7` | `22.23.4` |
 
-Reproduce the type/store, build, HTTP, and WebSocket checks from a clean tree.
+Run the type/store, build, HTTP, and WebSocket checks in a clean clone of this repository.
 The preflight runs before the first check so an unmet Node, platform or native
 prerequisite stops here rather than inside a later build:
 
@@ -1401,7 +1405,7 @@ caller-supplied sequence numbers before delivery.
 positive sequence and its fan-out through one external authority, and pass
 `relay:false` on that fan-out's local delivery (through a wrapper that performs the fan-out, pass the seq without `relay`).
 
-**Verified:** Run `npm exec vitest -- run test/cluster-sequence-policy.test.js test/cluster-sequence-policy-real.test.js`;
+**In the adapter repository**, run `npm exec vitest -- run test/cluster-sequence-policy.test.js test/cluster-sequence-policy-real.test.js`;
 the second suite boots real one-worker and two-worker runtimes.
 
 ```js
@@ -1965,7 +1969,7 @@ authoritative positive sequence with `relay:false` on the fan-out's local delive
 every interested socket must advertise `batch` and share the same event slice
 for the shared-frame fast path.
 
-**Verified:** Run `npm exec vitest -- run test/publish-batched.test.js test/relay-ring.test.js test/sim-multiworker.test.js test/api-docs-contract.test.js`;
+**In the adapter repository**, run `npm exec vitest -- run test/publish-batched.test.js test/relay-ring.test.js test/sim-multiworker.test.js test/api-docs-contract.test.js`;
 the last suite checks the documented relay contract across two bridged test servers.
 
 #### Performance evidence
@@ -1981,7 +1985,7 @@ Node 24.13.1, Windows 10.0.26200, AMD Ryzen 9 9950X3D. These are synthetic local
 subscribers; mixed views and disjoint topics exercise the fallback and do not
 promise the shared-frame gain.
 
-**Reproduce:** Run `node bench/27-publish-batched-ab.mjs`; command ownership,
+**In the adapter repository**, run `node bench/27-publish-batched-ab.mjs`; command ownership,
 output fields, and interpretation limits are in the repository-only
 [benchmark index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/bench/README.md#complete-profile-catalog).
 
@@ -2031,7 +2035,7 @@ refuse to run there rather than sequence rooms nobody receives. Alternatively
 put an external authoritative room sequencer and fan-out ahead of this
 primitive.
 
-**Verified:** Run `npm exec vitest -- run test/game-cluster-policy.test.js test/game-cluster-policy-real.test.js`;
+**In the adapter repository**, run `npm exec vitest -- run test/game-cluster-policy.test.js test/game-cluster-policy-real.test.js`;
 the second suite boots the refused multi-home and the allowed single-home topologies.
 
 ### `platform.requestId`
@@ -3397,7 +3401,7 @@ assuming `1024`; container, service-manager, login-shell, and host limits can
 differ. One established WebSocket normally consumes one descriptor, but the
 application needs headroom for every other descriptor it owns.
 
-**Verified:** Run `npm exec vitest -- run test/fd-limit.test.js test/fd-limit-real.test.js test/metrics-snapshot.test.js`;
+**In the adapter repository**, run `npm exec vitest -- run test/fd-limit.test.js test/fd-limit-real.test.js test/metrics-snapshot.test.js`;
 the suites pin the warning's content and its `8192` floor, boot the built runtime
 to verify the warning and exported descriptor gauges, and check how the
 `open_fds` and `fd_soft_limit` gauges merge across workers.
@@ -3490,7 +3494,7 @@ produced:
 baseline), npm 11.8.0, Windows 10.0.26200, AMD Ryzen 9 9950X3D. This is a
 synthetic loopback saturation profile, not application or Internet latency.
 
-**Reproduce:** Run `node bench/run-compare.mjs` from a clean install and retain
+**In the adapter repository**, run `node bench/run-compare.mjs` from a clean install and retain
 its complete stdout. Compare only matched runs on one idle host.
 
 ### WebSocket: uWS vs socket.io vs ws
@@ -3511,7 +3515,7 @@ was 19.0x for bare uWS, 11.9x for the adapter, 0.3x for `ws`, and 0.4x for
 delivery in every row; these are saturated delivered-rate observations, not a
 lossless capacity promise.
 
-**Reproduce:** Run `node bench/run-compare.mjs` and interpret delivered rate
+**In the adapter repository**, run `node bench/run-compare.mjs` and interpret delivered rate
 together with fan-out.
 
 ### Where the overhead goes
@@ -3521,7 +3525,7 @@ so the old per-layer percentage table has been withdrawn. The implementation
 still makes its costs inspectable: SSR constructs the Fetch `Request`, collects
 headers, schedules body reads, and emits the response; the WebSocket path
 discriminates control frames, validates topic/event names, builds envelopes,
-and tracks connections. Use `node bench/run.mjs` for a matched local breakdown,
+and tracks connections. In an adapter checkout, use `node bench/run.mjs` for a matched local breakdown,
 and use the deterministic I/O budgets above for merge-blocking operation counts.
 
 **What we don't add:**
@@ -3596,7 +3600,7 @@ a public answer is on record; sampled on 2026-11-30 with Node 24.22.3 on Linux
 (Debian 13, x86-64) on eight dedicated cores. Render calls are a deterministic work
 count; the ratio is not an end-user latency or memory measurement.
 
-**Reproduce:** Run `node bench/run-dedup.mjs`; keep the request count, delay,
+**In the adapter repository**, run `node bench/run-dedup.mjs`; keep the request count, delay,
 round count, and full output with the result.
 
 ### The bottom line
@@ -3609,7 +3613,7 @@ network shape, backpressure, Node/native versions, and hardware can change the
 ordering and the magnitude; rerun the matched profile that resembles your
 deployment.
 
-These are the three broad runners. Use the
+Run these benchmarks from the root of an adapter checkout. Use the
 [benchmark reproduction index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/bench/README.md)
 for the complete profile catalog and the environment record required when
 citing a result:
@@ -4027,42 +4031,6 @@ Or if you're using `on()` directly (which auto-connects), call `connect()` first
 
 ## Testing
 
-```bash
-npm test              # 777 unit tests (vitest, ~2s)
-npm run test:e2e      # 25 e2e tests (playwright, ~13s)
-npm run test:coverage # both + coverage reports (~30s)
-```
-
-Working in a clone of this repository, these are the commands around them:
-
-| Command               | What it does                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------ |
-| `npm run bootstrap`   | Root deps if absent, the fixture's own deps, then the doctor                         |
-| `npm run doctor`      | Whether this machine can prove anything; `--require-uws` makes a missing addon fatal |
-| `npm run verify:fast` | The static gates                                                                     |
-| `npm run verify:pr`   | Suite and simulation checks; see CONTRIBUTING.md for the additional hosted jobs       |
-| `npm run verify:full` | `verify:pr` plus the Playwright e2e run, which no workflow runs                      |
-| `npm run check:links` | Dead anchors and dead relative links in the shipped docs                             |
-
-Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
-
-E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs two projects:
-
-- **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](./src/client.js) running in Chromium.
-- **prod** - `vite build` + `node build/index.js` through uWebSockets.js. Tests the same surface against the production runtime, plus the health check endpoint and 404 handling.
-
-The coverage script collects V8 coverage from both the Playwright server processes
-([development server](./src/vite.js), [production handler](./src/runtime/handler.js))
-and the browser ([client entry](./src/client.js) via Chrome DevTools Protocol),
-then reports them alongside the vitest unit coverage.
-
-First-time setup for e2e:
-
-```bash
-cd test/fixture && npm install && cd ../..
-npx playwright install chromium
-```
-
 ### Test harness for WebSocket handlers
 
 The `svelte-adapter-uws/testing` entry point provides `createTestServer()` for integration-testing your `hooks.ws` handlers against a real uWebSockets.js server. Its `TestWebSocketHandler` callbacks expose clock, RNG, HLC and connection request IDs; `server.platform`, `init` and `shutdown` have no request ID. The harness runs no pressure sampler, so `onPressure` and `onPublishRate` are absent: exercise those subscriptions in the built runtime. `isWarmupRequest()` returns `false` because this server does not render warmup requests:
@@ -4451,6 +4419,47 @@ r.resourceGrowth.every((s) => !s.leaking); // true when the close path is clean
 For the non-deterministic memory dimension, `processResourceProbes({ forceGc })` trends `heapUsed` / `rss` / `external` / `arrayBuffers` and active handle/request counts - drive it from a real server under `node --expose-gc`. `npm run test:leak` is the standing lane built on all of it: it spawns the real built server, drives it at a fixed rate over keepalive connections, forces a collection and then works through an unsampled resettle window before opening a measurement window at all (sampling straight after a collection measures the climb back to the working set, which is the most leak-shaped stretch a healthy process ever produces), and gates on the slope with its r-squared floor, independent error-rate and p95-creep ceilings, the heap plus external still retained after forced collections settle at both ends of the run, and any WebSocket connection still registered after a cooldown in which every client has closed; a self-check scenario arms a real leak and fails if the lane does not catch it, so a lane that has quietly stopped working says so instead of reporting health. And for production, the opt-in `resourceGrowthAuditIntervalMs` ws option installs an observe-only trend auditor (a metric plus one throttled warning, never fatal) - the same `createResourceGrowthAuditor({ probes, intervalMs, onGrowth })` factory this subpath exports, so a downstream package can run the identical auditor over its own probes.
 
 ---
+
+### Running the adapter test suite
+
+These commands require a clone of the adapter repository. The npm package
+does not include the test apps or benchmarks.
+
+```bash
+npm test              # static checks and Vitest
+npm run test:e2e      # Playwright
+npm run test:coverage # unit and browser coverage
+```
+
+Use these commands to set up and check the checkout.
+
+| Command               | What it does                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------ |
+| `npm run bootstrap`   | Root deps if absent, the fixture's own deps, then the doctor                         |
+| `npm run doctor`      | Whether this machine can prove anything; `--require-uws` makes a missing addon fatal |
+| `npm run verify:fast` | The static gates                                                                     |
+| `npm run verify:pr`   | Suite and simulation checks; see CONTRIBUTING.md for the additional hosted jobs       |
+| `npm run verify:full` | `verify:pr` plus the Playwright e2e run, which no workflow runs                      |
+| `npm run check:links` | Dead anchors and dead relative links in the shipped docs                             |
+
+Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
+
+E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs two projects:
+
+- **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](./src/client.js) running in Chromium.
+- **prod** - `vite build` + `node build/index.js` through uWebSockets.js. Tests the same surface against the production runtime, plus the health check endpoint and 404 handling.
+
+The coverage script collects V8 coverage from both the Playwright server processes
+([development server](./src/vite.js), [production handler](./src/runtime/handler.js))
+and the browser ([client entry](./src/client.js) via Chrome DevTools Protocol),
+then reports them alongside the vitest unit coverage.
+
+First-time setup for e2e:
+
+```bash
+cd test/fixture && npm install && cd ../..
+npx playwright install chromium
+```
 
 ## Why this project exists
 
