@@ -721,7 +721,7 @@ export default function (opts = {}) {
 	if (opts.staticLastModified !== undefined && typeof opts.staticLastModified !== 'boolean') {
 		throw new Error('staticLastModified must be a boolean.');
 	}
-	const staticLastModified = opts.staticLastModified ?? true;
+	const staticLastModified = opts.staticLastModified ?? false;
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
 		throw new Error(

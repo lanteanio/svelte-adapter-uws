@@ -25,12 +25,12 @@ describeUWS('static date validators on the wire', () => {
 	let server;
 	let dir;
 	beforeAll(async () => {
-		server = await startRealRuntime();
+		server = await startRealRuntime({ variant: 'dotfiles' });
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-date-validation-'));
 		const file = path.join(dir, 'doc.txt');
 		fs.writeFileSync(file, CONTENT);
 		fs.utimesSync(file, new Date('2026-01-02T03:04:05Z'), new Date('2026-01-02T03:04:05Z'));
-		const { cacheDir } = await import('./fixture/build/handler/static-assets.js');
+		const { cacheDir } = await import('./fixture/build-dotfiles/handler/static-assets.js');
 		cacheDir(dir, '/date-validation', false);
 	}, 400000);
 	afterAll(async () => {

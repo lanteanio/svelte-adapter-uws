@@ -866,7 +866,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-dotfiles',
 		handler: null,
 		staticDotfiles: true,
-		staticLastModified: false,
+		staticLastModified: true,
 		staticHeaders: { ['__proto__']: 'kept', 'x-template-value': '*/' },
 		websocket: {
 			allowedOrigins: '*',

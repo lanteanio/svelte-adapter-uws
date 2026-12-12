@@ -277,9 +277,9 @@ export interface AdapterOptions {
 
 	/**
 	 * Send Last-Modified for mutable static and prerendered files with a
-	 * representable file time. Set false to ignore date preconditions and
-	 * use only entity tags for revalidation.
-	 * @default true
+	 * representable file time. By default only entity tags are used and
+	 * date preconditions are ignored.
+	 * @default false
 	 */
 	staticLastModified?: boolean;
 

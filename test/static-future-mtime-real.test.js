@@ -31,7 +31,7 @@ describeUWS('future static modification times', () => {
 	let storedOldMtime;
 
 	beforeAll(async () => {
-		server = await startRealRuntime();
+		server = await startRealRuntime({ variant: 'dotfiles' });
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-future-mtime-'));
 		const file = path.join(dir, 'doc.txt');
 		fs.writeFileSync(file, CONTENT);
@@ -48,7 +48,7 @@ describeUWS('future static modification times', () => {
 			if (name === 'old') storedOldMtime = fs.statSync(fixture).mtime;
 		}
 
-		const { cacheDir } = await import('./fixture/build/handler/static-assets.js');
+		const { cacheDir } = await import('./fixture/build-dotfiles/handler/static-assets.js');
 		cacheDir(dir, '/future-mtime', false);
 	}, 400000);
 	afterAll(async () => {

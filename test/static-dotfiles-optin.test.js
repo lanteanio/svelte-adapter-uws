@@ -57,34 +57,6 @@ describeMaybe('staticDotfiles: true (real runtime)', () => {
 		expect(res.status).toBe(200);
 	});
 
-	it('keeps entity-tag revalidation with staticLastModified disabled', async () => {
-		const { cacheDir } = await import('./fixture/build-dotfiles/handler/static-assets.js');
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-static-validators-'));
-		try {
-			const file = path.join(dir, 'sample.txt');
-			const time = new Date('2020-01-02T03:04:05Z');
-			fs.writeFileSync(file, 'sample');
-			fs.utimesSync(file, time, time);
-			cacheDir(dir, '/tag-only', false);
-		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
-
-		const url = server.httpUrl + '/tag-only/sample.txt';
-		for (const method of ['GET', 'HEAD']) {
-			for (const headers of [{ 'if-modified-since': 'Fri, 02 Jan 2026 03:04:05 GMT' }, { 'if-unmodified-since': 'Sat, 01 Jan 2000 00:00:00 GMT' }]) {
-				const full = await fetch(url, { method, headers });
-				expect(full.status).toBe(200);
-				expect(full.headers.has('last-modified')).toBe(false);
-				expect(await full.text()).toBe(method === 'GET' ? 'sample' : '');
-				const etag = full.headers.get('etag');
-				expect(etag).toBeTruthy();
-				const cached = await fetch(url, { method, headers: { 'if-none-match': etag } });
-				expect(cached.status).toBe(304);
-				expect(cached.headers.get('etag')).toBe(etag);
-				expect(cached.headers.has('last-modified')).toBe(false);
-			}
-		}
-	});
-
 	it.each(['/test.txt', '/prerendered/caf%C3%A9'])('preserves configured header keys and values through the build for %s', async target => {
 		const get = await fetch(server.httpUrl + target);
 		expect(get.status).toBe(200);
@@ -98,7 +70,6 @@ describeMaybe('staticDotfiles: true (real runtime)', () => {
 		expect(cached.status).toBe(304);
 		expect(await cached.text()).toBe('');
 		for (const response of [get, head, cached]) {
-			expect(response.headers.has('last-modified')).toBe(false);
 			expect(response.headers.get('__proto__')).toBe('kept');
 			expect(response.headers.get('x-template-value')).toBe('*/');
 		}

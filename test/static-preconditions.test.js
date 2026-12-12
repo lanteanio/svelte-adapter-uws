@@ -2,7 +2,7 @@
 // the way the negotiate suite drives it: real files indexed by the shipped
 // cacheDir with a pinned mtime, responses recorded off serveStatic.
 //
-// What the lane promises: mutable entries carry Last-Modified beside the ETag
+// With staticLastModified enabled, mutable entries carry Last-Modified beside the ETag
 // (immutable assets carry neither - the versioned filename is the validator);
 // evaluation runs in the RFC's order, If-Match then If-Unmodified-Since in its
 // absence to 412, then If-None-Match then If-Modified-Since in its absence to
@@ -63,10 +63,10 @@ describeMaybe('static preconditions follow the RFC evaluation order', () => {
 	/** @type {(opts?: Record<string, string|boolean>) => any} */ let serve;
 
 	beforeAll(async () => {
-		expect(buildFixtureOnce(), 'fixture build must succeed').toBe(true);
-		const mod = await import('./fixture/build/handler/static-assets.js');
-		const { staticCache } = await import('./fixture/build/handler/state.js');
-		const { appPath } = await import('./fixture/build/manifest-bridge.js');
+		expect(buildFixtureOnce('dotfiles'), 'fixture build must succeed').toBe(true);
+		const mod = await import('./fixture/build-dotfiles/handler/static-assets.js');
+		const { staticCache } = await import('./fixture/build-dotfiles/handler/state.js');
+		const { appPath } = await import('./fixture/build-dotfiles/manifest-bridge.js');
 		staticPreconditions = mod.staticPreconditions;
 
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-static-precond-'));
