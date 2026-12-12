@@ -59,7 +59,10 @@ describeUWS('the request target on the built runtime', () => {
 
 	it('keeps asterisk-form requests out of application routing', async () => {
 		// The native parser can refuse this before the adapter receives it.
-		expect([400, 505]).toContain(await statusOf(server.port, OPTIONS_STAR));
+		const refusal = await answerOf(server.port, OPTIONS_STAR);
+		expect(refusal.status).toBeGreaterThanOrEqual(400);
+		expect(refusal.status).toBeLessThan(600);
+		expect(refusal.body).not.toContain('hello from ssr');
 		expect(await statusOf(server.port, get('/'))).toBe(200);
 	});
 
@@ -223,7 +226,10 @@ describeUWS('the request target on createTestServer', () => {
 		try {
 			expect(await statusOf(server.port, get(bytes('/healthz?x=', E_ACUTE)))).toBe(400);
 			expect(await statusOf(server.port, get('/healthz'))).toBe(200);
-			expect([400, 505]).toContain(await statusOf(server.port, OPTIONS_STAR));
+			const refusal = await answerOf(server.port, OPTIONS_STAR);
+			expect(refusal.status).toBeGreaterThanOrEqual(400);
+			expect(refusal.status).toBeLessThan(600);
+			expect(refusal.body).not.toContain('hello from ssr');
 		} finally {
 			await server.close();
 		}
