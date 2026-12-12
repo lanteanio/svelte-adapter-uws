@@ -142,7 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subtype in the flags byte before the absolute id and timestamp.
 - Cell updates and Smooth acknowledgements honor custom `toJSON` methods
   and their enclosing keys, nested dates and boxed primitives, including
-  in mixed cell batches. Compact values keep valid counts when getters
+  in mixed cell batches. The encoder reads each compact coordinate
+  once. Compact values keep valid counts when getters
   change object fields or shorten arrays.
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also

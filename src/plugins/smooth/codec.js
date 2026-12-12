@@ -73,6 +73,7 @@
  * @module svelte-adapter-uws/plugins/smooth/codec
  */
 
+import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
 import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
@@ -750,30 +751,6 @@ function isKeptValue(v) {
 }
 
 /**
- * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive
- * the float32 wire format - the only shape the compact coordinate encoding
- * is lossless-enough for. A magnitude past float32 range would narrow to
- * Infinity on the wire (states are arbitrary app data, unlike screen-pixel
- * cursors), so such values ride the lossless JSON state encoding instead.
- * @param {any} d
- */
-function isXY(d) {
-	if (d === null || typeof d !== 'object' || 'toJSON' in d) return false;
-	const x = d.x;
-	if (typeof x !== 'number' || !Number.isFinite(Math.fround(x))) return false;
-	const y = d.y;
-	if (typeof y !== 'number' || !Number.isFinite(Math.fround(y))) return false;
-	const proto = Object.getPrototypeOf(d);
-	if (proto !== Object.prototype && proto !== null) return false;
-	let count = 0;
-	for (const k in d) {
-		if (k !== 'x' && k !== 'y') return false;
-		count++;
-	}
-	return count === 2;
-}
-
-/**
  * Per-connection encoder dictionary for the smooth wire: the shared short-id
  * dictionary plus the delta-coded stamp state and the injected time source
  * the update stamps are read from.
@@ -921,6 +898,8 @@ function createPlanSlot() {
 		sub: 0,
 		key: '',
 		state: /** @type {any} */ (null),
+		x: 0,
+		y: 0,
 		fieldCount: 0,
 		same: false,
 		numStart: 0,
@@ -1257,13 +1236,14 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 					}
 				}
-				if (isXY(s)) {
+				const xy = readXY(s);
+				if (xy) {
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
 					dict.writeKey(w, data.key);
-					w.f32(s.x);
-					w.f32(s.y);
+					w.f32(xy.x);
+					w.f32(xy.y);
 					return w.take();
 				}
 				if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
@@ -1385,7 +1365,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							}
 						}
 						slot.state = s;
-						if (isXY(s)) {
+						if (readXY(s, slot)) {
 							slot.sub = OP_XY;
 							continue;
 						}
@@ -1434,8 +1414,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 						if (p.sub === OP_XY) {
 							dict.writeKey(w, key);
-							w.f32(p.state.x);
-							w.f32(p.state.y);
+							w.f32(p.x);
+							w.f32(p.y);
 							continue;
 						}
 						if (p.sub === OP_STATE) {
@@ -1495,11 +1475,12 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 					}
 				}
-				if (isXY(s)) {
+				const xy = readXY(s);
+				if (xy) {
 					const w = scratch ?? new ByteWriter(20);
 					writeAckHeader(w, ACK_SUB_XY, data.id, t, idDelta, tDelta, dict);
-					w.f32(s.x);
-					w.f32(s.y);
+					w.f32(xy.x);
+					w.f32(xy.y);
 					dict.lastAckId = data.id;
 					dict.lastAckT = t;
 					return w.take();

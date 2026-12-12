@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import { ByteWriter } from '../src/runtime/wire.js';
+import { encodeCell, decodeCell } from '../src/plugins/smooth/cell-codec.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, writeSmoothValue } from '../src/runtime/wire-stream.js';
 import { writeValue } from '../src/runtime/wire-value.js';
@@ -33,6 +34,24 @@ import {
 } from '../src/plugins/smooth/server.js';
 import { WS_CAPS } from '../src/runtime/utils.js';
 import { mockWs } from './_helpers.js';
+
+it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the validated XY coordinates once for %s', (event) => {
+	let reads = 0;
+	const state = { get x() { return ++reads === 1 ? 10 : undefined; }, y: 1 };
+	const row = { key: 'p', data: state };
+	const xy = { x: 10, y: 1 };
+	if (event === 'cell') {
+		expect(decodeCell(encodeCell('update', { ...row, t: 10 })).data.data).toEqual(xy);
+	} else if (event === 'cell-batch') {
+		expect(decodeCell(encodeCell(event, { entries: [row], t: 10 })).data.entries[0].data).toEqual(xy);
+	} else {
+		const data = event === 'ack' ? { id: 1, t: 10, state } : event === 'update' ? row : { updates: [row] };
+		const bytes = encodeSmooth(event, data, new SmoothEncodeDict(() => 10));
+		const result = decodeSmooth(bytes, new SmoothDecodeDict(), 1).data;
+		expect(event === 'ack' ? result.state : event === 'update' ? result.data : result.updates[0].data).toEqual(xy);
+	}
+	expect(reads).toBe(1);
+});
 
 /** Scripted deterministic wall clock for encoder tests. */
 function scriptedTime(values) {
