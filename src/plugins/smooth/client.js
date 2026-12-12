@@ -46,6 +46,8 @@
 import { containSubscriber } from '../../client-store.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
+import { followStore } from '../../client-connection.js';
+import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
@@ -75,6 +77,7 @@ import {
 } from './codec.js';
 import {
 	CELL_CAPABILITY,
+	CELL_BATCH_MAX,
 	CELL_TOPIC_PREFIX,
 	decodeCell,
 	unwrapT16
@@ -167,6 +170,75 @@ function parseCellTopic(topic) {
 	const hash = rest.lastIndexOf('#');
 	if (hash < 0) return null;
 	return { name: rest.slice(0, hash), cellKey: rest.slice(hash + 1) };
+}
+
+// Cell topics are server-managed. One tap covers the JSON-only path and
+// individual codec declines for every active channel. Binary sinks already
+// consume their frames before the event store, so they cannot double-deliver.
+/** @type {(() => void) | null} */
+let stopCellEvents = null;
+
+/** @param {any} frame */
+function receiveCellEvent(frame) {
+	if (!frame || typeof frame.topic !== 'string' || !frame.topic.startsWith(CELL_TOPIC_PREFIX)) return;
+	const cell = parseCellTopic(frame.topic);
+	if (!cell || !cell.cellKey) return;
+	const channel = _cellChannels.get(cell.name);
+	if (!channel) return;
+	const { event, data } = frame;
+	if (data == null) return;
+	/** @param {any} item @param {boolean} remove */
+	function normalize(item, remove) {
+		const raw = typeof item === 'object' ? item?.key : item;
+		let key = raw;
+		if (typeof key !== 'string') {
+			const id = item?.entityId ?? raw;
+			if (!Number.isSafeInteger(id) || id < 0) return null;
+			let resolved;
+			try { resolved = channel?.resolveEntityKey?.(id); }
+			catch { return null; }
+			key = typeof resolved === 'string' ? resolved : String(id);
+		}
+		if (remove || item?.remove === true || item?.event === 'remove') return { event: 'remove', key };
+		if (item?.data === undefined) return null;
+		return { event: 'update', key, data: item.data };
+	}
+	const t = data.t ?? frame.t;
+	if (event === 'update' || event === 'remove') {
+		const item = normalize(data, event === 'remove');
+		if (item) channel.ingest({ event: item.event, data: item, t }, cell.cellKey);
+		return;
+	}
+	if (event !== 'cell-batch' && event !== 'update-batch' && event !== 'batch') return;
+	const unified = Array.isArray(data.entries);
+	const updates = unified ? data.entries : Array.isArray(data.updates) ? data.updates : [];
+	const removes = !unified && Array.isArray(data.removes) ? data.removes : [];
+	const count = updates.length + removes.length;
+	if (!count || count > CELL_BATCH_MAX) return;
+	// Resolve every id before applying the first entry. A missing mapping
+	// can request a resync and abort the frame through resolveEntityKey.
+	const entries = new Array(count);
+	for (let i = 0; i < count; i++) {
+		const remove = i >= updates.length;
+		const item = normalize(remove ? removes[i - updates.length] : updates[i], remove);
+		if (!item) return;
+		entries[i] = item;
+	}
+	channel.ingest({ event: 'cell-batch', data: { entries }, t }, cell.cellKey);
+}
+
+function listenForCellEvents() {
+	return followStore(connection => ({
+		subscribe(receive) {
+			let live = false;
+			const stop = withTopics(connection).events.subscribe(event => {
+				// Skip the synchronous replay of the previous catalog's last event.
+				if (live) receive(event);
+			});
+			live = true;
+			return stop;
+		}
+	})).subscribe(receiveCellEvent);
 }
 
 registerWireCodec(CELL_TOPIC_PREFIX, {
@@ -640,7 +712,10 @@ export function createSmoothChannel(options) {
 		if (decoded.event === 'remove') {
 			const d = decoded.data;
 			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-			if (cellOf.get(d.key) !== cellKey) return;
+			// A synchronized roster has no placement until its first update.
+			// Once placed, only the current cell can remove the entity.
+			const current = cellOf.get(d.key);
+			if (current === undefined ? !merged.has(d.key) : current !== cellKey) return;
 			cellOf.delete(d.key);
 			ingest(decoded);
 		}
@@ -649,6 +724,17 @@ export function createSmoothChannel(options) {
 	function notifyOverflow(state) {
 		wasOverflowed = state;
 		if (overflowCb) overflowCb(state);
+	}
+
+	function detachCells() {
+		if (smoothName !== null && _cellChannels.get(smoothName)?.ingest === ingestCell) {
+			_cellChannels.delete(smoothName);
+			if (_cellChannels.size === 0) {
+				stopCellEvents?.();
+				stopCellEvents = null;
+			}
+		}
+		smoothName = null;
 	}
 
 	// Parse a sync reply's roster into the merged set plus a bulk ingest batch,
@@ -734,7 +820,10 @@ export function createSmoothChannel(options) {
 				// Cells mode: register this channel's cell-frame sink under its topic
 				// name so the module-level sink routes `__smoothcell:<name>#` frames
 				// here. Idempotent across reconnects (name-keyed).
-				if ((reply.cells === 1 || reply.cells === true) && typeof reply.topic === 'string') {
+				const cells = (reply.cells === 1 || reply.cells === true) && typeof reply.topic === 'string';
+				if (!cells || reply.topic !== smoothName) detachCells();
+				if (cells) {
+					stopCellEvents ??= listenForCellEvents();
 					smoothName = reply.topic;
 					_cellChannels.set(smoothName, {
 						ingest: ingestCell,
@@ -1251,7 +1340,7 @@ export function createSmoothChannel(options) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
-			if (smoothName !== null && _cellChannels.get(smoothName)?.ingest === ingestCell) _cellChannels.delete(smoothName);
+			detachCells();
 			cellOf.clear();
 			if (tapUnsub !== null) tapUnsub();
 			clockSyncUnsub();

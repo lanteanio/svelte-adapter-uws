@@ -142,6 +142,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subtype in the flags byte before the absolute id and timestamp.
 - Cell updates and Smooth acknowledgements honor custom `toJSON` methods,
   nested dates and boxed primitives, including in mixed cell batches.
+- Smooth removes a synchronized entity on its first cell removal and
+  ignores a previous cell's removal after a move. JSON cell groups also
+  update the channel when the server skips binary encoding.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression
