@@ -22,9 +22,10 @@ const server = await createServer({
 			// The fixture plugins add watch settings and browser dependencies
 			// during config merging. This probe uses neither.
 			config.server.watch = null;
-			const { optimizeDeps } = config.environments.client;
-			optimizeDeps.noDiscovery = true;
-			optimizeDeps.include = [];
+			for (const { optimizeDeps } of Object.values(config.environments)) {
+				optimizeDeps.noDiscovery = true;
+				optimizeDeps.include = [];
+			}
 		}
 	}]
 });
