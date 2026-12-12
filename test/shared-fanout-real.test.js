@@ -11,6 +11,7 @@ import { hasUWS, freePort, EVAL_TIME_ENV, REAL_BOOT_BUDGET_MS } from './helpers/
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { MAX_SHARED_TOPICS, SHARED_TOPICS_FULL_REPORT_INTERVAL_MS } from '../src/runtime/handler/shared-wire-id.js';
+import { CONTROL_EGRESS_WINDOW_MS } from '../src/runtime/utils/byte-budget.js';
 import { ADAPTER_ERROR_IDS } from '../src/runtime/error-registry.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -91,6 +92,15 @@ const { pathToFileURL } = require('node:url');
 					walks,
 					fullCount: diagnostics.filter((d) => d.event === 'wire.shared-topics.full').length
 				});
+				return;
+			}
+			if (req.cmd === 'churn') {
+				const before = sharedTopics.size;
+				for (const topic of req.topics) {
+					platform.publishWire(topic, 'snapshot', { n: 1 }, codec, { seq: false, relay: false });
+					if (!sharedTopics.has(topic) || sharedTopics.size > req.cap) throw Error('shared promotion failed for ' + topic);
+				}
+				control.postMessage({ id: req.id, ok: true, before, size: sharedTopics.size });
 				return;
 			}
 			if (req.cmd === 'publishTopics') {
@@ -282,8 +292,32 @@ describeUWS('built-runtime shared binary fan-out saturation and relay', () => {
 			data: { n: 0 }
 		});
 
-		// 2. Subscribe the real client to 4,096 active shared topics in 256-topic chunks.
+		// Cycle through 50,000 distinct live memberships. Each subscribe ack
+		// also fences the previous unsubscribe on this connection.
 		let nextRef = 2;
+		for (let i = 0; i < 50_000; i += 256) {
+			// The worker uses a frozen clock. Spread the acknowledgements and
+			// announcements over multiple control-frame budget windows.
+			if (i % 8192 === 0) await rpc('advanceClock', { ms: CONTROL_EGRESS_WINDOW_MS });
+			const topics = Array.from({ length: Math.min(256, 50_000 - i) }, (_, j) => 'churn:' + (i + j));
+			frames.acks.length = 0;
+			client.send(JSON.stringify({ type: 'subscribe-batch', topics, ref: nextRef++ }));
+			await until(() => frames.acks.length >= topics.length, 10_000, 1);
+			expect(frames.acks.every(ack => ack.type === 'subscribed')).toBe(true);
+			const state = await rpc('churn', { topics, cap: MAX_SHARED_TOPICS });
+			expect(state.before).toBe(0);
+			expect(state.size).toBe(topics.length);
+			await until(() => frames.binary.length >= topics.length, 10_000, 1);
+			expect(frames.wireIds).toHaveLength(topics.length);
+			frames.wireIds.length = frames.binary.length = 0;
+			client.send(JSON.stringify({ type: 'unsubscribe-batch', topics }));
+		}
+		const fence = nextRef++;
+		client.send(JSON.stringify({ type: 'subscribe', topic: 'sync:after-churn', ref: fence }));
+		await until(() => frames.acks.some(ack => ack.ref === fence && ack.type === 'subscribed'));
+		expect((await rpc('diagnostics')).size).toBe(0);
+
+		// 2. Subscribe the real client to 4,096 active shared topics in 256-topic chunks.
 		const activeTopics = ['active:0'];
 		for (let i = 1; i < MAX_SHARED_TOPICS; i++) activeTopics.push('active:' + i);
 		for (let i = 1; i < activeTopics.length; i += 256) {
