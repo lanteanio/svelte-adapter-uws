@@ -1,17 +1,8 @@
 // Where a request says its body ends, driven over raw sockets against the real
 // built runtime, because no HTTP client can be made to send these shapes.
 //
-// The vendored parser reads the PRESENCE of Transfer-Encoding, not its value:
-// `xchunked`, `gzip`, `chunked, chunked` and `chunked, gzip` are all decoded as
-// chunked, and an empty Content-Length is accepted as a bodyless request.
-// (Measured against uWebSockets.js v20.69.0; the malformed Content-Length
-// spellings it does refuse - `0x6`, `+6`, `6abc` - are refused before any of
-// this runs, and a request carrying both Transfer-Encoding and Content-Length
-// is refused there too.) A conformant intermediary in front reads the same
-// bytes differently - an unknown coding means it cannot frame the body, so the
-// request is bodyless and what follows is the NEXT request - and the two
-// readings disagree about where the request ends. That disagreement is the
-// whole of request smuggling, so the adapter refuses these shapes itself.
+// Native parsing can refuse a request before the adapter receives it.
+// The same wire guarantees apply whichever layer detects the ambiguity.
 //
 // Two oracles, and the second is the one that matters:
 //
@@ -306,29 +297,17 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			await expectRefusedAndClosed(['GET /test.txt HTTP/1.1', 'Transfer-Encoding: xchunked']);
 		}, 30000);
 
-		it('serves an asset for the two shapes only a header walk could see', async () => {
-			// The line this package draws, pinned so it cannot move unnoticed.
-			// The edge asks ONE header lookup, which cannot tell an absent
-			// Transfer-Encoding from one sent empty, and returns the first of a
-			// repeated Content-Length. Both are refused on every lane that
-			// builds a header set; on a built asset they are served.
-			//
-			// It is a price, not an oversight: against the built static lane, the
-			// walk that would close these two costs about 8% of every asset
-			// answer, where a lookup form costs at most a few percent
-			// (bench/39-request-framing-guard-ab.mjs). Moving the line means
-			// rerunning that bench, and this case going red is how you find out
-			// it moved.
-			const emptyTE = await probe(port, ['GET /test.txt HTTP/1.1', 'Transfer-Encoding:'], '');
-			expect(emptyTE.statuses[0], 'an empty Transfer-Encoding on the fast path').toBe('200');
-
-			const repeated = await probe(
-				port,
-				['GET /test.txt HTTP/1.1', 'Content-Length: 2', 'Content-Length: 3'],
-				'AA'
-			);
-			expect(repeated.statuses[0], 'a repeated Content-Length on the fast path').toBe('200');
-		}, 30000);
+		for (const path of ['/test.txt', '/prerendered/caf%C3%A9/', '/healthz']) {
+			it('refuses ambiguous framing and closes on ' + path, async () => {
+				const request = 'GET ' + path + ' HTTP/1.1';
+				const plain = await probe(port, [request]);
+				expect(plain.statuses[0]).toBe(path.startsWith('/prerendered/') ? '308' : '200');
+				expect(plain.closedByServer).toBe(false);
+				await expectRefusedAndClosed([request, 'Transfer-Encoding:'], '');
+				await expectRefusedAndClosed([request, 'Content-Length: 2', 'Content-Length: 3'], 'AA');
+				await expectRefusedAndClosed([request, 'Content-Length:', 'Content-Length: 2'], 'AA');
+			});
+		}
 
 		it('refuses on the authenticate path', async () => {
 			// A repeated Content-Length, not a Transfer-Encoding shape: the one
@@ -474,16 +453,12 @@ describeUWS('the built runtime, with an admission ceiling', () => {
 			}
 		}, 30000);
 
-		it('serves the holding page without walking the header lines', async () => {
-			// The line this package draws for an answer that is not a refusal,
-			// pinned so it cannot move unnoticed: the holding page is what a full
-			// gate serves to every waiting navigation, and it leaves the framing
-			// to the parser as the waiting room's own page does. A repeated
-			// Content-Length is read by its first value.
+		it('serves the holding page only for valid framing', async () => {
 			const page = await probe(port, ['GET /ws HTTP/1.1', 'Accept: text/html'], '');
 			expect(page.statuses[0], 'the gate is full and a page is wanted').toBe('200');
 			const repeated = await probe(port, ['GET /ws HTTP/1.1', 'Accept: text/html', 'Content-Length: 2', 'Content-Length: 3'], 'AA');
-			expect(repeated.statuses[0], 'a repeated Content-Length on the holding page').toBe('200');
+			expect(repeated.statuses[0], 'a repeated Content-Length on the holding page').toBe('400');
+			expect(repeated.closedByServer).toBe(true);
 		}, 30000);
 	});
 });
@@ -506,17 +481,7 @@ describeUWS('the admin lane, on a build that mounts a handler', () => {
 		expect(result.statuses).not.toContain('200');
 	});
 
-	it('refuses through its own JSON writer and hangs up', async () => {
-		// The lane has a writer of its own, and the rule has to be wired into
-		// it rather than inherited. A repeated Content-Length is the probe,
-		// because the one lookup in front of every route cannot see a repeat -
-		// it reads the first value - so this reaches the admin handler, which
-		// builds the header set and refuses there. A Transfer-Encoding shape
-		// would be answered by the wrapper before this lane ever ran, and the
-		// case would pass without the lane being wired at all.
-		//
-		// The default build mounts no admin handler, which is why this block
-		// boots the variant that does.
+	it('refuses ambiguous framing before serving admin data and hangs up', async () => {
 		const served = await probe(port, ['GET /__realtime/introspect HTTP/1.1'], '');
 		expect(served.statuses[0], 'the lane answers without a framing header').toBe('200');
 
@@ -526,13 +491,25 @@ describeUWS('the admin lane, on a build that mounts a handler', () => {
 			'AA'
 		);
 		expect(statuses[0]).toBe('400');
-		expect(raw, 'the admin writer answers, not the request edge').toContain('bad request');
+		expect(raw).toMatch(/bad request/i);
 		expect(closedByServer).toBe(true);
 	}, 30000);
 });
 
 describeUWS('the test server mirrors the framing refusal', () => {
 	let mirror;
+
+	async function expectFramingRejections(lines, metrics) {
+		let adapterRefusals = 0;
+		for (const [name, framing] of HIDDEN_FRAMING) {
+			const result = await probe(mirror.port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
+			expect(result.statuses, name).toEqual(['400']);
+			expect(result.closedByServer, name).toBe(true);
+			// Only refusals written by send400 reach the adapter counter.
+			if (result.raw.endsWith('\r\n\r\nBad Request')) adapterRefusals++;
+			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(adapterRefusals);
+		}
+	}
 
 	// Per case, not per block: more than one case here boots a mirror onto the
 	// same handle, and an afterAll would close only the last of them.
@@ -659,12 +636,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		const plain = await probe(mirror.port, lines, '');
 		expect(plain.statuses[0]).toBe(status);
 		expect(plain.closedByServer).toBe(false);
-		for (const [name, framing] of HIDDEN_FRAMING) {
-			const result = await probe(mirror.port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
-			expect(result.statuses, name).toEqual(['400']);
-			expect(result.closedByServer, name).toBe(true);
-		}
-		expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+		await expectFramingRejections(lines, metrics);
 		expect(metrics.reason('upgrade_rejected_total', 'malformed_handshake')).toBe(1);
 	}, 30000);
 
@@ -681,12 +653,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		const plain = await probe(mirror.port, HANDSHAKE, '');
 		expect(plain.statuses[0]).toBe('503');
 		expect(plain.closedByServer).toBe(false);
-		for (const [name, framing] of HIDDEN_FRAMING) {
-			const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
-			expect(result.statuses, name).toEqual(['400']);
-			expect(result.closedByServer, name).toBe(true);
-		}
-		expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+		await expectFramingRejections(HANDSHAKE, metrics);
 		expect(metrics.reason('upgrade_rejected_total', 'siege')).toBe(1);
 	}, 30000);
 
@@ -714,12 +681,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 			const plain = await probe(mirror.port, HANDSHAKE, '');
 			expect(plain.statuses[0]).toBe('503');
 			expect(plain.closedByServer).toBe(false);
-			for (const [name, framing] of HIDDEN_FRAMING) {
-				const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
-				expect(result.statuses, name).toEqual(['400']);
-				expect(result.closedByServer, name).toBe(true);
-			}
-			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+			await expectFramingRejections(HANDSHAKE, metrics);
 			expect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);
 		} finally {
 			releaseHold();
@@ -741,12 +703,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 			const plain = await probe(mirror.port, HANDSHAKE, '');
 			expect(plain.statuses[0]).toBe('503');
 			expect(plain.closedByServer).toBe(false);
-			for (const [name, framing] of HIDDEN_FRAMING) {
-				const result = await probe(mirror.port, [...HANDSHAKE, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
-				expect(result.statuses, name).toEqual(['400']);
-				expect(result.closedByServer, name).toBe(true);
-			}
-			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing')).toBe(HIDDEN_FRAMING.length);
+			await expectFramingRejections(HANDSHAKE, metrics);
 			expect(metrics.reason('upgrade_rejected_total', 'connection_capacity')).toBe(1);
 		} finally {
 			held.close();

@@ -169,12 +169,12 @@ describeUWS('a target that resolves into the reserved admin prefix', () => {
 
 	it('refuses a raw byte or a fragment in a target the admin lane routes', async () => {
 		// The admin mount is a wildcard, so these match it on their raw spelling
-		// and meet the route wrapper's target check rather than the catch-all's.
+		// unless the native parser has already refused them.
 		const E_ACUTE = String.fromCharCode(0xe9);
 		for (const target of [`/__realtime/intro${E_ACUTE}`, '/__realtime/introspect#x', `/__realtime/introspect?x=${E_ACUTE}`]) {
 			const refused = await rawRequest(server.port, target);
 			expect(refused.status, `${target} must be refused`).toBe(400);
-			expect(refused.body, `${target} must not reach the admin handler`).toBe('Bad Request');
+			expect(refused.body, `${target} must not reach the admin handler`).toMatch(/Bad Request/i);
 		}
 	}, 60000);
 

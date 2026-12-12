@@ -101,7 +101,8 @@ describeUWS('pipelined requests on the built runtime', () => {
 		expect(rest).toMatch(/transfer-encoding: chunked/i);
 		const body = rest.slice(rest.indexOf('\r\n\r\n') + 4);
 		const prefix = String.fromCharCode(17, 34, 51, 68, 85, 102, 119, 136);
-		expect(body, 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\r\n'));
+		// Some parsers flush the chunk delimiter with its data, others with the next chunk.
+		expect(body.replace(/\r\n$/, ''), 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\r\n'));
 	});
 
 	// The guarantee above holds for the last request of a read. A request parsed
