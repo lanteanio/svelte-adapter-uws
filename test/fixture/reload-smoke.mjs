@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -70,6 +70,7 @@ async function until(check, label) {
 }
 
 let server;
+let output;
 let origin;
 const sockets = new Set();
 const observed = new Map();
@@ -146,6 +147,7 @@ function replaced(previous, current) {
 }
 
 try {
+	if (fixtureOption === -1) output = mkdtempSync(resolve(fixture, 'build-watch-'));
 	mkdirSync(routeDir);
 	writeFileSync(sharedPath, sharedSource(1));
 	writeFileSync(hooksPath, hooksSource(1));
@@ -208,6 +210,12 @@ export function GET() { return Response.json({ ...shared }); }
 		}
 		console.log('Kit 2 unrelated-page reload passed on Vite ' + version);
 	}
+	if (output) {
+		const watched = new Set(Object.keys(server.watcher.getWatched()).map(file => resolve(file)));
+		assert.ok(watched.has(resolve(fixture, 'src')), 'The fixture source must stay watched');
+		assert.ok(!watched.has(output), 'Generated adapter output must stay out of the watcher');
+		assert.ok(!watched.has(resolve(fixture, '.svelte-kit-fixture')), 'Kit build variants must stay out of the watcher');
+	}
 } catch (error) {
 	console.error('Handler lifecycle:', globalThis.__kit2ReloadLifecycle?.events);
 	throw error;
@@ -219,6 +227,7 @@ export function GET() { return Response.json({ ...shared }); }
 			if (existsSync(file)) unlinkSync(file);
 		}
 		if (existsSync(routeDir)) rmdirSync(routeDir);
+		if (output) rmdirSync(output);
 		delete globalThis.__kit2ReloadLifecycle;
 	}
 }
