@@ -769,12 +769,18 @@ Readiness also stays `503` during **startup**: the listen socket is bound before
 Connected WebSocket clients are advised to reconnect on a jittered schedule before the socket closes, so a draining node's clients scatter across `RECONNECT_DISPERSAL_MS` (default 5000ms) instead of all reconnecting at once and stampeding the replacement node. Set `RECONNECT_DISPERSAL_MS=0` to restore the exact legacy shutdown. To drain a node without shutting it down (e.g. ahead of a rolling deploy), call `platform.adviseReconnect({ windowMs })` yourself - it broadcasts the advisory (optionally to a `filter`ed subset) and returns the count advised.
 
 ```js
-// Cleanup in your server code (e.g. hooks.server.js). The listener is awaited.
-process.on("sveltekit:shutdown", async (reason, { signal, deadline }) => {
+// Register once in server code, for example in src/hooks.server.js.
+import { onShutdown } from "svelte-adapter-uws/shutdown";
+
+const dispose = onShutdown(async (reason, { signal, deadline }) => {
   console.log(`Shutting down: ${reason}`);
   await db.close();
 });
 ```
+
+The built server awaits this listener after the request drain. Call `dispose()` to
+unregister it. `signal` and `deadline` are both `null` when `SHUTDOWN_TIMEOUT=0`.
+Existing `process.on("sveltekit:shutdown", listener)` registrations still work.
 
 ```js
 // Or, closer to the app, in src/hooks.ws.js - this one runs BEFORE the socket

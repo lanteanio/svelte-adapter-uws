@@ -500,6 +500,16 @@ describeUWS('graceful shutdown of the built server', () => {
 		writeFileSync(file, [
 			"import { appendFileSync } from 'node:fs';",
 			"const marker = process.env.PROBE_MARKER;",
+			"if (process.env.PROBE_CLEANUP === 'helper') {",
+			`	const { onShutdown } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('svelte-adapter-uws/shutdown')).href)});`,
+			"	const remove = onShutdown(() => appendFileSync(marker, 'removed'));",
+			"	remove();",
+			"	process.on('sveltekit:shutdown', () => appendFileSync(marker, 'raw '));",
+			"	onShutdown(async (reason, ctx) => {",
+			"		await new Promise(r => setTimeout(r, 75));",
+			"		appendFileSync(marker, [reason, ctx.reason, ctx.signal instanceof AbortSignal, Number.isFinite(ctx.deadline)].join(' '));",
+			"	});",
+			"}",
 			"if (process.env.PROBE_CLEANUP === 'async') {",
 			"	process.on('sveltekit:shutdown', async (reason) => {",
 			"		await new Promise((r) => setTimeout(r, 300));",
@@ -651,6 +661,15 @@ describeUWS('graceful shutdown of the built server', () => {
 		expect(live.status).toBe(200);
 
 		expect(await whenExited(proc, 20000)).toBe(0);
+	}, 60000);
+
+	it('awaits onShutdown alongside process listeners and honors disposal', async () => {
+		const marker = join(dir, 'helper-marker.txt');
+		const entry = writeWrapper('entry-helper.mjs');
+		const { proc } = await startServer(entry, { PROBE_CLEANUP: 'helper', PROBE_MARKER: marker, SHUTDOWN_TIMEOUT: '10' });
+		requestShutdown(proc);
+		expect(await whenExited(proc, 20000)).toBe(0);
+		expect(readFileSync(marker, 'utf8')).toBe('raw SIGTERM SIGTERM true true');
 	}, 60000);
 
 	it('awaits an async sveltekit:shutdown listener instead of exiting out from under it', async () => {

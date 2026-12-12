@@ -5,6 +5,16 @@ import { expect, it } from 'vitest';
 it('checks public imports and calls in a strict NodeNext consumer', () => {
 	const fixture = fileURLToPath(new URL('./public-values.mts', import.meta.url)).replaceAll('\\', '/');
 	const source = `
+import { onShutdown, type ShutdownListener } from 'svelte-adapter-uws/shutdown';
+const dispose: () => void = onShutdown(async (reason, { reason: same, signal, deadline }) => {
+	const fields: [string, string, AbortSignal | null, number | null] = [reason, same, signal, deadline];
+	// @ts-expect-error The server can run without a deadline.
+	const bounded: number = deadline;
+});
+const cleanup: ShutdownListener = () => {};
+onShutdown(cleanup);
+// @ts-expect-error Cleanup promises must resolve to void.
+onShutdown(async () => 1);
 import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 // @ts-expect-error The brand is private to the helper.
 import { upgradeResponseBrand } from 'svelte-adapter-uws/upgrade-response';

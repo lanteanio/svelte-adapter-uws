@@ -25,6 +25,10 @@
 			"types": "./src/index.d.ts",
 			"default": "./src/adapter.js"
 		},
+		"./shutdown": {
+			"types": "./src/shutdown.d.ts",
+			"default": "./src/shutdown.js"
+		},
 		"./upgrade-response": {
 			"types": "./src/upgrade-response.d.ts",
 			"default": "./src/upgrade-response.js"

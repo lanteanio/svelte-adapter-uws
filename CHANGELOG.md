@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Register typed async cleanup with `onShutdown` from
+  `svelte-adapter-uws/shutdown`. It returns a disposer and shares the built
+  server's shutdown budget with existing process listeners.
+
 ### Changed
 
 - CellSnap reuses a bounded scratch buffer and writes structured updates
