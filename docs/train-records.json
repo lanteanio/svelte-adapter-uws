@@ -57,6 +57,58 @@
 					"docs/qualification/0.6.0-next.96/win32-x64-kit2.70.2.json"
 				]
 			}
+		},
+		{
+			"adapter": "0.6.0-next.98",
+			"siblings": {
+				"svelte-realtime": "0.6.0-next.92",
+				"svelte-adapter-uws-extensions": "0.6.0-next.66"
+			},
+			"native": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz",
+			"bundledNative": true,
+			"node": ">=22.0.0",
+			"requires": {
+				"node": ">=22.0.0",
+				"svelte": "^4.0.0 || ^5.0.0",
+				"@sveltejs/kit": "^2.0.0 || ^3.0.0"
+			},
+			"tested": {
+				"@sveltejs/kit": [
+					"2.70.4",
+					"3.4.1"
+				]
+			},
+			"preflight": "svelte-adapter-uws-preflight",
+			"qualification": {
+				"verifiedAt": "2026-12-12",
+				"reports": [
+					"docs/qualification/0.6.0-next.98/win32-x64-kit2.70.4.json",
+					"docs/qualification/0.6.0-next.98/win32-x64-kit3.4.1.json"
+				]
+			},
+			"registry": {
+				"svelte-adapter-uws": {
+					"version": "0.6.0-next.98",
+					"commit": "fe43d7114ab433ed4166621727fe0bf713e5cb7d",
+					"integrity": "sha512-uAneWRqEVzrImvhkCcxPgVFfaYeKkLuTN3PVSA+FXv54La/2ywyEqHFhlsPSYacguoOBG1HjjvJSIn0f3cdPdA==",
+					"shasum": "1cac4786e4cacc51db821d576c45e33e8f568116",
+					"publishedAt": "2026-12-11T11:36:05.748Z"
+				},
+				"svelte-adapter-uws-extensions": {
+					"version": "0.6.0-next.66",
+					"commit": "96ba5b9c4ac340c5d25d433d0d3b7591683c9443",
+					"integrity": "sha512-jE/JPi897qCEMop/sIpbdCxzcfmuoMBXB0q1lHE40ClW+9vxEZ9yK/TGhWtMwZPdTSO5FOzc0fJNyMc0F/lOtw==",
+					"shasum": "2e357188965045b9bdedac3d2518605bfde49498",
+					"publishedAt": "2026-12-11T11:59:38.209Z"
+				},
+				"svelte-realtime": {
+					"version": "0.6.0-next.92",
+					"commit": "e25a843d5fd3a1a2d642219ecd60b504db5f63bf",
+					"integrity": "sha512-KljxFu02GaliN/yA8Yhq/Gcd6IbIgEVIElod2Ox31nQWcOm1KrL+vCJ/6GAmKt5D/pGEeqOW0/7160Ax2mxxqw==",
+					"shasum": "c44e4364c7be53d3d03bb4aecf5acf87ff334408",
+					"publishedAt": "2026-11-06T18:35:45.116Z"
+				}
+			}
 		}
 	]
 }

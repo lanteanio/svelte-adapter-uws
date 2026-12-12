@@ -1,4 +1,4 @@
 schema_version,owner,current,channel,dist_tag,adapter_version,provenance,adapter,realtime,extensions,node,uwebsockets,train,wire_protocol,procedure,sveltekit
 2,svelte-adapter-uws,false,legacy,,,,0.4.x,0.4.x,0.4.x,,,0.4,,,
 2,svelte-adapter-uws,false,stable,latest,0.5.12,npm:svelte-adapter-uws@0.5.12,0.5.x,0.5.x,0.5.x,>=22.0.0,github:uNetworking/uWebSockets.js#v20.69.0,0.5,,,
-2,svelte-adapter-uws,true,prerelease,next,0.6.0-next.98,workspace,0.6.0-next,0.6.0-next,0.6.0-next,>=22.0.0,https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz,0.6,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.4 3.4.1
+2,svelte-adapter-uws,true,prerelease,next,0.6.0-next.99,workspace,0.6.0-next,0.6.0-next,0.6.0-next,>=22.0.0,https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz,0.6,1,docs/releasing.md#prerelease-publication docs/releasing.md#abort,2.70.4 3.4.1

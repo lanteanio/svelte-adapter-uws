@@ -39,7 +39,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 [compatibility manifest](./docs/compatibility.v2.csv) |
 [protocol conformance](./docs/protocol-conformance.md) |
 [protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
-[current release](./docs/releases/0.6.0-next.98.md) |
+[current release](./docs/releases/0.6.0-next.99.md) |
 [release history](./CHANGELOG.md)
 
 **Documentation ownership (`docs-ownership-v1`):**
@@ -196,25 +196,25 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 The three ecosystem packages move together. Bump them as a group:
 
 <!-- compatibility:start -->
-> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.98` candidate. Maintainers qualify and publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
+> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.99` candidate. Maintainers qualify and publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
 
 | Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit the adapter gate builds | Install tag | Runtime |
 |---|---|---|---|---|---|---|
 | legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a | n/a |
 | stable | `0.5.12` | `0.5.x` | `0.5.x` | n/a | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.98` | `0.6.0-next` | `0.6.0-next` | `2.70.4`, `3.4.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
+| prerelease | `0.6.0-next.99` | `0.6.0-next` | `0.6.0-next` | `2.70.4`, `3.4.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
 
 Adapter release facts (`installTuple` schema v2 in `svelte-adapter-uws/package.json`; sibling pairings are qualified per release train and resolved from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):
 
 | Release | `svelte-adapter-uws` | Wire protocol | SvelteKit range (tested) | Runtime |
 |---|---|---|---|---|
-| this release | `0.6.0-next.98` | `1` | `^2.0.0 \|\| ^3.0.0` (`2.70.4`, `3.4.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
+| this release | `0.6.0-next.99` | `1` | `^2.0.0 \|\| ^3.0.0` (`2.70.4`, `3.4.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
 
 Choose one complete adapter/native-addon row; do not mix lines. Install matching sibling packages (`svelte-realtime`, `svelte-adapter-uws-extensions`) from the same release train:
 
 ```bash
-# prerelease: svelte-adapter-uws 0.6.0-next.98 (staged; run only after coordinated publication)
-npm install svelte-adapter-uws@0.6.0-next.98
+# prerelease: svelte-adapter-uws 0.6.0-next.99 (staged; run only after coordinated publication)
+npm install svelte-adapter-uws@0.6.0-next.99
 npm exec -- svelte-adapter-uws-preflight
 # @next is moving and may still resolve an earlier published candidate.
 # stable: svelte-adapter-uws 0.5.12 (@latest)

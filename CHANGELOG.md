@@ -5,6 +5,23 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0-next.99] - 2026-12-12
+
+<!-- consumer-release-summary:start -->
+### Consumer summary
+
+- **Fixed: saving a live module in development keeps server state.** In `vite dev`, a save of a module that a plugin reloads itself, such as a svelte-realtime live module, now re-runs only that module, so HTTP routes and WebSocket handlers keep reading one shared server state, also after a save that fails to load.
+  - **Affects:** `vite dev` projects whose Vite plugins re-import their own server modules after a save, such as svelte-realtime live modules, on SvelteKit 2 and 3.
+  - **Action:** None.
+  - **Requires:** No new dependency or option.
+  - **Compatibility:** Development only; production builds and `createTestServer` are unchanged. Edits to the WebSocket handler file or to modules it imports still reload the handler.
+  - **Detail:** [Fixed engineering detail](#fixed).
+<!-- consumer-release-summary:end -->
+
+### Fixed
+
+- In `vite dev`, a plugin that re-imports a module the WebSocket handler has already loaded, such as a live-module registry reloaded after a save, no longer makes the dev server reload the handler. That reload used to leave the save's update arriving while a handler import was pending, and the server then invalidated the whole SSR module graph: every server module, shared state included, got a new instance on each save, and after a save that failed to load, HTTP routes read the new instance while the handler kept the previous one. An edit that reaches a handler reload already in progress now re-evaluates only the edited module and the modules that import it, once the module fetches started so far have settled. The handler still follows an HTTP import that settles late with a dependency it loaded for the same edit.
+
 ## [0.6.0-next.98] - 2026-12-11
 
 <!-- consumer-release-summary:start -->
