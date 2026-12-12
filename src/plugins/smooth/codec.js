@@ -734,7 +734,7 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		// the field delta encodes against. `slots` holds the temporal stream state
 		// per (key, field) for the numeric value streams.
 		this.fields = new KeyEncodeDict(maxEntries);
-		/** @type {Map<string, any>} */
+		/** @type {Map<string, { state: any, count: number }>} */
 		this.baseline = new Map();
 		/** @type {Map<string, Map<string, ReturnType<typeof createStreamSlot>>>} */
 		this.slots = new Map();
@@ -802,6 +802,7 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 function createPlanSlot() {
 	return {
 		sub: 0,
+		fieldCount: 0,
 		same: false,
 		numStart: 0,
 		numEnd: 0,
@@ -850,7 +851,10 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {string[]} remBuf
  */
 function planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {
-	const prev = dict.baseline.get(key);
+	const baseline = dict.baseline.get(key);
+	const prev = baseline?.state;
+	let unmatched = baseline?.count ?? 0;
+	let fields = 0;
 	const numStart = numBuf.length;
 	const litStart = litBuf.length;
 	const remStart = remBuf.length;
@@ -858,15 +862,23 @@ function planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {
 		if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
 		const v = s[k];
 		if (!isKeptValue(v)) continue;
-		if (prev !== undefined && Object.prototype.hasOwnProperty.call(prev, k) && v === prev[k]) continue;
+		fields++;
+		if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {
+			const old = prev[k];
+			if (isKeptValue(old)) unmatched--;
+			if (v === old) continue;
+		}
 		if (typeof v === 'number' && Number.isFinite(v)) numBuf.push(k);
 		else litBuf.push(k);
 	}
-	if (prev !== undefined) {
+	// Count matched keys, not just the new shape's width. A rename can
+	// otherwise conceal a removal. Count only fields represented on the wire.
+	slot.fieldCount = fields;
+	if (unmatched > 0) {
 		for (const k in prev) {
 			if (!Object.prototype.hasOwnProperty.call(prev, k)) continue;
 			if (!isKeptValue(prev[k])) continue;
-			if (Object.prototype.hasOwnProperty.call(s, k) && isKeptValue(s[k])) continue;
+			if (Object.prototype.propertyIsEnumerable.call(s, k) && isKeptValue(s[k])) continue;
 			remBuf.push(k);
 		}
 	}
@@ -988,7 +1000,12 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	// Advance the baseline only after the whole body is built - the freeze
 	// discipline the stamp and key dicts keep. Store the state reference
 	// itself: the next frame's reference-inequality reads it.
-	dict.baseline.set(key, s);
+	const baseline = dict.baseline.get(key);
+	if (baseline === undefined) dict.baseline.set(key, { state: s, count: plan.fieldCount });
+	else {
+		baseline.state = s;
+		baseline.count = plan.fieldCount;
+	}
 	if (!plan.same) {
 		let savedNum = dict.lastNum.get(key);
 		if (savedNum === undefined) {

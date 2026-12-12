@@ -31,6 +31,24 @@ function assertScratchClean(dict) {
 }
 
 describe('smooth codec zero-allocation planDelta', () => {
+	it('skips the baseline scan only when all visible fields survive', () => {
+		const enc = new SmoothEncodeDict(makeClock());
+		const dec = new SmoothDecodeDict();
+		const update = data => decodeSmooth(encodeSmooth('update', { key: 'p', data }, enc), dec).data.data;
+		let scans = 0;
+		const initial = new Proxy({ health: 1, speed: 2, skipped: undefined }, {
+			ownKeys(target) { scans++; return Reflect.ownKeys(target); }
+		});
+		expect(update(initial)).toEqual({ health: 1, speed: 2 });
+		scans = 0;
+		expect(update({ health: 2, speed: 2 })).toEqual({ health: 2, speed: 2 });
+		expect(scans).toBe(0);
+		expect(update({ health: 3, power: 5 })).toEqual({ health: 3, power: 5 });
+		const next = { health: 4, extra: true };
+		Object.defineProperty(next, 'power', { value: 5 });
+		expect(update(next)).toEqual({ health: 4, extra: true });
+	});
+
 	it('round-trips added, changed, removed, numeric, literal, repeat-set, -0, non-finite, and special-value fields', () => {
 		const enc = new SmoothEncodeDict(makeClock());
 		const dec = new SmoothDecodeDict();
