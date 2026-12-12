@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Numbered live messages carry their replay generation in JSON and binary
+  without a separate handshake. Upgrade clients and servers together.
+
 - The envelope prefix cache evicts by topic and event pair count. Raw socket
   publishes reuse the original publish function captured on the connection.
 
@@ -38,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data flow and prototype writes without requiring source hashes.
 
 ### Fixed
+
+- TLS startup identifies the setting and path for unreadable files, invalid
+  PEM data, and mismatched certificates and keys before opening a listener.
+- Public cursor and smooth encoders ignore extra arguments. Their internal
+  send buffers stay private to native delivery.
+- The ecosystem upgrade guide links directly to the 0.6 migration instructions
+  for extensions and svelte-realtime.
 
 - Coalesced relay refusals now increment the `coalesced` metric series.
   A refused frame does not establish local subscriber delivery.

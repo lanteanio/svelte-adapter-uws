@@ -6,7 +6,7 @@ import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
 import { dirname } from 'node:path';
 import { env } from 'ENV';
-import { parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
+import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
 import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer } from './runtime.js';
 import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame } from './relay-ring.js';
@@ -194,6 +194,18 @@ function cipherPolicyOrExit() {
 	}
 }
 
+function checkTlsFilesOrExit() {
+	const cert = env('SSL_CERT', '');
+	const key = env('SSL_KEY', '');
+	if (!cert || !key) return; // The handler reports incomplete pairs.
+	try {
+		checkTlsPair(cert, key, ENV_PREFIX);
+	} catch (error) {
+		console.error('%s', error.message);
+		process.exit(1);
+	}
+}
+
 if (is_primary) {
 	// ── Primary thread: spawn workers, coordinate shutdown ──
 
@@ -286,6 +298,7 @@ if (is_primary) {
 	// effects nor a worker spawn, and again after it (below), since the hook is
 	// handed the environment the workers inherit.
 	let ssl_cipher_policy = cipherPolicyOrExit();
+	checkTlsFilesOrExit();
 
 	// primaryInit: run the app's optional primary-thread hook ONCE, before any
 	// worker spawns. Its return value is retained and replayed as the IDENTICAL
@@ -298,6 +311,7 @@ if (is_primary) {
 	if (typeof primaryInit === 'function') {
 		app_worker_data = (await primaryInit({ env: process.env })) ?? null;
 		ssl_cipher_policy = cipherPolicyOrExit();
+		checkTlsFilesOrExit();
 	}
 
 	// On Linux, uWS sets SO_REUSEPORT by default so each worker can bind
@@ -1479,6 +1493,7 @@ if (is_primary) {
 
 	// A worker's primary has judged the policy already.
 	if (isMainThread) cipherPolicyOrExit();
+	checkTlsFilesOrExit();
 
 	EXTRA_ENTRIES;
 

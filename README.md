@@ -384,7 +384,9 @@ SSL_CERT=/path/to/cert.pem SSL_KEY=/path/to/key.pem node build
 
 Your app is now running on `https://localhost:3000`.
 
-> Both `SSL_CERT` and `SSL_KEY` must be set. Setting only one will throw an error.
+> Set both `SSL_CERT` and `SSL_KEY`. Startup checks that the files are readable
+> and contain a PEM certificate and its matching unencrypted PEM private key.
+> If a check fails, the diagnostic names the setting and path.
 
 ### Behind a reverse proxy (nginx, Caddy, etc.)
 

@@ -28,10 +28,10 @@
 // SAN localhost are generated at setup); skips where either is missing.
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, copyFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -193,6 +193,34 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		}
 		child = null;
 	});
+
+	it.each([
+		['SSL_CERT', 'missing', 'ENOENT'],
+		['SSL_KEY', 'missing', 'ENOENT'],
+		['SSL_CERT', 'invalid', 'PEM certificate'],
+		['SSL_KEY', 'invalid', 'PEM private key'],
+		['SSL_KEY', 'mismatch', 'does not match']
+	])('rejects %s (%s) before constructing a listener', (name, problem, reason) => {
+		const file = problem === 'mismatch' ? certs.B.key : join(dir, problem + '.pem');
+		if (problem === 'invalid') writeFileSync(file, 'invalid-file-content-never-log');
+		for (const workers of ['', '2']) {
+			const result = spawnSync(process.execPath, [builtEntry], {
+				cwd: fixtureDir, windowsHide: true, timeout: 15000, encoding: 'utf8',
+				env: {
+					...process.env, HOST: '127.0.0.1', PORT: '0',
+					CLUSTER_WORKERS: workers, CLUSTER_MODE: 'acceptor',
+					SSL_CERT: certs.A.crt, SSL_KEY: certs.A.key, [name]: file
+				}
+			});
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain(name);
+			expect(result.stderr).toContain(JSON.stringify(file));
+			expect(result.stderr).toContain(reason);
+			expect(result.stderr).not.toMatch(/invalid-file-content-never-log|App construction failed|at .*config\.js/);
+			expect(result.stdout).not.toContain('Listening on');
+		}
+	}, 35000);
 
 	it('serves SNI-matched clients at boot, hot-swaps a renewed cert, and keeps routes + WS through the swap', async () => {
 		expect(built, 'fixture build must succeed for this integration test').toBe(true);
