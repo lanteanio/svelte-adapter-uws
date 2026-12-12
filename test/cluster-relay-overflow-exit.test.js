@@ -175,7 +175,6 @@ describe('cluster worker relay overflow exit and ring teardown', () => {
 		expect(countCalls(exitWorkerCleanFn, 'closeWorkerRelay'), 'exitWorkerClean must close relay rings').toBeGreaterThanOrEqual(1);
 		expect(countCalls(gracefulShutdownFn, 'closeWorkerRelay'), 'graceful_shutdown must close relay rings').toBeGreaterThanOrEqual(1);
 		expect(countCalls(closeWorkerRelayFn, 'closeRelayRingWriter'), 'closeWorkerRelay must close outbound ringWriter').toBe(1);
-		expect(INDEX_SOURCE.slice(closeWorkerRelayFn.start, closeWorkerRelayFn.end)).toContain('reader?.close?.()');
 
 		// Relay ring startup must be skipped when teardown already started during boot.
 		expect(INDEX_SOURCE).toContain('if (workerData?.relayRing && !workerExiting && !shutting_down)');
@@ -265,7 +264,16 @@ describe('cluster worker relay overflow exit and ring teardown', () => {
 		expect(writer.pendingBytes).toBe(0);
 	});
 
-	it('worker thread exits cleanly with code 1 on up-ring spill overflow and settles both rings first', async () => {
+	it('the runtime closeWorkerRelay settles both rings in a worker with a simulated overflow exit', async () => {
+		// Run the actual teardown body against live ring objects. Only the surrounding
+		// exit callback is simulated, so we can inspect both rings before exit.
+		let teardown;
+		walkAst(acorn.parse(INDEX_SOURCE, { ecmaVersion: 'latest', sourceType: 'module' }), node => {
+			if (node.type === 'FunctionDeclaration' && node.id?.name === 'closeWorkerRelay') {
+				teardown = INDEX_SOURCE.slice(node.start, node.end);
+			}
+		});
+		expect(teardown).toBeDefined();
 		const upSab = createRelayRingBuffer(1024);
 		const downSab = createRelayRingBuffer(1024);
 
@@ -278,12 +286,7 @@ describe('cluster worker relay overflow exit and ring teardown', () => {
 			let workerExiting = false;
 			let overflowCount = 0;
 
-			function closeWorkerRelay() {
-				const reader = relayReader;
-				relayReader = null;
-				try { reader?.close?.(); } catch {}
-				try { closeRelayRingWriter(); } catch {}
-			}
+			${teardown}
 
 			function exitWorkerClean(code) {
 				if (workerExiting) return;
