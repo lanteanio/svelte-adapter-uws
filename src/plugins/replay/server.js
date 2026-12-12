@@ -841,7 +841,7 @@ export function createReplay(options = {}) {
 		for (let i = 0; i < state.len; i++) {
 			const entry = state.buf[(state.start + i) % maxSize];
 			if (entry.seq > since) {
-				result.push(entry);
+				result.push({ seq: entry.seq, topic: entry.topic, event: entry.event, data: entry.data });
 			}
 		}
 		return result;
@@ -945,7 +945,7 @@ export function createReplay(options = {}) {
 			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 		}
 		// Reject an invalid sequence before a platform getter can run.
-		const checked = topics.get(topic);
+		const checked = newest !== null && newest.topic === topic ? newest : topics.get(topic);
 		let prevFloor = floorForPublish(checked, seq);
 		const checkedSeq = checked?.seq;
 		if (platform == null) {
@@ -990,22 +990,26 @@ export function createReplay(options = {}) {
 		// publish. On a caller-numbered topic, overwriting the oldest message
 		// raises the floor to its seq: seqs only grow within a generation,
 		// and a cursor below it can no longer be continued from this buffer.
-		// A counter-numbered topic keeps no floor, and does not read the
-		// overwritten message, whose memory is usually cold by then.
+		// A counter-numbered topic keeps no floor.
 		const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
 		let slot = prevStart + prevLen;
 		if (slot >= maxSize) slot -= maxSize;
+		// Reuse occupied slots. Readers take a copy of the row and a nested
+		// write can replace the same slot, so keep the attempted seq local.
 		const overwritten = state.buf[slot];
-		/** @type {BufferedMessage} */
-		const msg = { seq: seq !== undefined ? seq : prevSeq + 1, topic, event, data: snapshot };
-		state.seq = msg.seq;
+		const oldEvent = overwritten?.event, oldData = overwritten?.data, oldSeq = overwritten?.seq;
+		const next = seq !== undefined ? seq : prevSeq + 1;
+		state.seq = next;
 		if (prevLen < maxSize) {
 			state.len = prevLen + 1;
+			state.buf[slot] = { seq: next, topic, event, data: snapshot };
 		} else {
-			if (seq !== undefined) state[CALLER_FLOOR] = overwritten.seq;
+			if (seq !== undefined) state[CALLER_FLOOR] = oldSeq;
 			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
+			overwritten.seq = next;
+			overwritten.event = event;
+			overwritten.data = snapshot;
 		}
-		state.buf[slot] = msg;
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
 			// instead of letting platform.publish allocate an independent
@@ -1014,20 +1018,25 @@ export function createReplay(options = {}) {
 			// instances once a shared backend is the authority), so a resuming
 			// client gap-fills its live _lastSeq against the wrong offsets and
 			// duplicates or drops events.
-			const result = publishFn.call(platform, topic, event, data, { seq: msg.seq, epoch: state.epoch });
-			notePublished(platform, state, msg.seq);
-			return committed(msg.seq, result);
+			const result = publishFn.call(platform, topic, event, data, { seq: next, epoch: state.epoch });
+			notePublished(platform, state, next);
+			return committed(next, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			if (stillCurrent && state.seq === msg.seq) {
-				state.buf[slot] = overwritten;
+			if (stillCurrent && state.seq === next) {
+				if (overwritten === undefined) state.buf[slot] = overwritten;
+				else {
+					overwritten.seq = oldSeq;
+					overwritten.event = oldEvent;
+					overwritten.data = oldData;
+				}
 				state.seq = prevSeq;
 				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
 				state.start = prevStart;
 				state.len = prevLen;
 				invalidateUncertainCursor(platform, state, event, false);
 			}
-			return fanoutError(msg.seq, stillCurrent && state.buf[slot] === msg, err);
+			return fanoutError(next, stillCurrent && state.buf[slot]?.seq === next, err);
 		}
 	}
 

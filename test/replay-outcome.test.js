@@ -14,6 +14,22 @@ function recordingPlatform() {
 }
 
 describe('replay.publish', () => {
+	it('keeps returned rows and outcomes stable across wraparound and rollback', () => {
+		const replay = createReplay({ size: 1 });
+		const platform = recordingPlatform();
+		const first = replay.publish(platform, 'chat', 'first', 10);
+		const history = replay.since('chat', 0);
+		const snapshot = replay.read('chat', 0, replay.currentEpoch('chat'));
+		replay.publish(platform, 'chat', 'second', 20);
+		platform.publish = () => { throw Error('refused'); };
+		const refused = replay.publish(platform, 'chat', 'third', 30);
+		expect(refused).toMatchObject({ outcome: 'indeterminate', seq: 3 });
+		expect(first).toMatchObject({ outcome: 'committed', seq: 1 });
+		expect(history).toEqual([{ seq: 1, topic: 'chat', event: 'first', data: 10 }]);
+		expect(snapshot.events).toEqual(history);
+		expect(replay.since('chat', 0)).toEqual([{ seq: 2, topic: 'chat', event: 'second', data: 20 }]);
+	});
+
 	it('reports a single commit directly from publish', () => {
 		const replay = createReplay();
 		const platform = recordingPlatform();
