@@ -147,10 +147,14 @@ describe('personal data never rides a broadcast projection', () => {
 	it('drops an absurdly long name outright rather than recomputing it per frame', () => {
 		const long = 'a'.repeat(200);
 		expect(dropped(long)).toBe(true);
-		// Cheap, not merely correct: the answer must not depend on scanning it.
-		const started = process.hrtime.bigint();
+		// Measure the CPU spent on the names. Elapsed time also counts periods
+		// when another worker owns the core. Older Node versions have only
+		// process-wide accounting.
+		const usage = process.threadCpuUsage ?? process.cpuUsage;
+		const started = usage();
 		for (let i = 0; i < 20000; i++) dropped('b'.repeat(4096) + i);
-		const perCall = Number(process.hrtime.bigint() - started) / 20000;
+		const { user, system } = usage(started);
+		const perCall = (user + system) * 1000 / 20000;
 		expect(perCall, `${perCall.toFixed(0)} ns/call`).toBeLessThan(20000);
 	});
 
