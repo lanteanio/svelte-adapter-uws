@@ -191,7 +191,7 @@ for (const fixtureCase of [
 			const destination = join(dir, file);
 			mkdirSync(dirname(destination), { recursive: true });
 			writeFileSync(destination, source);
-			expect(readFileSync(destination)).toEqual(source);
+			expect(readFileSync(destination).equals(source), file).toBe(true);
 		}
 		script = join(dir, 'scripts/doctor.js');
 		// This probe checks directory presence and does not import Vitest.
