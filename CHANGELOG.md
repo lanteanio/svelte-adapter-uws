@@ -134,13 +134,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A socket excluded from `publishWire` or `publishWireBatch` also skips that
   event during resume. Per-entry exclusions override the batch default.
-- A replacement replay buffer rejects cursors from an earlier history even
-  after thousands of unrelated topics have been published. A bounded record
-  of older generations can conservatively request a fresh snapshot.
+- Smooth command frames keep the configured `maxBatch` limit even when
+  a send callback queues more commands.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression
   skips responses with cookies or a `no-transform` directive.
+- A replacement replay buffer rejects cursors from an earlier history even
+  after thousands of unrelated topics have been published. A bounded record
+  of older generations can conservatively request a fresh snapshot.
 - A refused welcome releases the connection permit before application
   hooks run. A throwing close callback no longer strands a client socket.
   Typed metric consumers can use the Smooth source.

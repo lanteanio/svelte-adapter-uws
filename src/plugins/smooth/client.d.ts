@@ -468,7 +468,7 @@ export interface SmoothCommandBundler<Input = any> {
 	push(id: number, input: Input): boolean;
 	/** Queue a command entry (`{ id, input }` or `{ id, cmd }`); auto-flushes at `maxBatch` or on `flushIntervalMs`. */
 	push(entry: { id: number; input: Input } | { id: number; cmd: Input }): boolean;
-	/** Flush all buffered commands into one `CMD_OP_BATCH` frame; returns whether `send` accepted it. */
+	/** Flush up to maxBatch fresh commands per frame. Returns whether send accepted the last frame. */
 	flush(): boolean;
 	/**
 	 * Confirm delivery of the latest sent batch on this binding by its last

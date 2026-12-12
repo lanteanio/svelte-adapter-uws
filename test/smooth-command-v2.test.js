@@ -847,6 +847,32 @@ describe('smoothCommandV2IngressCodec end-to-end with registerIngress', () => {
 });
 
 describe('smooth.command:2 re-entrant callbacks and command id limits', () => {
+	it.each([0, 1])('bounds fresh commands queued by send with %i redundant command', (redundantCommands) => {
+		const frames = [];
+		const decoder = createCommandV2DecoderState();
+		const bundler = createCommandBundler({
+			maxBatch: 2,
+			redundantCommands,
+			send(bytes) {
+				const frame = decodeSmoothCommandV2(bytes, decoder);
+				frames.push(frame.entries.map((entry) => entry.id));
+				if (frames.length === 1) {
+					for (let id = 3; id <= 7; id++) bundler.push(id, id);
+				}
+				return true;
+			}
+		});
+		bundler.push(1, 1);
+		bundler.push(2, 2);
+		expect(frames).toEqual(redundantCommands
+			? [[1, 2], [2, 3, 4], [4, 5, 6], [6, 7]]
+			: [[1, 2], [3, 4], [5, 6], [7]]);
+		expect(bundler.pendingCount).toBe(0);
+		expect(bundler.acknowledge(6)).toBe(false);
+		expect(bundler.acknowledge(7)).toBe(true);
+		bundler.destroy();
+	});
+
 	it('handles re-entrant reset(), destroy(), and push()+flush() inside createCommandBundler send()', () => {
 		// Case 1: re-entrant reset() inside send() suppresses stale commit and history recording.
 		const frames1 = [];

@@ -1379,8 +1379,16 @@ export function createCommandBundler(options) {
 					clearTimer(timer);
 					timer = null;
 				}
-				const fresh = pending;
-				pending = [];
+				// A send callback can enqueue several full frames before control
+				// returns. Leave the tail in pending so reset and destroy own it.
+				let fresh;
+				if (pending.length > maxBatch) {
+					fresh = pending.splice(0, maxBatch);
+					flushRequested = true;
+				} else {
+					fresh = pending;
+					pending = [];
+				}
 				let entries = fresh;
 				if (redundantCommands > 0 && history.length > 0) {
 					const firstFreshId = fresh[0].id;
@@ -1465,8 +1473,8 @@ export function createCommandBundler(options) {
 		},
 
 		/**
-		 * Flush all currently queued commands into one `CMD_OP_BATCH` frame.
-		 * Returns `true` when a frame was sent and accepted by `send`.
+		 * Flush queued commands in frames of at most `maxBatch` fresh inputs.
+		 * Returns whether `send` accepted the last frame.
 		 * @returns {boolean}
 		 */
 		flush,
