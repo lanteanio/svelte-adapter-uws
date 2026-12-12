@@ -219,7 +219,7 @@ export function assertCompression(bag, key, surface = `websocket.${key}`) {
 	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff) return;
 	throw new Error(
 		`${surface} must be a boolean or a uWS compression constant (a non-negative integer no greater than ${0x7fffffff}, such as ` +
-		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value)}. ` +
+		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value, { min: 0, max: 0x7fffffff })}. ` +
 		`Any other truthy value would silently enable SHARED_COMPRESSOR - including '0' or 'false' ` +
 		`from an environment variable, which would turn compression ON - and values above 32 bits wrap in native uWS.`
 	);

@@ -113,7 +113,7 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		['a host alias naming the origin', { ORIGIN: 'https://example.com', CANONICAL_HOST_ALIASES: 'example.com' }, 'TEST_PROXY_CANONICAL_HOST_ALIASES must not include the canonical TEST_PROXY_ORIGIN authority.'],
 		['a non-integer PORT', { PORT: 'eighty' }, 'TEST_PROXY_PORT must be a valid integer, got a string of 6 UTF-16 code units.', '"eighty"'],
 		['a negative SHUTDOWN_TIMEOUT', { SHUTDOWN_TIMEOUT: '-1' }, 'TEST_PROXY_SHUTDOWN_TIMEOUT must be >= 0, got a number below 0.', 'got -1'],
-		['an invalid CLUSTER_WORKERS', { CLUSTER_WORKERS: 'many' }, "[svelte-adapter-uws] Invalid CLUSTER_WORKERS value: 'many'. Use a positive integer or 'auto' in TEST_PROXY_CLUSTER_WORKERS."],
+		['an invalid CLUSTER_WORKERS', { CLUSTER_WORKERS: 'many' }, "[svelte-adapter-uws] Invalid CLUSTER_WORKERS value: 'a string of 4 UTF-16 code units'. Use a positive integer or 'auto' in TEST_PROXY_CLUSTER_WORKERS.", 'many'],
 		['an invalid CLUSTER_MODE', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'bogus' }, "[svelte-adapter-uws] Invalid CLUSTER_MODE: 'bogus'. Use 'reuseport' or 'acceptor' in TEST_PROXY_CLUSTER_MODE."]
 	])('refuses %s naming the prefixed setting', async (_name, settings, expected, omitted) => {
 		const { code, output } = await boot('hookcrashproxy', settings);

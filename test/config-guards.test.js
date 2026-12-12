@@ -353,6 +353,15 @@ describe('compression refuses a value the runtime would coerce to ON', () => {
 		});
 	}
 
+	it.each([
+		[-1, 'a number below 0'],
+		[2 ** 31, 'a number above 2147483647']
+	])('explains which compression bound %s crossed without echoing it', (compression, reason) => {
+		const serialize = () => serializeWsOptions({ compression }, false);
+		expect(serialize).toThrow(reason);
+		expect(serialize).not.toThrow(String(compression));
+	});
+
 	it('accepts booleans, uWS constants, and absence', () => {
 		expect(serializeWsOptions({ compression: true }, false).compression).toBe(true);
 		expect(serializeWsOptions({ compression: false }, false).compression).toBe(false);

@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
+import { parseDiagnostic } from '../src/observability.js';
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { hasUWS, EVAL_TIME_ENV, freePort, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -124,6 +125,9 @@ describeUWS('ADAPTER-ERR-CLUSTER-WORKER-ERROR', () => {
 		// The entry's event, with the primary still alive to print it.
 		await waitFor('error-reported', (text) => text.includes('event=cluster.worker-error'));
 		expect(output).toContain('A worker thread reported an error.');
+		const error = output.split(/\r?\n/).map(line => parseDiagnostic(line)?.record)
+			.find(record => record?.event === 'cluster.worker-error');
+		expect(error?.dataClass).toBe('application');
 
 		// Recovery, both halves the entry describes: the exit is charged
 		// against the slot's bounded budget, and a replacement registers -

@@ -69,11 +69,17 @@ function prefixedSettingHint(name) {
 	return ENV_PREFIX ? ' in ' + ENV_PREFIX + name : '';
 }
 
+function describeIntEnv(raw, min) {
+	if (raw.trim() === '') return 'a blank string';
+	const n = Number(raw);
+	return describeValue(Number.isFinite(n) ? n : raw, { min });
+}
+
 function parseIntEnv(name, raw, min) {
 	const trimmed = raw.trim();
 	const n = Number(trimmed);
 	if (trimmed === '' || !Number.isInteger(n)) {
-		const shape = trimmed === '' ? 'a blank string' : describeValue(Number.isFinite(n) ? n : raw);
+		const shape = describeIntEnv(raw, min);
 		throw new Error(`${ENV_PREFIX}${name} must be a valid integer, got ${shape}.`);
 	}
 	if (n < min) throw new Error(`${ENV_PREFIX}${name} must be >= ${min}, got ${describeValue(n, { min })}.`);
@@ -256,7 +262,7 @@ if (is_primary) {
 
 	if (isNaN(num) || num < 1) {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_WORKERS,
-			`${cluster_workers}'. Use a positive integer or 'auto'${prefixedSettingHint('CLUSTER_WORKERS')}.`));
+			`${describeIntEnv(cluster_workers, 1)}'. Use a positive integer or 'auto'${prefixedSettingHint('CLUSTER_WORKERS')}.`));
 		process.exit(1);
 	}
 
