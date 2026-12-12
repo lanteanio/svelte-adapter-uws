@@ -36,6 +36,52 @@ describe('README code-block contract', () => {
 		]);
 	});
 
+	it('resolves names in the scope of each reference, including object shorthand', () => {
+		const source = [
+			'```js run',
+			'export function open(ws) { return ws.getUserData(); }',
+			'export function close(socket) { return ws.getUserData(); }',
+			'```',
+			'```js run',
+			'{ const label = "inside"; }',
+			'const item = { label };',
+			'```'
+		].join('\n');
+		expect(checkExamples(sampleSources(source)).errors).toEqual([
+			expect.stringMatching(/README\.md:1: run fence must be executable .*identifiers ws\)/),
+			expect.stringMatching(/README\.md:5: run fence must be executable .*identifiers label\)/)
+		]);
+		const fixed = source.replace('close(socket)', 'close(ws)').replace('{ label }', '{ label: "outside" }');
+		expect(checkExamples(sampleSources(fixed)).errors).toEqual([]);
+	});
+
+	it.each(['js', 'typescript'])('rejects misspelled %s execution flags', language => {
+		const source = '```' + language + ' rum\nawait runSimBROKEN();\n```\n';
+		expect(checkExamples(sampleSources(source)).errors).toEqual([
+			expect.stringContaining('README.md:1: unknown fence flag rum')
+		]);
+	});
+
+	it('counts runtime statements independently of line breaks and comments', () => {
+		const source = [
+			'```js run',
+			'import "node:fs"; console.log(1);',
+			'```',
+			'```js run',
+			'// nothing to run',
+			'```',
+			'```ts run',
+			'type State = { value: number };',
+			'```'
+		].join('\n');
+		const { blocks, errors } = checkExamples(sampleSources(source));
+		expect(blocks.map(block => block.classification)).toEqual(['executed', 'syntax', 'syntax']);
+		expect(errors).toEqual([
+			expect.stringMatching(/README\.md:4: run fence must be executable .*no-runtime-code/),
+			expect.stringMatching(/README\.md:7: run fence must be executable .*no-runtime-code/)
+		]);
+	}, 60000);
+
 	it.each(['docs/adapter-options.md', 'docs/coalesced-delivery.md', 'docs/plugins.md', 'docs/smooth-authority.md'])('reports the fence or missing source in %s', (guide) => {
 		const sample = { ...sampleSources(''), [guide]: '# Authority\n\n```unknown\nexample\n```\n' };
 		expect(checkExamples(sample).errors).toEqual([expect.stringContaining(guide + ':3: no compiler channel for language unknown')]);

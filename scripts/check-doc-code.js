@@ -24,7 +24,7 @@
  *   browser-component      - Svelte component; requires a browser mount
  *   ambient-identifiers    - references identifiers supplied by surrounding
  *                            prose context (listed per block)
- *   type-declarations-only - no runtime statements to execute
+ *   no-runtime-code        - no runtime statements to execute
  *   external-service       - via a no-run marker; needs e.g. a database
  *   requires-browser       - via a no-run marker; needs browser-only globals
  *
@@ -165,11 +165,13 @@ export function inventoryMarkdown(source, document = 'README.md') {
 		}
 		if (token.type !== 'fence') continue;
 		const language = languageOf(token.info);
+		const flags = token.info.trim().split(/\s+/).slice(1);
 		const fenceLine = token.map?.[0] || 0;
 		const marker = fenceLine > 0 ? parseMarkerLine(lines[fenceLine - 1] || '') : null;
 		blocks.push({
 			document,
-			mustRun: token.info.trim().split(/\s+/).slice(1).includes('run'),
+			mustRun: flags.includes('run'),
+			unknownFlag: flags.find(flag => flag !== 'run'),
 			language,
 			line: fenceLine + 1,
 			section: headings.filter(Boolean).join(' > ') || 'Document',
@@ -228,112 +230,60 @@ export function syntaxProblem(block) {
 // Static module analysis (imports + free identifiers) for the runnable gate.
 // ---------------------------------------------------------------------------
 
-function walkAst(node, parent, key, visit) {
-	if (!node || typeof node.type !== 'string') return;
-	visit(node, parent, key);
-	for (const [childKey, value] of Object.entries(node)) {
-		if (childKey === 'type' || childKey === 'loc' || childKey === 'range') continue;
-		if (Array.isArray(value)) {
-			for (const item of value) walkAst(item, node, childKey, visit);
-		} else if (value && typeof value === 'object') {
-			walkAst(value, node, childKey, visit);
-		}
-	}
+// Bind only this module. Package imports are checked against the public
+// declarations separately, and no ambient names from the checkout should
+// change which examples run.
+function bindExample(file) {
+	const options = {
+		noResolve: true,
+		noLib: true,
+		types: [],
+		module: ts.ModuleKind.ESNext
+	};
+	const host = ts.createCompilerHost(options);
+	host.getSourceFile = name => name === file.fileName ? file : undefined;
+	host.resolveModuleNameLiterals = literals => literals.map(() => ({ resolvedModule: undefined }));
+	return ts.createProgram([file.fileName], options, host).getTypeChecker();
 }
 
-function patternNames(pattern, into) {
-	walkAst(pattern, null, null, (node, parent, key) => {
-		if (node.type !== 'Identifier') return;
-		if (parent?.type === 'Property' && key === 'key' && !parent.computed) return;
-		if (parent?.type === 'MemberExpression') return;
-		if (parent?.type === 'AssignmentPattern' && key === 'right') return;
-		into.add(node.name);
-	});
+function isReference(node) {
+	const parent = node.parent;
+	if (ts.isShorthandPropertyAssignment(parent)) return true;
+	if (parent.name === node || parent.propertyName === node) return false;
+	return !ts.isLabeledStatement(parent) && !ts.isBreakStatement(parent) && !ts.isContinueStatement(parent);
 }
 
-/**
- * Compute a JS/TS block's import specifiers and free (undeclared) identifiers.
- * TS content is transpiled (type semantics are checked separately by
- * typeCheckProblem). Declaration collection is scope-flat: a name declared
- * anywhere in the block counts as bound, which can only under-report frees;
- * execution in the packed harness is the final oracle.
- */
+function isRuntimeStatement(statement) {
+	if (ts.isEmptyStatement(statement)) return false;
+	if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) return false;
+	// Transpiling type declarations can leave an empty export.
+	if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause &&
+		ts.isNamedExports(statement.exportClause) && !statement.exportClause.elements.length) return false;
+	return true;
+}
+
 export function analyzeModule(block) {
-	let source = block.content;
-	if (block.language === 'ts') source = transpileTs(source);
-	let program;
-	try {
-		program = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
-	} catch (error) {
-		return { problem: error instanceof Error ? error.message.split('\n', 1)[0] : String(error) };
-	}
+	const source = block.language === 'ts' ? transpileTs(block.content) : block.content;
+	const file = ts.createSourceFile('example.ts', source, ts.ScriptTarget.Latest, true);
+	const checker = bindExample(file);
 	const imports = [];
+	const free = new Set();
 	let dynamicImport = false;
-	const declared = new Set();
-	const referenced = new Set();
-	walkAst(program, null, null, (node, parent, key) => {
-		switch (node.type) {
-			case 'ImportDeclaration':
-				imports.push(node.source.value);
-				break;
-			case 'ImportExpression':
-				if (node.source.type === 'Literal' && typeof node.source.value === 'string') {
-					imports.push(node.source.value);
-				} else {
-					dynamicImport = true;
-				}
-				break;
-			case 'ExportNamedDeclaration':
-			case 'ExportAllDeclaration':
-				if (node.source) imports.push(node.source.value);
-				break;
-			case 'ImportDefaultSpecifier':
-			case 'ImportSpecifier':
-			case 'ImportNamespaceSpecifier':
-				declared.add(node.local.name);
-				break;
-			case 'VariableDeclarator':
-				patternNames(node.id, declared);
-				break;
-			case 'FunctionDeclaration':
-			case 'FunctionExpression':
-			case 'ArrowFunctionExpression':
-				if (node.id) declared.add(node.id.name);
-				for (const param of node.params) patternNames(param, declared);
-				break;
-			case 'ClassDeclaration':
-			case 'ClassExpression':
-				if (node.id) declared.add(node.id.name);
-				break;
-			case 'CatchClause':
-				if (node.param) patternNames(node.param, declared);
-				break;
-			case 'Identifier': {
-				if (!parent) break;
-				if (parent.type === 'MemberExpression' && key === 'property' && !parent.computed) break;
-				if (parent.type === 'Property' && key === 'key' && !parent.computed) break;
-				if ((parent.type === 'PropertyDefinition' || parent.type === 'MethodDefinition') &&
-					key === 'key' && !parent.computed) break;
-				if (parent.type === 'ImportSpecifier' || parent.type === 'ImportDefaultSpecifier' ||
-					parent.type === 'ImportNamespaceSpecifier') break;
-				if (parent.type === 'ExportSpecifier') break;
-				if (parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' ||
-					parent.type === 'ContinueStatement') break;
-				if (parent.type === 'MetaProperty') break;
-				referenced.add(node.name);
-				break;
-			}
+	function visit(node) {
+		if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+			imports.push(node.moduleSpecifier.text);
+		} else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+			const [specifier] = node.arguments;
+			if (specifier && ts.isStringLiteralLike(specifier)) imports.push(specifier.text);
+			else dynamicImport = true;
+		} else if (ts.isIdentifier(node) && isReference(node) && !STANDARD_AMBIENT.has(node.text) &&
+			!checker.resolveName(node.text, node, ts.SymbolFlags.Value, false)) {
+			free.add(node.text);
 		}
-	});
-	const free = [...referenced].filter((name) => !declared.has(name) && !STANDARD_AMBIENT.has(name)).sort();
-	const runtimeSource = source
-		.replace(/^\s*export\s*\{\s*\}\s*;?\s*$/gm, '')
-		.replace(/^\s*import[^\n]*$/gm, '')
-		// The TS transpiler injects a bare "use strict" directive even when a
-		// block is types-only; a directive alone is not runtime code.
-		.replace(/^\s*(['"])use strict\1;?\s*$/gm, '')
-		.trim();
-	return { imports, free, dynamicImport, hasRuntimeCode: runtimeSource.length > 0 };
+		ts.forEachChild(node, visit);
+	}
+	visit(file);
+	return { imports, free: [...free].sort(), dynamicImport, hasRuntimeCode: file.statements.some(isRuntimeStatement) };
 }
 
 function isPackageSpecifier(specifier, packageName) {
@@ -692,6 +642,9 @@ export function classifyBlock(block, rootDirectory = root) {
 	const pkg = packageMeta(rootDirectory);
 	const where = block.document + ':' + block.line;
 	const marker = block.marker;
+	if ((block.language === 'js' || block.language === 'ts') && block.unknownFlag) {
+		return { errors: [where + ': unknown fence flag ' + block.unknownFlag + ' (expected run)'] };
+	}
 	if (marker?.error) return { errors: [where + ': ' + marker.error] };
 	if (COMMAND_LANGUAGES.has(block.language)) {
 		return { record: { classification: 'command', channel: 'manual-command' } };
@@ -753,9 +706,6 @@ export function classifyBlock(block, rootDirectory = root) {
 		return { record: { classification: 'syntax', channel: compiler, reason: 'not runnable: browser-component' } };
 	}
 	const analysis = analyzeModule(block);
-	if (analysis.problem) {
-		return { errors: [where + ': ' + compiler + ' failed: ' + analysis.problem] };
-	}
 	const { appContext } = splitSpecifiers(analysis.imports, pkg.name);
 	if (appContext.length || analysis.dynamicImport) {
 		const detail = appContext.length ? appContext.join(', ') : 'dynamic import';
@@ -790,7 +740,7 @@ export function classifyBlock(block, rootDirectory = root) {
 			record: {
 				classification: 'syntax',
 				channel: compiler,
-				reason: 'not runnable: type-declarations-only'
+				reason: 'not runnable: no-runtime-code'
 			}
 		};
 	}
