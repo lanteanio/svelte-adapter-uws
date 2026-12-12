@@ -1561,7 +1561,7 @@ function containsDynamicProducer(node) {
 function isAllowedFanoutCall(node) {
 	if (node.callee.type === 'Identifier') {
 		return node.callee.name === 'send' || node.callee.name === 'buildFrame' ||
-			node.callee.name === 'buildGenFrame' || node.callee.name === 'withEnvelopeEpoch';
+			node.callee.name === 'buildGenFrame';
 	}
 	if (node.callee.type !== 'MemberExpression') return false;
 	const object = node.callee.object;
@@ -1569,7 +1569,7 @@ function isAllowedFanoutCall(node) {
 	if (object?.type !== 'Identifier') return false;
 	if (object.name === 'ws') return property === 'getUserData';
 	if (object.name === 'subscriptions' || object.name === 'caps') return property === 'has';
-	if (object.name === 'frames' || object.name === 'epochFrames') return property === 'get' || property === 'set';
+	if (object.name === 'frames') return property === 'get' || property === 'set';
 	if (object.name === 'io') {
 		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' ||
 			(property === 'getEnvelope' && node.arguments.length === 0);
@@ -1832,7 +1832,7 @@ function assertFanoutCopyAuthority(source, functionName) {
 			if (gateBinding && object?.type === 'Identifier' && object.name === 'deliveryAuthorization' &&
 				(property === 'send' || property === 'publish')) return;
 			if (object?.type === 'Identifier' && object.name === 'console' && property === 'log') return;
-			if (object?.type === 'Identifier' && (object.name === 'frames' || object.name === 'epochFrames' || object.name === 'sharedFrameById' || object.name === 'sharedEpochFrameById') && property === 'set') return;
+			if (object?.type === 'Identifier' && (object.name === 'frames' || object.name === 'sharedFrameById') && property === 'set') return;
 		}
 		throw new Error(`${functionName} passes binary bytes to an uncounted consumer`);
 	});
