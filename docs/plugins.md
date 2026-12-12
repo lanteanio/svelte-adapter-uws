@@ -312,15 +312,14 @@ When the events already carry a sequence from your own source (a database change
 - `replay.replay()` and `since()` keep honouring an epoch you pass, so a client that sends a stale one cold-rehydrates after a generation change, as above. Otherwise `replay.replay()` on a topic that holds messages marks its end `truncated` for a cursor below the floor or past `seq`, so gaps in your numbering are never reported as lost messages. A topic that holds none (after a clear, an eviction or a restart) cannot tell and sends a plain end marker, as before, so pass the epoch to have a restart reported.
 - Generations and the transport epoch work exactly as above: an eviction, a clear or a process restart still starts a new generation and mints a fresh `platform.topicEpoch(topic)`, so a plain `onReplay()` client that kept an older cursor cold-rehydrates.
 
-A library that publishes through a buffer from `createReplay` can check for this before relying on it: an older adapter ignores the fifth argument and numbers the topic from its counter. Read the frozen `features` record through a namespace import, which an older adapter leaves undefined instead of failing to link:
+Check the installed buffer before passing a source sequence. An older provider can silently ignore the fifth argument. If the flag is absent or false, keep buffer offsets and application offsets separate.
 
-```js run
-import * as replayModule from "svelte-adapter-uws/plugins/replay";
-
-const callerSeq = replayModule.features?.callerSeq === true;
+<!-- doc-code: ambient names="replay" -->
+```js
+const callerSeq = replay.features?.callerSeq === true;
 ```
 
-`features` is frozen; a flag is added with the behaviour it names and is never removed or set false within a major version. It describes the buffers this module creates; a replay buffer from another package declares its own capabilities.
+The module's frozen `features` record describes instances its own factory creates. A wrapper should advertise `callerSeq` only if it preserves caller numbering and forwards `{ seq }` to a supporting provider. A wrapper that can switch providers should read the active provider's flag for each write.
 
 #### Publish outcomes and failure policy
 

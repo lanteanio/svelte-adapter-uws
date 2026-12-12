@@ -290,11 +290,8 @@ export async function authorizeReplay(ws, topic, platform, reqIdOrCallback, mayb
 const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
 
 /**
- * Capabilities a consumer may need to detect in the buffers createReplay
- * returns, one `true` flag each. A flag is added with the behaviour it names and is never
- * removed or set false within a major version. Read it through a namespace
- * import, so an older adapter without the export reads as undefined instead
- * of failing to link: `replayModule.features?.callerSeq === true`.
+ * Capabilities of buffers returned by createReplay. Check the installed
+ * buffer's features when the application can supply its own provider.
  *
  * - `callerSeq`: `publish(..., { seq })` stores and stamps the caller's seq.
  *   A buffer without the flag ignores the fifth argument and numbers the
@@ -367,6 +364,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
 
 /**
  * @typedef {Object} ReplayBuffer
+ * @property {typeof features} features - Capabilities of this buffer.
  * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => boolean} publish -
  *   Publish a message through the buffer. Stores it with a sequence number, then
  *   calls platform.publish() as normal. Returns the result of platform.publish().
@@ -966,6 +964,8 @@ export function createReplay(options = {}) {
 
 	/** @type {ReplayBuffer} */
 	const buffer = {
+		get features() { return features; },
+
 		publish(platform, topic, event, data, options) {
 			return publishWithObservation(platform, topic, event, data, options);
 		},

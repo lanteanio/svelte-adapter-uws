@@ -42,20 +42,10 @@ export interface ReplayRead {
 }
 
 /**
- * Capabilities a consumer may need to detect in the buffers `createReplay`
- * returns, one `true` flag each, frozen. A flag is added with the behaviour it
- * names and is never removed or set false within a major version. Read it
- * through a namespace import, so an older adapter without the export reads as
- * undefined instead of failing to link. A replay buffer from another package
- * declares its own capabilities.
- *
- * @example
- * ```js
- * import * as replayModule from 'svelte-adapter-uws/plugins/replay';
- * if (replayModule.features?.callerSeq !== true) {
- *   // publish(..., { seq }) would be ignored: number the topic another way
- * }
- * ```
+ * Capabilities of instances returned by `createReplay`. For an installed
+ * provider, check `buffer.features?.callerSeq === true` on the object
+ * receiving the write. Wrappers may forward this flag only if they also
+ * forward the caller's sequence and preserve its meaning.
  */
 export const features: Readonly<{
 	/**
@@ -263,10 +253,14 @@ export type ReplayPublishOutcome =
 export interface ReplayOutcomePublisher<
 	Outcome extends ReplayPublishOutcome | Promise<ReplayPublishOutcome> = ReplayPublishOutcome | Promise<ReplayPublishOutcome>
 > {
+	/** Absent on providers that make no promise about caller numbering. */
+	readonly features?: Readonly<{ callerSeq?: boolean }>;
 	publishOutcome(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): Outcome;
 }
 
 export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcome> {
+	readonly features: typeof features;
+
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
 	 * then calls `platform.publish()` as normal, stamped with that seq.

@@ -44,6 +44,42 @@ describe('replay features', () => {
 		expect(Object.isFrozen(replayModule.features)).toBe(true);
 		expect(() => { /** @type {any} */ (replayModule.features).callerSeq = false; }).toThrow(TypeError);
 		expect(replayModule.features.callerSeq).toBe(true);
+		const replay = createReplay();
+		expect(replay.features).toBe(replayModule.features);
+		expect(() => { replay.features = {}; }).toThrow(TypeError);
+		expect(replay.features.callerSeq).toBe(true);
+	});
+
+	it('chooses numbering on the installed provider, including wrappers', () => {
+		const platform = recordingPlatform();
+		const current = createReplay();
+		const other = createReplay();
+		const legacy = {
+			publish(p, t, e, data, options) {
+				expect(options).toBeUndefined();
+				return other.publish(p, t, e, data);
+			}
+		};
+		let installed = current;
+		const forwarding = {
+			get features() { return installed.features; },
+			publish(...args) { return installed.publish(...args); }
+		};
+		const opaque = { publish: current.publish };
+
+		function write(buffer, topic) {
+			const options = buffer.features?.callerSeq === true ? { seq: 42 } : undefined;
+			buffer.publish(platform, topic, 'row', null, options);
+		}
+		write(forwarding, 'provided');
+		installed = legacy;
+		expect(forwarding.features).toBeUndefined();
+		write(forwarding, 'older');
+		write(opaque, 'opaque');
+		expect(platform.published.map((p) => p.options.seq)).toEqual([42, 1, 1]);
+		expect(current.seq('provided')).toBe(42);
+		expect(other.seq('older')).toBe(1);
+		expect(current.seq('opaque')).toBe(1);
 	});
 });
 

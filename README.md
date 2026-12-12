@@ -2793,6 +2793,7 @@ See [Limitations](./docs/plugins.md#limitations).
 ### Replay (SSR gap)
 
 `svelte-adapter-uws/plugins/replay`, `svelte-adapter-uws/plugins/replay/client`: see [Replay (SSR gap)](./docs/plugins.md#replay-ssr-gap).
+Check `replay.features?.callerSeq === true` on the installed buffer before passing a source sequence.
 
 #### How it works
 

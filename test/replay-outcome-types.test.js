@@ -18,6 +18,12 @@ import type { Platform } from '../src/index.js';
 const hasOutcome: true = features.publishOutcome;
 const replay: ReplayBuffer = createReplay();
 declare const platform: Platform;
+const supported: true = replay.features.callerSeq;
+// @ts-expect-error The buffer's capability record is read-only.
+replay.features.callerSeq = false;
+// @ts-expect-error Replacing the whole record is also forbidden.
+replay.features = features;
+void supported;
 
 // Synchronous ReplayBuffer.publishOutcome returns ReplayPublishOutcome directly (never a Promise union).
 const syncOutcome: ReplayPublishOutcome = replay.publishOutcome(platform, 'chat', 'created', { id: 1 });
@@ -93,7 +99,8 @@ const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
 
 // Generic helper accepts both synchronous ReplayBuffer and asynchronous shared backends.
 async function publishAny(target: ReplayOutcomePublisher): Promise<number | null> {
-	return handleOutcome(await target.publishOutcome(platform, 'chat', 'msg', null));
+	const options = target.features?.callerSeq === true ? { seq: 42 } : undefined;
+	return handleOutcome(await target.publishOutcome(platform, 'chat', 'msg', null, options));
 }
 
 void hasOutcome;
