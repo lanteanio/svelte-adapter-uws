@@ -4395,7 +4395,7 @@ summary.failingSeeds; // every failing seed
 
 `faultMode` sets how fault injection is applied across the swarm: `'off'` runs each seed unfaulted, `'on'` layers `faultProfile` on every run, and `'random'` flips a per-seed seeded coin (`faultProbability`, default `0.25`) so one swarm covers both quiet and chaotic interleavings reproducibly. `checkRatio` re-runs a deterministically-chosen fraction through `replaySim` so a determinism regression fails the swarm distinctly from an invariant violation. Each run also carries an 8-hex-char structural `fingerprint`: if it ever changes for a fixed seed, determinism has regressed.
 
-The bundled runner reads the swarm config from the environment, stamps wall-clock metadata, writes a result JSON, and exits non-zero on any failure - the shape a scheduled CI job runs. The recorded `gitCommit` defaults to the checkout's `HEAD`, since a seed reproduces a run only alongside the revision it ran against; set `GIT_COMMIT` to override it, which is what a detached or synthesised CI checkout should do:
+Run `npm run sim:swarm` from a checkout of the adapter repository. The runner is absent from the published package. It reads the swarm config from the environment, stamps wall-clock metadata, writes a result JSON, and exits non-zero on any failure - the shape a scheduled CI job runs. The recorded `gitCommit` defaults to the checkout's `HEAD`, since a seed reproduces a run only alongside the revision it ran against; set `GIT_COMMIT` to override it, which is what a detached or synthesised CI checkout should do:
 
 ```sh
 DST_COUNT=1000 DST_FAULTS=random DST_CHECK_RATIO=0.05 \
@@ -4426,7 +4426,7 @@ report.ok; // false if any weighted seed's fingerprint drifted
 report.drifts; // [{ seed, weight, kind: 'changed'|'missing', golden, actual }], weight-desc
 ```
 
-A per-seed `weight` sets how much its drift counts against `maxDriftWeight`; `weight: 0` is a watch-list seed (drift is reported but never gates). The bundled runner verifies a committed corpus and re-blesses on demand:
+A per-seed `weight` sets how much its drift counts against `maxDriftWeight`; `weight: 0` is a watch-list seed (drift is reported but never gates). Run these commands from a checkout of the adapter repository. The published package omits both the runner and the committed corpus in `test/dst-goldens/`.
 
 ```sh
 npm run sim:golden               # verify HEAD against test/dst-goldens/*.json; exit 1 on drift
@@ -4437,7 +4437,7 @@ An intentional behavior change is blessed by re-running `--update` and committin
 
 #### Building blocks for custom harnesses
 
-`runSim` is itself composed from exported primitives, so a downstream package can assemble its own deterministic harness - for example, drive `createTestServer` over the in-memory server on the same virtual clock - instead of going through the bundled runner:
+`runSim` is itself composed from exported primitives, so a downstream package can assemble its own deterministic harness - for example, drive `createTestServer` over the in-memory server on the same virtual clock - without the checkout scripts:
 
 | Export | What it is and when to reach for it |
 | --- | --- |
