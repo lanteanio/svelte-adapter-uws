@@ -13,8 +13,9 @@ const ACCEPT = 32;
 const ACCEPT_ENCODING = 64;
 const OTHER = 128;
 const MALFORMED = 256;
-const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding'];
-const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING];
+const NO_TRANSFORM = 512;
+const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding', 'no-transform'];
+const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING, NO_TRANSFORM];
 
 /**
  * The flag of the list member `value[start, end)`, compared without regard
@@ -95,6 +96,17 @@ function listFlags(value) {
 		i++;
 	}
 	return flags;
+}
+
+/**
+ * A response can set credentials even when its request carried none.
+ * Respect the application's no-transform directive on every response.
+ * @param {Headers} headers
+ */
+export function responseMayBeCompressed(headers) {
+	if (headers.has('set-cookie')) return false;
+	const value = headers.get('cache-control');
+	return value === null || (listFlags(value) & (NO_TRANSFORM | MALFORMED)) === 0;
 }
 
 /**

@@ -349,7 +349,8 @@ export function originFromHeaders(headers, source) {
  * @param {string} port
  */
 function withPort(host, port) {
-	return host.replace(/:[0-9]*$/, '') + ':' + port;
+	// The URL parser compares ports as decimal, including a padded default.
+	return host.replace(/:[0-9]*$/, '') + ':' + port.replace(/^0+(?=[0-9])/, '');
 }
 
 /**

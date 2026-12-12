@@ -305,10 +305,8 @@ export function handleRequest(res, req) {
 	// Set onAborted BEFORE any async work (mandatory uWS pattern).
 	// readBody reads the state flag directly; the controller is the one the
 	// application's `request.signal` comes from, aborted here when the client
-	// goes away before its request body has arrived in full, as SvelteKit's
-	// Node adapter does - a form action that has its data finishes what it
-	// started. Only the SSR lane pays for it - every lane above answered
-	// without one.
+	// goes away before its request body has arrived in full. A form action
+	// that has its data can finish even if the response goes unread.
 	const state = acquireState();
 	const controller = openRequestSignal();
 	state.signal = controller.signal;

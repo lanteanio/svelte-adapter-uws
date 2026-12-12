@@ -23,10 +23,9 @@ export function releaseState(s) {
 /**
  * The AbortController an SSR or admin request's `request.signal` comes from,
  * registered while the request is in flight. It aborts when the client goes
- * away before its request body has arrived in full - always, for a request
- * without one - which is when SvelteKit's own Node adapter aborts it, and
- * when shutdown stops waiting for the request. An application that awaits
- * slow work can pass the signal on and stop with it.
+ * away during GET or HEAD, before a request body arrives in full, or
+ * when shutdown stops waiting for the request. An
+ * application that awaits slow work can pass the signal on and stop with it.
  */
 export function openRequestSignal() {
 	const controller = new AbortController();

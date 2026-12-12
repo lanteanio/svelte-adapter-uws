@@ -197,6 +197,26 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 	describe('RFC 9110 8.8.3.3 strong-ETag weakening on dynamically compressed responses', () => {
 		const html = '<html><body>' + 'hello dynamic ssr compression '.repeat(120) + '</body></html>';
 
+		it.each([
+			['set-cookie', 'session=value'],
+			['cache-control', 'public, No-Transform, max-age=60']
+		])('preserves the original bytes and validator for %s', async (name, value) => {
+			const rec = createRecorder();
+			const res = singleChunkResponse(html, { 'content-type': 'text/html', etag: '"original"', [name]: value });
+			await writeResponse(rec.res, res, { aborted: false }, 'br, gzip');
+			expect(headerOf(rec, name)).toBe(value);
+			expect(headerOf(rec, 'content-encoding')).toBeUndefined();
+			expect(headerOf(rec, 'etag')).toBe('"original"');
+			expect(Buffer.from(rec.body).toString()).toBe(html);
+		});
+
+		it('keeps compressing when no-transform appears only in a quoted extension', async () => {
+			const rec = createRecorder();
+			const res = singleChunkResponse(html, { 'content-type': 'text/html', 'cache-control': 'extra="one, no-transform, two"' });
+			await writeResponse(rec.res, res, { aborted: false }, 'gzip');
+			expect(headerOf(rec, 'content-encoding')).toBe('gzip');
+		});
+
 		it('weakens a strong ETag when dynamically compressed with brotli', async () => {
 			const rec = createRecorder();
 			const res = singleChunkResponse(html, { 'content-type': 'text/html; charset=utf-8', etag: '"strong-br"' });

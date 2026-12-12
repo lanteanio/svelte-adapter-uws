@@ -16,7 +16,7 @@ import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
-import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
@@ -1552,7 +1552,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				// MAX_DYNAMIC_COMPRESS_BYTES skip synchronous compression so a
 				// multi-megabyte dynamic response cannot stall the event loop.
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && body.byteLength <= MAX_DYNAMIC_COMPRESS_BYTES &&
-					response.status !== 206 && !response.headers.has('content-encoding') && !declaresOtherLength(response, body)) {
+					response.status !== 206 && !response.headers.has('content-encoding') && !declaresOtherLength(response, body) &&
+					responseMayBeCompressed(response.headers)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
 					const ct = semi === -1 ? ctRaw : ctRaw.slice(0, semi).trimEnd();

@@ -1,7 +1,6 @@
 // `request.signal` on the built runtime aborts when the client goes away before
-// its request body has arrived in full - always, for a request without one -
-// which is when SvelteKit's own Node adapter aborts it, and when shutdown stops
-// waiting for the request. A request whose response completes never sees it.
+// its request body has arrived in full - always, for GET and HEAD -
+// and when shutdown stops waiting for the request. A request whose response completes never sees it.
 //
 // The runtime runs in this process, so the fixture routes record what their
 // signal did on globalThis, including a count of handlers that have begun
@@ -68,7 +67,7 @@ describeUWS('request.signal on an SSR route', () => {
 		expect(aborts().length).toBe(before);
 	});
 
-	it('does not abort a request whose body arrived in full, as the Node adapter does not', async () => {
+	it('lets a form action finish on disconnect once its body arrived in full', async () => {
 		const before = aborts().length;
 		const began = started();
 		const socket = openRequest(server.port, post('/slow-hold?ms=400', 3), 'abc');
