@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { deliverStatefulWireBatch } from '../src/runtime/handler/wire-fanout.js';
+import { deliverStatefulWireBatch, statefulEnvelopeLength, statefulWireData } from '../src/runtime/handler/wire-fanout.js';
+import { completeSerializedEnvelope } from '../src/runtime/utils/epoch.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { WS_SUBSCRIPTIONS, WS_CAPS } from '../src/runtime/utils/ws-symbols.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -24,6 +25,20 @@ function makeMockWs(topic, caps = []) {
 		close() {}
 	};
 }
+
+it('charges the complete JSON length even when a stateful envelope stays lazy', () => {
+	const prefix = '{"topic":"example","event":"data","data":';
+	for (const data of [null, undefined, true, false, -0, 0.000000321, NaN, Infinity, '?', { value: 42 }]) {
+		const json = statefulWireData(data);
+		expect(json).toBe(JSON.stringify(data ?? null));
+		for (const seq of [null, 1, 123, Number.MAX_SAFE_INTEGER]) {
+			for (const epoch of [null, 0, 4294967295]) {
+				expect(statefulEnvelopeLength(prefix, json, seq, epoch))
+					.toBe(completeSerializedEnvelope(prefix + json, seq, null, epoch).length);
+			}
+		}
+	}
+});
 
 describe('deliverStatefulWireBatch zero-clone exclusion pass', () => {
 	const CAP = 'test.zero-clone:1';

@@ -1,9 +1,49 @@
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
-import { WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
+import { FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
+import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
 
 const SEND_THROWN = 3;
+
+// Stateful encoders may decline after a stamp. Snapshot every value that
+// can run a serializer or fail before then. Numbers and booleans have fixed
+// JSON spellings independent of the application's prototypes.
+/** @param {unknown} data */
+export function statefulWireData(data) {
+	if (typeof data === 'number') return Number.isFinite(data) ? String(data) : 'null';
+	if (data == null) return 'null';
+	if (typeof data === 'boolean') return data ? 'true' : 'false';
+	return envelopeData(data);
+}
+
+// The unmetered lane charges UTF-16 code units. Count the same suffix as
+// completeSerializedEnvelope without allocating the complete envelope.
+/** @param {string} prefix @param {string} json @param {number | null} seq @param {number | null} epoch */
+export function statefulEnvelopeLength(prefix, json, seq, epoch) {
+	const size = prefix.length + json.length + 1;
+	if (seq === null) return size;
+	return size + ',"seq":'.length + String(seq).length +
+		(epoch === null ? 0 : ',"epoch":'.length + String(epoch).length);
+}
+
+/**
+ * Replace serialized values with complete envelopes on the first JSON
+ * delivery, including a resume that started during serialization.
+ * @param {string[]} values @param {string} prefix @param {number[]} seqs @param {number | null} epoch
+ */
+export function statefulEnvelopeReader(values, prefix, seqs, epoch) {
+	let ready = false;
+	return (index) => {
+		if (!ready) {
+			for (let i = 0; i < values.length; i++) {
+				values[i] = completeSerializedEnvelope(prefix + values[i], seqs[i] || null, null, epoch);
+			}
+			ready = true;
+		}
+		return values[index];
+	};
+}
 
 function send(io, ws, value, binary, cache = io.cache) {
 	if (io.send) return io.send(ws, value, binary, io.topic, cache);
@@ -119,6 +159,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   epoch?: number | null,
  *   excludes?: unknown[] | null,
  *   includedCount?: number,
+ *   native?: boolean,
  *   state: any,
  *   ws: any,
  *   ud: any,
@@ -165,7 +206,37 @@ export function deliverStatefulWireBatch(io) {
 	} else {
 		updates = io.datas;
 	}
-	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
+	// Borrow only across the synchronous native delivery. A custom send,
+	// a newly installed policy or a retained payload must own its bytes.
+	const encoder = io.native && !deliveryAuthorization.armed ? io.wire[FRAME_ENCODER] : null;
+	const scratch = encoder && encoder.encode === io.wire.encode ? borrowFrameWriter() : null;
+	let payload;
+	try {
+		payload = scratch
+			? encoder.write(io.event + '-batch', { updates }, io.state, scratch)
+			: io.wire.encode(io.event + '-batch', { updates }, io.state);
+		if (payload != null) {
+			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
+			const id = io.ensureId(io.ws, io.ud, io.topic);
+			if (id !== -1) {
+				const seq = io.seqs[lastIncluded];
+				const writer = scratch && !deliveryAuthorization.armed ? scratch : undefined;
+				const frame = epoch !== null && seq > 0
+					? buildGenFrame(schemaVersion, id, seq, epoch, payload, writer)
+					: buildFrame(frameVersion, id, seq, payload, writer);
+				let result;
+				if (writer) {
+					try { result = sendBorrowedFrame(io.ws, frame, io.compress, io.topic); }
+					catch { if (io.counters) io.counters.closedWsAborts++; return SEND_THROWN; }
+				} else result = send(io, io.ws, frame, true);
+				if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
+				return result;
+			}
+			io.poison(io.ws, io.ud, io.wire.capability);
+		}
+	} finally {
+		if (scratch) scratch.release();
+	}
 
 	const jsonEnvAt = (i) => io.getEnvelope ? io.getEnvelope(i) : io.envelopes[i];
 	const jsonCacheAt = (i) => io.getCache ? io.getCache(i) : io.caches?.[i];
@@ -210,13 +281,5 @@ export function deliverStatefulWireBatch(io) {
 		return result;
 	}
 
-	if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-	const id = io.ensureId(io.ws, io.ud, io.topic);
-	if (id === -1) {
-		io.poison(io.ws, io.ud, io.wire.capability);
-		return sendJsonFrom(0);
-	}
-	const result = send(io, io.ws, buildEntryFrame(id, io.seqs[lastIncluded], payload), true);
-	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
-	return result;
+	return sendJsonFrom(0);
 }

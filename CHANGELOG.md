@@ -149,6 +149,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update the channel when the server skips binary encoding.
 - If backpressure drops a committed wire-id retirement, the server asks
   the client to reconnect with code 1013 so stale mappings cannot accumulate.
+- Stateful wire updates can defer JSON envelope assembly until a reader
+  needs it. Values that can fail serialization still run before the first
+  sequence number is assigned. Smooth update batches reuse native frame
+  storage on synchronous sends.
 - A shared stateless wire codec can skip JSON on its first publish when all
   subscribers accept the binary announcement. A client that needs JSON
   still causes serialization before any data frame is stamped.

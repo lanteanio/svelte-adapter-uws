@@ -49,7 +49,7 @@ const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, MAX_SHARED_TOPICS } from './shared-wire-id.js';
-import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';
+import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
@@ -787,6 +787,7 @@ export const platform = {
 			// serializes for it; the relay receive half has no caller to refuse
 			// and keeps the skip. A batch entry was decided by its batch before
 			// the batch stamped anything.
+			let statefulJson = null;
 			let needEnvelope = true;
 			if (prepared !== null) {
 				needEnvelope = false;
@@ -802,6 +803,9 @@ export const platform = {
 							needEnvelope = false;
 						}
 					}
+				} else if (!isRelay && !statefulDeclined && !egressGate.bytesArmed) {
+					statefulJson = statefulWireData(data);
+					needEnvelope = false;
 				} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
 					needEnvelope = false;
 				}
@@ -843,7 +847,7 @@ export const platform = {
 			const lateEnvelope = () => {
 				if (envelope === null && !envelopeMissing) {
 					try {
-						envelope = completeSerializedEnvelope(prefix + envelopeData(data), seq, null, epoch);
+						envelope = completeSerializedEnvelope(prefix + (statefulJson ?? envelopeData(data)), seq, null, epoch);
 					} catch {
 						envelopeMissing = true;
 						return null;
@@ -926,13 +930,12 @@ export const platform = {
 
 			// Stateful codec (per-connection dictionary / apply-state)
 			if (wire.state) {
-				// The origin always holds the envelope here (see needEnvelope), so
-				// the publish is charged at its size, as on the JSON lanes: the
-				// binary frames are recipient-specific. A relayed frame was charged
-				// on the worker that published it.
+				// Charge at the JSON envelope size even if all sends are binary.
+				// Exact UTF-8 accounting uses the complete prebuilt envelope.
 				if (!isRelay) {
-					const chargedEnvelope = envelope;
-					chargePublishEgress(topic, egressTenant, 1, recipients, chargedEnvelope.length, chargeableBytes(chargedEnvelope, recipients));
+					const size = statefulJson === null ? envelope.length : statefulEnvelopeLength(prefix, statefulJson, seq, epoch);
+					const bytes = statefulJson === null ? chargeableBytes(envelope, recipients) : size * recipients;
+					chargePublishEgress(topic, egressTenant, 1, recipients, size, bytes);
 				}
 				let sharedPayload;
 				let sharedEncoded = false;
@@ -1566,15 +1569,16 @@ export const platform = {
 			// entries ahead of it, so a refused batch leaves no seq gap. This lane
 			// always needs the JSON form, whoever is connected: the stateful codec
 			// may decline any entry for any connection during the walk, after the
-			// stamp. The bodies reuse `envs`, which the loop below overwrites with
-			// the envelopes. Serialization reads the snapshot, never the caller:
+			// stamp. Keep just the serialized values until a reader needs the
+			// envelopes. Serialization reads the snapshot, never the caller:
 			// application code has already run by the second iteration.
 			const prefix = envelopePrefix(topic, event);
 			const batchDeclined = codecDeclinesWireBatch(wire, event, datas, false);
 			const effectiveRelayCap = batchDeclined ? undefined : relayCap;
 			const needsEncodeData = !batchDeclined && needsData;
+			const deferEnvelopes = !batchDeclined && !relayed && !egressGate.bytesArmed && resumeBuffers.size === 0 && needsEncodeData;
 			const envs = new Array(count);
-			for (let i = 0; i < count; i++) envs[i] = prefix + (wireJson ? wireJson[i] : envelopeData(datas[i]));
+			for (let i = 0; i < count; i++) envs[i] = wireJson ? wireJson[i] : statefulWireData(datas[i]);
 			for (let i = 0; i < count; i++) {
 				// A resolved entry seq overrides the shared options for this entry:
 				// an explicit value (already validated in the snapshot pass) is
@@ -1595,7 +1599,13 @@ export const platform = {
 				if (seq !== null && (highestSeq === null || seq > highestSeq)) highestSeq = seq;
 				batchMessages++;
 				if (seq !== null && batchEpoch === null) batchEpoch = epochOption ?? readPublishEpoch(this, topic, topicEpochValue);
-				const envelope = completeSerializedEnvelope(envs[i], seq, null, seq !== null ? batchEpoch : null);
+				if (deferEnvelopes) {
+					const size = statefulEnvelopeLength(prefix, envs[i], seq, batchEpoch);
+					batchBytes += size;
+					batchWireBytes += size * Math.max(0, recipients - (exDeduct === null ? 0 : exDeduct[i]));
+					continue;
+				}
+				const envelope = completeSerializedEnvelope(prefix + envs[i], seq, null, seq !== null ? batchEpoch : null);
 				fatal(envelope.length > 0, 'envelope.empty', null);
 				batchBytes += envelope.length;
 				// Per-entry wire bytes: the envelope's UTF-8 encoding times the
@@ -1635,8 +1645,9 @@ export const platform = {
 
 			// Resume cutover in flight: hold the per-entry JSON envelopes a caps-less
 			// resuming subscriber would receive from this stateful batch.
+			const envelopeAt = deferEnvelopes ? statefulEnvelopeReader(envs, prefix, seqs, batchEpoch) : undefined;
 			if (resumeBuffers.size > 0) {
-				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envs[i], compress, seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
+				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envelopeAt ? envelopeAt(i) : envs[i], compress, seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
 			}
 			// One parse cache per entry, allocated lazily on first JSON delivery so
 			// binary-only batches allocate no caches and each JSON envelope parses once.
@@ -1648,7 +1659,7 @@ export const platform = {
 			const sendJsonEntries = (ws, excluded) => {
 				for (let i = 0; i < count; i++) {
 					if (excluded && excludes[i] === ws) continue;
-					const env = envs[i];
+					const env = envelopeAt ? envelopeAt(i) : envs[i];
 					const cache = cacheAt(i);
 					try { deliveryAuthorization.send(ws, env, false, compress, null, cache); } catch { counters.closedWsAborts++; return; }
 				}
@@ -1668,7 +1679,7 @@ export const platform = {
 			// publishWire calls.
 			if (!anyExclude && (batchDeclined || !capCounts.has(wire.capability))) {
 				for (let i = 0; i < count; i++) {
-					const result = publishJsonFanout(topic, envs[i], compress);
+					const result = publishJsonFanout(topic, envelopeAt ? envelopeAt(i) : envs[i], compress);
 					counters.publishOutcomeHook?.(result);
 				}
 
@@ -1699,7 +1710,7 @@ export const platform = {
 						continue;
 					}
 					deliverStatefulWireBatch({
-						wire, event, datas, envelopes: envs,
+						wire, event, datas, envelopes: envs, getEnvelope: envelopeAt, native: true,
 						getCache: jsonCaches === null ? undefined : cacheAt,
 						seqs, epoch: batchEpoch,
 						excludes: excluded ? excludes : null,

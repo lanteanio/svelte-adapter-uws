@@ -26,7 +26,7 @@ import { readResponseBytes, discardResponseBody } from './runtime/handler/respon
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
-import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
+import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
@@ -2299,6 +2299,7 @@ export async function createTestServer(options = {}) {
 				// Whether this call needs the JSON form, decided once before the
 				// stamp exactly as production decides it: a stateful codec at the
 				// origin always does, and a batch entry keeps its batch's decision.
+				let statefulJson = null;
 				let needEnvelope = true;
 				if (prepared !== null) {
 					needEnvelope = false;
@@ -2314,6 +2315,9 @@ export async function createTestServer(options = {}) {
 								needEnvelope = false;
 							}
 						}
+					} else if (!isRelay && !statefulDeclined && !egressAccountT.bytesEnabled) {
+						statefulJson = statefulWireData(data);
+						needEnvelope = false;
 					} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
 						needEnvelope = false;
 					}
@@ -2331,7 +2335,7 @@ export async function createTestServer(options = {}) {
 				let envMissing = false;
 				const lateEnv = () => {
 					if (env === null && !envMissing) {
-						try { env = completeSerializedEnvelope(prefix + envelopeData(data), seq, null, epoch); }
+						try { env = completeSerializedEnvelope(prefix + (statefulJson ?? envelopeData(data)), seq, null, epoch); }
 						catch { envMissing = true; }
 					}
 					return env;
@@ -2386,8 +2390,12 @@ export async function createTestServer(options = {}) {
 					return delivered;
 				}
 				if (wire.state) {
-					// The origin always holds the envelope here, as production.
-					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(/** @type {string} */ (env), recipients));
+					if (!isRelay) {
+						const bytes = statefulJson === null
+							? chargeableBytes(env, recipients)
+							: statefulEnvelopeLength(prefix, statefulJson, seq, epoch) * recipients;
+						chargeEgressT(topic, egressTenant, 1, recipients, bytes);
+					}
 					let sharedPayload;
 					let sharedEncoded = false;
 					/** @type {Map<number, Uint8Array> | null} */
@@ -2814,8 +2822,9 @@ export async function createTestServer(options = {}) {
 				// Every entry serializes before any is stamped, whoever is connected, as
 				// production: a later value with no JSON form refuses the batch with no
 				// seq taken.
+				const deferEnvelopes = !batchDeclined && !batchRelayedT && !egressAccountT.bytesEnabled && resumeBuffersT.size === 0 && capCountsT.has(wire.capability);
 				const envs = new Array(count);
-				for (let i = 0; i < count; i++) envs[i] = prefix + (wireJson ? wireJson[i] : envelopeData(datas[i]));
+				for (let i = 0; i < count; i++) envs[i] = wireJson ? wireJson[i] : statefulWireData(datas[i]);
 				let batchEpoch = null;
 				for (let i = 0; i < count; i++) {
 					// A resolved entry seq overrides the shared options: an explicit
@@ -2832,15 +2841,21 @@ export async function createTestServer(options = {}) {
 					: resolvedEntry;
 					seqs[i] = seq == null ? 0 : seq;
 					if (seq !== null && batchEpoch === null) batchEpoch = epochOption ?? readPublishEpoch(this, topic, topicEpochValue);
-					envs[i] = completeSerializedEnvelope(envs[i], seq, null, seq === null ? null : batchEpoch);
+					if (deferEnvelopes) {
+						const size = statefulEnvelopeLength(prefix, envs[i], seq, batchEpoch);
+						batchWireBytes += size * Math.max(0, recipients - (exDeduct === null ? 0 : exDeduct[i]));
+						continue;
+					}
+					envs[i] = completeSerializedEnvelope(prefix + envs[i], seq, null, seq === null ? null : batchEpoch);
 					batchWireBytes += chargeableBytes(envs[i], recipients - (exDeduct === null ? 0 : exDeduct[i]));
 				}
 				// One charge for the whole admitted batch: N logical publishes under
 				// one decision, envelope-priced (the stateful batch frame is
 				// recipient-specific) - as production.
 				chargeEgressT(topic, egressTenant, count, deliveries, batchWireBytes);
+				const envelopeAt = deferEnvelopes ? statefulEnvelopeReader(envs, prefix, seqs, batchEpoch) : undefined;
 				if (resumeBuffersT.size > 0) {
-					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envs[i], seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
+					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envelopeAt ? envelopeAt(i) : envs[i], seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
 				}
 				const jsonCachesT = deliveryAuthorization.armed ? new Array(count).fill(null) : null;
 				const cacheAtT = (index) => {
@@ -2851,7 +2866,7 @@ export async function createTestServer(options = {}) {
 					const len = idxList === null ? count : idxList.length;
 					for (let i = 0; i < len; i++) {
 						const orig = idxList === null ? i : idxList[i];
-						sendWireFanoutT(ws, envs[orig], false, topic, cacheAtT(orig));
+						sendWireFanoutT(ws, envelopeAt ? envelopeAt(orig) : envs[orig], false, topic, cacheAtT(orig));
 					}
 				};
 				const reportCommitsT = () => {
@@ -2865,7 +2880,7 @@ export async function createTestServer(options = {}) {
 				if (!anyExclude && (batchDeclined || !capCountsT.has(wire.capability))) {
 					let delivered = false;
 					for (let i = 0; i < count; i++) {
-						delivered = publishJsonFanoutT(topic, envs[i], true) || delivered;
+						delivered = publishJsonFanoutT(topic, envelopeAt ? envelopeAt(i) : envs[i], true) || delivered;
 					}
 					reportCommitsT();
 					return chaos.scenario === null ? true : delivered;
@@ -2896,8 +2911,8 @@ export async function createTestServer(options = {}) {
 					const state = ensureWireStateT(ws, ud, wire);
 					if (state == null) { sendJsonForT(ws, idxList); delivered = true; continue; }
 					deliverStatefulWireBatch({
-						wire, event, datas: dataList, envelopes: null,
-						getEnvelope: idxList === null ? (i) => envs[i] : (i) => envs[idxList[i]],
+						wire, event, datas: dataList, envelopes: envs,
+						getEnvelope: idxList === null ? envelopeAt : (i) => envelopeAt ? envelopeAt(idxList[i]) : envs[idxList[i]],
 						getCache: jsonCachesT === null ? undefined : idxList === null ? cacheAtT : (i) => cacheAtT(idxList[i]),
 						seqs: seqList, epoch: batchEpoch,
 						state, ws, ud, topic, ensureId: ensureWireIdT,

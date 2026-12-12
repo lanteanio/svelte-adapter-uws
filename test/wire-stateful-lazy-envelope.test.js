@@ -276,6 +276,62 @@ for (const surface of ['production', 'testing']) {
 			}
 		});
 
+		it('keeps stateful frames held by a send wrapper across update batches', async () => {
+			const topic = 'retained-updates-' + ++serial;
+			const codec = createSmoothWireCodec({ timeSource: () => 5000 });
+			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
+			const frames = [];
+			const send = peer.socket.send;
+			peer.socket.send = function (payload, binary, compress) {
+				if (binary) frames.push(payload);
+				return send.call(this, payload, binary, compress);
+			};
+			try {
+				for (const x of [1, 2, 3]) {
+					platform.publishWireBatch(topic, 'update', [
+						{ data: { key: 'p', data: { x, y: 1 } } },
+						{ data: { key: 'q', data: { x: 2, y: x } } }
+					], codec, { seq: x === 1 ? false : true });
+				}
+				await barrier(peer);
+				const dict = new SmoothDecodeDict();
+				const updates = frames.map(frame => decodeSmooth(parseBinaryFrame(frame).payload, dict)?.data?.updates);
+				expect(updates.map(rows => rows.map(row => row.data))).toEqual([1, 2, 3].map(x => [{ x, y: 1 }, { x: 2, y: x }]));
+				expect(frames.map(frame => parseBinaryFrame(frame).seq)).toEqual([0, 2, 4]);
+			} finally {
+				peer.socket.send = send;
+				await closeAll(peer);
+			}
+		});
+
+		it('avoids JSON.stringify on scalar state while keeping exact fallback values', async () => {
+			const topic = 'stateful-scalar-' + ++serial;
+			const codec = {
+				capability: 'scalar:1', schemaVersion: 1, state: { onAttach: () => ({}) },
+				encode: () => Uint8Array.of(7)
+			};
+			const peer = await connect([topic], [codec.capability]);
+			const original = JSON.stringify;
+			let serializations = 0;
+			const spy = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+				if (value === 709 || value === 710 || value === 711) serializations++;
+				return original(value, ...args);
+			});
+			try {
+				platform.publishWire(topic, 'tick', 709, codec);
+				platform.publishWireBatch(topic, 'tick', [{ data: 710 }, { data: 711 }], codec);
+				expect(serializations).toBe(0);
+				codec.encode = () => null;
+				platform.publishWireBatch(topic, 'tick', [{ data: -0 }, { data: NaN }, { data: true }], codec);
+				await barrier(peer);
+				expect(peer.binaryFrames.map(f => f.seq)).toEqual([1, 3]);
+				expect(dataFrames(peer.client, topic).map(f => [f.data, f.seq])).toEqual([[0, 4], [null, 5], [true, 6]]);
+			} finally {
+				spy.mockRestore();
+				await closeAll(peer);
+			}
+		});
+
 		it('serializes a stateful publish once before the stamp, whoever is connected', async () => {
 			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });
 			const topic = 'stateful-json-form-' + ++serial;

@@ -2904,7 +2904,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	}, 15_000);
 
 	it('rejects byte prototype writes outside publishWire', () => {
-		const marker = "import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './wire-fanout.js';";
+		const marker = "} from './wire-fanout.js';";
 		const mutation =
 			'const nativeSet = Uint8Array.prototype.set;\n' +
 			'Uint8Array.prototype.set = function(source, offset) {\n' +
@@ -3250,7 +3250,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(() => assertDeliveryGateCopyAuthority(parseFirst)).toThrow('binary branch');
 
 		// The consumers trust the boundary only under its imported name.
-		const fanoutImport = "import { deliveryAuthorization } from './delivery-authorization.js';";
+		const fanoutImport = "import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';";
 		const importLine = "import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';";
 		expect(PLATFORM_SOURCE).toContain(importLine);
 		expect(FANOUT_SOURCE).toContain(fanoutImport);
@@ -3259,7 +3259,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			PLATFORM_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';"),
 			PLATFORM_SOURCE.replace(importLine, "import { other as deliveryAuthorization } from './delivery-authorization.js';"),
 			PLATFORM_SOURCE.replace(method, method + '\n const sendBorrowedFrame = (ws, f) => f.slice();'),
-			PLATFORM_SOURCE.replace(importLine, fanoutImport),
+			PLATFORM_SOURCE.replace(importLine, "import { deliveryAuthorization } from './delivery-authorization.js';"),
 			PLATFORM_SOURCE.replace(method, method + '\n const deliveryAuthorization = { send: (ws, f) => f.slice() };')
 		]) {
 			expect(altered).not.toBe(PLATFORM_SOURCE);
