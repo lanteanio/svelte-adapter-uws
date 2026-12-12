@@ -706,7 +706,7 @@ export function normalizeEgressOptions(input) {
 }
 
 /**
- * The number of bytes a `0x03` binary frame puts on the wire for one
+ * The number of bytes a topic binary frame puts on the wire for one
  * recipient. The shared lane knows the topic id. A per-connection walk
  * charges a one-byte id because the actual id varies between recipients.
  *
@@ -715,10 +715,18 @@ export function normalizeEgressOptions(input) {
  * @param {boolean} [noSeq] - the frame omits a zero seq (`WIRE_FLAG_NO_SEQ`),
  *   which only a recipient that negotiated `wire.noseq:1` is sent
  * @param {number} [topicId] - shared topic id, when known
+ * @param {number | null} [epoch] - topic generation on a numbered frame
  * @returns {number}
  */
-export function binaryFrameChargeBytes(payloadLength, seq, noSeq = false, topicId = 1) {
+export function binaryFrameChargeBytes(payloadLength, seq, noSeq = false, topicId = 1, epoch = null) {
 	let base = 3 + payloadLength;
+	if (seq > 0 && epoch != null) {
+		base++;
+		while (epoch > 0x7f) {
+			base++;
+			epoch = Math.floor(epoch / 128);
+		}
+	}
 	while (topicId > 0x7f) {
 		base++;
 		topicId = Math.floor(topicId / 128);
