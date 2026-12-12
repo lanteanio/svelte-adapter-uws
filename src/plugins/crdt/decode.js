@@ -100,6 +100,7 @@ export function encodeCrdtIngressUpdate(update, mountId = 0) {
  * `{ mountId, bytes }` where `bytes` is a zero-copy subarray of `payload`.
  * Returns null on an unknown schema version, a malformed/out-of-range
  * `mountId`, or an empty update tail.
+ * Copy `bytes` before retaining them beyond the synchronous ingress route.
  *
  * @param {Uint8Array} payload
  * @param {number} [schemaVersion]

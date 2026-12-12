@@ -10,9 +10,7 @@ import {
 	encodePresence,
 	decodePresence,
 	PRESENCE_CAPABILITY,
-	PRESENCE_CAPABILITY_V2,
-	PRESENCE_SCHEMA_VERSION,
-	PRESENCE_SCHEMA_VERSION_V2
+	PRESENCE_SCHEMA_VERSION
 } from '../src/plugins/presence/codec.js';
 
 const SV = PRESENCE_SCHEMA_VERSION;
@@ -34,18 +32,6 @@ describe('presence binary wire (presence.protocol:1)', () => {
 
 		expect(rt('diff', { joins: { '3': { id: '3', name: 'Cara' } }, leaves: { '2': { id: '2', name: 'Bob' } } }).out)
 			.toEqual({ event: 'diff', data: { joins: { '3': { id: '3', name: 'Cara' } }, leaves: { '2': { id: '2', name: 'Bob' } } } });
-	});
-
-	it('falls back to JSON for an update-bearing diff (the field-level `updates` is JSON-only)', () => {
-		// The binary DIFF op is `{joins, leaves}` by schema 1, so a diff carrying a
-		// field-level `updates` map returns null (JSON fallback) - `updates` is
-		// never silently dropped. A binary-capable client merges it from the JSON
-		// frame the same way.
-		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } })).toBeNull();
-		// A pure join/leave diff (even with an empty/absent updates) still encodes
-		// binary - the common case is unchanged.
-		expect(encodePresence('diff', { joins: { '1': { id: '1' } }, leaves: {} })).not.toBeNull();
-		expect(encodePresence('diff', { joins: { '1': { id: '1' } }, leaves: {}, updates: {} })).not.toBeNull();
 	});
 
 	it('carries leave DATA losslessly (not keys-only): the binary diff is a 1:1 of the JSON diff', () => {
@@ -192,64 +178,49 @@ describe('presence roster __proto__ keys (JSON.parse parity)', () => {
 	});
 });
 
-describe('presence binary wire v2 (presence.protocol:2, schemaVersion 2)', () => {
-	const V2_STATE = { schemaVersion: PRESENCE_SCHEMA_VERSION_V2 };
-
-	it('exposes the v2 capability token and schema version', () => {
-		expect(PRESENCE_CAPABILITY_V2).toBe('presence.protocol:2');
-		expect(PRESENCE_SCHEMA_VERSION_V2).toBe(2);
-	});
-
-	it('encodes and decodes update-bearing diffs with OP_DIFF_UPDATES (op 4) under schemaVersion 2', () => {
+describe('binary presence field updates', () => {
+	it('carries joins, leaves and compact field updates together in op 4', () => {
 		const data = {
 			joins: { '1': { id: '1', name: 'Alice' } },
 			leaves: { '2': { id: '2', name: 'Bob' } },
 			updates: { '3': { typing: true, selection: { start: 0, end: 5 } } }
 		};
-		const payload = encodePresence('diff', data, V2_STATE);
+		const payload = encodePresence('diff', data);
 		expect(payload).not.toBeNull();
 		expect(payload[0]).toBe(4); // OP_DIFF_UPDATES
-		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION_V2);
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION);
 		expect(decoded).toEqual({ event: 'diff', data });
 	});
 
-	it('keeps pure join/leave diffs on OP_DIFF (op 2) identically for v1 and v2', () => {
+	it('keeps pure join/leave diffs on op 2', () => {
 		const data = { joins: { '1': { id: '1' } }, leaves: {} };
-		const v1 = encodePresence('diff', data);
-		const v2 = encodePresence('diff', data, V2_STATE);
-		const v2Empty = encodePresence('diff', { ...data, updates: {} }, V2_STATE);
-		expect(v1[0]).toBe(2);
-		expect([...v2]).toEqual([...v1]);
-		expect([...v2Empty]).toEqual([...v1]);
-		expect(decodePresence(v2, null, PRESENCE_SCHEMA_VERSION_V2)).toEqual({ event: 'diff', data });
+		const base = encodePresence('diff', data);
+		expect(base[0]).toBe(2);
+		expect(encodePresence('diff', { ...data, updates: {} })).toEqual(base);
+		expect(decodePresence(base)).toEqual({ event: 'diff', data });
 	});
 
-	it('still falls back to JSON for update-bearing diffs under v1 state', () => {
-		const data = { joins: {}, leaves: {}, updates: { '1': { typing: true } } };
-		expect(encodePresence('diff', data, null)).toBeNull();
-		expect(encodePresence('diff', data, { schemaVersion: 1 })).toBeNull();
+	it('packs field changes as a compact object with JSON value semantics', () => {
+		const data = { joins: {}, leaves: {}, updates: { '1': { typing: true, skipped: undefined } } };
+		const payload = encodePresence('diff', data);
+		// op, empty joins and leaves, object(1), key "1", object(1), key "typing", true.
+		expect([...payload]).toEqual([4, 0, 0, 7, 1, 1, 49, 7, 1, 6, 116, 121, 112, 105, 110, 103, 2]);
+		expect(decodePresence(payload).data).toEqual(JSON.parse(JSON.stringify(data)));
+		expect(decodePresence(payload, null, 2)).toBeNull();
+		expect(decodePresence(payload.subarray(0, -1))).toBeNull();
+		expect(decodePresence(Uint8Array.from([...payload, 0]))).toBeNull();
 	});
 
 	it('falls back to JSON when updates is malformed or unserializable', () => {
-		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: [1] }, V2_STATE)).toBeNull();
-		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: 'bad' }, V2_STATE)).toBeNull();
 		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: [1] })).toBeNull();
-		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { a: { v: 1n } } }, V2_STATE)).toBeNull();
-	});
-
-	it('rejects OP_DIFF_UPDATES if framed with schemaVersion 1, and accepts v1 ops under schemaVersion 2', () => {
-		const diffUpdates = encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } }, V2_STATE);
-		expect(decodePresence(diffUpdates, null, PRESENCE_SCHEMA_VERSION)).toBeNull();
-		expect(decodePresence(encodePresence('state', { '1': { id: '1' } }, V2_STATE), null, PRESENCE_SCHEMA_VERSION_V2))
-			.toEqual({ event: 'state', data: { '1': { id: '1' } } });
-		expect(decodePresence(encodePresence('heartbeat', { '1': { id: '1' } }, V2_STATE), null, PRESENCE_SCHEMA_VERSION_V2))
-			.toEqual({ event: 'heartbeat', data: { '1': { id: '1' } } });
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: 'bad' })).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { a: { v: 1n } } })).toBeNull();
 	});
 
 	it('preserves __proto__ own-property safety and bounds checks in OP_DIFF_UPDATES updates roster', () => {
 		const data = { joins: {}, leaves: {}, updates: JSON.parse('{"__proto__":{"typing":true}}') };
-		const payload = encodePresence('diff', data, V2_STATE);
-		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION_V2);
+		const payload = encodePresence('diff', data);
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION);
 		expect(Object.prototype.hasOwnProperty.call(decoded.data.updates, '__proto__')).toBe(true);
 		expect(decoded.data.updates.__proto__).toEqual({ typing: true });
 		expect(Object.getPrototypeOf(decoded.data.updates)).toBe(Object.prototype);
@@ -260,7 +231,8 @@ describe('presence binary wire v2 (presence.protocol:2, schemaVersion 2)', () =>
 		w.u8(4); // OP_DIFF_UPDATES
 		w.varint(0); // joins
 		w.varint(0); // leaves
+		w.u8(7); // object
 		w.varint(1_000_000); // bogus updates count
-		expect(decodePresence(w.take(), null, PRESENCE_SCHEMA_VERSION_V2)).toBeNull();
+		expect(decodePresence(w.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
 	});
 });

@@ -120,7 +120,7 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * Binary wire transport for presence frames.
 	 *
 	 * When `true` (the default), a binary-capable client (one that advertised
-	 * `presence.protocol:1`) receives compact `0x03` frames encoded by the
+	 * `presence.protocol:1`) receives binary topic frames encoded by the
 	 * presence codec, and every other client - plus any platform without the
 	 * `publishWire`/`sendWire` methods - receives the identical JSON frames.
 	 * Fully transparent: the client `presence()` store decodes binary frames back
@@ -475,36 +475,19 @@ export function createPresence<UserData = unknown, Selected extends Record<strin
 	options?: PresenceOptions<UserData, Selected>
 ): PresenceTracker<Selected>;
 
-/** Additive capability enabling binary field-update diffs (`presence.protocol:2`). */
-export const PRESENCE_CAPABILITY_V2: string;
-
-/** 1-byte in-frame schema version for the presence wire with binary field updates (`2`). */
-export const PRESENCE_SCHEMA_VERSION_V2: number;
+/** Binary presence roster and field updates. */
+export const PRESENCE_CAPABILITY: 'presence.protocol:1';
+export const PRESENCE_SCHEMA_VERSION: 1;
 
 /**
- * Build the presence binary wire codec (`presence.protocol:1` / additive
- * `presence.protocol:2` for binary field-update diffs) without creating a tracker.
- *
- * Exported so a cluster-backed presence backend (e.g.
- * `svelte-adapter-uws-extensions/redis/presence`) builds the IDENTICAL codec
- * from one definition - the in-memory and cluster presence backends never drift
- * on the wire. Hand the result to `platform.publishWire` / `platform.sendWire`.
- *
- * Returns `null` when `binary: false` (JSON for every client). Connections that
- * advertised `presence.protocol:2` receive a shared frozen state object
- * (`{ schemaVersion: 2 }`); v1-only connections attach as `null` and keep the
- * shared v1 encode-once-send-many path.
- *
- * @param options - Only `binary` is read.
+ * Build a stateless presence codec for shared roster and field-update broadcasts.
+ * Pass it to `platform.publishWire` or `platform.sendWire`.
+ * Returns `null` when `binary: false` forces JSON for every client.
  */
 export function createPresenceWireCodec(
 	options?: Pick<PresenceOptions, 'binary'>
 ): {
-	capability: string;
-	schemaVersion: number;
-	encode: (event: string, data: unknown, state?: { schemaVersion?: number } | null) => Uint8Array | null;
-	state: {
-		onAttach(ws: unknown): { readonly schemaVersion: number } | null;
-		onDetach(ws: unknown, state: unknown): void;
-	};
+	capability: typeof PRESENCE_CAPABILITY;
+	schemaVersion: typeof PRESENCE_SCHEMA_VERSION;
+	encode: (event: string, data: unknown) => Uint8Array | null;
 } | null;

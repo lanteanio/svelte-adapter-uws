@@ -8,9 +8,7 @@ import { buildBinaryFrame } from '../src/runtime/wire.js';
 import {
 	encodePresence,
 	PRESENCE_CAPABILITY,
-	PRESENCE_CAPABILITY_V2,
-	PRESENCE_SCHEMA_VERSION,
-	PRESENCE_SCHEMA_VERSION_V2
+	PRESENCE_SCHEMA_VERSION
 } from '../src/plugins/presence/codec.js';
 
 class MockWebSocket {
@@ -61,13 +59,12 @@ describe('presence client inbound binary (0x03)', () => {
 		delete globalThis.location;
 	});
 
-	it('advertises presence.protocol:1 and presence.protocol:2 in the hello frame', async () => {
+	it('advertises one presence capability in the hello frame', async () => {
 		clientModule.connect({ path: '/ws' });
 		await flush();
 		const hello = helloFrame(MockWebSocket._last);
 		expect(hello.caps).toContain('batch');
-		expect(hello.caps).toContain(PRESENCE_CAPABILITY); // presence.protocol:1
-		expect(hello.caps).toContain(PRESENCE_CAPABILITY_V2); // presence.protocol:2
+		expect(hello.caps.filter(cap => cap.startsWith('presence.protocol:'))).toEqual([PRESENCE_CAPABILITY]);
 	});
 
 	it('decodes a 0x03 state frame into the topic store after a wire-id announce', async () => {
@@ -187,29 +184,28 @@ describe('presence client inbound binary (0x03)', () => {
 		unsub();
 	});
 
-	it('decodes a 0x03 schemaVersion 2 diff with field-level updates and merges it into presence()', async () => {
+	it('decodes a 0x03 field diff with field-level updates and merges it into presence()', async () => {
 		clientModule.connect({ path: '/ws' });
 		await flush();
 		const mock = MockWebSocket._last;
 
 		const seen = [];
-		const users = presenceMod.presence('room-v2', { maxAge: 0 });
+		const users = presenceMod.presence('room-fields', { maxAge: 0 });
 		const unsub = users.subscribe((v) => seen.push(v));
 		await flush();
 
-		mock.deliver(JSON.stringify({ type: 'wire-id', topic: '__presence:room-v2', id: 7 }));
-		const v2State = { schemaVersion: PRESENCE_SCHEMA_VERSION_V2 };
+		mock.deliver(JSON.stringify({ type: 'wire-id', topic: '__presence:room-fields', id: 7 }));
 		mock.deliver(buildBinaryFrame(
-			PRESENCE_SCHEMA_VERSION_V2,
+			PRESENCE_SCHEMA_VERSION,
 			7,
 			1,
-			encodePresence('state', { '1': { id: '1', name: 'Alice' } }, v2State)
+			encodePresence('state', { '1': { id: '1', name: 'Alice' } })
 		).buffer);
 		mock.deliver(buildBinaryFrame(
-			PRESENCE_SCHEMA_VERSION_V2,
+			PRESENCE_SCHEMA_VERSION,
 			7,
 			2,
-			encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } }, v2State)
+			encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } })
 		).buffer);
 
 		expect(seen[seen.length - 1]).toEqual([{ id: '1', name: 'Alice', typing: true }]);

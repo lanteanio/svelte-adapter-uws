@@ -956,8 +956,7 @@ token here.
 | `cursor.protocol:3` | yes | 2 | Binary cursor wire, per-connection short-id dictionary. Effective only alongside `cursor.protocol:2`; advertised alone it has no effect (no cursor binary is sent). |
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
-| `presence.protocol:1` | yes | 1 | Binary presence roster wire. |
-| `presence.protocol:2` | yes | 2 | Binary presence wire that also carries a diff's field-level `updates` as a binary op. Effective only alongside `presence.protocol:1`. |
+| `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
 | `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
 | `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
@@ -972,7 +971,7 @@ Rules:
 
 1. **Per-feature, versioned tokens.** Each binary plugin owns its token and
    versions it independently. A future incompatible schema ships as a new token
-   version (for example `presence.protocol:2`); a client that does
+   version. A client that does
    not know it simply never advertises it and keeps the version it knows, or JSON.
 2. **The schema version is the fine gate within a token.** It is the second byte
    of every `0x03` or `0x04` frame (section 6). The cursor family shares one gating token
@@ -1214,6 +1213,24 @@ Decoder requirements and resource bounds:
   enumerable data property on the decoded object (matching `JSON.parse`), never
   invoking a prototype setter.
 
+#### 6.3.2 Presence (`presence.protocol:1`)
+
+A schema 1 presence payload starts with one opcode byte. Each roster is
+`[count:varint]` followed by that many `[key:string][valueJson:string]`
+pairs. Both strings have the UTF-8 byte length prefix of section 6.3.
+Leaves include the same member data as joins.
+
+| Opcode | Event | Fields after the opcode |
+| --- | --- | --- |
+| 1 | `state` | roster |
+| 2 | `diff` | joins roster, leaves roster |
+| 3 | `heartbeat` | roster |
+| 4 | `diff` | joins roster, leaves roster, `updates` object encoded as one `wire-value` (section 6.3.1) |
+
+Use opcode 4 when a diff includes field changes. The keys of `updates` are
+member keys and the values contain the fields to merge. The encoding is
+stateless and shared by all binary subscribers to the same event.
+
 ### 6.4 Backward compatibility and degradation
 
 A topic is sent in binary form only to a connection that advertised the matching
@@ -1281,6 +1298,15 @@ Declared child counts must fit the remaining bytes before a container is
 allocated. These limits also apply to game payloads and to compact literals
 in smooth-state deltas. Senders fall back to JSON when a compact value would
 exceed them. Smooth full-state and JSON acknowledgment payloads carry JSON text.
+
+For `crdt.update:1`, bind the document target `{topic}`. The schema 1
+payload is `[mountId:varint][raw update bytes]`. Encode the mount id as a
+canonical unsigned LEB128 integer from 0 through 4294967295 (at most five
+bytes). All remaining bytes form one nonempty Yjs v1 update. The sender
+requests reliable delivery (`volatile: false`) and uses its JSON update
+transport when the binding is unavailable, the binary size limit excludes
+the update, or the binary send returns false. The receiver must copy the
+update before retaining it past the synchronous ingress route.
 
 ### 6.6 Client-driven relay binary twin (the `game` lane)
 

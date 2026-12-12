@@ -100,6 +100,7 @@ export function encodeCrdtIngressUpdate(
  * Decode a client->server CRDT update ingress payload back into
  * `{ mountId, bytes }` (`bytes` is a zero-copy view), or `null` on an unknown
  * schema version, out-of-range `mountId`, or empty/malformed payload.
+ * Copy `bytes` before retaining them beyond the synchronous ingress route.
  */
 export function decodeCrdtIngressUpdate(
 	payload: Uint8Array,
