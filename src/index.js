@@ -1425,12 +1425,17 @@ export default function (opts = {}) {
 					STATIC_CACHE_CONTROL: serializeRuntimeLiteral(staticCacheControl),
 					STATIC_DOTFILES: serializeRuntimeLiteral(staticDotfiles),
 					METRICS_REGISTRY: './server/metrics-registry.js',
-					TRACING_PROVIDER: './server/tracing-provider.js',
 					WAITING_ROOM_RENDERER: './server/waiting-room-renderer.js',
 					PRIMARY_INIT: './server/primary-init.js',
 					WORKERS_CONFIG: serializeRuntimeLiteral({ compute: computeWorkers })
 				}
 			});
+			// Only the built server resolves the provider. Import failures there
+			// must reach startup, including errors in the provider's dependencies.
+			writeFileSync(
+				out + '/tracing-bridge.js',
+				"export { default as tracingProvider } from './server/tracing-provider.js';\n"
+			);
 			const tracingRuntimePath = out + '/tracing.js';
 			const tracingRuntimeSource = readFileSync(tracingRuntimePath, 'utf8');
 			const generatedTracingRuntime = tracingRuntimeSource.replace(

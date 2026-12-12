@@ -78,6 +78,27 @@ describe('packed README examples', () => {
 		if (temp) rmSync(temp, { recursive: true, force: true });
 	});
 
+	it('loads the Vite config imports under strict dependency resolution', () => {
+		// PnP reports undeclared package imports differently from Node.
+		const strict = `
+export async function resolve(specifier, context, next) {
+	try {
+		return await next(specifier, context);
+	} catch (error) {
+		if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+		throw Object.assign(new Error('Undeclared dependency: ' + specifier), { pnpCode: 'UNDECLARED_DEPENDENCY' });
+	}
+}`;
+		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+import { register } from 'node:module';
+register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(strict))});
+const { default: adapter } = await import('svelte-adapter-uws');
+const { default: uws } = await import('svelte-adapter-uws/vite');
+console.log(JSON.stringify([typeof adapter, typeof uws]));
+`], { cwd: consumer, encoding: 'utf8' });
+		expect(JSON.parse(result)).toEqual(['function', 'function']);
+	});
+
 	it('activates explicit contracts through the packed public subpath', () => {
 		const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
 import { PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT, definePlatformContract, assertPlatformContract } from 'svelte-adapter-uws/platform-contract';
