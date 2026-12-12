@@ -313,9 +313,9 @@ describeUWS('a framed body to a slow reader that keeps reading', () => {
 
 	it.skipIf(process.platform !== 'linux')('delivers the whole body however long the reader takes', async () => {
 		const size = 16 * 1024 * 1024;
-		const started = Date.now();
+		const started = performance.now();
 		const { answers, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}`, { readDelayMs: 5, timeoutMs: 60000 });
-		expect(Date.now() - started, 'the read takes longer than the deadline').toBeGreaterThan(1500);
+		expect(performance.now() - started, 'the read takes longer than the deadline').toBeGreaterThan(1500);
 		expect(closed).toBe(false);
 		expect(answers).toHaveLength(1);
 		expect(answers[0].body.equals(expectedBody(2, size))).toBe(true);

@@ -236,10 +236,10 @@ for (const surface of surfaces) {
 			const watcher = await peer('watcher-c', ['room']);
 			const bob = await peer('bob', ['room']);
 			await expect.poll(() => joinsOf(watcher, 'bob'), { timeout: 3000 }).toBe(1);
-			const droppedAt = Date.now();
+			const droppedAt = performance.now();
 			bob.close();
 			await expect.poll(() => leavesOf(watcher, 'bob'), { timeout: GRACE_MS + 3000 }).toBe(1);
-			expect(Date.now() - droppedAt, 'the leave waited for the window').toBeGreaterThanOrEqual(GRACE_MS - 50);
+			expect(performance.now() - droppedAt, 'the leave waited for the window').toBeGreaterThanOrEqual(GRACE_MS - 50);
 		}, 30_000);
 	});
 }
