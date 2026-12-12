@@ -9,7 +9,7 @@ function read(url, options = {}) {
 		const req = request(url, options, response => {
 			const chunks = [];
 			response.on('data', chunk => chunks.push(chunk));
-			response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+			response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, distinct: response.headersDistinct, complete: response.complete, body: Buffer.concat(chunks) }));
 			response.on('error', reject);
 		});
 		req.on('error', reject);
@@ -78,8 +78,17 @@ function within(promise, ms = 1000) {
 			if (shape === 'fetch response') { url += '?upstream=' + encodeURIComponent(upstreamUrl); headers['x-framing-upstream'] = upstreamUrl; }
 			const response = await read(url, options);
 			expect(response.status).toBe(200);
-			expect(response.headers['transfer-encoding']).toBeUndefined();
-			expect(Number(response.headers['content-length'])).toBe(14);
+			// Fetch can expose the two upstream writes separately. These SSR
+			// paths stream a pending second chunk, while the other paths buffer.
+			const canStream = shape === 'fetch response' && (lane === 'credentialed SSR' || lane === 'POST SSR');
+			expect(response.complete).toBe(true);
+			if (canStream && response.headers['transfer-encoding'] !== undefined) {
+				expect(response.distinct['transfer-encoding']).toEqual(['chunked']);
+				expect(response.distinct['content-length']).toBeUndefined();
+			} else {
+				expect(response.distinct['transfer-encoding']).toBeUndefined();
+				expect(response.distinct['content-length']).toEqual(['14']);
+			}
 			expect(response.body.toString()).toBe('relay response');
 			for (const name of ['keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {
 				expect(response.headers[name], name).toBeUndefined();
