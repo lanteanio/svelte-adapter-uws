@@ -14,7 +14,7 @@
 // passed while testing the wrong configuration.
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as acorn from 'acorn';
 import {
 	EVAL_TIME_ENV,
@@ -76,9 +76,7 @@ describe('the real-runtime env scrub covers every eval-time knob', () => {
 		/** @type {Map<string, string[]>} */
 		const found = new Map();
 
-		for (const rel of importGraphFrom('src/runtime/handler.js')) {
-			const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
-			const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module' });
+		for (const [rel, ast] of importGraphFrom('src/runtime/handler.js')) {
 			for (const key of topLevelEnvReads(ast)) {
 				if (!found.has(key)) found.set(key, []);
 				found.get(key).push(rel);
@@ -219,9 +217,9 @@ describe('the post-import guard compares values, not merely presence', () => {
  * nothing imports contributes no eval-time read.
  *
  * @param {string} entry - repo-relative path
- * @returns {string[]}
+ * @returns {Generator<[string, acorn.Program]>}
  */
-function importGraphFrom(entry) {
+function* importGraphFrom(entry) {
 	const seen = new Set();
 	const queue = [entry];
 
@@ -232,6 +230,7 @@ function importGraphFrom(entry) {
 
 		const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 		const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module' });
+		yield [rel, ast];
 		const dir = rel.slice(0, rel.lastIndexOf('/'));
 
 		for (const node of ast.body) {
@@ -252,15 +251,9 @@ function importGraphFrom(entry) {
 			}
 			const target = resolved.join('/');
 			// A build-time placeholder import (SERVER, MANIFEST) has no source file.
-			try {
-				readFileSync(new URL(`../${target}`, import.meta.url));
-			} catch {
-				continue;
-			}
-			queue.push(target);
+			if (!seen.has(target) && existsSync(new URL(`../${target}`, import.meta.url))) queue.push(target);
 		}
 	}
-	return [...seen];
 }
 
 /**

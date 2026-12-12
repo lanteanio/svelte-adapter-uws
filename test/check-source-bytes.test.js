@@ -15,6 +15,9 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { controlCharacters, declaredBinary, divergentPaths, findOffenses, indexBlobs, report, trackedEol } from '../scripts/check-source-bytes.js';
 
+// Allow for a cold checkout and multiple Git processes on Windows.
+const GIT_TIMEOUT = 30_000;
+
 describe('the tracked tree', () => {
 	it('is clean, over a file list large enough to mean something', () => {
 		const { offenses, scanned, tracked } = findOffenses();
@@ -23,7 +26,7 @@ describe('the tracked tree', () => {
 		// no file at all; the floor is what makes that shape of failure loud.
 		expect(tracked).toBeGreaterThan(500);
 		expect(scanned).toBeGreaterThan(500);
-	});
+	}, GIT_TIMEOUT);
 
 	it('reads git\'s committed and working-copy classification for every path', () => {
 		const rows = trackedEol();
@@ -98,7 +101,7 @@ describe('against a scratch repository', () => {
 		writeFileSync(join(repo, 'assets', 'blob.bin'), Buffer.from([0, 1, 2, 3, 0x7f, 0xff]));
 		git('add', '-A');
 		git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed');
-	});
+	}, GIT_TIMEOUT);
 
 	afterAll(() => {
 		rmSync(repo, { recursive: true, force: true });

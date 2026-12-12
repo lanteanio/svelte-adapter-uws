@@ -29,7 +29,7 @@ describe('the tree conforms to its own formatting declaration', () => {
 		// A pass over an empty or truncated list would report success having
 		// read nothing at all.
 		expect(count).toBeGreaterThan(500);
-	});
+	}, 30_000);
 
 	it('parses the stored end-of-line record for the whole tree, spaces in attributes included', () => {
 		// The attr field of `git ls-files --eol` holds every attribute the path

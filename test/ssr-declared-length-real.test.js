@@ -45,7 +45,8 @@ function exchange(port, lane, target, { count = 1, pauseMs = 0, readDelayMs = 0,
 	return new Promise((resolve) => {
 		const socket = net.connect({ host: '127.0.0.1', port, highWaterMark: 16 * 1024 });
 		const answers = [];
-		let buffer = Buffer.alloc(0);
+		let storage = Buffer.alloc(0);
+		let buffer = storage;
 		let closed = false;
 		const request = () => socket.write(`${lane.method} ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${lane.headers}\r\n`);
 		const finish = () => {
@@ -83,12 +84,21 @@ function exchange(port, lane, target, { count = 1, pauseMs = 0, readDelayMs = 0,
 				}
 				answers.push({ head, body });
 				buffer = buffer.subarray(consumed);
+				storage = buffer;
 				if (answers.length === count) { finish(); return; }
 				request();
 			}
 		};
 		socket.on('data', (chunk) => {
-			buffer = Buffer.concat([buffer, chunk]);
+			// Grow geometrically. Recopying the whole response per read stalls
+			// the slow-reader test itself and hides actual socket progress.
+			const length = buffer.length + chunk.length;
+			if (length > storage.length) {
+				storage = Buffer.allocUnsafe(Math.max(length, storage.length * 2));
+				buffer.copy(storage);
+			}
+			chunk.copy(storage, buffer.length);
+			buffer = storage.subarray(0, length);
 			parse();
 			if (readDelayMs > 0 && !socket.destroyed) {
 				socket.pause();
