@@ -1174,7 +1174,7 @@ if (WS_ENABLED) {
 			osPressureSources = nextOsPressureSources;
 			setOsPressureSources(nextOsPressureSources);
 			gFdSoftLimit?.set(FD_SOFT_LIMIT);
-			relayFrameRefusedInc = (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' ? 'batched' : 'publish' });
+			relayFrameRefusedInc = (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' || lane === 'coalesced' ? lane : 'publish' });
 			counters.egressRefusedHook = mEgressRefused === undefined
 				? null
 				: (scope) => mEgressRefused?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });

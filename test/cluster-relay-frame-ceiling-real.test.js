@@ -36,7 +36,7 @@ describeReal('real clustered relay frame ceiling', () => {
 		child = null;
 	});
 
-	async function boot(extraEnv) {
+	async function boot(extraEnv, entry = builtEntry) {
 		const port = await freePort();
 		let output = '';
 		const env = {
@@ -49,7 +49,7 @@ describeReal('real clustered relay frame ceiling', () => {
 		};
 		delete env.SSL_CERT;
 		delete env.SSL_KEY;
-		child = spawn(process.execPath, [builtEntry], {
+		child = spawn(process.execPath, [entry], {
 			cwd: fixtureDir,
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env
@@ -204,6 +204,27 @@ describeReal('real clustered relay frame ceiling', () => {
 		const server = await boot({ CLUSTER_RELAY_MAX_FRAME_KB: '4', CLUSTER_RELAY_RING_KB: '0' });
 		await refusalScenario(server.port, server.output);
 	}, 60_000);
+
+	it('counts a refused coalesced relay separately from ordinary publishes', async () => {
+		expect(buildFixtureOnce('metrics')).toBe(true);
+		const server = await boot({ CLUSTER_RELAY_MAX_FRAME_KB: '4' }, path.join(fixtureDir, 'build-metrics', 'index.js'));
+		const client = await connect(server.port);
+		try {
+			const ref = ++nonce;
+			client.send({ type: 'coalesced-broadcast', nonce: ref, payload: 'x'.repeat(6000) });
+			const ack = await client.until(f => f.event === 'coalesced-ack' && f.data.nonce === ref, 'coalesced ack');
+			expect(ack.data.ok).toBe(true);
+			await expect.poll(server.output, { timeout: 10000 }).toContain('event=cluster-relay.frame-refused');
+			// The HTTP scrape need not land on the worker that refused the relay.
+			const response = await fetch(`http://127.0.0.1:${server.port}/runtime-metrics`);
+			expect(response.status).toBe(200);
+			const { snapshotText } = await response.json();
+			const series = snapshotText.split('\n').filter(line => line.startsWith('relay_frame_refused_total{'));
+			expect(series).toEqual(['relay_frame_refused_total{lane="coalesced"} 1']);
+		} finally {
+			client.close();
+		}
+	}, 400_000);
 
 	it('the batched lane refuses wholesale at the same ceiling, and the publish itself survives', async () => {
 		// platform.publishBatched relays its whole event list as ONE frame, so
