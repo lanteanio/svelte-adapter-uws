@@ -479,9 +479,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Security: static files stay inside the build output.** A symbolic link or junction in the client or prerendered output is indexed only when its real target lies inside the same output directory and is not an excluded dot path, so a link that points elsewhere answers 404 instead of serving files from outside the build.
   - **Affects:** Deployments whose build output contains links, such as a linked media folder.
-  - **Action:** Copy linked content into the build output, or serve it from a route.
+  - **Action:** Update URLs to use the real directory name. For external targets or to keep an alias URL, copy the files to the desired path in the build output or serve them from a route.
   - **Requires:** No new dependency or option.
-  - **Compatibility:** Links that stay inside the output keep working, and a directory reachable through two paths is indexed once, under its real path.
+  - **Compatibility:** File links to permitted targets inside the same output still work. Directory aliases no longer serve files. For example, with `latest -> v3`, only `/v3/file.js` is indexed, and `/latest/file.js` returns 404.
   - **Detail:** [Security engineering detail](#security).
 <!-- consumer-release-summary:end -->
 
