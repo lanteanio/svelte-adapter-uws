@@ -528,17 +528,17 @@ describeUWS('cellsnap.protocol:1 shared: true native cohort fan-out', () => {
 it('preserves serializers and boxed values in single and mixed cell updates', () => {
 	const xy = Object.assign(Object.create({ toJSON: () => 'position' }), { x: 1, y: 2 });
 	const data = { dt: new Date(1000), list: [{ a: 1, toJSON: key => 'item-' + key }], n: Object(7) };
-	const values = [data, xy, { x: 3, y: 4 }];
+	const values = [data, xy, { x: 3, y: 4 }, { toJSON: key => 'value-' + key }, Object.assign(Object(1), { x: 1, y: 2 })];
 	const entries = values.map((value, i) => ({ key: String(i), data: value }));
 	const expected = JSON.parse(JSON.stringify(entries));
 	for (const [i, entry] of entries.entries()) {
 		const frame = encodeCell('update', { ...entry, t: 17 });
 		expect(decodeCell(frame).data).toEqual(expected[i]);
 	}
-	const frame = encodeCell('cell-batch', { t: 17, entries: [entries[0], { key: 'old', remove: true }, entries[1], entries[2]] });
+	const frame = encodeCell('cell-batch', { t: 17, entries: [entries[0], { key: 'old', remove: true }, ...entries.slice(1)] });
 	expect(decodeCell(frame).data.entries).toEqual([
 		{ event: 'update', ...expected[0] }, { event: 'remove', key: 'old' },
-		{ event: 'update', ...expected[1] }, { event: 'update', ...expected[2] }
+		...expected.slice(1).map(entry => ({ event: 'update', ...entry }))
 	]);
 });
 

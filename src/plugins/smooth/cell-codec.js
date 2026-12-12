@@ -30,7 +30,7 @@
  */
 
 import { ByteWriter } from '../../runtime/wire.js';
-import { writeValue } from '../../runtime/wire-value.js';
+import { writeValue, stringifyState } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
@@ -167,13 +167,19 @@ export function createEntityIdRegistry() {
  * @param {any} d
  */
 function isXY(d) {
-	if (d === null || typeof d !== 'object') return false;
-	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y)) || 'toJSON' in d) return false;
+	if (d === null || typeof d !== 'object' || 'toJSON' in d) return false;
+	const x = d.x;
+	if (typeof x !== 'number' || !Number.isFinite(Math.fround(x))) return false;
+	const y = d.y;
+	if (typeof y !== 'number' || !Number.isFinite(Math.fround(y))) return false;
+	const proto = Object.getPrototypeOf(d);
+	if (proto !== Object.prototype && proto !== null) return false;
+	let count = 0;
 	for (const k in d) {
 		if (k !== 'x' && k !== 'y') return false;
+		count++;
 	}
-	return true;
+	return count === 2;
 }
 
 /**
@@ -312,7 +318,7 @@ function encodeCellInternal(event, data, options, w) {
 				w.len = 0;
 				w.valueNodes = 0;
 			}
-			const json = JSON.stringify(s);
+			const json = stringifyState('data', s);
 			if (typeof json !== 'string') return null;
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
@@ -404,7 +410,7 @@ function encodeCellInternal(event, data, options, w) {
 					w.len = start;
 					w.valueNodes = nodes;
 				}
-				const json = JSON.stringify(s);
+				const json = stringifyState('data', s);
 				if (typeof json !== 'string') return false;
 				w.u8(CELL_ENTRY_JSON | idBit);
 				writeCellIdentity(w, ident);

@@ -87,6 +87,22 @@ describe('compact value decode limits', () => {
 });
 
 describe('wire-value round trips', () => {
+	it('visits object values once and shortens the count prefix when keys are omitted', () => {
+		let calls = 0;
+		const child = { get value() { return ++calls === 1 ? 17 : undefined; } };
+		for (let i = 0; i < 127; i++) child['unused' + i] = undefined;
+		const bytes = encodeValue([child, 19]);
+		expect(calls).toBe(1);
+		expect(bytes).toEqual(encodeValue([{ value: 17 }, 19]));
+		expect(decodeValue(bytes)).toEqual([{ value: 17 }, 19]);
+	});
+
+	it('uses the original array length when reading a value removes later items', () => {
+		const values = [0, 1, 2];
+		Object.defineProperty(values, 0, { get() { values.length = 1; return 7; } });
+		expect(roundTrip([values, 4])).toEqual([[7, null, null], 4]);
+	});
+
 	it('round-trips the JSON scalar space', () => {
 		for (const v of [null, true, false, 0, 1, -1, 42, -42, 1000000, -1000000, 3.14, -2.5, 'hi', '']) {
 			expect(roundTrip(v)).toEqual(v);

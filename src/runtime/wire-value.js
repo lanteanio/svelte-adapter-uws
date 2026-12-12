@@ -152,6 +152,18 @@ export function stateNeedsJSON(value) {
 }
 
 /**
+ * Keep the envelope property name visible to an application's toJSON.
+ * Remove the one-property object after serialization, or decline when
+ * JSON omits the property.
+ * @param {'state' | 'data'} key
+ * @param {any} value
+ */
+export function stringifyState(key, value) {
+	const wrapped = JSON.stringify({ [key]: value });
+	return wrapped === '{}' ? undefined : wrapped.slice(key.length + 4, -1);
+}
+
+/**
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
@@ -213,39 +225,45 @@ function writeNode(w, v, depth, jsonState) {
 		return;
 	}
 	if (Array.isArray(v)) {
-		reserveChildren(w, v.length, depth);
-		if (v.length <= INLINE_ARR_MAX) {
-			w.u8(INLINE_ARR_BASE | v.length);
+		const length = v.length;
+		reserveChildren(w, length, depth);
+		if (length <= INLINE_ARR_MAX) {
+			w.u8(INLINE_ARR_BASE | length);
 		} else {
 			w.u8(TAG_ARRAY);
-			w.varint(v.length);
+			w.varint(length);
 		}
-		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1, jsonState);
+		for (let i = 0; i < length; i++) writeNode(w, v[i], depth + 1, jsonState);
 		return;
 	}
 	if (t === 'object') {
-		// Plain object: keep only own-enumerable keys whose value JSON would
-		// keep (undefined / function / symbol values are dropped, matching
-		// JSON.stringify). Count the kept keys first so the reader knows how
-		// many pairs follow.
+		// Read each field only once. A getter can change its answer or
+		// remove later keys. Start with the maximum count and patch it
+		// only if some fields were omitted, as in JSON.stringify.
+		reserveChildren(w, 0, depth);
 		const keys = Object.keys(v);
-		let kept = 0;
-		for (let i = 0; i < keys.length; i++) {
-			const val = v[keys[i]];
-			const vt = typeof val;
-			if (val !== undefined && vt !== 'function' && vt !== 'symbol') kept++;
-			else if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
-		}
-		reserveChildren(w, kept, depth);
 		w.u8(TAG_OBJECT);
-		w.varint(kept);
+		const countAt = w.len;
+		w.varint(keys.length);
+		const start = w.len;
+		let kept = 0;
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
 			const val = v[key];
 			const vt = typeof val;
+			if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
+			reserveChildren(w, 1, depth);
+			kept++;
 			w.str(key);
 			writeNode(w, val, depth + 1, jsonState);
+		}
+		if (kept !== keys.length) {
+			const end = w.len;
+			w.len = countAt;
+			w.varint(kept);
+			if (w.len < start) w._buf.copyWithin(w.len, start, end);
+			w.len += end - start;
 		}
 		return;
 	}

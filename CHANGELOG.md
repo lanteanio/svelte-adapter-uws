@@ -140,8 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native frame buffer, including when a large value needs JSON encoding.
 - The datagram acknowledgement layout in the protocol now places the
   subtype in the flags byte before the absolute id and timestamp.
-- Cell updates and Smooth acknowledgements honor custom `toJSON` methods,
-  nested dates and boxed primitives, including in mixed cell batches.
+- Cell updates and Smooth acknowledgements honor custom `toJSON` methods
+  and their enclosing keys, nested dates and boxed primitives, including
+  in mixed cell batches. Compact values keep valid counts when getters
+  change object fields or shorten arrays.
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also
   update the channel when the server skips binary encoding.

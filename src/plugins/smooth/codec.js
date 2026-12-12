@@ -74,7 +74,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -758,13 +758,19 @@ function isKeptValue(v) {
  * @param {any} d
  */
 function isXY(d) {
-	if (d === null || typeof d !== 'object') return false;
-	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y)) || 'toJSON' in d) return false;
+	if (d === null || typeof d !== 'object' || 'toJSON' in d) return false;
+	const x = d.x;
+	if (typeof x !== 'number' || !Number.isFinite(Math.fround(x))) return false;
+	const y = d.y;
+	if (typeof y !== 'number' || !Number.isFinite(Math.fround(y))) return false;
+	const proto = Object.getPrototypeOf(d);
+	if (proto !== Object.prototype && proto !== null) return false;
+	let count = 0;
 	for (const k in d) {
 		if (k !== 'x' && k !== 'y') return false;
+		count++;
 	}
-	return true;
+	return count === 2;
 }
 
 /**
@@ -1587,7 +1593,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						w.valueNodes = nodes;
 					}
 				}
-				const json = JSON.stringify(s === undefined ? null : s);
+				const json = stringifyState('state', s === undefined ? null : s);
 				if (typeof json !== 'string') return null;
 				const w = scratch ?? new ByteWriter(24 + json.length);
 				writeAckHeader(w, ACK_SUB_JSON, data.id, t, idDelta, tDelta, dict);

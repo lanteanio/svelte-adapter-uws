@@ -724,15 +724,15 @@ describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA,
 		const dec = new SmoothDecodeDict();
 		const xy = Object.assign(Object.create({ toJSON: () => 'position' }), { x: 1, y: 2 });
 		const custom = { a: 1, toJSON: key => 'value-' + key };
-		const states = [{ hp: 100 }, { dt: new Date(1000), custom }, [custom, new Date(2000)], xy, Object(true), { hp: 99 }];
+		const states = [{ hp: 100 }, { dt: new Date(1000), custom }, [custom, new Date(2000)], xy, Object(true), custom, Object.assign(Object(1), { x: 1, y: 2 }), { hp: 99 }];
 		for (const [index, state] of states.entries()) {
 			const data = { id: index + 1, t: index + 10, state };
 			const frame = encodeSmooth('ack', data, enc);
 			expect(decodeSmooth(frame, dec, 1).data).toEqual(JSON.parse(JSON.stringify(data)));
 			expect((frame[1] >>> 2) & 7).toBe(index === 0 || index === states.length - 1 ? ACK_SUB_DELTA : ACK_SUB_JSON);
 		}
-		expect(encodeSmooth('ack', { id: 7, t: 18, state: { nested: [2n] } }, enc)).toBeNull();
-		expect(enc.lastAckId).toBe(6);
+		expect(encodeSmooth('ack', { id: states.length + 1, t: 18, state: { nested: [2n] } }, enc)).toBeNull();
+		expect(enc.lastAckId).toBe(states.length);
 	});
 
 	it('falls back to ACK_SUB_JSON when wire-value limits are exceeded', () => {
