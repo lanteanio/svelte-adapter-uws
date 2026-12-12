@@ -327,6 +327,20 @@ describe('isAuthOriginAccepted hardening', () => {
 		}, baseCtx)).toBe(false);
 	});
 
+	it('accepts a client without browser headers under the wildcard policy', () => {
+		const headers = { host: 'app.example' };
+		expect(isAuthOriginAccepted(headers, { ...baseCtx, allowedOrigins: '*' })).toBe(true);
+		expect(isAuthOriginAccepted(headers, baseCtx)).toBe(false);
+	});
+
+	it('rejects cross-site requests even when the origin is explicitly allowed', () => {
+		const origin = 'https://sub.app.example';
+		const context = { ...baseCtx, allowedOrigins: [origin] };
+		const headers = { host: 'app.example', origin };
+		expect(isAuthOriginAccepted(headers, context)).toBe(true);
+		expect(isAuthOriginAccepted({ ...headers, 'sec-fetch-site': 'cross-site' }, context)).toBe(false);
+	});
+
 	it('accepts Sec-Fetch-Site: same-site when Origin is present and explicitly allowlisted', () => {
 		expect(isAuthOriginAccepted({
 			host: 'app.example',

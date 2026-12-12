@@ -26,9 +26,9 @@ describeUWS('hardened Origin and /__ws/auth CSRF validation on the built runtime
 		await server?.stop();
 	});
 
-	function postAuth(headers) {
+	function postAuth(headers, runtime = server) {
 		return new Promise((resolve, reject) => {
-			const req = request(server.httpUrl + '/__ws/auth', {
+			const req = request(runtime.httpUrl + '/__ws/auth', {
 				method: 'POST',
 				headers: {
 					...headers,
@@ -134,6 +134,21 @@ describeUWS('hardened Origin and /__ws/auth CSRF validation on the built runtime
 
 		expect(await rawUpgradeWithHost('APP.EXAMPLE', 'http://app.example')).toBe('101');
 	});
+
+	it('accepts a non-browser auth POST without origin hints only under the wildcard policy', async () => {
+		const wildcard = await startRealRuntime({ variant: 'default' });
+		try {
+			const result = await postAuth({}, wildcard);
+			expect(result.status).toBe(200);
+			const { headerNames } = JSON.parse(result.body);
+			for (const header of ['origin', 'sec-fetch-site', 'x-requested-with']) {
+				expect(headerNames).not.toContain(header);
+			}
+			expect((await postAuth({})).status).toBe(403);
+		} finally {
+			await wildcard.stop();
+		}
+	}, 400000);
 
 	it('accepts /__ws/auth with matching Origin and Sec-Fetch-Site: same-origin', async () => {
 		const ok = await postAuth({
