@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createPresence, createPresenceWireCodec } from '../src/plugins/presence/server.js';
 import { createCursor, createCursorWireCodec } from '../src/plugins/cursor/server.js';
@@ -41,6 +42,16 @@ describe('refused option and identity values', () => {
 });
 
 describe('plugin options: unknown keys', () => {
+	it('suggests corrections in plain Node without a bundler environment', () => {
+		const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+			import { createPresence } from './src/plugins/presence/server.js';
+			if (import.meta.env !== undefined) throw new Error('Expected plain Node');
+			createPresence({ heartbaet: 1000 });
+		`], { encoding: 'utf8' });
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stderr).toContain("heartbaet (did you mean 'heartbeat'?)");
+	});
+
 	it('warns once per factory with the closest documented key', () => {
 		const lines = warnings(() => createPresence({ heartbaet: 1000, topicthrottle: 5 }));
 		const unknown = lines.filter((l) => l.includes('unknown createPresence option(s)'));

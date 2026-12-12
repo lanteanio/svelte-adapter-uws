@@ -7,9 +7,8 @@
  *   preserve it), so destructuring defaults, `??` and `!== undefined`
  *   checks all treat it as omitted.
  * - A key the factory does not read WARNS, once per distinct set of unknown
- *   keys, with the closest documented key when one is close enough (except
- * in production browser builds). It never
- *   throws: an app carrying a stale or newer key must still start.
+ *   keys, with the closest documented key when one is close enough
+ *   (except in production browser builds). It never throws: an app carrying a stale or newer key must still start.
  * - A known key whose value cannot be honored THROWS a plain Error from the
  *   factory's own checks, because most of these values are read with `=== false`,
  *   `> 0` or `Array.isArray`, where a wrong type silently picks a behavior
