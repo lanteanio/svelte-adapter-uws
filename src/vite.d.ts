@@ -10,8 +10,8 @@ import type { WebSocketOptions } from './index.js';
  * `WebSocketOptions` does NOT appear here until it is named below. That gap is
  * how `authorizeWireSubscribe` came to be read by src/vite.js while being a type
  * error to pass, so a flag the dev server honors must be added in both places.
- * These options are FLAT and are not copied from the adapter's `websocket`
- * object. Repeat security options here when dev must enforce the production
+ * These options are flat. The plugin reads `handler`, `path` and `authPath`
+ * from the adapter. Repeat security options here to enforce the production
  * posture, e.g. `uws({ authorizeWireSubscribe: true })`.
  */
 type SharedAdapterOptions = Pick<

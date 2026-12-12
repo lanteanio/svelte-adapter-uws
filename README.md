@@ -459,6 +459,11 @@ WebSockets. It does two things:
 
 Without it, your `hooks.ws` file won't be able to import from `$lib` or use `$env` variables, and `event.platform` won't work in dev. On SvelteKit 3, server modules that import `$app` or `$env` require `uws()`; the standalone build fallback refuses those imports with a configuration hint.
 
+The plugin reads `websocket.handler`, `websocket.path` and `websocket.authPath`
+from the adapter. Repeat security and traffic limits directly on `uws()`
+to exercise them in dev. See the [Vite plugin options table](./docs/adapter-options.md#vite-plugin-options)
+for each setting and its production equivalent.
+
 For a legacy two-file project, keep the adapter options in
 `svelte.config.js` and add `uws()` beside the existing no-argument
 `sveltekit()` call in `vite.config.js`. Do not copy that legacy split into a
@@ -558,9 +563,9 @@ does not configure authentication or authorization.
 
 ### WebSocket development (requires the Vite plugin)
 
-The Vite plugin is required for WebSocket support in both dev and production (see [Step 2](#step-2-add-the-vite-plugin-required)). It spins up a `ws` WebSocket server alongside Vite's dev server, so the client protocol and `event.platform` API are available during development. It is a behavioural implementation of those contracts, not the production handler: it runs on `ws` and does not exercise the built uWS artifact, worker/cluster lifecycle, TLS, admission, or build-time option substitution. Security-sensitive runtime tests should also boot the built fixture; a passing dev-server test alone is not production evidence. Handler replacements serialize socket close, shutdown and initialization; see [Development lifecycle](./docs/development-lifecycle.md) for resource ownership and timeout behavior.
+The Vite plugin is required for WebSocket support in both dev and production (see [Step 2](#step-2-add-the-vite-plugin-required)). It spins up a `ws` WebSocket server alongside Vite's dev server, so the client protocol and `event.platform` API are available during development. It is a behavioural implementation of those contracts, not the production handler: it runs on `ws` and does not exercise the built uWS artifact, worker/cluster lifecycle, TLS, upgrade admission, or build-time option substitution. Security-sensitive runtime tests should also boot the built fixture; a passing dev-server test alone is not production evidence. Handler replacements serialize socket close, shutdown and initialization; see [Development lifecycle](./docs/development-lifecycle.md) for resource ownership and timeout behavior.
 
-Inbound message size does match production: both default to 1 MiB. The Vite plugin option is a separate flat bag, so repeat a custom production ceiling as `uws({ maxPayloadLength: 64 * 1024 })`; `platform.maxPayloadLength` reports the exact limit the dev server enforces.
+Inbound message size does match production: both default to 1 MiB. The Vite plugin has a separate size limit. Repeat a custom production ceiling as `uws({ maxPayloadLength: 64 * 1024 })`; `platform.maxPayloadLength` reports the exact limit the dev server enforces.
 
 When your `hooks.ws` file changes, the plugin reloads the handler and closes existing connections so they reconnect with the new code, avoiding a manual dev-server restart.
 

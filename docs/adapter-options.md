@@ -110,6 +110,35 @@ when the adapter mounts your `admin(request)` handler under `websocket.adminPath
 authenticates and authorizes requests. The flag changes logging only. To
 disable the automatic mount, set `websocket.adminPath` to `false`.
 
+### Vite plugin options
+
+Pass these options directly to `uws()` in `vite.config.ts`. The plugin reads
+the handler and both endpoint paths from the adapter. If you also name one
+on the plugin, the two settings must agree. Keep custom paths on the adapter
+so the production server uses them too.
+
+For matching policies in development, repeat each relevant setting at the
+top level of `uws({ ... })`. For example, `adapter({ websocket: {
+messageAdmission: limits } })` and `uws({ messageAdmission: limits })`
+can share the same `limits` object. The last three options apply only to dev.
+
+| Plugin option | Where to configure it | Production key | Development behavior |
+| --- | --- | --- | --- |
+| `handler` | Read from the adapter config | `websocket.handler` | Loads the handler module. By default looks for `src/hooks.ws` with a supported extension. |
+| `path` | Read from the adapter config | `websocket.path` | WebSocket endpoint, default `/ws`. |
+| `authPath` | Read from the adapter config | `websocket.authPath` | Authentication preflight POST endpoint, default `/__ws/auth`. Must differ from `path`. |
+| `allowedOrigins` | Repeat on the plugin | `websocket.allowedOrigins` | Accept `'same-origin'` (default), `'*'` or an array of allowed origins. |
+| `authPathRequireOrigin` | Repeat on the plugin | `websocket.authPathRequireOrigin` | Check the preflight request's origin or equivalent headers. Defaults to `true`. |
+| `allowSystemTopicSubscribe` | Repeat on the plugin | `websocket.allowSystemTopicSubscribe` | Permit client subscriptions to reserved `__` topics. Defaults to `false`. |
+| `allowNonAsciiTopics` | Repeat on the plugin | `websocket.allowNonAsciiTopics` | Allow non-ASCII topic names from clients. Defaults to `false`. |
+| `authorizeWireSubscribe` | Repeat on the plugin | `websocket.authorizeWireSubscribe` | Choose `false` (default), `true` or `'strict'` for [client subscription authorization](../README.md#wire-subscribe-authorization). |
+| `maxPayloadLength` | Repeat on the plugin | `websocket.maxPayloadLength` | Maximum inbound message size in bytes, default `1048576`. |
+| `messageAdmission` | Repeat on the plugin | `websocket.messageAdmission` | [Limit application messages](#layered-admission-upgrade-path--message-path) on established connections. Off by default. |
+| `egress` | Repeat on the plugin | `websocket.egress` | Set per-topic or per-tenant publish limits. Off by default. |
+| `dashboard` | Set on the plugin only | None | [Loopback dashboard](./dev-dashboard.md) at `/__uws/dashboard` by default. Pass `false` to disable it or `{ path }` to move it. |
+| `devSkipOriginCheck` | Set on the plugin only | None | Defaults to `false`. When enabled, skips the upgrade Origin check and Vite's Host policy on upgrades and authentication. Preflight still uses `authPathRequireOrigin`. |
+| `timeoutMs` | Set on the plugin only | None | Default timeout for `platform.request()` in dev, in milliseconds. Defaults to `5000`. |
+
 ### Backpressure and connection limits
 
 These options control how the server handles misbehaving or slow WebSocket clients. `websocket.idleTimeout` accepts whole seconds from 8 through 960 inclusive, or `0` to disable the idle timeout and automatic ping. Its default is 120 seconds.
