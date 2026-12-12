@@ -55,9 +55,9 @@ already-open socket.
   each other.
 - `resolveUrl` must be a function when provided; otherwise `connect()` throws a
   `TypeError`.
-- `refreshOnUnauthorized` must be a boolean (default `false`) and requires
-  `resolveUrl`; setting `refreshOnUnauthorized: true` without `resolveUrl`
-  throws a `TypeError`.
+- `refreshOnUnauthorized` must be a boolean. The default, `false`, works
+  with either endpoint. Setting it to `true` without `resolveUrl` throws a
+  `TypeError`.
 - Like `url`, `resolveUrl` bypasses the `window` check so it works in non-DOM
   and native environments, and `ready()` waits for the connection to open (or
   rejects if the connection ends permanently).

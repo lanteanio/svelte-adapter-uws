@@ -61,7 +61,7 @@ export type ResolveUrlProvider = (
 	ctx: ResolveUrlContext
 ) => string | ResolveUrlResult | Promise<string | ResolveUrlResult>;
 
-export interface ConnectOptions {
+export type ConnectOptions = ({
 	/**
 	 * Full WebSocket URL to connect to.
 	 * When set, `path` is ignored and the client connects to this URL directly.
@@ -69,10 +69,14 @@ export interface ConnectOptions {
 	 * Mutually exclusive with `resolveUrl`; passing both throws a `TypeError`.
 	 * @example 'wss://my-app.com/ws'
 	 */
-	url?: string;
+	url?: string | undefined;
+	resolveUrl?: undefined;
+	refreshOnUnauthorized?: false | undefined;
+} | {
+	url?: undefined;
 
 	/**
-	 * Optional per-attempt asynchronous connection URL provider for deployments
+	 * Per-attempt asynchronous connection URL provider for deployments
 	 * that admit WebSocket upgrades with single-use URL credentials (signed tickets,
 	 * short-lived grants). Called fresh before every connect and reconnect attempt
 	 * with `{ attempt, signal, lastCloseCode, lastCloseReason }`.
@@ -84,7 +88,7 @@ export interface ConnectOptions {
 	 *
 	 * Mutually exclusive with `url`; passing both throws a `TypeError`.
 	 */
-	resolveUrl?: ResolveUrlProvider;
+	resolveUrl: ResolveUrlProvider;
 
 	/**
 	 * When `true` alongside `resolveUrl`, a server close with code `4401`
@@ -97,8 +101,8 @@ export interface ConnectOptions {
 	 * Requires `resolveUrl`; setting `true` without `resolveUrl` throws a `TypeError`.
 	 * @default false
 	 */
-	refreshOnUnauthorized?: boolean;
-
+	refreshOnUnauthorized?: boolean | undefined;
+}) & {
 	/**
 	 * WebSocket endpoint path. Must match the adapter config.
 	 * @default '/ws'
@@ -179,7 +183,7 @@ export interface ConnectOptions {
 	 * ```
 	 */
 	auth?: boolean | string;
-}
+};
 
 /**
  * A message received from the server via `platform.publish(topic, event, data)`.

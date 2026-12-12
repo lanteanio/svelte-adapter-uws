@@ -8,10 +8,49 @@ it('checks public imports and calls in a strict NodeNext consumer', () => {
 import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 // @ts-expect-error The brand is private to the helper.
 import { upgradeResponseBrand } from 'svelte-adapter-uws/upgrade-response';
+import { connect, type ConnectOptions } from 'svelte-adapter-uws/client';
+import { connectCore } from 'svelte-adapter-uws/client/core';
+import { connectWebTransport } from 'svelte-adapter-uws/client/webtransport';
+
 const result = upgradeResponse({ id: 1 });
 const id: number = result.userData.id;
 // @ts-expect-error Plain user data cannot impersonate a branded response.
 const fake: typeof result = { __upgradeResponse: true, userData: { id: 1 }, headers: undefined };
+
+const url = 'wss://example.test/ws';
+const resolveUrl = () => url;
+connect();
+connect({ path: '/ws' });
+connect({ url, refreshOnUnauthorized: false });
+connect({ url: undefined, resolveUrl });
+const provider: ConnectOptions = {
+	resolveUrl: async ({ attempt, signal }) => {
+		if (signal.aborted || attempt > 3) return { status: 'terminal' };
+		return url;
+	},
+	refreshOnUnauthorized: true
+};
+connectCore(provider);
+const both = { url, resolveUrl };
+// @ts-expect-error Static and per-attempt endpoints are mutually exclusive.
+connect(both);
+// @ts-expect-error The core connector also takes one endpoint.
+connectCore(both);
+// @ts-expect-error A refresh needs a provider.
+connect({ refreshOnUnauthorized: true });
+// @ts-expect-error A static URL cannot refresh an expired credential.
+const invalid: ConnectOptions = { url, refreshOnUnauthorized: true };
+const https = 'https://example.test/ws';
+connectWebTransport({ url: https });
+connectWebTransport({ resolveUrl: ({ signal }) => signal.aborted ? { status: 'terminal' } : https, refreshOnUnauthorized: true });
+// @ts-expect-error WebTransport also accepts only one endpoint.
+connectWebTransport({ url: https, resolveUrl: () => https });
+// @ts-expect-error WebTransport endpoints cannot be just a path.
+connectWebTransport({ path: '/ws' });
+// @ts-expect-error WebTransport requires an explicit endpoint.
+connectWebTransport({});
+// @ts-expect-error WebTransport uses the same refresh policy.
+connectWebTransport({ url: https, refreshOnUnauthorized: true });
 `;
 	const options = {
 		strict: true, noEmit: true, skipLibCheck: false, exactOptionalPropertyTypes: true,
