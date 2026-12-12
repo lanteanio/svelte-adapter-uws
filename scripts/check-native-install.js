@@ -6,7 +6,7 @@ import { readAdapterPackageJson, uwsLoadErrorMessage } from '../src/uws-load-hin
 export const NATIVE_CHECK_BYPASS = 'SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK';
 
 /**
- * Verify accepted bundled bytes before loading the native server dependency.
+ * Load the native dependency the server will use.
  * The dependency stays optional so client-only consumers can explicitly skip
  * it, while ordinary installs fail immediately with the native loader cause.
  *

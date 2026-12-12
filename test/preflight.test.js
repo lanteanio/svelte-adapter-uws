@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import pkg from '../package.json' with { type: 'json' };
 import { evaluatePreflight, runPreflight } from '../scripts/preflight.js';
 
-const nativeVersion = '20.69.0';
+const nativeVersion = '20.72.0';
 const good = {
 	pkg,
 	nodeVersion: 'v22.23.2',
@@ -17,7 +17,7 @@ const good = {
 };
 
 describe('consumer native preflight', () => {
-	it('accepts the documented minimum platform with the pinned addon', () => {
+	it('accepts the documented minimum platform with a working addon', () => {
 		expect(evaluatePreflight(good).every((result) => result.status === 'ok')).toBe(true);
 	});
 
@@ -27,7 +27,13 @@ describe('consumer native preflight', () => {
 		expect(evaluatePreflight({ ...good, libc: { name: 'musl', version: null } }).find((r) => r.name === 'platform').status).toBe('fail');
 		expect(evaluatePreflight({ ...good, libc: null }).find((r) => r.name === 'platform').status).toBe('fail');
 		expect(evaluatePreflight({ ...good, nativeVersion: null, nativeError: 'wrong ABI' }).find((r) => r.name === 'uWebSockets.js').status).toBe('fail');
-		expect(evaluatePreflight({ ...good, nativeVersion: '20.67.0' }).find((r) => r.name === 'uWebSockets.js').status).toBe('fail');
+	});
+
+	it('accepts an application override when the addon loads', () => {
+		const result = evaluatePreflight({ ...good, nativeVersion: '20.99.0' });
+		expect(result.find((r) => r.name === 'uWebSockets.js')).toEqual({
+			name: 'uWebSockets.js', status: 'ok', detail: '20.99.0'
+		});
 	});
 
 	it('prints one explicit success checkpoint only after every prerequisite passes', async () => {
@@ -43,7 +49,7 @@ describe('consumer native preflight', () => {
 			error: (line) => lines.push(line)
 		});
 		expect(result.ok).toBe(true);
-		expect(lines.at(-1)).toBe('preflight OK - Node, platform/libc, and the pinned native addon are ready.');
+		expect(lines.at(-1)).toBe('preflight OK - Node, platform/libc, and the native addon are ready.');
 		expect(lines.filter((line) => line.includes('preflight OK'))).toHaveLength(1);
 	});
 
@@ -61,7 +67,7 @@ describe('consumer native preflight', () => {
 		});
 		expect(result.ok).toBe(false);
 		expect(lines.some((line) => line.includes('preflight FAILED at prerequisite boundary'))).toBe(true);
-		expect(lines.some((line) => line.includes('reinstall svelte-adapter-uws to restore its accepted native bundle'))).toBe(true);
+		expect(lines.some((line) => line.includes('npm install ' + pkg.optionalDependencies['uWebSockets.js']))).toBe(true);
 		expect(lines.some((line) => line.includes('preflight OK'))).toBe(false);
 	});
 

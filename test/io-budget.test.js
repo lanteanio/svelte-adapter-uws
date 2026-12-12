@@ -2797,7 +2797,7 @@ const COPY_AUTHORITY_MODULE_SYNTAX = Object.freeze({
 	// generations and enforces confirmed base membership on observer topics.
 	// Map bookkeeping and policy checks only; no frame byte is read or copied.
 	// Re-pinned for handler/config.js switching its native import specifier from
-	// uWebSockets.js to the verified package-local loader
+	// uWebSockets.js to the shared native loader
 	// svelte-adapter-uws/internal/native. Import specifier only; no frame byte
 	// is read, allocated, or copied.
 	// Re-pinned for utils/ws-symbols.js (reached via utils.js): adds

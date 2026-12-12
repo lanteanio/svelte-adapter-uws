@@ -9,13 +9,7 @@
  * tolerated while somebody is working locally, and is a hard failure the moment
  * the result is being read as evidence.
  *
- * That rule is applied in three places - `scripts/doctor.js`, the accepted-
- * binaries gate, and `test/helpers/real-runtime.js` - and three copies of a
- * three-term boolean is three chances for one of them to answer differently
- * from the others while every reader assumes one switch. It is a function here
- * so it is decided once, and so it can be driven by a test: the scripts compute
- * it in `main()`, which is the half a test that hands `required` in by hand
- * never reaches.
+ * The doctor and the real-runtime suites share this switch.
  *
  * @module scripts/require-uws
  */

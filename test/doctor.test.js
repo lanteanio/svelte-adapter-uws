@@ -13,7 +13,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,25 +131,13 @@ describe('doctor native runtime verdict', () => {
 		expect(v.fix).toContain('npm install ' + pinned);
 	});
 
-	it('restores the adapter bundle instead of installing a separate mutable native dependency', () => {
-		const verdict = uwsVerdict({ version: null, error: 'integrity failure', pinned, required: true, bundled: true });
-		expect(verdict.fix).toContain('reinstall svelte-adapter-uws');
-		expect(verdict.fix).not.toContain(pinned);
-		expect(verdict.fix).not.toContain('npm install https:');
-	});
-
 	it('fails when the addon is absent and the run is being treated as a gate', () => {
 		expect(uwsVerdict({ version: null, error: null, pinned, required: true }).status).toBe('fail');
 	});
 
-	it('warns when the installed version is not the pinned one', () => {
-		const v = uwsVerdict({ version: '20.67.0', pinned, error: null, required: false });
-		expect(v.status).toBe('warn');
-		expect(v.detail).toContain('pin is 20.69.0');
-	});
-
-	it('accepts the pinned version', () => {
-		expect(uwsVerdict({ version: '20.69.0', pinned, error: null, required: true }).status).toBe('ok');
+	it('reports the working version selected by the application', () => {
+		const verdict = uwsVerdict({ version: '20.70.0', pinned, error: null, required: true });
+		expect(verdict).toEqual({ name: 'uWebSockets.js', status: 'ok', detail: '20.70.0' });
 	});
 });
 
@@ -175,23 +162,11 @@ describe('doctor exit code', () => {
 	}, 30000);
 });
 
-// These run the command line from an isolated package with the same doctor,
-// integrity verifier, metadata and local imports. A trusted JavaScript payload
-// refuses loading after verification; an absent payload refuses verification.
-// Both must preserve the warning/failure split without a native addon installed.
+// A native dependency can be absent or fail while loading its binary.
+// Both cases must preserve the warning/failure split.
 for (const fixtureCase of [
-	{
-		name: 'verified JavaScript entry',
-		withPayload: true,
-		detail: 'doctor native module loading refused',
-		absent: 'failed integrity verification'
-	},
-	{
-		name: 'missing package-local payload',
-		withPayload: false,
-		detail: 'svelte-adapter-uws has no native bundle, and no uWebSockets.js resolves from it.',
-		absent: 'doctor native module loading refused'
-	}
+	{ name: 'a broken binary', withPayload: true, detail: 'doctor native module loading refused' },
+	{ name: 'a missing package', withPayload: false, detail: "Cannot find module 'uWebSockets.js'" }
 ]) describe('the doctor honours the switch with ' + fixtureCase.name, () => {
 	/** @type {string} */
 	let dir;
@@ -203,7 +178,7 @@ for (const fixtureCase of [
 		const files = [
 			'scripts/doctor.js',
 			'scripts/require-uws.js',
-			'src/native-integrity.js',
+			'src/internal/native-require.js',
 			'src/uws-load-hint.js',
 			'src/runtime/error-registry.js',
 			'package.json',
@@ -220,24 +195,10 @@ for (const fixtureCase of [
 		script = join(dir, 'scripts/doctor.js');
 		// This probe checks directory presence and does not import Vitest.
 		mkdirSync(join(dir, 'node_modules/vitest'), { recursive: true });
-		const accepted = JSON.parse(readFileSync(new URL('../scripts/uws-accepted.json', import.meta.url), 'utf8'));
-		const payload = {
-			'package.json': JSON.stringify({ name: 'uWebSockets.js', version: accepted.ref.replace(/^v/, ''), type: 'commonjs' }) + '\n',
-			'uws.js': [
-				'const error = new Error("doctor native module loading refused");',
-				"error.code = 'MODULE_NOT_FOUND';",
-				'throw error;',
-				''
-			].join('\n')
-		};
-		const manifest = { files: Object.fromEntries(Object.entries(payload).map(([name, value]) => [
-			name, createHash('sha256').update(value).digest('hex')
-		])) };
-		writeFileSync(join(dir, 'scripts/uws-accepted.json'), JSON.stringify(manifest));
 		if (fixtureCase.withPayload) {
 			const directory = join(dir, 'node_modules/uWebSockets.js');
 			mkdirSync(directory);
-			for (const [name, value] of Object.entries(payload)) writeFileSync(join(directory, name), value);
+			writeFileSync(join(directory, 'index.js'), 'throw new Error("doctor native module loading refused");');
 		}
 	});
 
@@ -260,7 +221,6 @@ for (const fixtureCase of [
 		expect(output).not.toContain('native runtime required');
 		expect(output).toMatch(/^ {2}WARN uWebSockets\.js/m);
 		expect(output).toContain(fixtureCase.detail);
-		expect(output).not.toContain(fixtureCase.absent);
 		expect(run.status).toBe(0);
 	}, 30000);
 
@@ -276,7 +236,6 @@ for (const fixtureCase of [
 		expect(output).toContain('native runtime required');
 		expect(output).toMatch(/^ {2}FAIL uWebSockets\.js/m);
 		expect(output).toContain(fixtureCase.detail);
-		expect(output).not.toContain(fixtureCase.absent);
 		expect(run.status).toBe(1);
 	}, 30000);
 });

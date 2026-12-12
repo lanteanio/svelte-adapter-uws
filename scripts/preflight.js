@@ -4,15 +4,12 @@
  * the client-only bypass: invoking the preflight explicitly asks whether this
  * process can build and boot the native server.
  */
-import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, platformVerdict } from './doctor.js';
-import { readAdapterPackageJson, uwsInstallSpec, uwsRecovery } from '../src/uws-load-hint.js';
-import { resolveNativePayload } from '../src/native-integrity.js';
-
-const require = createRequire(import.meta.url);
+import { readAdapterPackageJson, uwsRecovery } from '../src/uws-load-hint.js';
+import { probeNativeVersion } from '../src/internal/native-require.js';
 
 export function detectLibc(report = process.report) {
 	if (process.platform !== 'linux') return null;
@@ -26,10 +23,6 @@ export function detectLibc(report = process.report) {
 	}
 }
 
-function versionFromSpec(spec) {
-	return (String(spec).match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/) || [])[1] || null;
-}
-
 export function evaluatePreflight({
 	pkg,
 	nodeVersion,
@@ -37,8 +30,7 @@ export function evaluatePreflight({
 	arch,
 	libc,
 	nativeVersion,
-	nativeError,
-	nativeCause
+	nativeError
 }) {
 	const results = [];
 	const floor = String(pkg.engines?.node || '>=0').match(/\d+(?:\.\d+){0,2}/)?.[0] || '0';
@@ -59,21 +51,11 @@ export function evaluatePreflight({
 		results.push(platformVerdict(platform, arch, libc));
 	}
 
-	const spec = uwsInstallSpec(pkg) || '';
-	const expected = versionFromSpec(spec);
-	const steps = uwsRecovery(pkg, nativeCause).map((line) => line.trim()).join(' ');
-	const recovery = steps.charAt(0).toLowerCase() + steps.slice(1);
 	if (nativeError !== null || nativeVersion === null) {
 		results.push({
 			name: 'uWebSockets.js', status: 'fail',
 			detail: 'not loadable' + (nativeError ? ' (' + nativeError + ')' : ''),
-			fix: recovery
-		});
-	} else if (expected !== null && nativeVersion !== expected) {
-		results.push({
-			name: 'uWebSockets.js', status: 'fail',
-			detail: nativeVersion + ' installed, expected ' + expected,
-			fix: recovery
+			fix: uwsRecovery(pkg)
 		});
 	} else {
 		results.push({ name: 'uWebSockets.js', status: 'ok', detail: nativeVersion });
@@ -83,14 +65,11 @@ export function evaluatePreflight({
 
 function probeNative() {
 	try {
-		const verified = resolveNativePayload();
-		require(verified.entry);
-		return { nativeVersion: String(verified.version), nativeError: null, nativeCause: null };
+		return { nativeVersion: probeNativeVersion(), nativeError: null };
 	} catch (error) {
 		return {
 			nativeVersion: null,
-			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0],
-			nativeCause: error
+			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0]
 		};
 	}
 }
@@ -108,8 +87,7 @@ export async function runPreflight({
 	const results = evaluatePreflight({
 		pkg, nodeVersion, platform, arch, libc,
 		nativeVersion: native.nativeVersion,
-		nativeError: native.nativeError,
-		nativeCause: native.nativeCause
+		nativeError: native.nativeError
 	});
 	log('preflight: ' + pkg.name + '@' + pkg.version + ' | Node ' + nodeVersion +
 		' | ABI ' + process.versions.modules + ' | ' + platform + '/' + arch);
@@ -124,7 +102,7 @@ export async function runPreflight({
 		error('preflight FAILED at prerequisite boundary: ' + failed.map((result) => result.name).join(', '));
 		return { ok: false, results };
 	}
-	log('preflight OK - Node, platform/libc, and the pinned native addon are ready.');
+	log('preflight OK - Node, platform/libc, and the native addon are ready.');
 	return { ok: true, results };
 }
 

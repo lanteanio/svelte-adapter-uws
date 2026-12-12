@@ -783,7 +783,7 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 	// Linux libc floor. The message is built from the adapter's own package
 	// metadata, bound here against package.json directly.
 
-	it('a failing native import throws the composed message with the bundled recovery guidance', async () => {
+	it('a failing native import throws the composed message with the upstream install command', async () => {
 		const boom = new Error('Cannot find module uws_linux_x64_127.node');
 		let caught = null;
 		try {
@@ -799,10 +799,8 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		const pinned = uwsInstallSpec(pkg);
 		expect(typeof pinned).toBe('string');
-		const versionMatch = pinned.match(/(v\d+\.\d+\.\d+)/);
-		expect(versionMatch).toBeTruthy();
-		expect(caught.message).toContain('Reinstall svelte-adapter-uws to restore its accepted native bundle (' + versionMatch[1] + ').');
-		expect(caught.message).not.toContain('npm install ' + pinned);
+		expect(caught.message).toContain('npm install ' + pinned);
+		expect(caught.message).toContain('svelte-adapter-ws');
 		// The documented libc floor and the original loader diagnostic.
 		expect(caught.message).toMatch(/glibc >= 2\.\d+/);
 		expect(caught.message).toContain('Native loader cause: ' + boom.message);

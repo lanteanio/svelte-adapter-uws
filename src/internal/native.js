@@ -1,7 +1,3 @@
-import { createRequire } from 'node:module';
-import { resolveNativePayload } from '../native-integrity.js';
+import { loadNative } from './native-require.js';
 
-const verified = resolveNativePayload();
-const native = createRequire(import.meta.url)(verified.entry);
-
-export default native;
+export default loadNative();

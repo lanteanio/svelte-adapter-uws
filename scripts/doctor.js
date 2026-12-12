@@ -36,10 +36,9 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { requiredMode } from './require-uws.js';
-import { resolveNativePayload } from '../src/native-integrity.js';
+import { probeNativeVersion } from '../src/internal/native-require.js';
 import { uwsInstallSpec } from '../src/uws-load-hint.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -186,24 +185,15 @@ export function platformVerdict(platform, arch, libc) {
  * with zero assertions, so absence is a warning only while nobody is treating
  * the run as a gate - and a failure the moment somebody is.
  *
- * @param {{ version: string | null, error: string | null, pinned: string, required: boolean, bundled?: boolean }} state
+ * @param {{ version: string | null, error: string | null, pinned: string, required: boolean }} state
  * @returns {Verdict}
  */
-export function uwsVerdict({ version, error, pinned, required, bundled = false }) {
+export function uwsVerdict({ version, error, pinned, required }) {
 	if (version === null) {
 		return {
 			name: 'uWebSockets.js', status: required ? 'fail' : 'warn',
 			detail: `not loadable${error ? ` (${error})` : ''}`,
-			fix: bundled
-				? 'reinstall svelte-adapter-uws to restore its accepted native bundle, or run npm ci in its source checkout'
-				: `npm install ${pinned} - until then every real-runtime suite SKIPS and the run reports PASSED having proved nothing`
-		};
-	}
-	const want = (pinned.match(/v(\d+\.\d+\.\d+)(?:\.tar\.gz)?$/) || [])[1] || '';
-	if (want && version !== want) {
-		return {
-			name: 'uWebSockets.js', status: 'warn', detail: `${version} installed, pin is ${want}`,
-			fix: 'npm install - the installed binary is not the one this tree is tested against'
+			fix: `npm install ${pinned}`
 		};
 	}
 	return { name: 'uWebSockets.js', status: 'ok', detail: version };
@@ -268,22 +258,15 @@ async function main() {
 		? { name: 'dependencies', status: 'ok', detail: 'node_modules present' }
 		: { name: 'dependencies', status: 'fail', detail: 'node_modules missing or incomplete', fix: 'npm ci' });
 
-	// Load the module rather than resolve it: the failure worth catching is the
-	// one where the package installed but its binary does not dlopen on this
-	// ABI. Its manifest is read off the resolved path because the package
-	// exports no `./package.json` subpath.
 	let version = null;
 	let error = null;
 	try {
-		const req = createRequire(import.meta.url);
-		const verified = resolveNativePayload();
-		req(verified.entry);
-		version = verified.version;
+		version = probeNativeVersion();
 	} catch (e) {
 		error = String(e && e.message || e).split('\n')[0];
 	}
 	const pinned = uwsInstallSpec(pkg) || '';
-	results.push(uwsVerdict({ version, error, pinned, required, bundled: Array.isArray(pkg.bundleDependencies) && pkg.bundleDependencies.includes('uWebSockets.js') }));
+	results.push(uwsVerdict({ version, error, pinned, required }));
 
 	// The fixture is a separate app with a separate lockfile. When the addon IS
 	// present the real-runtime suites will try to build it, so a missing install
