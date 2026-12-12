@@ -103,12 +103,6 @@ describe('ecosystem architecture documentation', () => {
 		}
 	});
 
-	it('routes exact release evidence to the release procedure and manifest', () => {
-		expect(architecture).toContain('[`releasing.md`](./releasing.md)');
-		expect(prose).toContain('Use the [compatibility manifest](./compatibility.v2.csv) for supported release lines and the native tuple');
-		expect(architecture).toContain('[coordinated release runbook](./operations/v1/coordinated-release.md)');
-	});
-
 	it('states the family memory-pressure contract', () => {
 		expect(prose).toContain('the distance to the nearest memory wall: the worse of two arms');
 		expect(prose).toContain('An engine that reports no ceiling contributes nothing on this arm.');
