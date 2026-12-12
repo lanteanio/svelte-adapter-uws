@@ -27,6 +27,22 @@ function delay(ms, signal) {
   });
 }
 
+// Keep the injector and the work it schedules on one clock. A late host
+// timer would otherwise turn a fixed delay into a different workload.
+async function runWithControlledTime(candidate) {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const origin = Date.now();
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - origin);
+  try {
+    const run = runCapacity(candidate);
+    await vi.runAllTimersAsync();
+    return await run;
+  } finally {
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
+}
+
 function profile(overrides = {}) {
   const base = {
     schemaVersion: 1,
@@ -250,21 +266,7 @@ describe('capacity kit', () => {
       }
     };
 
-    // The test supplies a fixed service delay. Use the same virtual clock for
-    // timers and the injector so host scheduling cannot move attempts between
-    // recovery windows or turn a synchronous sample into a slow one.
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    const origin = Date.now();
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - origin);
-    let result;
-    try {
-      const run = runCapacity(candidate);
-      await vi.runAllTimersAsync();
-      result = await run;
-    } finally {
-      clock.mockRestore();
-      vi.useRealTimers();
-    }
+    const result = await runWithControlledTime(candidate);
 
     expect(maximumActive).toBeGreaterThan(1);
     expect(arrivals.size).toBe(40);
@@ -306,13 +308,15 @@ describe('capacity kit', () => {
         drainTimeoutMs: 200
       }
     });
+    const starts = [];
     candidate.sample = async ({ phase, signal }) => {
+      starts.push(performance.now());
       await delay(15, signal);
       return { runtime: { lag: phase === 'overload' ? 0.8 : 0.1 } };
     };
 
-    const result = await runCapacity(candidate);
-
+    const result = await runWithControlledTime(candidate);
+    expect(starts).toEqual(Array.from({ length: 16 }, (_, i) => i * 20));
     expect(result.integrity.telemetryTicks).toMatchObject({ expected: 16, started: 16, missed: 0 });
     expect(result.telemetry.samples).toHaveLength(16);
   });
