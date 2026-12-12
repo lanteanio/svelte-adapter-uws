@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import { ByteWriter } from '../src/runtime/wire.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
@@ -951,4 +952,32 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 		ch.destroy();
 		conn.close();
 	});
+});
+
+it('matches the published schema 1 acknowledgement and cell payload vectors', async () => {
+	const { encodeCell, decodeCell } = await import('../src/plugins/smooth/cell-codec.js');
+	const vectors = JSON.parse(readFileSync(new URL('../test-vectors/smooth-state.json', import.meta.url), 'utf8'));
+	const encodeBinary = state => state.pair ? Uint8Array.from(state.pair) : null;
+	const decodeBinary = bytes => ({ pair: [...bytes] });
+	const enc = new SmoothEncodeDict(() => 65538, { encodeBinary });
+	const dec = new SmoothDecodeDict({ decodeBinary });
+	for (const { event, data, hex } of vectors.smooth) {
+		const bytes = Buffer.from(hex, 'hex');
+		expect(Buffer.from(encodeSmooth(event, data, enc))).toEqual(bytes);
+		expect(decodeSmooth(bytes, dec, 1)).toMatchObject({ event, data });
+	}
+	const decoded = [];
+	for (const { event, data, hex } of vectors.cellsnap) {
+		const bytes = Buffer.from(hex, 'hex');
+		expect(Buffer.from(encodeCell(event, data, { encodeBinary }))).toEqual(bytes);
+		decoded.push(decodeCell(bytes, 1, { decodeBinary, refEpochMs: 65535 }));
+	}
+	expect(decoded).toEqual([
+		{ event: 'update', t: 12, data: { key: 'a', data: { hp: 9 } } },
+		{ event: 'cell-batch', t: 65538, data: { entries: [
+			{ event: 'update', key: '129', entityId: 129, data: { x: 1, y: 2 } },
+			{ event: 'update', key: 'b', data: { pair: [90, 149] } },
+			{ event: 'remove', key: 'a' }
+		] } }
+	]);
 });

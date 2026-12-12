@@ -1,0 +1,23 @@
+{
+  "description": "Schema 1 payloads without the outer topic frame. Use a fresh Smooth dictionary for the run, then process its three acknowledgements in order. A state with pair is application-encoded as the two bytes of pair. CellSnap is stateless and uses reference time 65535 ms.",
+  "smooth": [
+    { "event": "ack", "data": { "id": 1, "t": 65534, "state": { "x": 1, "y": 2, "hp": 3 } }, "hex": "030c01feff0300030000017800010179000202687000001fc00000100000000808000000" },
+    { "event": "ack", "data": { "id": 2, "t": 65538, "state": { "x": 1.5, "y": 2, "hp": 3 } }, "hex": "030f01080001020000da41" },
+    { "event": "ack", "data": { "id": 3, "t": 65539, "state": { "pair": [90, 149] } }, "hex": "03130102025a95" }
+  ],
+  "cellsnap": [
+    { "event": "update", "data": { "key": "a", "t": 12, "data": { "hp": 9 } }, "hex": "06020c01610701026870a9" },
+    {
+      "event": "cell-batch",
+      "data": {
+        "t": 65538,
+        "entries": [
+          { "entityId": 129, "data": { "x": 1, "y": 2 } },
+          { "key": "b", "data": { "pair": [90, 149] } },
+          { "key": "a", "remove": true }
+        ]
+      },
+      "hex": "04000002038081013f80000040000000020162025a95030161"
+    }
+  ]
+}

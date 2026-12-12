@@ -13,6 +13,9 @@ from the shipped wire. The reference server does not implement section 15, so
 `webtransport-stream.json` is checked against the schema and against the
 test's own models of section 15's rules instead.
 
+- [Smooth and CellSnap payloads](./smooth-state.json) cover the initial
+  acknowledgement, field and clock deltas, application bytes, numeric ids
+  and a cell timestamp wrap. The Smooth codec tests check both directions.
 - **`frames.json`** - one canonical example per control frame plus the
   data-event envelope (`frames`), and a set of deliberately invalid frames the
   schema must reject (`invalid`). Each valid entry names the `$defs` definition
