@@ -194,16 +194,12 @@ and has no config:
   `env:` and read it as a variable.
 - **check-doc-code** - every README fence is classified, and every fence
   claiming to be runnable is executed against the packed tarball.
-- **check-documentation-contract** - README navigation links point to local
-  headings or the documentation site, their owners match and the documented
-  native release agrees with the package dependency.
 - **check-operations-pack** - the versioned operations corpus is complete and
   its local links resolve.
 - **check-capacity-kit** - the capacity kit's phases and launch gates are
   present and internally consistent.
 - **generate-privacy-integration --check** - the documented processing
   activities match the generated privacy docs.
-- **check-entry-points** - every public export has an owned README route.
 - **check-diagnostic-attribution** - every diagnostic is attributed to a
   canonical area rather than an ad-hoc string.
 - **generate-legacy-diagnostics --check** - the published
@@ -258,24 +254,18 @@ condition to a later limitations section does not satisfy the gate.
 
 ## Documentation contributions
 
-The package repository and the documentation site have different canonical
-jobs. This README owns package identity, installation, support status, and
-versioned companion routes. Versioned migration guides, `PROTOCOL.md`, the
-schema/vectors, and `CHANGELOG.md` remain normative in this repository. The
-[svelte-realtime-docs source](https://github.com/lanteanio/svelte-realtime-docs)
-owns the long-form ecosystem tutorial, how-to, reference, explanation, and
-operations quadrants rendered at `svelte-realtime.dev`.
+The [adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter)
+is the canonical guide to configuration, APIs and deployment. Edit it in
+the [documentation site source](https://github.com/lanteanio/svelte-realtime-docs).
+Keep the [package README](./README.md) focused on installation, supported
+versions and getting a first route or WebSocket working. Link to the relevant
+reference page when readers need more detail.
 
-Do not repair drift by maintaining the same fact twice. Change the canonical
-package declaration, manifest, vector, or guide first; regenerate bounded
-README regions from that source. A site page should link or import the owned
-fact where its build supports that, and otherwise its pull request must name
-the package source and exact package head it synchronized from. Runnable
-snippets live in fixtures/tests; prose fences that are fragments must not be
-presented as copy-paste programs.
-
-Edit the navigation table directly in the README. Run `npm run check:documentation`
-to check its links, owners and the native release listed under Version compatibility.
+The package defines the public imports and types. It also ships migration
+guides, `PROTOCOL.md`, the schema, test vectors and release history. Check
+examples against the version being documented. Run `npm run check:entry-points`
+to verify exports and declarations, and `npm run check:documentation` to
+check links and anchors. Neither command needs a page for every export.
 
 Run `npm run check:docs-code` after editing the README or its reference guides.
 It classifies fences from the current Markdown, compiles JavaScript, TypeScript,
@@ -285,21 +275,10 @@ language on the opening fence (for example, `js run`) to require that an
 example stays executable. For an intentional excerpt that cannot parse on its
 own, write `<!-- doc-code: fragment reason="..." -->` directly above the fence.
 
-For an adapter documentation change:
-
-1. Edit the canonical source and any generated output named by its marker.
-2. Run `npm run verify:docs`. It checks GitHub-compatible anchors and paths,
-   packaged destinations, entry-point/API generation (each catalog entry's
-   stability drawn from supported | experimental | deprecated, its guide anchor
-   resolving to the README section that documents that entry's specifier, and a
-   README home for every public `svelte-adapter-uws/sim` export), classified
-   and compiled README fences, runnable packed README snippets, versioned
-   migration routes/rehearsal, and compatibility imports.
-3. If the site mirrors or explains the changed fact, make the sibling
-   `svelte-realtime-docs` change from its own checkout. Use `npm run dev` for
-   preview and `npm run verify` for its acceptance gate.
-4. Report both repository heads and every command run. An adapter-only green
-   result is not evidence that the site copy is current.
+Run `npm run verify:docs` to check package links, imports and examples,
+exercise migration paths and verify compatibility. If a change also affects
+the site, preview it with `npm run dev` and check it with `npm run verify`
+in the site's checkout.
 
 The external URL crawl is deliberately not part of the pull-request lane:
 `.github/workflows/docs-links.yml` runs it weekly and on demand so remote

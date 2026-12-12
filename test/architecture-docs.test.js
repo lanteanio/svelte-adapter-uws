@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { documentationFiles, packageFiles } from '../scripts/check-links.js';
+import { documentationFiles, linksOf, packageFiles } from '../scripts/check-links.js';
 
 // Line endings normalized on read: one needle below spans a line break, and on
 // a CRLF working tree it would not match a document that is otherwise correct.
@@ -32,19 +32,10 @@ describe('ecosystem architecture documentation', () => {
 		expect(new Set(documentationFiles())).toContain('docs/architecture.md');
 	});
 
-	it('keeps the complete contract reachable from both README routes', () => {
-		const rows = readme.split('\n').map((line) =>
-			line.split('|').map((cell) => cell.trim()).join('|')
-		);
-		expect(readme).toContain('[Architecture](./docs/architecture.md)');
-		expect(readme).toContain('[ecosystem architecture](./docs/architecture.md)');
-		expect(readme).toContain('[privacy integration contract](./docs/privacy-integration.md)');
-		expect(rows).toContain(
-			'|`ecosystem-contract`|Versioned package boundaries and accepted architecture decisions|`docs/architecture.md`|'
-		);
-		expect(rows).toContain(
-			'|`ecosystem-privacy`|Processing inventory, retention/erasure defaults, and host compliance worksheet|`docs/privacy-integration.md`|'
-		);
+	it('links readers to the packaged architecture and privacy guides', () => {
+		const links = linksOf(readme).map(link => link.target);
+		expect(links).toContain('./docs/architecture.md');
+		expect(links).toContain('./docs/privacy-integration.md');
 	});
 
 	it('names every package boundary, required flow, authority, and failure owner', () => {

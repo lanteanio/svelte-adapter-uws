@@ -3,7 +3,7 @@ import { existsSync, globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { parse as parseYaml } from 'yaml';
-import { packageFiles } from '../scripts/check-links.js';
+import { linksOf, packageFiles } from '../scripts/check-links.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
 const markdown = new MarkdownIt({ html: true });
@@ -55,29 +55,6 @@ function levelTwoHeadings(source) {
 	return headings;
 }
 
-function contributorRoutes(source) {
-	const tokens = markdown.parse(source, {});
-	const firstH2 = tokens.findIndex((token) => token.type === 'heading_open' && token.tag === 'h2');
-	const all = [];
-	const intro = [];
-	for (let index = 0; index < tokens.length; index++) {
-		const token = tokens[index];
-		if (token.type !== 'inline') continue;
-		for (const child of token.children || []) {
-			if (child.type !== 'link_open' || child.attrGet('href') !== contributorTarget) continue;
-			all.push(child.attrGet('href'));
-			if (
-				(firstH2 === -1 || index < firstH2) &&
-				tokens[index - 1]?.type === 'paragraph_open' &&
-				tokens[index - 1]?.level === 0
-			) {
-				intro.push(child.attrGet('href'));
-			}
-		}
-	}
-	return { all, intro };
-}
-
 function cloneJourney(source) {
 	const tokens = markdown.parse(source, {});
 	const heading = tokens.findIndex((token, index) =>
@@ -102,12 +79,10 @@ function cloneJourney(source) {
 }
 
 describe('public contribution contract', () => {
-	it('routes from the README top into one copyable clone-to-fast-green journey', () => {
+	it('links to a copyable clone-to-fast-green journey', () => {
 		const readme = read('README.md');
 		const contributing = read('CONTRIBUTING.md');
-		const routes = contributorRoutes(readme);
-		expect(routes.all).toEqual([contributorTarget]);
-		expect(routes.intro).toEqual([contributorTarget]);
+		expect(linksOf(readme).some(link => link.target === contributorTarget)).toBe(true);
 		expect(cloneJourney(contributing)).toEqual({ language: 'bash', commands: cloneCommands });
 		const pkg = JSON.parse(read('package.json'));
 		for (const command of cloneCommands.filter((command) => command.startsWith('npm run '))) {
@@ -135,12 +110,9 @@ describe('public contribution contract', () => {
 	});
 
 	it('rejects contributor routes hidden in comments or code fences', () => {
-		const readme = read('README.md');
 		const route = '[Contributing](./CONTRIBUTING.md)';
 		for (const hidden of ['<!-- ' + route + ' -->', '~~~markdown\n' + route + '\n~~~']) {
-			const routes = contributorRoutes(readme.replace(route, hidden));
-			expect(routes.all).toEqual([]);
-			expect(routes.intro).toEqual([]);
+			expect(linksOf(hidden)).toEqual([]);
 		}
 	});
 
@@ -325,34 +297,6 @@ describe('public contribution contract', () => {
 			'CI, dependency, release, or security'
 		]) {
 			expect(contributing).toContain('| ' + family + ' |');
-		}
-	});
-
-	it('defines canonical docs ownership, preview, synchronization, and one docs acceptance lane', () => {
-		const contributing = read('CONTRIBUTING.md');
-		const pkg = JSON.parse(read('package.json'));
-		expect(contributing).toContain('[svelte-realtime-docs source](https://github.com/lanteanio/svelte-realtime-docs)');
-		expect(contributing).toContain('tutorial, how-to, reference, explanation, and');
-		expect(contributing).toContain('This README owns package identity, installation, support status');
-		expect(contributing).toContain('Do not repair drift by maintaining the same fact twice.');
-		expect(contributing).toContain('`npm run dev` for');
-		expect(contributing).toContain('`npm run verify` for its acceptance gate');
-		expect(contributing).toContain('Report both repository heads');
-		const stages = pkg.scripts['verify:docs'].split(' && ');
-		for (const stage of [
-			'node scripts/check-links.js',
-			'node scripts/check-entry-points.js'
-		]) {
-			expect(stages).toContain(stage);
-		}
-		for (const test of [
-			'test/docs-map.test.js',
-			'test/packed-readme-examples.test.js',
-			'test/migration-lifecycle.test.js',
-			'test/migration-rehearsal.test.js',
-			'test/compatibility-contract.test.js'
-		]) {
-			expect(pkg.scripts['verify:docs']).toContain(test);
 		}
 	});
 

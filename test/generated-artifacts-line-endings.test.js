@@ -1,31 +1,11 @@
-// Generated artifacts are compared against the tree on CONTENT, not byte for
-// byte.
-//
-// The repository is developed on Windows, and before `.gitattributes` forced
-// LF checkouts, `core.autocrlf=true` materialised every committed text file
-// with CRLF while every generator here emits LF. Seven gates compared the two
-// directly and therefore failed on a clean checkout before anything had been
-// edited - and `--write` could not fix it, because the next checkout restored
-// the CRLF. The failure read as "generated documentation is stale", which
-// sends the reader looking for a content drift that does not exist. The
-// attributes file removes the CRLF checkout, but a clone predating it (or a
-// tree materialised by other tooling) can still hold CRLF working copies, so
-// these guards stay.
-//
-// The cases below reach five of the seven. The other two - check-entry-points
-// - normalise at the read inside `main()`, so there is no
-// exported comparison to hand a CRLF string to; what pins those is the chain
-// itself running green against a fully-CRLF tree.
-//
-// Nothing caught it because the whole suite runs on working copies whose files
-// the tools have already rewritten as LF. These cases supply the CRLF form
-// explicitly rather than depending on how the tree happens to be checked out.
+// Check the text as it appears in both LF and CRLF working trees.
+// A checkout's line endings must not change its links or generated content.
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { generatedContentMatches } from '../scripts/generate-error-reference.js';
-import { validateReadme } from '../scripts/check-documentation-contract.js';
+import { anchorsOf, linksOf } from '../scripts/check-links.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
 import { RELATED_PROJECTS_END, validateRelatedProjects } from '../scripts/check-related-projects.js';
 
@@ -59,8 +39,9 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		expect(generatedContentMatches(asLf(drifted), generated)).toBe(false);
 	});
 
-	it('reaches the same documentation-contract verdict in either form', () => {
-		expect(validateReadme(asCrlf(readme))).toEqual(validateReadme(asLf(readme)));
+	it('resolves the same README links and headings in either form', () => {
+		expect(linksOf(asCrlf(readme))).toEqual(linksOf(asLf(readme)));
+		expect(anchorsOf(asCrlf(readme))).toEqual(anchorsOf(asLf(readme)));
 	});
 
 	it('reaches the same Svelte-support verdict in either form', () => {

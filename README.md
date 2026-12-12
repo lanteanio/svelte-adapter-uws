@@ -4,191 +4,22 @@ Run SvelteKit HTTP and realtime workloads on uWebSockets.js with native TLS, bui
 
 [Install the adapter](#installation) | [Serve your first HTTP route](#quick-start-http) | [Add realtime](#quick-start-websocket)
 
-Integrated means one process and port, not zero prerequisites: run the native
-preflight, enable the adapter's WebSocket option, add the Vite plugin, and
-choose the authentication and topic-authorization policy before deployment.
+Use the [adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter)
+for [configuration](https://svelte-realtime.dev/docs/ecosystem/adapter/config),
+the [server platform](https://svelte-realtime.dev/docs/ecosystem/adapter/platform)
+and the [client store](https://svelte-realtime.dev/docs/ecosystem/adapter/client).
+For installation and project setup, follow the quick starts in the README
+that ships with your adapter version.
 
-**Official links:** [GitHub owner](https://github.com/lanteanio) | [Documentation](https://svelte-realtime.dev/) | [Live demo](https://svelte-realtime-demo.lantean.io/) | `svti.me` is the ecosystem-owned runtime-help redirect domain.
-
-[Contributing](./CONTRIBUTING.md) - clone-to-green, source map, change recipes, and required verification.
-[Architecture](./docs/architecture.md) - ecosystem boundaries, deployment topologies, failure ownership, memory pressure, and release coupling.
-
-## What you get
-
-- **HTTP & HTTPS** - native TLS via uWebSockets.js `SSLApp` when both `SSL_CERT` and `SSL_KEY` are set; a reverse proxy is optional
-- **WebSocket & WSS transport** - built-in pub/sub with a reactive Svelte client store; WSS encrypts transport but does not authenticate clients or authorize topics
-- **In-memory static file cache** - assets loaded once at startup, served from RAM with precompressed brotli/gzip variants. Immutable assets without validators return the full representation (200) even for a range request.
-- **Dynamic response compression** - SSR HTML and API JSON bodies up to 1 MiB compressed on the fly with brotli or gzip, with a strong `ETag` sent weak. Responses carrying `Set-Cookie` or `Cache-Control: no-transform` skip dynamic compression.
-- **Backpressure handling** - bounded streaming and configurable per-connection send-buffer controls
-- **Graceful shutdown** - waits for in-flight requests before exiting
-- **Liveness + readiness probes** - `/healthz` (always 200 while up) and `/readyz` (503 `starting` before `init` commits, 503 `draining` once shutdown begins) out of the box, answering GET and HEAD
-- **WebSocket setup** - enable `websocket`, add the required Vite plugin, and choose the authentication and topic-authorization policy your app needs
+HTTP and WebSockets share one process and port. For realtime, enable
+`websocket` and add the Vite plugin. Before deploying, run the
+[native preflight](#adding-the-adapter) and decide who can connect and
+which topics each user can subscribe to.
 
 **Upgrading?** Start at the stable [migration index](./MIGRATION.md), then use
 the versioned [0.4.x to 0.5.x](./docs/migrations/0.4-to-0.5.md) or
 [0.5.x to 0.6.x](./docs/migrations/0.5-to-0.6.md) guide. Multi-package
 deployments should follow the ordered [ecosystem sequence](./docs/migrations/ecosystem-0.5-to-0.6.md).
-
-**Documentation:** [documentation site](https://svelte-realtime.dev/) |
-[migration guide](./MIGRATION.md) | [wire protocol](./PROTOCOL.md) |
-[observability contract](./docs/observability.md) |
-[privacy integration contract](./docs/privacy-integration.md) |
-[operations pack v1](./docs/operations/v1/README.md) |
-[capacity kit v1](./docs/capacity/v1/README.md) |
-[translation contract](./docs/translating.md) |
-[compatibility manifest](./docs/compatibility.v2.csv) |
-[protocol conformance](./docs/protocol-conformance.md) |
-[protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
-[release history](./CHANGELOG.md)
-
-**Documentation ownership (`docs-ownership-v1`):**
-
-| Ownership key         | Documentation surface                                                         | Canonical owner        |
-| --------------------- | ----------------------------------------------------------------------------- | ---------------------- |
-| `adapter-package`     | Identity, installation, support status, and versioned-companion routes        | `README.md`            |
-| `ecosystem-contract`  | Versioned package boundaries and accepted architecture decisions              | `docs/architecture.md` |
-| `ecosystem-privacy`   | Processing inventory, retention/erasure defaults, and host compliance worksheet | `docs/privacy-integration.md` |
-| `ecosystem-operations` | Versioned incident failure map, decision runbooks, drills, and handoffs       | `docs/operations/v1`   |
-| `ecosystem-capacity`  | Peak/SLO/topology worksheet, open-arrival runner, result schema, and launch gate | `docs/capacity/v1`     |
-| `ecosystem-long-form` | Long-form ecosystem guides, searchable reference, and hosted deployment walkthroughs | `svelte-realtime.dev`  |
-
-## Public entry points
-<!-- public-entry-points:start -->
-| Entry point | Role | Environment | Stability | Guide | Deprecation |
-|---|---|---|---|---|---|
-| `svelte-adapter-uws` | SvelteKit adapter and build output | Node build | supported | [Quick start](#quick-start-http) | none |
-| `svelte-adapter-uws/upgrade-response` | WebSocket 101 response headers | Node runtime | supported | [Custom 101 headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response) | none |
-| `svelte-adapter-uws/connection` | Connection identity and the close contract | Node runtime | supported | [Session resume](#session-resume) | none |
-| `svelte-adapter-uws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | [Plugins](#plugins) | none |
-| `svelte-adapter-uws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | [External bus egress](./docs/tenancy.md#external-bus-egress-configuration) | none |
-| `svelte-adapter-uws/internal/native` | Native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
-| `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
-| `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |
-| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./docs/connection-url-provider.md#rpc-only-clients) | none |
-| `svelte-adapter-uws/client/webtransport` | Opt-in reliable stream for the bundled client | Browser | experimental | [WebTransport client](./docs/client-webtransport.md) | none |
-| `svelte-adapter-uws/vite` | Development WebSocket and handler build plugin | Node build/dev | supported | [Development parity](#development-preview--production) | none |
-| `svelte-adapter-uws/testing` | In-process handler integration harness | Node test | supported | [Test harness](#test-harness-for-websocket-handlers) | none |
-| `svelte-adapter-uws/sim` | Deterministic network and cluster simulator | Node test | experimental | [Simulation](#deterministic-simulation) | none |
-| `svelte-adapter-uws/safe-url` | Outbound SSRF policy and address classification | Node runtime | supported | [Outbound SSRF gate](#outbound-ssrf-gate-svelte-adapter-uwssafe-url) | none |
-| `svelte-adapter-uws/observability` | Signal manifest, diagnostic formatter/parser, and schema validator | Universal | supported | [Package-attributed diagnostics](#package-attributed-diagnostics) | none |
-| `svelte-adapter-uws/plugins/replay` | Server replay buffer | Node runtime | supported | [Replay](#replay-ssr-gap) | none |
-| `svelte-adapter-uws/plugins/replay/client` | Browser replay client | Browser | supported | [Replay](#replay-ssr-gap) | none |
-| `svelte-adapter-uws/plugins/revocation` | Local identity revocation | Node runtime | supported | [Identity revocation](./docs/plugins.md#identity-revocation) | none |
-| `svelte-adapter-uws/plugins/presence` | Server presence registry | Node runtime | supported | [Presence](#presence) | none |
-| `svelte-adapter-uws/plugins/presence/client` | Reactive presence client | Browser | supported | [Presence](#presence) | none |
-| `svelte-adapter-uws/plugins/channels` | Typed server topics | Node runtime | supported | [Typed channels](#typed-channels) | none |
-| `svelte-adapter-uws/plugins/channels/client` | Typed client topics | Browser | supported | [Typed channels](#typed-channels) | none |
-| `svelte-adapter-uws/plugins/throttle` | Topic throttle and debounce | Node runtime | supported | [Throttle and debounce](#throttledebounce) | none |
-| `svelte-adapter-uws/plugins/ratelimit` | Message rate limiting | Node runtime | supported | [Rate limiting](#rate-limiting) | none |
-| `svelte-adapter-uws/plugins/cursor` | Server cursor fan-out | Node runtime | supported | [Cursor](#cursor-ephemeral-state) | none |
-| `svelte-adapter-uws/plugins/cursor/client` | Reactive cursor client | Browser/worker | supported | [Cursor](#cursor-ephemeral-state) | none |
-| `svelte-adapter-uws/plugins/cursor/store` | Cursor store and moves for DOM rendering | Browser | supported | [Cursor](#cursor-ephemeral-state) | none |
-| `svelte-adapter-uws/plugins/middleware` | Message middleware pipeline | Node runtime | supported | [Middleware](#middleware) | none |
-| `svelte-adapter-uws/plugins/queue` | Per-key ordered work queue | Node runtime | supported | [Queue](#queue-ordered-delivery) | none |
-| `svelte-adapter-uws/plugins/groups` | Server broadcast groups | Node runtime | supported | [Broadcast groups](#broadcast-groups) | none |
-| `svelte-adapter-uws/plugins/groups/client` | Reactive group client | Browser | supported | [Broadcast groups](#broadcast-groups) | none |
-| `svelte-adapter-uws/plugins/lock` | Per-key critical sections | Node runtime | supported | [Lock](#lock-per-key-serialization) | none |
-| `svelte-adapter-uws/plugins/session` | In-process session store | Node runtime | supported | [Session](#session-in-process-store-with-sliding-ttl) | none |
-| `svelte-adapter-uws/plugins/dedup` | Idempotency window | Node runtime | supported | [Dedup](#dedup-idempotency-window) | none |
-| `svelte-adapter-uws/plugins/crdt` | CRDT wire codec and authority | Node runtime | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
-| `svelte-adapter-uws/plugins/crdt/client` | Binary CRDT client sink | Browser | supported | [CRDT client sink](#crdt-binary-client-sink) | none |
-| `svelte-adapter-uws/plugins/crdt/replica` | Local CRDT replica primitives | Browser/Node | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
-| `svelte-adapter-uws/plugins/crdt/channel` | Reactive CRDT channel | Browser | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
-| `svelte-adapter-uws/plugins/smooth` | Server prediction authority and codec | Node runtime | supported | [Smooth](#smooth-prediction-and-reconciliation) | none |
-| `svelte-adapter-uws/plugins/smooth/client` | Prediction and interpolation client | Browser | supported | [Smooth](#smooth-prediction-and-reconciliation) | none |
-| `svelte-adapter-uws/plugins/smooth/random` | Shared deterministic random stream | Browser/Node | supported | [Shared random](#deterministic-shared-random) | none |
-| `svelte-adapter-uws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | [Webhooks](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks) | none |
-| `svelte-adapter-uws/package.json` | Package manifest and installable ecosystem tuple | Universal | supported | [Install tuples](./docs/releasing.md#install-tuples) | none |
-<!-- public-entry-points:end -->
-<!-- documentation-paths:start -->
-**Choose a documentation path (`documentation-paths-v1`):**
-
-| Need | Documentation type | Route | Owner |
-| --- | --- | --- | --- |
-| Decide whether the adapter fits | Identity | [What you get](#what-you-get) | `README.md` |
-| Serve the first HTTP route | First success | [Quick start: HTTP](#quick-start-http) | `README.md` |
-| Choose a supported version tuple | Compatibility | [Version compatibility](#version-compatibility) | `README.md` |
-| Learn the ecosystem end to end | Tutorial | [Interactive tutorial](https://svelte-realtime.dev/tutorial) | `svelte-realtime.dev` |
-| Troubleshoot a production incident | How-to | [Operations pack](./docs/operations/v1/README.md) | This package |
-| Look up adapter behavior and APIs | Reference | [Adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter) | `svelte-realtime.dev` |
-| Understand boundaries and architecture | Explanation | [Architecture](https://svelte-realtime.dev/docs/architecture) | `svelte-realtime.dev` |
-| Run the adapter in production | Operations | [Adapter deployment](https://svelte-realtime.dev/docs/ecosystem/adapter/deployment) | `svelte-realtime.dev` |
-<!-- documentation-paths:end -->
-## Table of contents
-
-**Getting started**
-
-- [Public entry points](#public-entry-points)
-- [Version compatibility](#version-compatibility)
-- [Installation](#installation)
-- [Quick start: HTTP](#quick-start-http)
-- [Quick start: HTTPS](#quick-start-https)
-- [Quick start: WebSocket](#quick-start-websocket)
-- [Quick start: WSS (TLS-encrypted WebSocket)](#quick-start-wss-tls-encrypted-websocket)
-- [Development, Preview & Production](#development-preview--production)
-
-**Configuration**
-
-- [Adapter options](#adapter-options)
-- [Verifying a received webhook](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)
-- [Sending a webhook](#sending-a-webhook-deliverwebhook-and-the-delivery-controls)
-- [Environment variables](#environment-variables)
-- [TypeScript setup](#typescript-setup)
-- [Svelte 4 support](#svelte-4-support)
-
-**WebSocket deep dive**
-
-- [WebSocket handler (`hooks.ws`)](#websocket-handler-hooksws)
-- [Authentication](#authentication)
-- [Custom 101 response headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response)
-- [Refreshing session cookies on WebSocket connect](#refreshing-session-cookies-on-websocket-connect)
-- [Platform API (`event.platform`)](#platform-api-eventplatform)
-- [Client store API](#client-store-api)
-- [Seeding initial state](#seeding-initial-state)
-
-**[Plugins](#plugins)**
-
-- [Authorization model](#authorization-model)
-- [Middleware](#middleware)
-- [Replay (SSR gap)](#replay-ssr-gap)
-- [Dedup (idempotency window)](#dedup-idempotency-window)
-- [Presence](#presence)
-- [Typed channels](#typed-channels)
-- [Throttle/debounce](#throttledebounce)
-- [Rate limiting](#rate-limiting)
-- [Cursor (ephemeral state)](#cursor-ephemeral-state)
-- [Smooth (prediction and reconciliation)](#smooth-prediction-and-reconciliation)
-- [CRDT documents](#crdt-documents-replicas-sync-persistence)
-- [Queue (ordered delivery)](#queue-ordered-delivery)
-- [Lock (per-key serialization)](#lock-per-key-serialization)
-- [Session (in-process store with sliding TTL)](#session-in-process-store-with-sliding-ttl)
-- [Broadcast groups](#broadcast-groups)
-
-**Deployment & scaling**
-
-- [Deploying with Docker](#deploying-with-docker)
-- [Clustering](#clustering)
-- [OS tuning for production](#os-tuning-for-production)
-- [Performance](#performance)
-
-**Examples**
-
-- [Full example: real-time todo list](#full-example-real-time-todo-list)
-
-**Help**
-
-- [Troubleshooting](#troubleshooting)
-- [Testing](#testing)
-- [Test harness for WebSocket handlers](#test-harness-for-websocket-handlers)
-- [Deterministic simulation](#deterministic-simulation)
-- [Resource-leak harness](#resource-leak-harness)
-- [Why this project exists](#why-this-project-exists)
-- [Related projects](#related-projects)
-- [License](#license)
-
----
-
-**Getting started**
 
 ## Version compatibility
 
@@ -198,7 +29,6 @@ on 22.x, or Node 24 or later on a [supported major](#adding-the-adapter).
 
 Upgrade the three ecosystem packages together.
 
-<!-- compatibility:start -->
 Use the same release line for the adapter, svelte-realtime and
 svelte-adapter-uws-extensions. The 0.6 prereleases support SvelteKit 2 and 3
 and wire revision 1. The published package lists its peer ranges and tested
@@ -231,7 +61,6 @@ The stable 0.5.12 install uses a Git dependency and requires a Git client on PAT
 ```bash
 npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
 ```
-<!-- compatibility:end -->
 
 Choose compatible release lines for the adapter, realtime and extensions.
 npm can reject a cross-series combination when the adapter falls outside a
@@ -637,11 +466,177 @@ SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 node build
 
 ---
 
+## Where to go next
+
+- Use the [adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter)
+  to look up options and APIs. Start with the [interactive tutorial](https://svelte-realtime.dev/tutorial)
+  for a walkthrough of the ecosystem.
+- Check [deployment](https://svelte-realtime.dev/docs/ecosystem/adapter/deployment)
+  before going live. For a running service, see
+  [troubleshooting](https://svelte-realtime.dev/docs/ecosystem/adapter/troubleshooting)
+  and the [operations pack](./docs/operations/v1/README.md).
+- See the [ecosystem architecture](https://svelte-realtime.dev/docs/architecture)
+  for how the packages work together. Use the [public entry points](#public-entry-points)
+  to find the import path and support status for this release.
+
+**Files shipped with this version**
+
+[migration guide](./MIGRATION.md) | [wire protocol](./PROTOCOL.md) |
+[observability contract](./docs/observability.md) |
+[privacy integration contract](./docs/privacy-integration.md) |
+[capacity kit v1](./docs/capacity/v1/README.md) |
+[translation contract](./docs/translating.md) |
+[compatibility manifest](./docs/compatibility.v2.csv) |
+[protocol conformance](./docs/protocol-conformance.md) |
+[protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
+[release history](./CHANGELOG.md)
+
+**Official links:** [GitHub owner](https://github.com/lanteanio) | [Documentation](https://svelte-realtime.dev/) | [Live demo](https://svelte-realtime-demo.lantean.io/) | `svti.me` is the ecosystem-owned runtime-help redirect domain.
+
+[Contributing](./CONTRIBUTING.md) - clone-to-green, source map, change recipes, and required verification.
+[Architecture](./docs/architecture.md) - ecosystem boundaries, deployment topologies, failure ownership, memory pressure, and release coupling.
+
+## What you get
+
+- **HTTP & HTTPS** - native TLS via uWebSockets.js `SSLApp` when both `SSL_CERT` and `SSL_KEY` are set; a reverse proxy is optional
+- **WebSocket & WSS transport** - built-in pub/sub with a reactive Svelte client store; WSS encrypts transport but does not authenticate clients or authorize topics
+- **In-memory static file cache** - assets loaded once at startup, served from RAM with precompressed brotli/gzip variants. Immutable assets without validators return the full representation (200) even for a range request.
+- **Dynamic response compression** - SSR HTML and API JSON bodies up to 1 MiB compressed on the fly with brotli or gzip, with a strong `ETag` sent weak. Responses carrying `Set-Cookie` or `Cache-Control: no-transform` skip dynamic compression.
+- **Backpressure handling** - bounded streaming and configurable per-connection send-buffer controls
+- **Graceful shutdown** - waits for in-flight requests before exiting
+- **Liveness + readiness probes** - `/healthz` (always 200 while up) and `/readyz` (503 `starting` before `init` commits, 503 `draining` once shutdown begins) out of the box, answering GET and HEAD
+- **WebSocket setup** - enable `websocket`, add the required Vite plugin, and choose the authentication and topic-authorization policy your app needs
+
+## Table of contents
+
+**Getting started**
+
+- [Public entry points](#public-entry-points)
+- [Version compatibility](#version-compatibility)
+- [Installation](#installation)
+- [Quick start: HTTP](#quick-start-http)
+- [Quick start: HTTPS](#quick-start-https)
+- [Quick start: WebSocket](#quick-start-websocket)
+- [Quick start: WSS (TLS-encrypted WebSocket)](#quick-start-wss-tls-encrypted-websocket)
+- [Development, Preview & Production](#development-preview--production)
+
+**Configuration**
+
+- [Adapter options](#adapter-options)
+- [Verifying a received webhook](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)
+- [Sending a webhook](#sending-a-webhook-deliverwebhook-and-the-delivery-controls)
+- [Environment variables](#environment-variables)
+- [TypeScript setup](#typescript-setup)
+- [Svelte 4 support](#svelte-4-support)
+
+**WebSocket deep dive**
+
+- [WebSocket handler (`hooks.ws`)](#websocket-handler-hooksws)
+- [Authentication](#authentication)
+- [Custom 101 response headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response)
+- [Refreshing session cookies on WebSocket connect](#refreshing-session-cookies-on-websocket-connect)
+- [Platform API (`event.platform`)](#platform-api-eventplatform)
+- [Client store API](#client-store-api)
+- [Seeding initial state](#seeding-initial-state)
+
+**[Plugins](#plugins)**
+
+- [Authorization model](#authorization-model)
+- [Middleware](#middleware)
+- [Replay (SSR gap)](#replay-ssr-gap)
+- [Dedup (idempotency window)](#dedup-idempotency-window)
+- [Presence](#presence)
+- [Typed channels](#typed-channels)
+- [Throttle/debounce](#throttledebounce)
+- [Rate limiting](#rate-limiting)
+- [Cursor (ephemeral state)](#cursor-ephemeral-state)
+- [Smooth (prediction and reconciliation)](#smooth-prediction-and-reconciliation)
+- [CRDT documents](#crdt-documents-replicas-sync-persistence)
+- [Queue (ordered delivery)](#queue-ordered-delivery)
+- [Lock (per-key serialization)](#lock-per-key-serialization)
+- [Session (in-process store with sliding TTL)](#session-in-process-store-with-sliding-ttl)
+- [Broadcast groups](#broadcast-groups)
+
+**Deployment & scaling**
+
+- [Deploying with Docker](#deploying-with-docker)
+- [Clustering](#clustering)
+- [OS tuning for production](#os-tuning-for-production)
+- [Performance](#performance)
+
+**Examples**
+
+- [Full example: real-time todo list](#full-example-real-time-todo-list)
+
+**Help**
+
+- [Troubleshooting](#troubleshooting)
+- [Testing](#testing)
+- [Test harness for WebSocket handlers](#test-harness-for-websocket-handlers)
+- [Deterministic simulation](#deterministic-simulation)
+- [Resource-leak harness](#resource-leak-harness)
+- [Why this project exists](#why-this-project-exists)
+- [Related projects](#related-projects)
+- [License](#license)
+
+## Public entry points
+
+<details>
+<summary>Import paths, environments and support status</summary>
+
+| Entry point | Role | Environment | Stability | Guide | Deprecation |
+|---|---|---|---|---|---|
+| `svelte-adapter-uws` | SvelteKit adapter and build output | Node build | supported | [Quick start](#quick-start-http) | none |
+| `svelte-adapter-uws/upgrade-response` | WebSocket 101 response headers | Node runtime | supported | [Custom 101 headers](#custom-101-response-headers-svelte-adapter-uwsupgrade-response) | none |
+| `svelte-adapter-uws/connection` | Connection identity and the close contract | Node runtime | supported | [Session resume](#session-resume) | none |
+| `svelte-adapter-uws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | [Plugins](#plugins) | none |
+| `svelte-adapter-uws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | [External bus egress](./docs/tenancy.md#external-bus-egress-configuration) | none |
+| `svelte-adapter-uws/internal/native` | Native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
+| `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
+| `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |
+| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./docs/connection-url-provider.md#rpc-only-clients) | none |
+| `svelte-adapter-uws/client/webtransport` | Opt-in reliable stream for the bundled client | Browser | experimental | [WebTransport client](./docs/client-webtransport.md) | none |
+| `svelte-adapter-uws/vite` | Development WebSocket and handler build plugin | Node build/dev | supported | [Development parity](#development-preview--production) | none |
+| `svelte-adapter-uws/testing` | In-process handler integration harness | Node test | supported | [Test harness](#test-harness-for-websocket-handlers) | none |
+| `svelte-adapter-uws/sim` | Deterministic network and cluster simulator | Node test | experimental | [Simulation](#deterministic-simulation) | none |
+| `svelte-adapter-uws/safe-url` | Outbound SSRF policy and address classification | Node runtime | supported | [Outbound SSRF gate](#outbound-ssrf-gate-svelte-adapter-uwssafe-url) | none |
+| `svelte-adapter-uws/observability` | Signal manifest, diagnostic formatter/parser, and schema validator | Universal | supported | [Package-attributed diagnostics](#package-attributed-diagnostics) | none |
+| `svelte-adapter-uws/plugins/replay` | Server replay buffer | Node runtime | supported | [Replay](#replay-ssr-gap) | none |
+| `svelte-adapter-uws/plugins/replay/client` | Browser replay client | Browser | supported | [Replay](#replay-ssr-gap) | none |
+| `svelte-adapter-uws/plugins/revocation` | Local identity revocation | Node runtime | supported | [Identity revocation](./docs/plugins.md#identity-revocation) | none |
+| `svelte-adapter-uws/plugins/presence` | Server presence registry | Node runtime | supported | [Presence](#presence) | none |
+| `svelte-adapter-uws/plugins/presence/client` | Reactive presence client | Browser | supported | [Presence](#presence) | none |
+| `svelte-adapter-uws/plugins/channels` | Typed server topics | Node runtime | supported | [Typed channels](#typed-channels) | none |
+| `svelte-adapter-uws/plugins/channels/client` | Typed client topics | Browser | supported | [Typed channels](#typed-channels) | none |
+| `svelte-adapter-uws/plugins/throttle` | Topic throttle and debounce | Node runtime | supported | [Throttle and debounce](#throttledebounce) | none |
+| `svelte-adapter-uws/plugins/ratelimit` | Message rate limiting | Node runtime | supported | [Rate limiting](#rate-limiting) | none |
+| `svelte-adapter-uws/plugins/cursor` | Server cursor fan-out | Node runtime | supported | [Cursor](#cursor-ephemeral-state) | none |
+| `svelte-adapter-uws/plugins/cursor/client` | Reactive cursor client | Browser/worker | supported | [Cursor](#cursor-ephemeral-state) | none |
+| `svelte-adapter-uws/plugins/cursor/store` | Cursor store and moves for DOM rendering | Browser | supported | [Cursor](#cursor-ephemeral-state) | none |
+| `svelte-adapter-uws/plugins/middleware` | Message middleware pipeline | Node runtime | supported | [Middleware](#middleware) | none |
+| `svelte-adapter-uws/plugins/queue` | Per-key ordered work queue | Node runtime | supported | [Queue](#queue-ordered-delivery) | none |
+| `svelte-adapter-uws/plugins/groups` | Server broadcast groups | Node runtime | supported | [Broadcast groups](#broadcast-groups) | none |
+| `svelte-adapter-uws/plugins/groups/client` | Reactive group client | Browser | supported | [Broadcast groups](#broadcast-groups) | none |
+| `svelte-adapter-uws/plugins/lock` | Per-key critical sections | Node runtime | supported | [Lock](#lock-per-key-serialization) | none |
+| `svelte-adapter-uws/plugins/session` | In-process session store | Node runtime | supported | [Session](#session-in-process-store-with-sliding-ttl) | none |
+| `svelte-adapter-uws/plugins/dedup` | Idempotency window | Node runtime | supported | [Dedup](#dedup-idempotency-window) | none |
+| `svelte-adapter-uws/plugins/crdt` | CRDT wire codec and authority | Node runtime | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
+| `svelte-adapter-uws/plugins/crdt/client` | Binary CRDT client sink | Browser | supported | [CRDT client sink](#crdt-binary-client-sink) | none |
+| `svelte-adapter-uws/plugins/crdt/replica` | Local CRDT replica primitives | Browser/Node | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
+| `svelte-adapter-uws/plugins/crdt/channel` | Reactive CRDT channel | Browser | supported | [CRDT documents](#crdt-documents-replicas-sync-persistence) | none |
+| `svelte-adapter-uws/plugins/smooth` | Server prediction authority and codec | Node runtime | supported | [Smooth](#smooth-prediction-and-reconciliation) | none |
+| `svelte-adapter-uws/plugins/smooth/client` | Prediction and interpolation client | Browser | supported | [Smooth](#smooth-prediction-and-reconciliation) | none |
+| `svelte-adapter-uws/plugins/smooth/random` | Shared deterministic random stream | Browser/Node | supported | [Shared random](#deterministic-shared-random) | none |
+| `svelte-adapter-uws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | [Webhooks](#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks) | none |
+| `svelte-adapter-uws/package.json` | Package manifest and installable ecosystem tuple | Universal | supported | [Install tuples](./docs/releasing.md#install-tuples) | none |
+
+</details>
+
 **Configuration**
 
 ## Adapter options
 
-Configure builds, HTTP handling, and WebSockets with the [adapter options reference](./docs/adapter-options.md).
+Configure builds, HTTP handling, and WebSockets with the [configuration guide](https://svelte-realtime.dev/docs/ecosystem/adapter/config). See the [option notes for this release](./docs/adapter-options.md) for defaults and examples.
 
 ### WebSocket options
 
@@ -2769,7 +2764,7 @@ export async function subscribe(ws, topic, { platform }) {
 
 ## Plugins
 
-Compose opt-in server and client primitives with the [plugin reference](./docs/plugins.md). Custom plugins account for topic membership and register [library-owned subscribe gates](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`.
+Compose opt-in server and client primitives with the [plugin examples for this release](./docs/plugins.md). Custom plugins account for topic membership and register [library-owned subscribe gates](./docs/tenancy.md#library-owned-subscribe-gates) through `svelte-adapter-uws/subscriptions`.
 
 ### Authorization model
 
