@@ -1,7 +1,7 @@
 // Conformance test for the compact game-lane FAN-OUT (PROTOCOL.md section 6.7,
 // the `game.fanout:1` capability; the egress mirror of the `game:1` ingress twin
 // in relay-oracle.test.js). The JSON `game` fan-out is the ORACLE: a subscriber
-// that negotiated `game.fanout:1` receives the value-codec `0x03` frame, and it
+// that negotiated `game.fanout:1` receives the value-codec `0x04` frame, and it
 // MUST decode to the identical `{event, data, id?}` a JSON subscriber of the same
 // room receives, with the identical room seq. The sender is excluded on both
 // forms. test-vectors/game-fanout-compact.json is the byte-level target for the
@@ -60,11 +60,11 @@ const sendBinaryGame = (client, ingressId, ingressSeq, event, data, id) =>
 	client.ws.send(Buffer.from(buildBinaryFrame(GAME_INGRESS_SCHEMA_VERSION, ingressId, ingressSeq, gamePayload(event, data, id))));
 const dataEvents = (client) => client.messages.filter((m) => !m.type && typeof m.topic === 'string' && typeof m.event === 'string');
 const wireIds = (client) => client.messages.filter((m) => m && m.type === 'wire-id');
-// A subscriber's received 0x03 fan-out frames, decoded to { topicId, seq, value }.
+// A subscriber's received 0x04 fan-out frames, decoded to { topicId, seq, value }.
 const fanoutFrames = (client) => client.binary
 	.map((b) => parseBinaryFrame(b))
 	.filter((p) => p !== null)
-	.map((p) => ({ topicId: p.topicId, seq: p.seq, schemaVersion: p.schemaVersion, payload: p.payload, value: decodeValue(p.payload) }));
+	.map((p) => ({ topicId: p.topicId, seq: p.seq, epoch: p.epoch, schemaVersion: p.schemaVersion, payload: p.payload, value: decodeValue(p.payload) }));
 
 let server;
 let clients = [];
@@ -104,7 +104,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 
 		// A is the sender (also a subscriber, to prove exclusion). B is a plain
 		// JSON subscriber (no game.fanout). C negotiates game.fanout:1 - it gets
-		// the compact 0x03 frame where B gets the JSON envelope.
+		// the compact 0x04 frame where B gets the JSON envelope.
 		const A = await connectClient(server.wsUrl);
 		const B = await connectClient(server.wsUrl);
 		const C = await connectClient(server.wsUrl);
@@ -125,7 +125,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		sendBinaryGame(A, 1, 1, 'move', { dx: 1, dy: 0 }, 5);
 		await tick();
 
-		const oracle1 = { topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 5 };
+		const oracle1 = { topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 5 };
 		expect(dataEvents(B)).toEqual([oracle1]);          // JSON subscriber: the oracle envelope
 		expect(dataEvents(A)).toEqual([]);                  // sender excluded (JSON)
 		expect(B.binary.length).toBe(0);                    // JSON subscriber got NO binary
@@ -142,16 +142,17 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		expect(f1.seq).toBe(1);                             // the room seq the JSON envelope carries
 		expect(f1.value).toEqual(['move', { dx: 1, dy: 0 }, 5]); // decodes to [event, data, id]
 		// The decoded frame reconstructs the oracle envelope (id preserved on the wire).
-		expect({ topic: TOPIC, event: f1.value[0], data: f1.value[1], seq: f1.seq, id: f1.value[2] }).toEqual(oracle1);
+		expect({ topic: TOPIC, event: f1.value[0], data: f1.value[1], seq: f1.seq, epoch: f1.epoch, id: f1.value[2] }).toEqual(oracle1);
 		// Frozen payload bytes match the committed vector.
 		expect(Buffer.from(f1.payload).toString('hex')).toBe(caseById['move-with-id'].payloadHex);
 
 		// Case move-no-id: room seq 2, no id in the payload (2-element array).
 		sendBinaryGame(A, 1, 2, 'move', { dx: 0, dy: 1 }, undefined);
 		await tick();
-		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2 });
+		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) });
 		const f2 = fanoutFrames(C)[1];
 		expect(f2.seq).toBe(2);
+		expect(f2.epoch).toBe(server.platform.topicEpoch(TOPIC));
 		expect(f2.value).toEqual(['move', { dx: 0, dy: 1 }]);      // no id -> 2-element
 		expect(Buffer.from(f2.payload).toString('hex')).toBe(caseById['move-no-id'].payloadHex);
 	});
@@ -194,7 +195,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 
 		sendBinaryGame(A, 1, 1, 'move', { dx: 1, dy: 0 }, 7);
 		await tick();
-		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 7 }]);
+		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 7 }]);
 		expect(B.binary.length).toBe(0);                    // byte-identical to today: JSON only
 	});
 
@@ -232,7 +233,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		await tick();
 		expect(peerReads).toBe(1);
 		expect(compactReads).toBe(0);
-		expect(dataEvents(peer)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1 }, seq: 1, id: 3 }]);
+		expect(dataEvents(peer)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 3 }]);
 
 		// When more than half of all sockets hold game.fanout:1 (in another room),
 		// publishGameToRoom falls back to a single connection walk across all sockets.
@@ -284,7 +285,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		const next = server.platform.publishGame(null, TOPIC, 'move', { ok: true }, 2);
 		expect(next).toEqual({ seq: 1, delivered: 2 });
 		await tick();
-		expect(dataEvents(jsonPeer)).toEqual([{ topic: TOPIC, event: 'move', data: { ok: true }, seq: 1, id: 2 }]);
+		expect(dataEvents(jsonPeer)).toEqual([{ topic: TOPIC, event: 'move', data: { ok: true }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 2 }]);
 		expect(fanoutFrames(compactPeer).map((f) => [f.seq, f.value])).toEqual([[1, ['move', { ok: true }, 2]]]);
 	});
 });

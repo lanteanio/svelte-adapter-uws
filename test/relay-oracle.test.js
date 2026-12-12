@@ -92,15 +92,15 @@ describe('the game relay lane (conformance oracle)', () => {
 		//    sender) receives nothing despite being subscribed (echo suppression).
 		send(A, { type: 'game', event: 'move', data: { dx: 1, dy: 0 }, id: 1 });
 		await tick();
-		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 1 }]);
+		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 1 }]);
 		expect(dataEvents(A)).toEqual([]); // sender excluded
 
 		// 2. Granted, no id: seq increments to 2, envelope carries no id field.
 		send(A, { type: 'game', event: 'move', data: { dx: 0, dy: 1 } });
 		await tick();
 		expect(dataEvents(B)).toEqual([
-			{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 1 },
-			{ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2 }
+			{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 1 },
+			{ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) }
 		]);
 		expect('id' in dataEvents(B)[1]).toBe(false);
 		expect(dataEvents(A)).toEqual([]);
@@ -132,6 +132,7 @@ describe('the game relay lane (conformance oracle)', () => {
 
 	it('reproduces the committed conformance transcript (test-vectors/game-relay.json) byte-for-byte', async () => {
 		server = await createTestServer({ handler: relayHandler() });
+		server.platform.topicEpoch = () => golden.epoch;
 
 		const A = await connectClient(server.wsUrl);
 		const B = await connectClient(server.wsUrl);
@@ -216,7 +217,7 @@ describe('the game relay lane (conformance oracle)', () => {
 		await tick();
 		expect(res.seq).toBe(1);
 		expect(res.delivered).toBe(2);
-		const want = { topic: TOPIC, event: 'spawn', data: { botId: 3 }, seq: 1, id: 'srv-1' };
+		const want = { topic: TOPIC, event: 'spawn', data: { botId: 3 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 'srv-1' };
 		expect(dataEvents(A)).toEqual([want]);
 		expect(dataEvents(B)).toEqual([want]);
 	});
@@ -250,7 +251,7 @@ describe('the game relay lane (conformance oracle)', () => {
 		// The connection and the room still work, and nothing above took a seq.
 		send(A, { type: 'game', event: 'move', data: null, id: 200 });
 		await tick();
-		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: null, seq: 1, id: 200 }]);
+		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: null, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 200 }]);
 	});
 
 	it('the 0x03 binary twin (ingress kind game:1) produces the identical fan-out and denial as the JSON lane', async () => {
@@ -285,13 +286,13 @@ describe('the game relay lane (conformance oracle)', () => {
 		// excluded. Proves the reference server decodes the committed A/B frame.
 		A.ws.send(Buffer.from(bt.hexFrame, 'hex'));
 		await tick();
-		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, id: 5 }]);
+		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 5 }]);
 		expect(dataEvents(A)).toEqual([]); // sender excluded
 
 		// No id -> room seq increments, envelope carries no id (same as JSON).
 		sendBinaryGame(A, 1, 2, 'move', { dx: 0, dy: 1 }, undefined);
 		await tick();
-		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2 });
+		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) });
 
 		// An ungranted connection's binary frame -> game-denied FORBIDDEN, no fan-out.
 		send(D, { type: 'hello', caps: ['wire.ingress:1'] });

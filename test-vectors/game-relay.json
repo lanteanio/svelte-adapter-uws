@@ -1,17 +1,18 @@
 {
-  "description": "Conformance transcript for the client-driven relay (the `game` lane, PROTOCOL.md section 3.10). This is the ORACLE a second implementation (e.g. a native daemon) A/Bs its wire output against: for each `in` frame, on a connection in the named state, the server emits exactly the frames in `out` (to the named connections) and nothing to the connections in `silent`. Connection A is subscribed to the topic and granted publish; B is subscribed to the topic (a receiver); D is neither subscribed nor granted. `seq` is the per-topic session-home counter (starts at 1, stamped only on a relayed frame - a denial consumes none). Validated live against the reference server in test/relay-oracle.test.js.",
+  "description": "Conformance transcript for the client-driven relay (the `game` lane, PROTOCOL.md section 3.10). This is the ORACLE a second implementation (e.g. a native daemon) A/Bs its wire output against: for each `in` frame, on a connection in the named state, the server emits exactly the frames in `out` (to the named connections) and nothing to the connections in `silent`. Connection A is subscribed to the topic and granted publish; B is subscribed to the topic (a receiver); D is neither subscribed nor granted. `seq` is the per-topic session-home counter (starts at 1, stamped only on a relayed frame - a denial consumes none). The test uses topic generation 42. Validated live against the reference server in test/relay-oracle.test.js.",
   "topic": "arena:1",
+  "epoch": 42,
   "transcript": [
     {
       "step": "granted, id present -> fan out to the room excluding the sender, seq 1, id echoed",
       "in": { "conn": "A", "frame": { "type": "game", "event": "move", "data": { "dx": 1, "dy": 0 }, "id": 1 } },
-      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 1, "dy": 0 }, "seq": 1, "id": 1 } } ],
+      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 1, "dy": 0 }, "seq": 1, "epoch": 42, "id": 1 } } ],
       "silent": ["A"]
     },
     {
       "step": "granted, no id -> seq increments to 2, envelope carries no id",
       "in": { "conn": "A", "frame": { "type": "game", "event": "move", "data": { "dx": 0, "dy": 1 } } },
-      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 0, "dy": 1 }, "seq": 2 } } ],
+      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 0, "dy": 1 }, "seq": 2, "epoch": 42 } } ],
       "silent": ["A"]
     },
     {
@@ -35,7 +36,7 @@
     {
       "step": "the next accepted move receives seq 3 following the denials",
       "in": { "conn": "A", "frame": { "type": "game", "event": "move", "data": { "dx": 2 }, "id": 2.5 } },
-      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 2 }, "seq": 3, "id": 2.5 } } ],
+      "out": [ { "conn": "B", "frame": { "topic": "arena:1", "event": "move", "data": { "dx": 2 }, "seq": 3, "epoch": 42, "id": 2.5 } } ],
       "silent": ["A"]
     },
     {
