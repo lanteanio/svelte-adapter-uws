@@ -504,11 +504,22 @@ describe('replay plugin - server', () => {
 			expect(evictions[0]).toBe('a');
 			expect(small.seq('c')).toBe(0);
 
-			expect(small.seq('a')).toBe(1);
+			// Reading a live topic here changes recency and can hide a stale head.
 			small.publish(platform, 'd', 'x', 4);
-			expect(small.seq('b')).toBe(0);
-			expect(small.seq('a')).toBe(1);
+			expect(small.seq('a')).toBe(0);
+			expect(small.seq('b')).toBe(1);
 			expect(small.seq('d')).toBe(1);
+		});
+
+		it('evicts the oldest new topic on overflow after clear', () => {
+			const small = createReplay({ size: 2, maxTopics: 2 });
+			const platform = { publish() { return true; } };
+			for (const topic of ['a', 'b']) small.publish(platform, topic, 'x', 1);
+			small.clear();
+			for (const topic of ['x', 'y', 'z']) small.publish(platform, topic, 'x', 1);
+			expect(small.seq('x')).toBe(0);
+			expect(small.seq('y')).toBe(1);
+			expect(small.seq('z')).toBe(1);
 		});
 	});
 
