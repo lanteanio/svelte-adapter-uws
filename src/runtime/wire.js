@@ -839,7 +839,7 @@ export const MAX_QUEUED_REQUESTS = 256;
  */
 export function createLeaseState(opts) {
 	const now = opts?.now ?? (typeof globalThis.performance?.now === 'function'
-		? () => globalThis.performance.now()
+		? () => globalThis.performance.now() // determinism-allow: standalone browser-safe default, hosts inject their runtime clock
 		: Date.now);
 	const maxQueue = opts && typeof opts.maxQueue === 'number' ? opts.maxQueue : MAX_QUEUED_REQUESTS;
 	const defaultCount = opts && typeof opts.requestCount === 'number' ? opts.requestCount : 0;
