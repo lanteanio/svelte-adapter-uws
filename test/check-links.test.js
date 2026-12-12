@@ -10,8 +10,6 @@
 // replaces punctuation instead of deleting it accepts one that does not.
 
 import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import {
 	slugify,
@@ -235,22 +233,6 @@ describe('the owned documentation surface', () => {
 			'test-vectors/README.md'
 		]));
 	});
-
-	it('matches the owned Markdown inventory npm will actually package', () => {
-		const npmCli = process.env.npm_execpath;
-		expect(npmCli).toBeTruthy();
-		const packed = JSON.parse(execFileSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json', '--ignore-scripts'], {
-			cwd: fileURLToPath(new URL('..', import.meta.url)),
-			encoding: 'utf8',
-			windowsHide: true,
-			timeout: 15_000
-		}));
-		// Bundled dependencies carry their own documentation outside our inventory.
-		const actual = packed[0].files.map((file) => file.path)
-			.filter((relative) => !relative.startsWith('node_modules/') && relative.toLowerCase().endsWith('.md')).sort();
-		const declared = packageFiles().filter((relative) => relative.toLowerCase().endsWith('.md'));
-		expect(actual).toEqual(declared);
-	}, 20_000);
 
 	it('has no dead ordinary links or anchors', () => {
 		const packagedFiles = new Set(packageFiles());

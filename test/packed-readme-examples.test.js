@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { classifyExamples, loadSources } from '../scripts/check-doc-code.js';
+import { packageFiles } from '../scripts/check-links.js';
 import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -23,6 +24,8 @@ function fencedSnippet(marker) {
 describe('packed README examples', () => {
 	let temp;
 	let consumer;
+	/** @type {string[]} */
+	let files;
 
 	beforeAll(() => {
 		temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-readme-'));
@@ -45,7 +48,7 @@ describe('packed README examples', () => {
 		], { encoding: 'utf8', timeout: 120000 });
 		const workflow = readFileSync(path.join(root, '.github/workflows/cross-repo-heads.yml'), 'utf8');
 		const heads = new Set(workflow.match(/[a-f0-9]{40}/g));
-		const files = packed[0].files.map(({ path }) => path);
+		files = packed[0].files.map(({ path }) => path);
 		expect(files).toContain('docs/compatibility.v2.csv');
 		expect(files.some(file => file.startsWith('docs/qualification/') || file === 'docs/train-records.json')).toBe(false);
 		for (const file of files) {
@@ -76,6 +79,13 @@ describe('packed README examples', () => {
 
 	afterAll(() => {
 		if (temp) rmSync(temp, { recursive: true, force: true });
+	});
+
+	it('matches the owned Markdown inventory in the npm tarball', () => {
+		// Bundled dependencies carry their own documentation outside our inventory.
+		const actual = files.filter((relative) => !relative.startsWith('node_modules/') && relative.toLowerCase().endsWith('.md')).sort();
+		const declared = packageFiles().filter((relative) => relative.toLowerCase().endsWith('.md'));
+		expect(actual).toEqual(declared);
 	});
 
 	it('loads the Vite config imports under strict dependency resolution', () => {
