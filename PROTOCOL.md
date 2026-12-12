@@ -19,8 +19,7 @@ assumes unless it says otherwise. Section 14 additionally binds the
 client-driven relay of sections 3.10/6.6 to WebTransport QUIC datagrams.
 Section 15 binds the reliable protocol to one WebTransport bidirectional
 stream. A single WebTransport session may use either binding or both; both
-reuse the inner frames frozen here rather than defining transport-specific
-copies.
+reuse the inner frames defined in this document.
 
 **Transport status (reference runtime):**
 WebSocket/WSS is the permanent default and complete transport for the
@@ -41,12 +40,12 @@ speak the identical wire.
 
 - **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.
 - **Revision:** 1.
-- **Date:** 2026-12-09, the date of the last wire change. Once revision 1
+- **Date:** 2026-12-11, the date of the last wire change. Once revision 1
   freezes, this line carries the freeze date.
 - **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and
   `svelte-realtime` built on it.
-- **Status: not yet frozen.** Revision 1 freezes with the 0.6.0 release on the
-  main line of the reference implementation. Until then a 0.6.0-next.N
+- **Status: not yet frozen.** Revision 1 freezes when `svelte-adapter-uws`
+  releases 0.6.0 on `main`. Until then a `0.6.0-next.N`
   prerelease may change any surface of this document incompatibly, so both ends
   of a connection must run the same prerelease. From the 0.6.0 release on,
   revision 1 is a backward-compatibility commitment: within the 0.6.x line the
@@ -57,14 +56,13 @@ speak the identical wire.
   section 10. A change that is not additive ships as revision 2 behind a new
   token and is never a silent reinterpretation of anything frozen here. The
   exceptions are the surfaces still marked provisional under Additive additions.
-  Where a section or the companion schema calls a surface frozen, that surface
-  belongs to this commitment, which takes effect with the 0.6.0 release.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
   one and stays provisional until it freezes. **Section 15's wire-status line
   is the single normative status** for its surface. This paragraph and the
-  companion schema restate it. Section 15 is frozen within revision 1. Its freeze
-  covers the exact `lantean-cap` CONNECT query carrier and its registered tokens
+  companion schema restate it. Section 15 freezes with revision 1 at the 0.6.0
+  release. The commitment covers the exact `lantean-cap` CONNECT query carrier
+  and its registered tokens
   (section 14.7, appendix C.5), the reliable-stream error registry (appendix C.6),
   and every reference to these constructs, including section 13, the transport
   status, sections 14.1, 14.2, 14.4, 14.5 and 14.6, and appendices D, E and F.
@@ -1330,8 +1328,8 @@ and no new framing:
   the transport). A client uses the JSON `game` frame whenever it has not
   negotiated binary ingress; the two are interchangeable on the same grant.
 
-**Wire status:** frozen and implemented server-side - the reference server decodes
-`game:1` and fans out identically to the JSON lane (`test/relay-oracle.test.js`
+**Wire status:** freezes with revision 1 at the 0.6.0 release. The reference
+server decodes `game:1` and fans out identically to the JSON lane (`test/relay-oracle.test.js`
 drives a real `0x03` frame end to end). Binary ingress is opt-in (section 5): a
 client that has not negotiated `wire.ingress:1` uses the JSON `game` frame and is
 complete and correct. The client-side binary ENCODER lives with the consuming
@@ -1380,9 +1378,9 @@ introduces no new leading byte and no new framing:
   poisons the topic to the JSON envelope for the connection's remainder; a client
   MUST accept the JSON envelope for a `game.fanout` topic at any time.
 
-**Wire status:** frozen. The capability is opt-in and additive (section 5): a
-subscriber that never advertises `game.fanout:1` receives the JSON `game`
-envelope and is complete and correct. `game.fanout:1` is independent of
+**Wire status:** freezes with revision 1 at the 0.6.0 release. The capability is
+opt-in and additive (section 5). A subscriber that never advertises
+`game.fanout:1` receives the JSON `game` envelope and is complete and correct. `game.fanout:1` is independent of
 `wire.ingress:1` - a connection may decode compact fan-out while sending JSON
 inputs, or send `game:1` binary inputs while receiving JSON fan-out, in any
 combination.
@@ -1762,8 +1760,8 @@ client-driven relay of sections 3.10 and 6.6 - to a WebTransport session
 one part of the protocol whose payloads are natively loss-tolerant: an input
 stream where the room `seq` already defines the authoritative order and a
 stale input is worthless, which is precisely what an unreliable datagram is
-for. Everything in this section reuses frames frozen above; the binding
-defines carriage, not new wire. The lane's HOME transport remains WebSocket:
+for. This section reuses the frames defined above. The lane's HOME transport
+remains WebSocket:
 sections 3.10 and 6.6 are complete over WebSocket on their own, a deployment
 that games over wss uses them unchanged and never needs this section, and
 nothing here is required to speak the `game` lane. What the binding adds is a
@@ -1939,7 +1937,7 @@ WebSocket carriage (section 6.7) so ONE decoder serves both transports.
 A runtime MAY implement the WebSocket carriage (section 6.7) without this
 datagram carriage, and vice versa: the two are independently negotiated
 (`game.fanout:1` in `hello.caps` on WebSocket; the CONNECT query declaration on
-WebTransport) and share only the frozen payload and header shape above.
+WebTransport) and share the payload and header shape defined above.
 
 ### 14.7 CONNECT capability declarations
 
@@ -2086,11 +2084,11 @@ binding. A runtime may implement either or both. The reference
 `svelte-adapter-uws` runtime does not terminate QUIC; this section is
 normative for a runtime that claims the binding.
 
-**Wire status: frozen.** The binding is additive within revision 1:
-only a session that declares `lantean.reliable:1` may open the stream, while
-an older client opens none and an older server keeps section 14.4's
+**Wire status:** freezes with revision 1 at the 0.6.0 release (see Meta).
+The binding is additive within revision 1. Only a session that declares
+`lantean.reliable:1` may open the stream. An older client opens none and an older server keeps section 14.4's
 close-or-ignore behavior. The inner frames and their meanings do not change.
-An incompatible future carriage requires a new CONNECT token.
+After the freeze, an incompatible carriage requires a new CONNECT token.
 
 ### 15.1 Record framing
 

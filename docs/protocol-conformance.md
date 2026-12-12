@@ -80,7 +80,7 @@ npm test
 - The minimal client proves Core behavior only. It deliberately does not claim
   Batch, Flow-controlled, Binary, or either WebTransport binding.
 - Source agreement is supporting evidence, never permission to contradict a
-  normative MUST or silently edit a frozen shape.
+  normative MUST or silently change the specified frame shape.
 - Passing against one checkout establishes that checkout and environment. A
   reusable result must identify revisions and must not hide skipped native
   tests.
@@ -103,7 +103,7 @@ conformance structure via `createDeliveryQueueModel`, `runDeliveryConformanceTra
 [`test-vectors/delivery-authorization-traces.json`](../test-vectors/delivery-authorization-traces.json)
 (`DELIVERY_CONFORMANCE_SCHEMA_VERSION = 1`).
 
-### Frozen linearization points and revocation guarantee
+### Linearization points and revocation guarantee
 
 1. **Inline admit (L1):** With no held frames and an empty transport buffer
    (`bufferedBytes === 0`), an application frame invokes the policy synchronously:

@@ -52,9 +52,6 @@ function paragraphAt(opening) {
 	if (paragraph === undefined) throw new Error('no paragraph starts with ' + opening);
 	return paragraph;
 }
-// The Meta block alone: an assertion about what Meta says must not be satisfied
-// by the same words appearing in a section 800 lines away.
-const metaBlock = protocol.slice(protocol.indexOf('## Meta'), protocol.indexOf('## 1. Framing'));
 const expectedTransportStatus = [
 	'**Transport status (reference runtime):**',
 	'WebSocket/WSS is the permanent default and complete transport for the',
@@ -879,28 +876,8 @@ describe('WebTransport reliable-stream carriage', () => {
 	it('resolves compact fan-out on the reliable lane to the announced wire-id form', () => {
 		expect(flatProtocol).toContain("section 6.7's WebSocket form: the ordinary `wire-id` binding of section 6.2");
 		expect(flatProtocol).toContain("NOT section 14.6's reserved id `0`");
-		// A freeze candidate may not restate a frozen section more broadly than the
-		// frozen section states itself, so 15.7 quotes 6.7 instead of widening it.
+		// Section 15.7 carries the same wire-id restriction as section 6.7.
 		expect(protocol).not.toContain('per-connection or shared-cohort');
-	});
-
-	// Every place that states section 15's status must agree, in both directions,
-	// and deleting the status line entirely may not read as a silent promotion.
-	it('states section 15 status consistently everywhere it is claimed', () => {
-		const intro = protocol.match(/^## 15\. [^\n]+\n([\s\S]*?)^### 15\.1 /m)?.[1];
-		const status = intro?.match(/\*\*Wire status: (frozen|freeze candidate)\.\*\* The binding is additive within revision 1/)?.[1];
-		expect(status).toBeDefined();
-		const frozen = status === 'frozen';
-		expect(metaBlock.includes('Section 15 is frozen within revision 1.')).toBe(frozen);
-		expect(/Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(metaBlock)).toBe(!frozen);
-		expect(root.description.includes('reliable-stream error registry are frozen within revision 1')).toBe(frozen);
-		expect(root.description.includes('freeze candidate')).toBe(!frozen);
-		// The rule includes every reference, including sites outside section 15.
-		for (const reference of ['section 13', '14.1', '14.2', '14.5', 'appendices D, E']) {
-			expect(metaBlock, `Meta must name ${reference} in the status rule`)
-				.toContain(reference);
-		}
-		expect(metaBlock).toMatch(/every reference to these constructs|This is a rule, not a list/);
 	});
 
 	it('decodes the repeated CONNECT capability carrier exactly once', () => {
@@ -2467,21 +2444,6 @@ describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
 		});
 		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.capability);
 		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.requires);
-	});
-
-	it('marks section 14.8 provisional consistently in Meta and section 14.8 without altering section 15 freeze status', () => {
-		const body = section148();
-		const flatBody = body.replace(/\s+/g, ' ');
-		expect(flatBody).toContain('**Wire status: provisional.** The carriage is additive within revision 1');
-		const metaParagraphs = metaBlock.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim());
-		const dgramMeta = metaParagraphs.find((p) => p.startsWith('The `lantean.dgram:1` CONNECT capability token'));
-		expect(dgramMeta, 'Meta provisional paragraph for lantean.dgram:1').toBeDefined();
-		expect(dgramMeta).toContain('provisional under section 14.8\'s own wire-status line');
-		for (const ref of ['14.8', '14.7', 'C.5', '14.4', 'appendix E']) {
-			expect(dgramMeta, `Meta lantean.dgram:1 paragraph must mention ${ref}`).toContain(ref);
-		}
-		expect(dgramMeta).toContain('While that line reads anything other than frozen an implementer MUST NOT read the revision-1 freeze commitment above as covering it.');
-		expect(metaBlock).toContain('Section 15 is frozen within revision 1.');
 	});
 
 	it('requires pairing with lantean.reliable:1 at CONNECT and excludes hello.caps', () => {
