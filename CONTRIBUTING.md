@@ -198,8 +198,9 @@ and has no config:
   `env:` and read it as a variable.
 - **check-doc-code** - every README fence is classified, and every fence
   claiming to be runnable is executed against the packed tarball.
-- **check-documentation-contract** - reader paths, ownership and the README
-  line budget hold.
+- **check-documentation-contract** - README navigation links point to local
+  headings or the documentation site, their owners match and the documented
+  native release agrees with the package dependency.
 - **check-operations-pack** - the versioned operations corpus is complete and
   its local links resolve.
 - **check-capacity-kit** - the capacity kit's phases and launch gates are
@@ -282,12 +283,8 @@ the package source and exact package head it synchronized from. Runnable
 snippets live in fixtures/tests; prose fences that are fragments must not be
 presented as copy-paste programs.
 
-The README reader-path table is generated from `docs/documentation.v1.json`.
-Edit that manifest when a package or site route changes, then run
-`node scripts/check-documentation-contract.js --write` and
-`npm run check:documentation`. The normal check also rejects an entry surface
-that exceeds its line budget or a native-version fact copied outside the
-generated compatibility block.
+Edit the navigation table directly in the README. Run `npm run check:documentation`
+to check its links, owners and the native release listed under Version compatibility.
 
 Run `npm run check:docs-code` after editing the README or its reference guides.
 It classifies fences from the current Markdown, compiles JavaScript, TypeScript,
@@ -695,10 +692,3 @@ with a test, a pull request is fine on its own. In the description, say:
 For a security-sensitive report, follow [`SECURITY.md`](SECURITY.md) and use
 the private advisory form it names. Do not open a public issue with the
 vulnerability details, exploit, secrets, or affected deployment data.
-
-README size changes are checked against committed manifest history. Ordinary
-`node scripts/check-documentation-contract.js --write` tightens the limit to
-the generated file size. An intentional increase requires `--write
---accept-readme-growth`, which appends the old and new limits to the manifest.
-Commit that record with the increased content; an unrecorded increase remains
-an error after later unrelated commits. These checks require full Git history.

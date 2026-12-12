@@ -60,14 +60,7 @@ describe('generated artifacts survive a CRLF checkout', () => {
 	});
 
 	it('reaches the same documentation-contract verdict in either form', () => {
-		// This one returned TWO errors on a CRLF checkout from a single cause -
-		// the block read as stale AND as out of position - because it locates both
-		// by literal newline anchors. Whatever it decides, it must decide the same
-		// thing for a tree checked out either way.
-		const manifest = JSON.parse(
-			readFileSync(fileURLToPath(new URL('../docs/documentation.v1.json', import.meta.url)), 'utf8')
-		);
-		expect(validateReadme(asCrlf(readme), manifest)).toEqual(validateReadme(asLf(readme), manifest));
+		expect(validateReadme(asCrlf(readme))).toEqual(validateReadme(asLf(readme)));
 	});
 
 	it('reaches the same Svelte-support verdict in either form', () => {

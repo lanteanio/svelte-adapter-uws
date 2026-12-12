@@ -46,17 +46,12 @@ describe('the tree conforms to its own formatting declaration', () => {
 });
 
 describe('the declaration matches the files it governs', () => {
-	for (const file of [
-		'package.json',
-		'docs/documentation.v1.json'
-	]) {
-		it(`${file} is declared tab-indented, matching its bytes`, () => {
-			expect(propertiesFor(sections, file).indent_style).toBe('tab');
-			const body = read(file);
-			expect(body.split('\n').some((line) => line.startsWith('\t')), `${file} is not tab-indented`).toBe(true);
-			expect(body.split('\n').some((line) => /^ +[^ *]/.test(line)), `${file} has space-indented lines`).toBe(false);
-		});
-	}
+	it('package.json is declared tab-indented, matching its bytes', () => {
+		expect(propertiesFor(sections, 'package.json').indent_style).toBe('tab');
+		const lines = read('package.json').split('\n');
+		expect(lines.some((line) => line.startsWith('\t'))).toBe(true);
+		expect(lines.some((line) => /^ +[^ *]/.test(line))).toBe(false);
+	});
 
 	// The other family: byte-compared data where reindenting is a diff against
 	// the fixture itself.
