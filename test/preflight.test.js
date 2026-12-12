@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json' with { type: 'json' };
@@ -69,49 +67,6 @@ describe('consumer native preflight', () => {
 		expect(lines.some((line) => line.includes('preflight FAILED at prerequisite boundary'))).toBe(true);
 		expect(lines.some((line) => line.includes('npm install ' + pkg.optionalDependencies['uWebSockets.js']))).toBe(true);
 		expect(lines.some((line) => line.includes('preflight OK'))).toBe(false);
-	});
-
-	it('ships every executable it declares, and every internal module they import', () => {
-		expect(pkg.bin['svelte-adapter-uws-preflight']).toBe('./scripts/preflight.js');
-		for (const file of [
-			'scripts/preflight.js',
-			'scripts/doctor.js',
-			'scripts/require-uws.js'
-		]) {
-			expect(pkg.files).toContain(file);
-		}
-
-		/** Whether `files` publishes a path, directly or through a directory. */
-		const publishes = (relative) => pkg.files.some((entry) =>
-			entry === relative || relative.startsWith(entry.replace(/\/$/, '') + '/'));
-
-		// Every declared bin, not only the first one written: a bin that is
-		// not published, or whose internal imports are not, is a
-		// module-not-found the moment a consumer runs it - and that is
-		// invisible here until someone runs the published package.
-		for (const [name, target] of Object.entries(pkg.bin)) {
-			const relativeTarget = target.replace(/^\.\//, '');
-			expect(publishes(relativeTarget), `bin ${name} -> ${relativeTarget} is not published`).toBe(true);
-
-			// The file list must be derived from what each bin actually
-			// imports, not from a hand-kept list.
-			const source = readFileSync(new URL(`../${relativeTarget}`, import.meta.url), 'utf8');
-			const localImports = [...source.matchAll(/from\s+'(\.[^']+)'/g)].map((m) => m[1]);
-			const binDirectory = posix.dirname(relativeTarget);
-			for (const specifier of localImports) {
-				// Normalize against the bin's OWN directory: an import may
-				// climb out of it (../src/...), and a bin nested deeper than
-				// scripts/ resolves its siblings from where it actually sits.
-				const relative = posix.normalize(posix.join(binDirectory, specifier));
-				expect(publishes(relative), `${relative} is imported by bin ${name} but not published`).toBe(true);
-			}
-		}
-
-		// The preflight bin in particular is expected to have internal
-		// imports; a version of it with none would mean the diagnosis moved
-		// somewhere this check no longer follows.
-		const preflightSource = readFileSync(new URL('../scripts/preflight.js', import.meta.url), 'utf8');
-		expect([...preflightSource.matchAll(/from\s+'(\.[^']+)'/g)].length).toBeGreaterThan(0);
 	});
 
 	it('runs as a real spawned process, not a silently skipped module', async () => {

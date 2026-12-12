@@ -114,7 +114,11 @@ function verifyInstalledBins(consumer) {
 	}
 
 	for (const name of Object.keys(currentPackage.bin)) {
-		expect(run(name, ['--help'], 0).stdout).toContain('Usage: ' + name);
+		// Execute the installed files to catch missing helpers and imports
+		// that resolve against a preserved .bin link on POSIX.
+		for (const flags of ['', '--preserve-symlinks-main']) {
+			expect(run(name, ['--help'], 0, flags).stdout).toContain('Usage: ' + name);
+		}
 	}
 	const capacity = 'svelte-adapter-uws-capacity';
 	const missing = run(capacity, ['--profile', 'missing.mjs', '--validate'], 2);

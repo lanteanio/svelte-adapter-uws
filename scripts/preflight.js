@@ -4,10 +4,16 @@
  * the client-only bypass: invoking the preflight explicitly asks whether this
  * process can build and boot the native server.
  */
-import { isScriptEntry } from './script-entry.js';
-import { compareVersions, platformVerdict } from './doctor.js';
-import { readAdapterPackageJson, uwsRecovery } from '../src/uws-load-hint.js';
-import { probeNativeVersion } from '../src/internal/native-require.js';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// Under --preserve-symlinks-main the entry URL can name the .bin link.
+// Resolve local imports beside the installed script even in that case.
+const scriptUrl = pathToFileURL(realpathSync(fileURLToPath(import.meta.url)));
+const { isScriptEntry } = await import(new URL('./script-entry.js', scriptUrl));
+const { compareVersions, platformVerdict } = await import(new URL('./doctor.js', scriptUrl));
+const { readAdapterPackageJson, uwsRecovery } = await import(new URL('../src/uws-load-hint.js', scriptUrl));
+const { probeNativeVersion } = await import(new URL('../src/internal/native-require.js', scriptUrl));
 
 export function detectLibc(report = process.report) {
 	if (process.platform !== 'linux') return null;
