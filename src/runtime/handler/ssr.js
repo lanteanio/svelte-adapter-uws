@@ -10,7 +10,7 @@ import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
+import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
@@ -459,7 +459,7 @@ class RequestBody {
 		if (this.responding) this.res.cork(() => this.res.close());
 		else {
 			this.refusal = 1;
-			this.res.onAborted(() => { this.refusal = 3; });
+			onHttpAborted(this.res, () => { this.refusal = 3; });
 		}
 		if (this.waiting !== null) this.endWait(null);
 		else this.finish(null);

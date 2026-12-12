@@ -21,7 +21,7 @@ import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
-import { FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
+import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
@@ -77,7 +77,7 @@ import { createDivergenceDiagnosticStore } from './runtime/divergence-diagnostic
  *
  * @param {(res: any, req: any) => void} handler
  */
-const guardFramingMirror = (handler) => (res, req) => {
+const checkHttpFraming = (handler) => (res, req) => {
 	if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 		sendFramingRefusal(res, req.getMethod() === 'head');
 		return;
@@ -311,6 +311,8 @@ export async function createTestServer(options = {}) {
 	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
 	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
 	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
+	const http = { inflightRequests: 0 };
+	const guardFramingMirror = (handler) => trackHttp(http, checkHttpFraming(handler));
 	// Read with `??`, not as a destructuring default. Every other surface folds
 	// `null` into the default - assertProtectiveNumber returns early for it as an
 	// absent value, and the adapter and Vite both use `??`. A destructuring
@@ -3182,6 +3184,7 @@ export async function createTestServer(options = {}) {
 					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
+					inflightRequests: p.inflightRequests,
 					baseReason: p.baseReason,
 					protection: p.protection,
 					value: p.value,
@@ -3819,10 +3822,8 @@ export async function createTestServer(options = {}) {
 			const reason = applyCapacityReason('NONE', postureLevelT());
 			// No sampler, so publishRateFor never has a window to answer from.
 			return Object.defineProperty({
-				// Permanently null: the harness fabricates this snapshot and never
-				// runs the sampler, so every number below is a placeholder rather
-				// than a reading. A test asserting on real pressure values needs the
-				// production runtime, and this is what says so.
+				// The harness never runs the sampler. Its sampled numbers stay
+				// at their initial values even while the HTTP count changes.
 				sampledAt: null,
 				stale: false,
 				active: reason !== 'NONE',
@@ -3833,6 +3834,7 @@ export async function createTestServer(options = {}) {
 				reason,
 				psi: null,
 				cpuThrottle: null,
+				get inflightRequests() { return http.inflightRequests; },
 				baseReason: 'NONE',
 				get protection() { return postureLevelT(); },
 				maxBufferedBytes: 0,
@@ -5606,7 +5608,7 @@ export async function createTestServer(options = {}) {
 			// Response body.
 			/** @type {{ cancelResponse: (() => void) | null }} */
 			const adminReading = { cancelResponse: null };
-			res.onAborted(() => {
+			onHttpAborted(res, () => {
 				adminAborted = true;
 				adminReading.cancelResponse?.();
 				if (!adminBodyReceived) adminController?.abort();

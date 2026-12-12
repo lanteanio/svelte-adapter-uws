@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, resolveTransportAddress, isTrustedProxyPeer, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
+import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
@@ -228,7 +228,7 @@ export function handleAdminRequest(res, req) {
 	let controller = null;
 	// Aborted as the SSR lane aborts it: on a disconnect before the body arrived.
 	// The disconnect also stops the read of the handler's Response body.
-	res.onAborted(() => {
+	onHttpAborted(res, () => {
 		state.aborted = true;
 		state.body?.fail();
 		state.cancelResponse?.();

@@ -1753,6 +1753,12 @@ fires on changes to `reason`.
 change that level for the next admission, so it can already be `elevated`
 while `reason` still describes a window that ran at `normal`.
 
+`inflightRequests` counts HTTP requests on this worker from dispatch until
+the response ends or the client disconnects. It includes the current request
+and open streams, excludes WebSocket upgrades and drops on disconnect even
+if the application keeps working. It is live before the first sample and
+in Vite and `createTestServer`. Reading it imposes no concurrency limit.
+
 ```js
 platform.pressure;
 // {
@@ -1763,6 +1769,7 @@ platform.pressure;
 //   publishRate: 240,             // platform.publish() calls/sec, last sample
 //   memoryMB: 128,                // process.memoryUsage().rss in MB
 //   reason: 'NONE',               // 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY'
+//   inflightRequests: 3,          // live HTTP requests on this worker
 //   baseReason: 'NONE',           // sampled reason before the protection policy
 //   protection: 'normal',         // 'normal' | 'elevated' | 'siege'
 //   maxBufferedBytes: 0,          // worst per-connection outbound queue seen this tick (vs maxBackpressure)
@@ -1770,7 +1777,7 @@ platform.pressure;
 // }
 ```
 
-`sampledAt` is `null` until the first sample completes. Every other field starts at `0`, and `0` is a legitimate reading for all of them except `memoryMB`, so this is the one generic way to tell a measurement from the startup placeholder - branch on it before rendering a number or raising an alert, instead of inventing a per-field impossibility rule. Afterwards it carries the wall-clock time of the most recent completed sample, so `Date.now() - sampledAt` growing past the sample interval means the sampler is wedged - the same condition the `pressure_sample_timestamp_seconds` metric exists to alert on. In the Vite dev plugin and in `createTestServer` it stays `null` for the process lifetime: neither runs a sampler, so their zeros are placeholders that never become readings.
+`sampledAt` is `null` until the first sample completes. Sampled numeric fields start at `0`, and `0` is a legitimate reading for all of them except `memoryMB`, so this is the one generic way to tell a measurement from the startup placeholder - branch on it before rendering a number or raising an alert, instead of inventing a per-field impossibility rule. Afterwards it carries the wall-clock time of the most recent completed sample, so `Date.now() - sampledAt` growing past the sample interval means the sampler is wedged - the same condition the `pressure_sample_timestamp_seconds` metric exists to alert on. In the Vite dev plugin and in `createTestServer` it stays `null` for the process lifetime: neither runs a sampler, so their sampled figures stay at their startup values.
 
 `maxBufferedBytes` and `backpressuredConnections` are the outbound-queue view: `publish` fans out in C++ and drops silently past `maxBackpressure`, so these are how you SEE that shedding. The sampler reads `getBufferedAmount()` for a bounded sample of connections (up to 1024 per tick, so the cost is fixed even on a large worker); compare `maxBufferedBytes` against `maxBackpressure` (1 MB default) to gauge how close the worst consumer is to being shed, and set `closeOnBackpressureLimit` if you want a chronically wedged consumer dropped instead of shed forever.
 

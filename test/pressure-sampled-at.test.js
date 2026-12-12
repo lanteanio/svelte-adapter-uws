@@ -116,4 +116,24 @@ describeUWS('the real runtime moves from placeholder to reading', () => {
 		expect(state.pressureSnapshot.memoryMB).toBeGreaterThan(0);
 		expect(platform.introspect().pressure.sampledAt).toBe(sampledAt);
 	});
+
+	it('keeps overlapping SSR streams live through the last chunk or a client abort', async () => {
+		const pressure = platform.pressure;
+		const url = server.httpUrl + '/response-stream?';
+		const disconnect = new AbortController();
+		try {
+			const first = await fetch(url + 'mode=sse&id=count-1', { signal: disconnect.signal });
+			const second = await fetch(url + 'mode=sse&id=count-2', { signal: disconnect.signal });
+			expect(pressure.inflightRequests).toBe(2);
+			expect(platform.introspect().pressure.inflightRequests).toBe(2);
+			expect(await (await fetch(url + 'mode=release&id=count-1')).text()).toBe('released');
+			expect(await first.text()).toContain('resolved');
+			expect(pressure.inflightRequests).toBe(1);
+			disconnect.abort();
+			await second.body.cancel().catch(() => {});
+			await expect.poll(() => pressure.inflightRequests).toBe(0);
+		} finally {
+			disconnect.abort();
+		}
+	});
 });

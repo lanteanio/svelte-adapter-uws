@@ -2194,6 +2194,7 @@ export default function uws(options = {}) {
 					value: 0,
 					psi: null,
 					cpuThrottle: null,
+					get inflightRequests() { return inflightRequests; },
 					baseReason: 'NONE',
 					protection: 'normal',
 					maxBufferedBytes: 0,
@@ -2202,7 +2203,7 @@ export default function uws(options = {}) {
 					droppedBytes: 0,
 					// Shape parity only: dev ENFORCES the egress ceilings but reports
 					// inertly (no sampler window), so these zeros are placeholders
-					// exactly like every figure above them.
+					// like the sampled memory and publish rates.
 					egress: { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 },
 					topPublishers: []
 				}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);
@@ -2480,6 +2481,7 @@ export default function uws(options = {}) {
 						stale: p.stale === true,
 						active: p.active,
 						reason: p.reason,
+						inflightRequests: p.inflightRequests,
 						baseReason: p.baseReason,
 						protection: p.protection,
 						value: p.value ?? 0,
@@ -2658,6 +2660,8 @@ export default function uws(options = {}) {
 		}
 	}
 
+	// A handler reload can happen while HTTP responses are still streaming.
+	let inflightRequests = 0;
 	let platformEpoch = createPlatformEpoch();
 	// Deny until configureServer knows whether a handler file exists.
 	platformEpoch.handlers = retiredHandlers;
@@ -4723,6 +4727,21 @@ export default function uws(options = {}) {
 			server.httpServer.on('connection', canonicalPeerAddress);
 			server.httpServer.on('secureConnection', canonicalPeerAddress);
 
+			// Count before Vite or an application middleware can answer. A normal
+			// response emits both finish and close, a disconnect only close.
+			const countRequest = (_req, res) => {
+				inflightRequests++;
+				const done = () => {
+					res.off('finish', done);
+					res.off('close', done);
+					inflightRequests--;
+				};
+				res.once('finish', done);
+				res.once('close', done);
+			};
+			const requestServer = server.httpServer;
+			requestServer.prependListener?.('request', countRequest);
+
 			/** @type {typeof import('ws').WebSocketServer} */
 			let WebSocketServer;
 			try {
@@ -4771,6 +4790,7 @@ export default function uws(options = {}) {
 			handlerEverLoaded = false;
 			setHandlerReady(Promise.resolve());
 			server.httpServer.once('close', () => {
+				requestServer.off?.('request', countRequest);
 				stopLifecycle(state).catch(error => console.error('[adapter-uws] Retiring the WebSocket handler on server close failed:', error));
 			});
 			const root = state.discoveryRoot = discoveryRootFor(server.config.root);

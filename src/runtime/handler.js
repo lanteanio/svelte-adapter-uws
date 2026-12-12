@@ -35,7 +35,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { trackHttp, onHttpAborted, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -441,7 +441,7 @@ const route = (method, ...args) => {
 	// answer rather than vanishing from the request totals.
 	const last = args.length - 1;
 	if (method !== 'ws' && typeof args[last] === 'function') {
-		const framed = guardFraming(args[last], args[0] !== '/*');
+		const framed = trackHttp(counters, guardFraming(args[last], args[0] !== '/*'));
 		if (transportMetricHooks !== null) {
 			args[last] = transportMetricHooks.instrumentHttp(framed, method);
 		} else {
@@ -617,6 +617,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
  *   publishRate: number,
  *   memoryMB: number,
  *   reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY',
+ *   inflightRequests: number,
  *   baseReason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI',
  *   protection: 'normal' | 'elevated' | 'siege',
  *   topPublishers: TopicPublishRate[]
@@ -1736,7 +1737,7 @@ if (WS_ENABLED) {
 			// read of a Response body the hook returned.
 			const state = acquireState();
 			const controller = openRequestSignal();
-			res.onAborted(() => {
+			onHttpAborted(res, () => {
 				state.aborted = true;
 				state.body?.fail();
 				state.cancelResponse?.();

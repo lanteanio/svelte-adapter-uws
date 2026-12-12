@@ -1,6 +1,6 @@
 /* global STATIC_LAST_MODIFIED */
 import { counters, staticCache } from './state.js';
-import { METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequest, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
+import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequest, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
@@ -313,7 +313,7 @@ export function handleRequest(res, req) {
 	const state = acquireState();
 	const controller = openRequestSignal();
 	state.signal = controller.signal;
-	res.onAborted(() => {
+	onHttpAborted(res, () => {
 		state.aborted = true;
 		state.body?.fail();
 		state.cancelResponse?.();

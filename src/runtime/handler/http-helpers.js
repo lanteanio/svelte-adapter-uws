@@ -4,6 +4,92 @@ import { diagnosticError } from '../diagnostic.js';
 import { assert } from '../utils/assertions.js';
 import { framingRefusal } from '../utils/request-headers.js';
 
+// A synchronous route has either answered or yielded when it returns. Only
+// a response that registers for asynchronous work needs per-request state.
+// Keep this independent of the SSR drain count: application work can outlive
+// the response, and static files and deferred refusals have no such work.
+const pendingHttp = Symbol('pendingHttp');
+
+/**
+ * @param {{ inflightRequests: number }} counters
+ * @param {(res: any, req: any) => void} handler
+ */
+export function trackHttp(counters, handler) {
+	return (res, req) => {
+		counters.inflightRequests++;
+		let returned = false;
+		try {
+			handler(res, req);
+			returned = true;
+		} finally {
+			const pending = res[pendingHttp];
+			if (returned && pending && !pending.done) pending.owner = counters;
+			else counters.inflightRequests--;
+		}
+	};
+}
+
+function finishHttp(pending) {
+	if (pending.done) return;
+	pending.done = true;
+	if (pending.owner) pending.owner.inflightRequests--;
+}
+
+// Preserve the native argument counts, return values and any outer metrics
+// hooks. A successful write can be just one piece of a known-length stream.
+function trackedEnd() {
+	const pending = this[pendingHttp];
+	const result = pending.end.apply(this, arguments);
+	finishHttp(pending);
+	return result;
+}
+
+function trackedEndWithoutBody() {
+	const pending = this[pendingHttp];
+	const result = pending.endWithoutBody.apply(this, arguments);
+	finishHttp(pending);
+	return result;
+}
+
+function trackedClose() {
+	const pending = this[pendingHttp];
+	const result = pending.close.apply(this, arguments);
+	finishHttp(pending);
+	return result;
+}
+
+function trackedTryEnd() {
+	const pending = this[pendingHttp];
+	const result = pending.tryEnd.apply(this, arguments);
+	if (result[1]) finishHttp(pending);
+	return result;
+}
+
+/**
+ * Register the abort handler for a response that may outlive its route.
+ * uWS replaces this callback on each registration (including the handoff
+ * to a body drain), so carry the same completion state into the new one.
+ * @param {any} res
+ * @param {() => void} callback
+ */
+export function onHttpAborted(res, callback) {
+	let pending = res[pendingHttp];
+	if (!pending) {
+		pending = res[pendingHttp] = {
+			owner: null, done: false,
+			end: res.end, endWithoutBody: res.endWithoutBody, close: res.close, tryEnd: res.tryEnd
+		};
+		res.end = trackedEnd;
+		res.endWithoutBody = trackedEndWithoutBody;
+		res.close = trackedClose;
+		res.tryEnd = trackedTryEnd;
+	}
+	res.onAborted(() => {
+		finishHttp(pending);
+		callback();
+	});
+}
+
 // What a body read rejects with once the body passes its budget. The transport
 // has answered 413, or cut the response short, by then.
 export class PayloadTooLargeError extends Error {
@@ -103,7 +189,7 @@ export function send400(res, headOnly = false, closeConnection = false) {
  */
 export function deferFramingRefusal(res, write) {
 	let aborted = false;
-	res.onAborted(() => { aborted = true; });
+	onHttpAborted(res, () => { aborted = true; });
 	setImmediateTimer(() => { if (!aborted) write(); });
 }
 
@@ -265,7 +351,7 @@ function refuseUnread(res, chunked, length, budget, write) {
 	let reading = true;
 	let gone = false;
 	let read = 0;
-	res.onAborted(() => { gone = true; });
+	onHttpAborted(res, () => { gone = true; });
 	res.onData((chunk, isLast) => {
 		if (!reading) return;
 		if (isLast) {

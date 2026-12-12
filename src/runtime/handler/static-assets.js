@@ -16,7 +16,7 @@ import { locationTarget } from '../utils/location-target.js';
 import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
-import { send400 } from './http-helpers.js';
+import { onHttpAborted, send400 } from './http-helpers.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
 
 // File extensions that browsers cannot render inline. Serving these with
@@ -609,7 +609,7 @@ function endStaticBody(res, body) {
 	const total = body.byteLength;
 	/** @type {Buffer | null} */
 	let pending = body;
-	res.onAborted(() => { pending = null; });
+	onHttpAborted(res, () => { pending = null; });
 	const [, done] = res.tryEnd(body, total);
 	if (done || pending === null) {
 		pending = null;

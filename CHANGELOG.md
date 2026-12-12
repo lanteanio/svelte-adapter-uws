@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Register typed async cleanup with `onShutdown` from
   `svelte-adapter-uws/shutdown`. It returns a disposer and shares the built
   server's shutdown budget with existing process listeners.
+- `platform.pressure.inflightRequests` reports live worker-local HTTP
+  requests, including streams, until the response ends or aborts.
 - `platform.pressure` exposes `baseReason` before capacity protection and
   the live `protection` level. The effective `reason` and its transition
   callbacks keep their existing behavior.

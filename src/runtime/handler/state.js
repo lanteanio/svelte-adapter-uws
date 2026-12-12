@@ -983,11 +983,11 @@ export function _resetSharedTopicPrefixes() {
  *
  * `sampledAt` is null until the first fold completes, which is the only thing
  * in the shape that separates a reading from the initial placeholder: every
- * numeric field below starts at 0, and 0 is a legitimate value for all of them
+ * sampled number starts at 0, and 0 is a legitimate value for all of them
  * except rss - so a consumer that wants to be honest before the first tick has
  * no generic signal without it. Same rule as the freshness gauge, which stays
  * absent rather than publishing a zero timestamp (see counters.lastSampleWallMs).
- * @type {{ sampledAt: number | null, stale: boolean, active: boolean, value: number, baseReason: string, protection: string, subscriberRatio: number, publishRate: number, memoryMB: number, reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY', maxBufferedBytes: number, backpressuredConnections: number, droppedFrames: number, droppedBytes: number, psi: { cpuSome10: number, memoryFull10: number, ioFull10: number } | null, cpuThrottle: { throttledRatio: number, nrThrottledDelta: number } | null, egress: { deliveries: number, bytes: number, refusedTopic: number, refusedTenant: number }, topPublishers: { topic: string, messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number }[] }}
+ * @type {{ sampledAt: number | null, stale: boolean, active: boolean, value: number, inflightRequests: number, baseReason: string, protection: string, subscriberRatio: number, publishRate: number, memoryMB: number, reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY', maxBufferedBytes: number, backpressuredConnections: number, droppedFrames: number, droppedBytes: number, psi: { cpuSome10: number, memoryFull10: number, ioFull10: number } | null, cpuThrottle: { throttledRatio: number, nrThrottledDelta: number } | null, egress: { deliveries: number, bytes: number, refusedTopic: number, refusedTenant: number }, topPublishers: { topic: string, messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number }[] }}
  */
 export const pressureSnapshot = {
 	sampledAt: null,
@@ -998,6 +998,7 @@ export const pressureSnapshot = {
 	publishRate: 0,
 	memoryMB: 0,
 	reason: 'NONE',
+	get inflightRequests() { return counters.inflightRequests; },
 	get baseReason() { return counters.lastBasePressureReason; },
 	get protection() { return counters.activePosture?.level ?? 'normal'; },
 	maxBufferedBytes: 0,
@@ -1162,7 +1163,9 @@ export const counters = {
 	// first sample, which is how the freshness gauge stays absent rather than
 	// publishing a zero timestamp that reads as 1970.
 	lastSampleWallMs: 0,
-	// In-flight SSR request count, for drain().
+	// Live HTTP responses, including files and requests outside SSR.
+	inflightRequests: 0,
+	// In-flight SSR work, for drain(). Can outlive a disconnected client.
 	inFlightCount: 0,
 	// True once graceful shutdown has begun. The readiness route reports a 503
 	// while this is set so a fronting load balancer drains this instance (the
