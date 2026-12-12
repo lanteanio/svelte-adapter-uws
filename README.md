@@ -443,11 +443,11 @@ export default defineConfig({
 });
 ```
 
-This enables the production pub/sub endpoint at `/ws`, with no authentication
-or application topic authorization by default. Complete the required Vite step
-below for development support and for handler imports that need Vite/SvelteKit
-resolution, then add the policy described under [Authentication](#authentication)
-before exposing protected topics.
+This configures the production pub/sub endpoint at `/ws`. The built server
+needs a host pin for its default same-origin check. Set it when you
+[run the server](#step-4-publish-from-the-server). The endpoint provides no
+authentication or application topic authorization by default. Add the policy
+described under [Authentication](#authentication) before exposing protected topics.
 
 ### Step 2: Add the Vite plugin (required)
 
@@ -507,12 +507,19 @@ export async function POST({ request, platform }) {
 }
 ```
 
-**Build and run:**
+**Build and run**
+
+For a local check, pin the origin to the address you open in the browser.
+The WebSocket endpoint needs a trusted host for its same-origin check.
 
 ```bash
 npm run build
-node build
+ORIGIN=http://localhost:3000 node build
 ```
+
+Open `http://localhost:3000`. Behind a TLS proxy, set `ORIGIN` to the public
+HTTPS origin. With native TLS, supply both `SSL_CERT` and `SSL_KEY`. You can
+also authenticate the connection in an [`upgrade()` hook](#authentication).
 
 ---
 
@@ -588,23 +595,21 @@ export default {
 
 SvelteKit's preview server is Vite's built-in HTTP server. It doesn't know about uWebSockets.js or WebSocket upgrades. Your HTTP routes and SSR will work, but **WebSocket connections will fail**.
 
-Use `node build` instead of preview for testing WebSocket features.
+After building, run `ORIGIN=http://localhost:3000 node build` to test WebSockets locally.
 
 ### Production runtime (built uWS artifact)
 
-Build and run the generated uWS server. Available TLS, WebSocket,
-authentication, admission, and clustering behavior depends on the options and
-environment prerequisites documented above:
+For a local WebSocket server, pin the origin to the browser URL.
 
 ```bash
 npm run build
-node build
+ORIGIN=http://localhost:3000 node build
 ```
 
-Or with environment variables:
+If you change the port, update the origin too.
 
 ```bash
-PORT=8080 HOST=0.0.0.0 node build
+PORT=8080 HOST=0.0.0.0 ORIGIN=http://localhost:8080 node build
 ```
 
 Or with TLS:
@@ -694,7 +699,7 @@ All variables are set at **runtime** (when you run `node build`), not at build t
 | ----------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `HOST`                        | `0.0.0.0`    | Bind address. `::` listens on IPv6 and, on most systems, IPv4 as well; an IPv4 client is still reported as its IPv4 address, and IPv4 entries in `TRUSTED_PROXIES` match it                                                                                                                                                                                                                                                                                                     |
 | `PORT`                        | `3000`       | Listen port                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `ORIGIN`                      | _(derived)_  | Fixed origin (e.g. `https://example.com`)                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `ORIGIN`                      | _(derived)_  | Fixed origin (e.g. `https://example.com`). Required for same-origin WebSockets unless you use native TLS, a trusted `HOST_HEADER` or an authenticating `upgrade()` hook.                                                                                                                                                                          |
 | `CANONICAL_HOST_ALIASES` | _(disabled)_ | Comma-separated host authorities redirected to `ORIGIN` with 308 before static, prerendered and SSR handling. Example: `www.example.com,preview.example.com:8443`. Matching ignores case and preserves explicit ports; no wildcards. `ORIGIN` must be an HTTP(S) origin without credentials, path, query or fragment and cannot be listed as an alias. |
 | `SSL_CERT`                    | -            | Path to TLS certificate file                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `SSL_KEY`                     | -            | Path to TLS private key file                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -3667,7 +3672,7 @@ node bench/run-dedup.mjs    # SSR dedup render-call reduction
 
 ## Full example: real-time todo list
 
-Here's a complete example tying everything together.
+Use the [WebSocket build and run steps](#step-4-publish-from-the-server) to start this example locally.
 
 **vite.config.js**
 
@@ -3875,11 +3880,11 @@ When the server closes with code `4429`, the client treats it as a rate limit si
 
 ### "WebSocket doesn't work with `npm run preview`"
 
-This is expected. SvelteKit's preview server is Vite's built-in HTTP server - it doesn't know about WebSocket upgrades. Use `node build` instead:
+SvelteKit's preview server does not handle WebSocket upgrades. Run the built server locally with its browser origin pinned.
 
 ```bash
 npm run build
-node build
+ORIGIN=http://localhost:3000 node build
 ```
 
 ### "Could not load uWebSockets.js"
