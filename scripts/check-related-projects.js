@@ -142,7 +142,7 @@ export function validateRelatedProjects({
 	if (/from\s+['"]svelte-adapter-uws-extensions['"]/.test(examples)) {
 		errors.push('Reference examples import the nonexistent extensions root export');
 	}
-	if (!/from\s+['"]svelte-adapter-uws-extensions\/admission['"]/.test(examples)) {
+	if (/import\s*\{[^}]*\bcreateAdmissionControl\b[^}]*\}\s*from\s*['"]svelte-adapter-uws-extensions(?!\/admission['"])/.test(examples)) {
 		errors.push('Reference examples must import createAdmissionControl from the ./admission export');
 	}
 	return errors;

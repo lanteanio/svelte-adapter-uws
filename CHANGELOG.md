@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The root entry exports only the adapter factory at runtime. Internal build
+  helpers have been removed from the public declarations.
+- Builds suppress the empty chunk warning for the built-in WebSocket handler
+  placeholder. Warnings for application modules remain visible.
+- The WebSocket quick start sets the local origin. Setup guidance covers
+  Node requirements, Kit configuration and Vite options. The reference now
+  explains message admission, asynchronous subscribe decisions, clocks,
+  random sources, state hash intervals and the envelope cache limit.
 - Verification scripts work in checkouts reached through a directory link.
 - Binary strings and object keys preserve an initial U+FEFF, so distinct keys
   survive decoding. The protocol guide clarifies prerelease compatibility.

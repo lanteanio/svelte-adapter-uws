@@ -678,8 +678,8 @@ when queueing is disabled and `'queue_full'` when no waiting slot remains.
 
 For a distributed rate limit shared across workers or instances, see
 [`svelte-adapter-uws-extensions`](https://github.com/lanteanio/svelte-adapter-uws-extensions).
-Its `createAdmissionControl` wrapper also lets an application gate individual
-calls inside a handler.
+Import `createAdmissionControl` from `svelte-adapter-uws-extensions/admission`
+to gate individual calls inside a handler.
 
 #### Publish-egress budget (`websocket.egress`)
 
@@ -929,7 +929,7 @@ One row is deliberately far tighter than the rest: subscribe attempts **in autho
 | Topic seq registry (`topicSeqs`)                | 1,000,000                          | one structured `console.warn` with topN publishers; publish continues | not exposed (resume protocol depends on persistence) |
 | Shared binary topic registry (`sharedTopics`)   | 4,096 subscribed shared topics per worker | unsubscribed topics never enter; at cap, bounded idle-slot reclamation protects active cohorts, overflow subscribed topics fall back to JSON locally (relay still carries binary codec metadata), and `wire.shared-topics.full` warns once per 60 s | not exposed                                          |
 | Runaway-publisher warn dedup                    | 1,000,000                          | FIFO-evict oldest entry on insert                                     | not exposed                                          |
-| `envelopePrefixCache`                           | 256                                | FIFO half-evict                                                       | not exposed                                          |
+| `envelopePrefixCache`                           | 4096 event and topic pairs         | Evict the oldest topic in the oldest event bucket                     | not exposed                                          |
 | `decodeCache`                                   | 256                                | FIFO half-evict                                                       | not exposed                                          |
 | SSR dedup in-flight                             | 500 renders, at most four `Accept` values per key | a request that cannot lead renders on its own                         | not exposed                                          |
 | SSR dedup keys answered publicly within 30 s    | 1,024 keys of up to 2,048 characters, each with up to four `Accept` values of up to 512 characters | drop the key, or the key's `Accept` value, used least recently on insert; a longer key or value is not held | not exposed                                          |

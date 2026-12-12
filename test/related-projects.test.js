@@ -75,7 +75,9 @@ describe('related-project cards', () => {
 	it('checks imports after their example moves into a companion reference', () => {
 		const input = { readme: renderRelatedProjects(), examples: goodReadme, extensionsPackage: extensionPackage, realtimePackage };
 		expect(validateRelatedProjects(input)).toEqual([]);
-		expect(validateRelatedProjects({ ...input, examples: '' })).toContain('Reference examples must import createAdmissionControl from the ./admission export');
+		expect(validateRelatedProjects({ ...input, examples: '' })).toEqual([]);
+		expect(validateRelatedProjects({ ...input, examples: goodReadme.replace('/admission', '/redis') }))
+			.toContain('Reference examples must import createAdmissionControl from the ./admission export');
 		expect(validateRelatedProjects({ ...input, examples: goodReadme + '\nimport { invalid } from \"svelte-adapter-uws-extensions\";' })).toContain('Reference examples import the nonexistent extensions root export');
 	});
 
