@@ -4279,6 +4279,7 @@ export async function createTestServer(options = {}) {
 			}
 
 			let aborted = false;
+			let responseStarted = false;
 			res.onAborted(() => { aborted = true; releaseInFlight(); });
 
 			const cookies = parseCookies(headers['cookie']);
@@ -4303,6 +4304,7 @@ export async function createTestServer(options = {}) {
 					if (aborted) { releaseInFlight(); return; }
 					if (result === false) {
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
+						responseStarted = true;
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
@@ -4333,6 +4335,7 @@ export async function createTestServer(options = {}) {
 						if (aborted) { releaseInFlight(); return; }
 						if (refuseDrainingUpgrade(releaseInFlight)) return;
 						try {
+							responseStarted = true;
 							res.cork(() => {
 								if (responseHeaders) {
 									// Status line first: uWS emits an implicit "200 OK" on
@@ -4360,7 +4363,10 @@ export async function createTestServer(options = {}) {
 						}
 					});
 					// No request reads are needed after the native tick ends.
-					if (pacingOutcome === null) rejectDeferredOverflow();
+					if (pacingOutcome === null) {
+						responseStarted = true;
+						rejectDeferredOverflow();
+					}
 				})
 				.catch((err) => {
 					// Say WHY, as the production handler does. This path now also
@@ -4377,7 +4383,8 @@ export async function createTestServer(options = {}) {
 						message: 'The WebSocket upgrade hook failed.',
 						attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 					});
-					if (!aborted) {
+					releaseInFlight();
+					if (!aborted && !responseStarted) {
 						mUpgradeRejectedT?.inc({ reason: 'hook_error' });
 						res.cork(() => {
 							res.writeStatus('500 Internal Server Error');
@@ -4386,7 +4393,6 @@ export async function createTestServer(options = {}) {
 							res.end('Internal Server Error');
 						});
 					}
-					releaseInFlight();
 				});
 			microtask(() => { upgradeTurnOpen = false; });
 		},
@@ -4591,7 +4597,13 @@ export async function createTestServer(options = {}) {
 									return;
 								}
 								const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
+								const stopClosedSubscribe = () => {
+									if (wsConnections.has(ws) && !isClosePending(ws) && !isSettledSubscriptionRegistry(subs)) return false;
+									settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+									return true;
+								};
 								const denial = await runUserSubscribeGateT(ws, msg.topic, 'wire');
+								if (stopClosedSubscribe()) return;
 								if (denial !== null) {
 									// The hook denied, but it may have installed tracked membership
 									// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -4678,6 +4690,7 @@ export async function createTestServer(options = {}) {
 										try {
 											_covered = await handler.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
 										} catch (err) { reportRecoverHookError(err); }
+										if (stopClosedSubscribe()) return;
 										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 											if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 												unwindRevokedMembership(ws, msg.topic);
@@ -4711,10 +4724,6 @@ export async function createTestServer(options = {}) {
 									// the platform.subscribe helper above, which is the trusted
 									// server-side path that MINTS grants - a grant check there would
 									// refuse every server-initiated subscribe.
-									if (isClosePending(ws)) {
-										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
-										return;
-									}
 									if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
@@ -4952,10 +4961,12 @@ export async function createTestServer(options = {}) {
 											? { denial: null, topic: t }
 											: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_T)))
 									: null;
-								if (prefixGateResults !== null && isSubscriptionSettled(ws)) {
+								const stopClosedBatch = (checkSocket = false) => {
+									if (wsConnections.has(ws) && !isClosePending(ws) && !isSettledSubscriptionRegistry(udSubs) && (!checkSocket || !isSubscriptionSettled(ws))) return false;
 									for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUd, valid[i], batchTokens[i], false);
-									return;
-								}
+									return true;
+								};
+								if (prefixGateResults !== null && stopClosedBatch(true)) return;
 								// Keep the hook's mutable input separate from the landing
 								// queue whose topics/tokens still have to settle.
 								const hookTopics = [];
@@ -4973,12 +4984,14 @@ export async function createTestServer(options = {}) {
 								const batchDenials = hookTopics.length > 0
 									? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics)
 									: null;
+								if (stopClosedBatch()) return;
 								const perTopicDenials = batchDenials === null && handler.subscribe
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 											? null
 											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 									: null;
+								if (perTopicDenials !== null && stopClosedBatch()) return;
 								// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
 								// that passed the auth gate in one resume-hook call, before the subscribe loop.
 								let _recoverSeqs = null;
@@ -5041,6 +5054,7 @@ export async function createTestServer(options = {}) {
 										try {
 											_batchCovered = await handler.resume(ws, { sessionId: batchUd[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUd[WS_PLATFORM] });
 										} catch (err) { reportRecoverHookError(err); }
+										if (stopClosedBatch()) return;
 									}
 									// One scope for every topic's resume flush in this batch.
 									const fanout = deliveryAuthorization.begin();
@@ -5235,6 +5249,7 @@ export async function createTestServer(options = {}) {
 											const prev = resumeUdT[WS_PENDING_RESUMES];
 											resumeUdT[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 										}
+										if (!wsConnections.has(ws) || isClosePending(ws) || isSettledSubscriptionRegistry(resumeUdT[WS_SUBSCRIPTIONS])) return;
 									}
 								}
 								sendControlT(ws, resumedFrame(msg.ref));

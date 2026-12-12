@@ -5903,7 +5903,13 @@ export default function uws(options = {}) {
 										return;
 									}
 									const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));
+									const stopClosedSubscribe = () => {
+										if (ws.readyState === 1 && !isSettledSubscriptionRegistry(subs)) return false;
+										settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
+										return true;
+									};
 									const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');
+									if (stopClosedSubscribe()) return;
 									if (denial !== null) {
 										// The hook denied, but it may have installed tracked membership
 										// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -5997,6 +6003,7 @@ export default function uws(options = {}) {
 											try {
 												await userHandlers.resume(wrapped, { sessionId: pendingUdV[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
+											if (stopClosedSubscribe()) return;
 											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 												if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 													unwindRevokedMembership(wrapped, msg.topic);
@@ -6214,12 +6221,14 @@ export default function uws(options = {}) {
 												? { denial: null, topic: t }
 												: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_V)))
 										: null;
-									if (prefixGateResults !== null && isSubscriptionSettled(wrapped)) {
+									const stopClosedBatch = (checkSocket = false) => {
+										if (ws.readyState === 1 && !isSettledSubscriptionRegistry(batchUdV?.[WS_SUBSCRIPTIONS]) && (!checkSocket || !isSubscriptionSettled(wrapped))) return false;
 										if (batchTokensV !== null) {
 											for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUdV, valid[i], batchTokensV[i], false);
 										}
-										return;
-									}
+										return true;
+									};
+									if (prefixGateResults !== null && stopClosedBatch(true)) return;
 									// Keep the hook's mutable input separate from the
 									// landing queue whose topics/tokens still have to settle.
 									const hookTopics = [];
@@ -6237,12 +6246,14 @@ export default function uws(options = {}) {
 									const batchDenials = hookTopics.length > 0
 										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)
 										: null;
+									if (stopClosedBatch()) return;
 									const perTopicDenials = batchDenials === null && userHandlers.subscribe
 										? await Promise.all(valid.map((t, i) =>
 											(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 												? null
 												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t)))
 										: null;
+									if (perTopicDenials !== null && stopClosedBatch()) return;
 									const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 									assert(udSubs instanceof Set, 'subs.shape-batch', null);
 									// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
@@ -6303,6 +6314,7 @@ export default function uws(options = {}) {
 											try {
 												await userHandlers.resume(wrapped, { sessionId: batchUdV[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
+											if (stopClosedBatch()) return;
 										}
 										// One scope for every topic's resume flush in this batch.
 										const fanout = deliveryAuthorization.begin();
@@ -6480,6 +6492,7 @@ export default function uws(options = {}) {
 												const prev = resumeUdV[WS_PENDING_RESUMES];
 												resumeUdV[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 											}
+											if (ws.readyState !== 1) return;
 										}
 									}
 									sendControlV(ws, resumedFrame(msg.ref));

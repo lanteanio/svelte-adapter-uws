@@ -1285,7 +1285,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		// single, wire batch) so an in-flight subscribe never installs onto a socket whose
 		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
 		// All three platform paths also settle when the registry closes during authorization.
-		{ fn: 'settlePendingSubscribe', production: 12, testing: 12, dev: 9, shared: 1 },
+		// Dev also settles a single subscription when the socket closes during a hook.
+		{ fn: 'settlePendingSubscribe', production: 12, testing: 12, dev: 10, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }

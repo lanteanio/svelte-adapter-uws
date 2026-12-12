@@ -50,6 +50,45 @@ describeUWS('upgrade-admission wiring on createTestServer', () => {
 		server = null;
 	});
 
+	it.each([401, 101])('never starts a second response after a completed %i cork throws', async (status) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const app = uWS.App();
+		const register = app.ws.bind(app);
+		const calls = [];
+		app.ws = (path, behavior) => register(path, {
+			...behavior,
+			upgrade(res, req, context) {
+				let complete = false;
+				const observed = new Proxy(res, {
+					get(target, key) {
+						if (key === 'cork') return (write) => {
+							calls.push('cork');
+							// Never touch the real handle again after end or upgrade.
+							if (complete) return;
+							target.cork(write);
+							complete = true;
+							throw new Error('test failure after writing the handshake');
+						};
+						return target[key].bind(target);
+					}
+				});
+				behavior.upgrade(observed, req, context);
+			}
+		});
+		server = await createTestServer({
+			__app: app,
+			upgradeAdmission: { maxConcurrent: 1 },
+			handler: { upgrade: () => status === 401 ? false : {} }
+		});
+		for (let i = 0; i < 2; i++) {
+			const result = await attemptUpgrade(server.wsUrl);
+			result.ws?.close();
+			expect(result.opened ? 101 : result.status).toBe(status);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(calls).toHaveLength(i + 1);
+		}
+	});
+
 	it('uses the shared framing verdict for navigation and capacity refusals', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({ upgradeAdmission: { maxConnections: 1, waitingRoom: false } });

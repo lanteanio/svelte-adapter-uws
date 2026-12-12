@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WS_SUBSCRIPTIONS, pendingSubscribeTotal } from '../src/runtime/utils/ws-symbols.js';
 import { createServer } from 'node:http';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import * as handler from './fixture/src/hooks.ws.recover-ref.js';
@@ -12,7 +13,7 @@ async function probe(client, topics) {
 	return answer.parsed.data;
 }
 
-async function bootDev() {
+async function bootDev(hooks = handler) {
 	const { default: createPlugin } = await import('../src/vite.js');
 	const httpServer = createServer();
 	await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
@@ -20,7 +21,7 @@ async function bootDev() {
 		httpServer,
 		middlewares: { stack: [], use() {} },
 		config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
-		async ssrLoadModule() { return handler; }
+		async ssrLoadModule() { return hooks; }
 	});
 	return {
 		wsUrl: 'ws://127.0.0.1:' + httpServer.address().port + '/ws',
@@ -83,6 +84,62 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(frames.some((frame) => frame.event === 'history' && frame.data.value === 'private-history')).toBe(true);
 			expect(frames.some((frame) => frame.type === 'error')).toBe(false);
 			client.close();
+		});
+	});
+}
+
+for (const surface of ['testing', 'vite']) {
+	const suite = surface === 'vite' || hasUWS ? describe : describe.skip;
+	suite('disconnect during recovery on ' + surface, () => {
+		it.each([
+			['subscribe', 'subscribe'],
+			['subscribe', 'resume'],
+			['subscribe-batch', 'subscribe'],
+			['subscribe-batch', 'subscribeBatch'],
+			['subscribe-batch', 'resume']
+		])('stops %s after the %s hook returns to a closed socket', async (type, step) => {
+			const gate = Promise.withResolvers();
+			const entered = Promise.withResolvers();
+			const closed = Promise.withResolvers();
+			const events = [];
+			let ud;
+			const park = async (ws, name) => {
+				events.push(name);
+				if (name !== step) return;
+				ud = ws.getUserData();
+				entered.resolve();
+				await gate.promise;
+			};
+			const hooks = {
+				async subscribe(ws) { await park(ws, 'subscribe'); return true; },
+				async resume(ws) { await park(ws, 'resume'); },
+				unsubscribe() { events.push('unsubscribe'); },
+				close() { events.push('close'); closed.resolve(); }
+			};
+			if (step === 'subscribeBatch') hooks.subscribeBatch = async (ws) => park(ws, 'subscribeBatch');
+			const server = surface === 'vite'
+				? await bootDev(hooks)
+				: await (await import('../src/testing.js')).createTestServer({ handler: hooks });
+			let client;
+			try {
+				client = await connectRealClient(server.wsUrl);
+				client.send(type === 'subscribe'
+					? { type, ref: 1, topic: 'room', recover: { offset: 0 } }
+					: { type, ref: 1, topics: ['room'], recover: { room: { offset: 0 } } });
+				await entered.promise;
+				client.close();
+				await closed.promise;
+				gate.resolve();
+				await new Promise((resolve) => setImmediate(resolve));
+				expect(events).toEqual(step === 'resume' ? ['subscribe', 'resume', 'close'] : [step, 'close']);
+				expect(pendingSubscribeTotal(ud)).toBe(0);
+				expect(ud[WS_SUBSCRIPTIONS].has('room')).toBe(false);
+			} finally {
+				gate.resolve();
+				client?.close();
+				if (surface === 'vite') await server.stop();
+				else await server.close();
+			}
 		});
 	});
 }
