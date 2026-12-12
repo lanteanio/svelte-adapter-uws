@@ -8,19 +8,22 @@ let lastReportAt = -Infinity;
 let originalPost;
 let observedPost;
 const births = new Map();
+const wire = { capability: 'relay.generation:1', schemaVersion: 1, encode: (_, data) => Uint8Array.of(data.marker) };
 
 function builtModules() {
 	if (!modules) {
 		const root = dirname(process.argv[1]);
 		const stateUrl = pathToFileURL(join(root, 'handler', 'state.js')).href;
+		const relayUrl = pathToFileURL(join(root, 'handler', 'relay.js')).href;
 		const runtimeUrl = pathToFileURL(join(root, 'runtime.js')).href;
-		modules = Promise.all([import(/* @vite-ignore */ stateUrl), import(/* @vite-ignore */ runtimeUrl)])
-			.then(([state, runtime]) => ({ state, runtime, stateUrl }));
+		modules = Promise.all([import(/* @vite-ignore */ stateUrl), import(/* @vite-ignore */ runtimeUrl), import(/* @vite-ignore */ relayUrl)])
+			.then(([state, runtime, relay]) => ({ state, runtime, relay, stateUrl }));
 	}
 	return modules;
 }
 
-export async function init() {
+export async function init({ platform }) {
+	platform.registerWireCodec(wire);
 	if (isMainThread || !parentPort) throw new Error('The generation fixture requires a cluster worker');
 	const { runtime } = await builtModules();
 	originalPost = parentPort.postMessage;
@@ -58,7 +61,7 @@ export async function message(ws, { data, platform }) {
 	if (msg.type !== 'primary-generation') return;
 	const reply = answer => platform.send(ws, 'probe', 'primary-generation', { nonce: msg.nonce, ...answer });
 	try {
-		const { state, runtime, stateUrl } = await builtModules();
+		const { state, runtime, relay, stateUrl } = await builtModules();
 		const identity = { threadId, pid: process.pid, isMainThread, stateUrl };
 		if (msg.command === 'identity') { reply({ ok: true, ...identity }); return; }
 		if (msg.command === 'snapshot') {
@@ -69,6 +72,34 @@ export async function message(ws, { data, platform }) {
 				stream: stream ? { generation: stream.generation ?? null, birth: stream.birth,
 					w: stream.w, hi: stream.hi, above: stream.above === null ? null : [...stream.above],
 					holeSince: stream.holeSince } : null });
+			return;
+		}
+		if (msg.command === 'capture') {
+			state.resumeBuffers.set(msg.topic, new Set([{ frames: [], overflow: false }]));
+			reply({ ok: true, ...identity });
+			return;
+		}
+		if (msg.command === 'captured') {
+			const [buffer] = state.resumeBuffers.get(msg.topic);
+			state.resumeBuffers.delete(msg.topic);
+			reply({ ok: true, ...identity, frames: buffer.frames.map(({ seq, epoch, envelope }) => [seq, epoch, JSON.parse(envelope).epoch]) });
+			return;
+		}
+		if (msg.command === 'numbered') {
+			const { topic } = msg;
+			// Clustered publish refuses a worker-local sequence with relay enabled.
+			// Start at the sender boundary with fixed, externally ordered entries.
+			const tick = (marker, epoch) => {
+				const seq = marker + 10;
+				const env = JSON.stringify({ topic, event: 'tick', data: { marker }, seq, epoch });
+				return { topic, env, seq, epoch };
+			};
+			const one = tick(1, 0);
+			const two = tick(2, 4294967295);
+			relay.batchRelay(topic, one.env, false, one.seq, undefined, undefined, undefined, true, one.epoch);
+			relay.batchRelay(topic, two.env, false, two.seq, wire.capability, 'tick', { marker: 2 }, true, two.epoch);
+			relay.relayBatched([tick(3, 101), tick(4, 102)], false);
+			reply({ ok: true, ...identity });
 			return;
 		}
 		if (msg.command === 'public') {

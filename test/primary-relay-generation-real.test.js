@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { EVAL_TIME_ENV, freePort, hasUWS } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
@@ -26,9 +27,12 @@ describeReal('generation metadata through the actual cluster primary', () => {
 	beforeAll(() => { expect(buildFixtureOnce('relaygeneration')).toBe(true); }, 400000);
 
 	afterEach(async () => {
-		for (const client of clients) client.close();
-		clients.clear();
+		const closed = await Promise.allSettled([...clients].map(client => client.close()));
 		if (child && !didExit) {
+			// Windows terminates the child immediately. Stop reading its startup
+			// pipes before that process can reset a pending read.
+			child.stdout.destroy();
+			child.stderr.destroy();
 			child.kill('SIGTERM');
 			try { await deadline(exited, 4000, 'Cluster graceful shutdown deadline'); }
 			catch {
@@ -37,14 +41,15 @@ describeReal('generation metadata through the actual cluster primary', () => {
 			}
 		}
 		child = null;
+		for (const result of closed) if (result.status === 'rejected') throw result.reason;
 	});
 
-	async function boot() {
+	async function boot(ringKB = 0) {
 		const port = await freePort();
 		const env = { ...process.env };
 		for (const key of EVAL_TIME_ENV) delete env[key];
 		Object.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2',
-			CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: '0', RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });
+			CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: String(ringKB), RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });
 		output = '';
 		didExit = false;
 		child = spawn(process.execPath, [builtEntry], { cwd: fixtureDir, stdio: ['ignore', 'pipe', 'pipe'], env, windowsHide: true });
@@ -95,25 +100,36 @@ describeReal('generation metadata through the actual cluster primary', () => {
 				expect(answer.data.ok, JSON.stringify(answer.data)).toBe(true);
 				return answer.data;
 			},
-			async subscribe(topic) {
+			async subscribe(topic, caps = []) {
 				const ref = ++nonce;
-				this.send({ type: 'hello', caps: ['relay.resync:1', 'batch'] });
+				this.send({ type: 'hello', caps: ['relay.resync:1', 'batch', ...caps] });
 				this.send({ type: 'subscribe', topic, ref });
 				return this.wait(frame => frame.type === 'subscribed' && frame.topic === topic && frame.ref === ref, 'Subscription was not acknowledged');
 			},
-			close() {
+			async close() {
+				clients.delete(client);
+				if (ws.readyState === WebSocket.CLOSED) return;
 				closing = true;
-				fault ||= new Error('Test connection closed'); scan();
-				ws.terminate(); clients.delete(client);
+				const closed = new Promise(resolve => ws.once('close', resolve));
+				ws.close();
+				try { await deadline(closed, 1500, 'Client close handshake timed out'); }
+				finally { if (ws.readyState !== WebSocket.CLOSED) ws.terminate(); }
 			}
 		};
 		clients.add(client);
-		ws.on('message', data => {
+		ws.on('message', (data, binary) => {
+			if (binary) {
+				const parsed = parseBinaryFrame(data);
+				if (!parsed) { fault = new Error('Invalid binary topic frame'); scan(); return; }
+				frames.push({ ...parsed, tag: data[0] });
+				scan();
+				return;
+			}
 			let frame;
 			try { frame = JSON.parse(data.toString()); } catch { fault = new Error('Non-JSON probe frame'); scan(); return; }
 			const incoming = frame.type === 'batch' ? frame.events : [frame];
 			if (!Array.isArray(incoming) || frames.length + incoming.length > 500) { fault = new Error('Probe frame limit exceeded'); scan(); return; }
-			frames.push(...incoming); scan();
+			frames.push(...(frame.type === 'batch' ? incoming.map(event => ({ ...event, batched: true })) : incoming)); scan();
 		});
 		ws.on('error', error => { fault = error; scan(); });
 		ws.on('close', () => { if (!closing) { fault = new Error('Cluster closed a live test client'); scan(); } });
@@ -141,7 +157,7 @@ describeReal('generation metadata through the actual cluster primary', () => {
 				parked.push(target);
 			}
 			throw new Error('Twelve retained connections did not reach a distinct cluster worker');
-		} finally { for (const client of parked) client.close(); }
+		} finally { await Promise.all(parked.map(client => client.close())); }
 	}
 
 	async function snapshot(target, topic, origin) {
@@ -150,6 +166,28 @@ describeReal('generation metadata through the actual cluster primary', () => {
 		expect(Number.isFinite(value.attachedAt)).toBe(true);
 		return value;
 	}
+
+	it.each([0, 256])('carries live replay epochs across workers with relay ring size %i KB', async ringKB => {
+		const port = await boot(ringKB);
+		const { source, target, origin, receiver } = await distinct(port);
+		const topic = 'primary-generation:numbered';
+		await target.subscribe(topic, ['relay.generation:1']);
+		await target.ask('capture', { topic });
+		expect((await source.ask('numbered', { topic })).threadId).toBe(origin);
+		const tick = marker => target.wait(frame => frame.topic === topic && frame.data?.marker === marker, 'Missing numbered tick ' + marker);
+		expect(await tick(1)).toMatchObject({ seq: 11, epoch: 0 });
+		const wireId = await target.wait(frame => frame.type === 'wire-id' && frame.topic === topic, 'Missing wire id');
+		const binary = await target.wait(frame => frame.topicId === wireId.id, 'Missing binary payload');
+		expect(binary).toMatchObject({ tag: 0x04, schemaVersion: 1, seq: 12, epoch: 4294967295 });
+		expect([...binary.payload]).toEqual([2]);
+		expect(await tick(3)).toMatchObject({ batched: true, seq: 13, epoch: 101 });
+		expect(await tick(4)).toMatchObject({ batched: true, seq: 14, epoch: 102 });
+		const captured = await target.ask('captured', { topic });
+		expect(captured.threadId).toBe(receiver);
+		expect(captured.frames.sort(([a], [b]) => a - b)).toEqual([
+			[11, 0, 0], [12, 4294967295, 4294967295], [13, 101, 101], [14, 102, 102]
+		]);
+	}, 60000);
 
 	it.each(['single', 'publish-batch', 'publish-batched'])('preserves fixed generations through primary %s forwarding and ignores the old generation', async lane => {
 		const port = await boot();
