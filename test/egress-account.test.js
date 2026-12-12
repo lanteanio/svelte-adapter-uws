@@ -13,6 +13,7 @@ import {
 	excludedRecipient,
 	EGRESS_DEFAULT_WINDOW_MS
 } from '../src/runtime/utils/egress-account.js';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
 
 function accountWith(options, io = {}) {
@@ -739,6 +740,17 @@ describe('tenant resolution', () => {
 });
 
 describe('binaryFrameChargeBytes', () => {
+	it('counts the shared topic id even when the JSON envelope is skipped', () => {
+		const payload = new Uint8Array(10);
+		for (const id of [1, 127, 129, 16383, 16385]) {
+			for (const seq of [0, 1, 128]) {
+				const frame = buildBinaryFrame(1, id, seq, payload);
+				expect(binaryFrameChargeBytes(payload.length, seq, false, id)).toBe(frame.byteLength);
+			}
+		}
+	});
+
+
 	it('prices the frame header plus payload with a varint seq', () => {
 		// Unsequenced (seq === 0) with the explicit zero seq every peer parses.
 		expect(binaryFrameChargeBytes(10, 0)).toBe(14);

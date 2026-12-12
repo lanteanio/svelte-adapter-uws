@@ -237,12 +237,13 @@ export function admitTenantEgress(tenantId, topic, messages, deliveries) {
  * @param {string | null} tenantId
  * @param {number} messages
  * @param {number} deliveries - recipients times messages, exclusions deducted
- * @param {number} envelopeLen - UTF-16 length sum of the JSON envelopes (the
- *   pre-existing `topicPublishStats.b` unit, unchanged)
+ * @param {number} messageSize - sum of serialized sizes, once per message. Count
+ *   JSON code units when serialized, or the binary frame charge in bytes
+ *   when a stateless publish skips JSON. No hypothetical JSON is built.
  * @param {number} wireBytes - total serialized wire bytes (per-recipient size
  *   summed over recipients and messages)
  */
-export function chargePublishEgress(topic, tenantId, messages, deliveries, envelopeLen, wireBytes) {
+export function chargePublishEgress(topic, tenantId, messages, deliveries, messageSize, wireBytes) {
 	let s = topicPublishStats.get(topic);
 	if (!s) {
 		s = { m: 0, b: 0, d: 0 };
@@ -258,7 +259,7 @@ export function chargePublishEgress(topic, tenantId, messages, deliveries, envel
 		});
 	}
 	s.m += messages;
-	s.b += envelopeLen;
+	s.b += messageSize;
 	s.d += deliveries;
 	counters.egressDeliveriesWindow += deliveries;
 	counters.egressBytesWindow += wireBytes;

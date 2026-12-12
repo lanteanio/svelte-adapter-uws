@@ -1156,15 +1156,15 @@ export const platform = {
 				// is omitted only when every connection negotiated wire.noseq:1.
 				const cohortNoSeq = seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 				const cohortSchemaVersion = cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion;
+				const id = getSharedWireId(topic);
 				if (!isRelay) {
-					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq);
+					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id);
 					const binCount = Math.min(sharedWireIdRefs(topic), recipients);
 					const jsonBytes = envelope !== null ? chargeableBytes(envelope, recipients - binCount) : 0;
 					chargePublishEgress(topic, egressTenant, 1, recipients,
 						envelope !== null ? envelope.length : frameBytes,
 						frameBytes * binCount + jsonBytes);
 				}
-				const id = getSharedWireId(topic);
 				const epochPeers = capCounts.count(REPLAY_GENERATION_CAP);
 				const hasLegacyPeers = epochPeers < wsConnections.size;
 				const hasEpochPeers = epochPeers > 0;

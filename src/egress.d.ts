@@ -125,5 +125,6 @@ export function envelopeWireBytes(envelope: string, recipients: number, exact?: 
  * carrying `payloadLength` codec bytes and on-wire `seq` (`0` when unstamped).
  * Pass `noSeq: true` for a frame that omits a zero `seq`, which only a
  * recipient that negotiated `wire.noseq:1` is sent; it is one byte shorter.
+ * Pass the shared topic id to count its full varint. The default assumes one byte.
  */
-export function binaryFrameChargeBytes(payloadLength: number, seq: number, noSeq?: boolean): number;
+export function binaryFrameChargeBytes(payloadLength: number, seq: number, noSeq?: boolean, topicId?: number): number;

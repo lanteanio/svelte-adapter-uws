@@ -793,8 +793,8 @@ export function takeConfirmedGaps(streams, nowMs, graceMs, onResync) {
 
 /**
  * Per-topic publish counters for runaway-publisher detection (sampled + reset
- * each pressure tick). `m`/`b` keep their original meanings (publish calls and
- * envelope UTF-16 length); `d` is the additive egress deliveries dimension
+ * each pressure tick). `m` counts messages and `b` their serialized size
+ * (JSON code units, or frame bytes for skipped JSON). `d` counts deliveries
  * (recipients times messages, exclusions deducted). All three are written by
  * the one shared charge point (handler/egress-budget.js chargePublishEgress).
  * @type {Map<string, { m: number, b: number, d: number }>}

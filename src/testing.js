@@ -2598,14 +2598,14 @@ export async function createTestServer(options = {}) {
 					// is omitted only when every connection negotiated wire.noseq:1.
 					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 					const cohortSchemaVersion = cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion;
+					const id = sharedWireIds.get(topic);
 					if (!isRelay) {
 						const binCount = Math.min(sharedWireIds.refs(topic), recipients);
 						const jsonCount = recipients - binCount;
 						chargeEgressT(topic, egressTenant, 1, recipients,
-							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq) * binCount +
+							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id) * binCount +
 							(jsonCount > 0 && env !== null ? chargeableBytes(env, jsonCount) : 0));
 					}
-					const id = sharedWireIds.get(topic);
 					const epochPeers = capCountsT.count(REPLAY_GENERATION_CAP);
 					const hasLegacyPeers = epochPeers < wsConnections.size;
 					const hasEpochPeers = epochPeers > 0;

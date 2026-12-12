@@ -1647,7 +1647,9 @@ export interface WebSocketOptions {
 		 * When a topic's outgoing bytes per second cross this value the
 		 * same surface fires as `topicPublishRatePerSec`.
 		 *
-		 * The rate is measured in UTF-16 code units of the JSON envelope,
+		 * Count each publish once. A stateless publish that skips JSON uses
+		 * the binary frame charge in bytes, including the shared topic id
+		 * when known. Otherwise use UTF-16 code units of the JSON envelope,
 		 * which equals bytes for ASCII envelopes; a heavily non-ASCII
 		 * payload reads up to 3x under its UTF-8 wire size. The unit is
 		 * deliberate: this is an advisory detection signal, and an exact
@@ -2996,9 +2998,9 @@ export interface TopicPublishRate {
 	topic: string;
 	messagesPerSec: number;
 	/**
-	 * Envelope size per second in UTF-16 code units (equal to bytes for
-	 * ASCII envelopes) - the unit `topicPublishBytesPerSec` is compared
-	 * against.
+	 * Serialized size per second, counted once per publish. Uses JSON
+	 * UTF-16 code units when available, otherwise binary frame bytes,
+	 * as described by `topicPublishBytesPerSec`.
 	 */
 	bytesPerSec: number;
 	/**
