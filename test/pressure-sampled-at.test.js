@@ -27,7 +27,7 @@ describe('surfaces that never sample say so permanently', () => {
 		// sampledAt is what distinguishes them from a measured idle worker.
 		expect(dev.pressure.sampledAt).toBe(null);
 		expect(dev.pressure.memoryMB).toBe(0);
-		expect(dev.pressure).toMatchObject({ baseReason: 'NONE', protection: 'normal' });
+		expect(dev.pressure).toMatchObject({ value: 0, psi: null, cpuThrottle: null, baseReason: 'NONE', protection: 'normal' });
 		expect(dev.introspect().pressure).toMatchObject({ baseReason: 'NONE', protection: 'normal' });
 		expect(dev.introspect().pressure.sampledAt).toBe(null);
 	});
@@ -48,7 +48,7 @@ describeUWS('createTestServer never samples either', () => {
 		// pressure sampler), so a test asserting on pressure NUMBERS here is
 		// asserting on placeholders. This is the field that makes that visible
 		// rather than leaving it to be rediscovered.
-		expect(server.platform.pressure.sampledAt).toBe(null);
+		expect(server.platform.pressure).toMatchObject({ sampledAt: null, value: 0, psi: null, cpuThrottle: null });
 		expect(server.platform.introspect().pressure.sampledAt).toBe(null);
 	});
 });

@@ -3831,6 +3831,8 @@ export async function createTestServer(options = {}) {
 				publishRate: 0,
 				memoryMB: 0,
 				reason,
+				psi: null,
+				cpuThrottle: null,
 				baseReason: 'NONE',
 				get protection() { return postureLevelT(); },
 				maxBufferedBytes: 0,
