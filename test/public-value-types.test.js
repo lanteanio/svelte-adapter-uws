@@ -40,6 +40,15 @@ connect({ retryDenied: ['RATE_LIMITED'] });
 // @ts-expect-error Duplicate entries are invalid.
 connect({ retryDenied: ['INTERNAL_ERROR', 'INTERNAL_ERROR'] });
 connect({ url, refreshOnUnauthorized: false });
+type AppOptions = ConnectOptions & { label: string };
+const options = { url, refreshOnUnauthorized: false } satisfies ConnectOptions;
+const named: AppOptions = { ...options, label: 'main' };
+connect(options);
+connectCore(named);
+const dynamic: AppOptions = { resolveUrl, refreshOnUnauthorized: true, label: 'dynamic' };
+connect(dynamic);
+// @ts-expect-error App-specific options still require a provider for refresh.
+const invalidApp: AppOptions = { url, refreshOnUnauthorized: true, label: 'invalid' };
 connect({ url: undefined, resolveUrl });
 const provider: ConnectOptions = {
 	resolveUrl: async ({ attempt, signal }) => {

@@ -61,6 +61,11 @@ export type ResolveUrlProvider = (
 	ctx: ResolveUrlContext
 ) => string | ResolveUrlResult | Promise<string | ResolveUrlResult>;
 
+/**
+ * Use a static endpoint or a per-attempt URL provider. To extend this union,
+ * use an intersection, e.g. `type AppOptions = ConnectOptions & { label: string }`.
+ * For a stored options object, `satisfies ConnectOptions` preserves literal flags.
+ */
 export type ConnectOptions = ({
 	/**
 	 * Full WebSocket URL to connect to.
