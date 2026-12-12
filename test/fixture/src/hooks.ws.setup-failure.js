@@ -22,6 +22,22 @@ export function upgrade({ headers }) {
 			}
 			return original(prototype, properties);
 		};
+	} else if (failure === 'welcome') {
+		// Native setup registers the socket as a key. Dev registers its
+		// uWS-shaped wrapper as a value. Refuse just this welcome send.
+		const original = WeakMap.prototype.set;
+		WeakMap.prototype.set = function (key, value) {
+			const socket = typeof key?.getUserData === 'function' ? key : value;
+			if (typeof socket?.getUserData === 'function' && typeof socket.send === 'function') {
+				WeakMap.prototype.set = original;
+				const send = socket.send;
+				socket.send = function (payload, ...args) {
+					if (typeof payload === 'string' && payload.startsWith('{"type":"welcome"')) return 2;
+					return send.call(this, payload, ...args);
+				};
+			}
+			return original.call(this, key, value);
+		};
 	} else if (failure === 'registration') {
 		const original = Set.prototype.add;
 		Set.prototype.add = function (value) {

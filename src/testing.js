@@ -4455,7 +4455,7 @@ export async function createTestServer(options = {}) {
 				}
 				openContext = createOpenContext(handler, userData[WS_PLATFORM], ws);
 				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
-				sendControlT(ws, welcome);
+				if (sendControlT(ws, welcome) === 2) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
 			} catch (err) {
 				const releasePermit = userData[WS_CONNECTION_PERMIT] === true;

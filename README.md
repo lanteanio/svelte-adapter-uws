@@ -1005,7 +1005,7 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
 
 ### Session resume
 
-On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","sessionId":"..."}`). The client stores the id in `sessionStorage` (keyed per ws path) and tracks the highest `seq` it has seen for each topic.
+On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","sessionId":"..."}`). If the socket refuses the welcome frame, the adapter releases the connection permit and closes with code 1011 before either the application `open` or `close` hook runs. A welcome queued by the transport under backpressure counts as accepted. The client stores the id in `sessionStorage` (keyed per ws path) and tracks the highest `seq` it has seen for each topic.
 
 Server-side integrations can read that adapter-owned transport id without
 loading test helpers or reaching into `ws.getUserData()` symbols:

@@ -20,6 +20,9 @@ try {
 	let accepted = false;
 	failing.once('open', () => { accepted = true; });
 	failing.on('error', () => {});
+	// If setup erroneously runs the open hook its probe would leave this
+	// client waiting forever for the failed-open close.
+	if (mode === 'welcome') failing.on('message', () => failing.close(1000));
 	const [code] = await once(failing, 'close');
 	assert.equal(accepted, true, 'failure happened after the 101 handshake');
 	assert.equal(code, 1011, 'failed setup closes only its accepted connection');
@@ -35,7 +38,8 @@ try {
 	assert.equal(event.message, 'Connection setup failed after the upgrade completed.');
 	if (mode === 'early' && surface !== 'vite') assert.equal(event.attributes.requestId, undefined);
 	else assert.equal(event.attributes.requestId, 'setup-probe');
-	assert.match(event.attributes.error.message, /fixture (early setup|platform allocation|connection registration) failed/);
+	if (mode === 'welcome') assert.equal(event.attributes.error.message, 'Welcome frame refused');
+	else assert.match(event.attributes.error.message, /fixture (early setup|platform allocation|connection registration) failed/);
 	const entry = ADAPTER_ERROR_REGISTRY.find(item => item.id === 'ADAPTER-ERR-CONNECTION-SETUP');
 	assert.ok(entry, 'shared setup identity exists');
 	assert.ok(formatDiagnostic(event).startsWith(entry.messagePrefix));

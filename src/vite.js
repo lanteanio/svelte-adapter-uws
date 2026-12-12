@@ -5737,7 +5737,7 @@ export default function uws(options = {}) {
 					openContext = createOpenContext(userHandlers, userData[WS_PLATFORM], wrapped);
 
 					const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
-					sendControlV(ws, welcome);
+					if (sendControlV(ws, welcome) !== CONTROL_DELIVERED_V) throw new Error('Welcome frame refused');
 				} catch (err) {
 					connections.delete(ws);
 					subscriptions.delete(ws);

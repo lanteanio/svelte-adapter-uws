@@ -52,7 +52,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, ru
 import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
-import { sendControl, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
+import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
@@ -2647,7 +2647,8 @@ if (WS_ENABLED) {
 					};
 				}
 				openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
-				sendControl(ws, '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}');
+				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}';
+				if (sendControl(ws, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
 				if (wsDebug) {
 					debugUpgradeAdmitted(wsPlatform.requestId, sessionId, upgradeDebug);
