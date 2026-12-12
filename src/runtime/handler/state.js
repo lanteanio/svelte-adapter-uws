@@ -5,6 +5,7 @@
 // 'counters' holder object, mutated via property access - NEVER 'export let',
 // which would hand importers a frozen snapshot of the value at import time.
 
+import { createSubscriberIndex } from './subscriber-index.js';
 import { createCapCounts } from '../wire.js';
 import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
@@ -32,6 +33,7 @@ export const prerenderedDirStyle = new Set();
 
 /** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 export const wsConnections = new Set();
+export const topicSubscribers = createSubscriberIndex(wsConnections);
 
 /** Failed-open connections whose deferred 1011 close is waiting for drain or deadline. @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 export const failedOpenPendingCloses = new Set();

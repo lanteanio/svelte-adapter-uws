@@ -29,7 +29,7 @@ import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
 import { now, monotonicNow, processMonotonicNow, wallEpoch, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
-import { statePool, staticCache, prerenderedDirStyle, wsConnections, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
+import { statePool, staticCache, prerenderedDirStyle, wsConnections, topicSubscribers, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
 import { createConsistencyAuditor } from './auditor.js';
@@ -49,7 +49,7 @@ import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, 
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketTopics, LogicalSubscriptionSet } from './utils/subscription-topics.js';
+import { guardSocketTopics } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
@@ -862,6 +862,7 @@ if (WS_ENABLED) {
 	function failOpen(ws, err, requestId, releasePermit) {
 		failedOpenConnections.add(ws);
 		wsConnections.delete(ws);
+		topicSubscribers.detach(ws);
 		if (releasePermit) {
 			admission.releaseConnection();
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
@@ -2597,7 +2598,8 @@ if (WS_ENABLED) {
 			// below, so a violation is not reported as a setup failure.
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 			try {
-				userData[WS_SUBSCRIPTIONS] = new LogicalSubscriptionSet();
+				const subscriptions = topicSubscribers.createRegistry();
+				userData[WS_SUBSCRIPTIONS] = subscriptions;
 				// Promote the upgrade-time requestId and trace context (carried across
 				// the upgrade on keys only this module can name - see CARRY_REQUEST_ID)
 				// into a per-connection platform clone, then drop the carry slots so
@@ -2650,6 +2652,7 @@ if (WS_ENABLED) {
 				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}';
 				if (sendControl(ws, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
+				topicSubscribers.attach(ws, subscriptions);
 				if (wsDebug) {
 					debugUpgradeAdmitted(wsPlatform.requestId, sessionId, upgradeDebug);
 					console.log('[ws] open connections=%d session=%s', wsConnections.size, sessionId);
@@ -3926,6 +3929,7 @@ if (WS_ENABLED) {
 				// mismatch that no membership explains. Removal owes nothing to the
 				// steps below, so it goes where nothing can skip it.
 				wsConnections.delete(ws);
+				topicSubscribers.detach(ws);
 				// Free the per-connection send-gate slot and deduct any open-window
 				// reported saturation right beside leaving wsConnections so
 				// leaseSaturationWindowSum <= wsConnections.size holds even if a

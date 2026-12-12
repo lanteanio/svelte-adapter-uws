@@ -4297,7 +4297,7 @@ export interface Platform {
 	 * send a culled / per-viewport slice, skip a back-pressured consumer,
 	 * or vary the payload per recipient.
 	 *
-	 * Cost is O(connections) and is paid only by the caller, so reserve it
+	 * Production cost is O(local subscribers to this topic). Reserve it
 	 * for topics that genuinely need per-subscriber treatment (a high-
 	 * fan-out cursor topic with viewport culling); the zero-config publish
 	 * path never calls it. Pair it with `send` (closed-WS safe) and

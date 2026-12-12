@@ -3251,7 +3251,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 		// The consumers trust the boundary only under its imported name.
 		const fanoutImport = "import { deliveryAuthorization } from './delivery-authorization.js';";
-		const importLine = "import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';";
+		const importLine = "import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';";
 		expect(PLATFORM_SOURCE).toContain(importLine);
 		expect(FANOUT_SOURCE).toContain(fanoutImport);
 		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';

@@ -10,7 +10,7 @@ import { isClosePending } from '../utils/close-frame.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
-import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
+import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
@@ -18,7 +18,7 @@ import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WI
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
-import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, wsConnections } from './state.js';
+import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
@@ -145,7 +145,7 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 	if (payload !== RELAY_CODEC_FAILED) return payload;
 	reportRelayCodecFailure(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
 		let connections = 0;
-		for (const ws of wsConnections) {
+		for (const ws of topicSubscribers.members(topic)) {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
 			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) connections++;
@@ -882,7 +882,7 @@ export const platform = {
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 				const delivered = deliverStatelessWireFanout(wire, null, {
 					topic, envelope, epoch,
-					seq: seqOnWire, excludeWs, connections: wsConnections,
+					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
 					cache: deliveryAuthorization.cache()
@@ -917,7 +917,7 @@ export const platform = {
 					const jsonCache = envelopeCache ??= deliveryAuthorization.cache();
 					try { deliveryAuthorization.send(ws, envelope, false, compress, null, jsonCache); delivered = true; } catch { counters.closedWsAborts++; }
 				};
-				for (const ws of wsConnections) {
+				for (const ws of topicSubscribers.members(topic)) {
 					if (ws === excludeWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -1070,7 +1070,7 @@ export const platform = {
 					topic, envelope,
 					getEnvelope: envelope !== null ? undefined : fallbackEnvelope,
 					epoch,
-					seq: seqOnWire, excludeWs, connections: wsConnections,
+					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
 					cache: deliveryAuthorization.cache()
@@ -1088,7 +1088,7 @@ export const platform = {
 				if (sharedEntry === undefined) {
 					sharedEntry = createSharedTopicEntry(topic, wire.capability);
 					sharedTopics.set(topic, sharedEntry);
-					for (const ws of wsConnections) {
+					for (const ws of topicSubscribers.members(topic)) {
 						if (isClosePending(ws)) continue;
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
@@ -1149,7 +1149,7 @@ export const platform = {
 				topic, envelope,
 				getEnvelope: envelope !== null ? undefined : fallbackEnvelope,
 				epoch,
-				seq: seqOnWire, excludeWs, connections: wsConnections,
+				seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 				ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 				poison: poisonWireState, compress, counters,
 				cache: deliveryAuthorization.cache()
@@ -1625,13 +1625,21 @@ export const platform = {
 				if (jsonCaches === null) return null;
 				return (jsonCaches[index] ??= deliveryAuthorization.cache());
 			};
-			const sendJsonFor = (ws, excluded) => {
+			const sendJsonEntries = (ws, excluded) => {
 				for (let i = 0; i < count; i++) {
 					if (excluded && excludes[i] === ws) continue;
 					const env = envs[i];
 					const cache = cacheAt(i);
 					try { deliveryAuthorization.send(ws, env, false, compress, null, cache); } catch { counters.closedWsAborts++; return; }
 				}
+			};
+
+			const sendJsonFor = (ws, excluded, includedCount) => {
+				try {
+					if (includedCount > 1 && canCorkPreparedBatch(ws)) {
+						ws.cork(() => sendJsonEntries(ws, excluded));
+					} else sendJsonEntries(ws, excluded);
+				} catch { counters.closedWsAborts++; }
 			};
 
 			// JSON fast path: no live connection wants binary for this codec (or the
@@ -1645,7 +1653,7 @@ export const platform = {
 				}
 
 			} else {
-				for (const ws of wsConnections) {
+				for (const ws of topicSubscribers.members(topic)) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
@@ -1662,12 +1670,12 @@ export const platform = {
 					}
 					const caps = ud[WS_CAPS];
 					if (batchDeclined || !caps || !caps.has(wire.capability) || !needsEncodeData) {
-						sendJsonFor(ws, excluded);
+						sendJsonFor(ws, excluded, includedCount);
 						continue;
 					}
 					const state = ensureWireState(ws, ud, wire);
 					if (state == null) {
-						sendJsonFor(ws, excluded);
+						sendJsonFor(ws, excluded, includedCount);
 						continue;
 					}
 					deliverStatefulWireBatch({
@@ -2356,7 +2364,7 @@ export const platform = {
 	 * send a culled / per-viewport slice, skip a back-pressured consumer,
 	 * or vary the payload per recipient.
 	 *
-	 * Cost is O(connections) and is paid only by the caller, so reserve it
+	 * Production cost is O(local subscribers to this topic). Reserve it
 	 * for topics that genuinely need per-subscriber treatment (a high-fan-
 	 * out cursor topic with viewport culling); the zero-config publish path
 	 * never calls it. The walk is synchronous and matches the subscriber
@@ -2373,7 +2381,8 @@ export const platform = {
 	 * @returns {void}
 	 */
 	forEachSubscriber(topic, fn) {
-		for (const ws of wsConnections) {
+		for (const ws of topicSubscribers.members(topic)) {
+			if (!wsConnections.has(ws)) continue;
 			const ud = ws.getUserData();
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (subs && subs.has(topic)) fn(ws, ud);
@@ -2813,7 +2822,7 @@ export const platform = {
 		// is safe; more than one socket-owning worker needs an external authority.
 		assertGameLaneClusterSafe();
 		if (deliveryAuthorization.deciding) {
-			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(gameFanoutSockets.size > 0 ? gameFanoutSockets : wsConnections, senderWs, topic, wireStatePoisoned);
+			const compact = capCounts.has(GAME_FANOUT_CAP) && hasGameFanoutRecipient(topicSubscribers.members(topic), senderWs, topic, wireStatePoisoned);
 			const captured = prepareGamePublish(envelopePrefix(topic, event), event, data, id, compact);
 			captured.epoch = readPublishEpoch(platform, topic, topicEpochValue);
 			deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
@@ -2861,7 +2870,7 @@ export const platform = {
 		const envelopeCache = deliveryAuthorization.cache();
 		const fanout = deliveryAuthorization.begin();
 		try {
-			for (const ws of wsConnections) {
+			for (const ws of topicSubscribers.members(topic)) {
 				if (ws === senderWs) continue;
 				let ud;
 				try { ud = ws.getUserData(); } catch { continue; }
@@ -3143,7 +3152,7 @@ export const platform = {
 				anyHoistPeer = connCount > 0 && hoistPeers >= connCount;
 				allHoistPeers = true;
 			} else {
-				for (const ws of wsConnections) {
+				for (const ws of batchTopics ? topicSubscribers.any(batchTopics) : topicSubscribers.members(firstTopic)) {
 					const ud = ws.getUserData();
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!subs || subs.size === 0) continue;
@@ -3270,6 +3279,8 @@ export const platform = {
 				const regularCache = deliveryAuthorization.cache();
 				const hoistedCache = deliveryAuthorization.cache();
 				let warnedLarge = false;
+				// This path mirrors native app.publish and includes direct
+				// ws.subscribe calls outside the logical subscription registry.
 				for (const ws of wsConnections) {
 					if (isClosePending(ws)) continue;
 					let ud;
@@ -3388,7 +3399,7 @@ export const platform = {
 	requestTopic(topic, event, data, options) {
 		const timeoutMs = (options && options.timeoutMs) || 5000;
 		const targets = [];
-		for (const ws of wsConnections) {
+		for (const ws of topicSubscribers.members(topic)) {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
 			const subs = ud[WS_SUBSCRIPTIONS];
@@ -3642,7 +3653,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	// `game.fanout:1`, one pass checks whether this room needs compact encoding
 	// before the stamp: if a compact recipient exists, stop early, encode once,
 	// and deliver in a direct live walk; if none exists, reuse the collected
-	// JSON targets so a JSON-only room never walks `wsConnections` twice.
+	// JSON targets so a JSON-only room never walks the membership twice.
 	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
 	/** @type {Uint8Array | null} */
 	let sharedPayload = prepared.payload;
@@ -3654,7 +3665,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	let usedScratch = false;
 	try {
 		if (captured === null && capCounts.has(GAME_FANOUT_CAP)) {
-			if (gameFanoutSockets.size > 0 && gameFanoutSockets.size <= (wsConnections.size >> 1)) {
+			if (gameFanoutSockets.size > 0 && gameFanoutSockets.size <= (recipients >> 1)) {
 				if (hasGameFanoutRecipient(gameFanoutSockets, senderWs, topic, wireStatePoisoned)) {
 					sharedPayload = encodeGameCompact(event, data, id);
 				}
@@ -3667,7 +3678,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					gameWalkBusy = true;
 					usedScratch = true;
 				}
-				for (const ws of wsConnections) {
+				for (const ws of topicSubscribers.members(topic)) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -3732,7 +3743,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					catch { counters.closedWsAborts++; }
 				}
 			} else if (sharedPayload === null) {
-				for (const ws of wsConnections) {
+				for (const ws of topicSubscribers.members(topic)) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -3742,7 +3753,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					catch { counters.closedWsAborts++; }
 				}
 			} else {
-				for (const ws of wsConnections) {
+				for (const ws of topicSubscribers.members(topic)) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }

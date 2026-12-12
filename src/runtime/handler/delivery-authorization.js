@@ -24,6 +24,15 @@ export function captureTransportSend(ws) {
 	if (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;
 }
 
+// A cork groups writes on one native socket. Do not enter one around user
+// codecs, delivery decisions or replaced transports, which can retain work or
+// reenter the platform. Single-frame sends to different sockets cannot share it.
+export function canCorkPreparedBatch(ws) {
+	return transportSend !== undefined && !deliveryAuthorization.armed
+		&& !Object.hasOwn(ws, 'send') && ws.send === transportSend
+		&& typeof ws.cork === 'function' && !deliveryAuthorization.armed;
+}
+
 // Only the original synchronous transport call can consume a borrowed frame.
 // Even reading the current method can invoke a getter that installs a policy.
 export function sendBorrowedFrame(ws, frame, compress, topic) {
