@@ -202,6 +202,12 @@ export function checkSiblingDocuments(parentDirectory = dirname(root)) {
 	return errors;
 }
 
+function checkMetricReferences(text, label, errors) {
+	for (const [, metric] of String(text ?? '').matchAll(/`([a-z][a-z0-9_]*_(?:total|seconds|bytes|ratio|depth|count|headroom|inflight))(?:\{[^`]*\})?`/g)) {
+		if (!SIGNALS_BY_NAME.has(metric)) errors.push(label + ': unknown metric reference: ' + metric);
+	}
+}
+
 export function validateErrorRegistry(entries) {
 	const errors = [];
 	const ids = new Set();
@@ -219,9 +225,7 @@ export function validateErrorRegistry(entries) {
 		prefixes.add(entry.messagePrefix);
 		for (const field of ['event', 'messagePrefix', 'cause', 'consequence', 'automaticRecovery', 'nextAction', 'help']) {
 			if (typeof entry[field] !== 'string' || !entry[field].trim()) errors.push(label + ': missing ' + field);
-			for (const [, metric] of String(entry[field] ?? '').matchAll(/`([a-z][a-z0-9_]*_(?:total|seconds|bytes|ratio|depth|count|headroom|inflight))(?:\{[^`]*\})?`/g)) {
-				if (!SIGNALS_BY_NAME.has(metric)) errors.push(label + ': unknown metric reference: ' + metric);
-			}
+			checkMetricReferences(entry[field], label, errors);
 		}
 		if (entry.help !== 'docs/errors.md#' + entry.anchor) errors.push(label + ': help route does not match anchor');
 		// `link` is displayed by the runtime itself (the See: suffix on adapter
@@ -369,6 +373,7 @@ export function validateErrorReference(document, entries = ADAPTER_ERROR_REGISTR
 			continue;
 		}
 		sections.delete(entry.anchor);
+		checkMetricReferences(section, entry.id, errors);
 		const spans = new Set(codeSpans(section));
 		for (const value of [entry.id, code, entry.messagePrefix, entry.help, entry.link]) {
 			if (value && !spans.has(value)) errors.push(entry.id + ': missing help value ' + value);

@@ -55,6 +55,18 @@ describe('related projects', () => {
 		);
 	});
 
+	it('checks module paths in declarations without matching comments or prose', () => {
+		const root = 'Reference examples import the nonexistent extensions root export';
+		const admission = 'Reference examples must import createAdmissionControl from the ./admission export';
+		expect(errors("Do not import from 'svelte-adapter-uws-extensions'.")).toEqual([]);
+		expect(errors(goodReadme.replace('import {', "// import 'svelte-adapter-uws-extensions';\nimport {"))).toEqual([]);
+		expect(errors("import 'svelte-adapter-uws-extensions';")).toContain(root);
+		expect(errors("export * from 'svelte-adapter-uws-extensions';")).toContain(root);
+		expect(errors("import { createAdmissionControl } from 'svelte-adapter-uws';")).toContain(admission);
+		expect(errors(goodReadme.replace('createAdmissionControl', 'createAdmissionControl as gate')
+			.replace('/admission', '/redis'))).toContain(admission);
+	});
+
 	it('checks imports after their example moves into a companion reference', () => {
 		const input = { examples: goodReadme, extensionsPackage: extensionPackage, realtimePackage };
 		expect(validateRelatedProjects(input)).toEqual([]);

@@ -709,8 +709,11 @@ when queueing is disabled and `'queue_full'` when no waiting slot remains.
 
 For a distributed rate limit shared across workers or instances, see
 [`svelte-adapter-uws-extensions`](https://github.com/lanteanio/svelte-adapter-uws-extensions).
-Import `createAdmissionControl` from `svelte-adapter-uws-extensions/admission`
-to gate individual calls inside a handler.
+To gate individual calls inside a handler, import the admission helper.
+
+```js
+import { createAdmissionControl } from "svelte-adapter-uws-extensions/admission";
+```
 
 #### Publish-egress budget (`websocket.egress`)
 

@@ -1,11 +1,36 @@
 #!/usr/bin/env node
 /** Check documented extension imports and, when supplied, their sibling manifests. */
+import MarkdownIt from 'markdown-it';
+import ts from 'typescript';
 import { isScriptEntry } from './script-entry.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const markdown = new MarkdownIt();
+const extensions = 'svelte-adapter-uws-extensions';
+
+function checkExampleImports(examples, errors) {
+	for (const { type, content } of markdown.parse(examples, {})) {
+		// Check fenced code and standalone declarations, ignoring prose about imports.
+		if (type !== 'fence' && type !== 'code_block' && !(type === 'inline' && /^\s*(import|export)\b/.test(content))) continue;
+		if (!content.includes(extensions) && !content.includes('createAdmissionControl')) continue;
+		const file = ts.createSourceFile('example.ts', content, ts.ScriptTarget.Latest);
+		if (type === 'inline' && file.parseDiagnostics.length) continue;
+		for (const statement of file.statements) {
+			if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+			const path = statement.moduleSpecifier?.text;
+			if (path === extensions) errors.push('Reference examples import the nonexistent extensions root export');
+			const bindings = statement.importClause?.namedBindings;
+			if (bindings && ts.isNamedImports(bindings) && path !== extensions + '/admission' &&
+				bindings.elements.some(item => (item.propertyName ?? item.name).text === 'createAdmissionControl')) {
+				errors.push('Reference examples must import createAdmissionControl from the ./admission export');
+			}
+		}
+	}
+}
+
 export function validateRelatedProjects({
 	examples,
 	extensionsPackage = null,
@@ -29,12 +54,7 @@ export function validateRelatedProjects({
 		}
 	}
 
-	if (/from\s+['"]svelte-adapter-uws-extensions['"]/.test(examples)) {
-		errors.push('Reference examples import the nonexistent extensions root export');
-	}
-	if (/import\s*\{[^}]*\bcreateAdmissionControl\b[^}]*\}\s*from\s*['"]svelte-adapter-uws-extensions(?!\/admission['"])/.test(examples)) {
-		errors.push('Reference examples must import createAdmissionControl from the ./admission export');
-	}
+	checkExampleImports(examples, errors);
 	return errors;
 }
 

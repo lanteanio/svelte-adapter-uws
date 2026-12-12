@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { equivalentSource } from '../scripts/source-equivalence.js';
 import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
-import { validateErrorReference } from '../scripts/generate-error-reference.js';
+import { scanEmittedEvents, validateErrorReference } from '../scripts/generate-error-reference.js';
 import { anchorsOf, linksOf } from '../scripts/check-links.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
 import { validateRelatedProjects } from '../scripts/check-related-projects.js';
@@ -27,9 +27,10 @@ describe('generated artifacts survive a CRLF checkout', () => {
 	it('detects missing diagnostic help regardless of line endings', () => {
 		const reference = readFileSync(new URL('../docs/errors.md', import.meta.url), 'utf8');
 		const entry = ADAPTER_ERROR_REGISTRY[0];
+		const scan = scanEmittedEvents();
 		for (const text of [asCrlf(reference), asLf(reference)]) {
-			expect(validateErrorReference(text)).toEqual([]);
-			expect(validateErrorReference(text.replace(entry.help, 'incorrect')))
+			expect(validateErrorReference(text, ADAPTER_ERROR_REGISTRY, scan)).toEqual([]);
+			expect(validateErrorReference(text.replace(entry.help, 'incorrect'), ADAPTER_ERROR_REGISTRY, scan))
 				.toContain(entry.id + ': missing help value ' + entry.help);
 		}
 	});

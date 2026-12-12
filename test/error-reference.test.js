@@ -29,6 +29,8 @@ import {
 import { auditConsoleFailures, auditRuntimeConsoleFailures, staleExclusions } from '../scripts/check-console-index.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
+const runtimeEvents = scanEmittedEvents();
+const checkDocument = document => validateErrorReference(document, ADAPTER_ERROR_REGISTRY, runtimeEvents);
 const byId = new Map(ADAPTER_ERROR_REGISTRY.map((entry) => [entry.id, entry]));
 
 describe('operational error reference', () => {
@@ -52,18 +54,18 @@ describe('operational error reference', () => {
 
 	it('checks runtime identifiers and help links independently of prose', () => {
 		const document = read('docs/errors.md');
-		expect(validateErrorReference(document)).toEqual([]);
+		expect(checkDocument(document)).toEqual([]);
 		const edited = 'Operator notes.\n\n' + document.replace('**Cause:**', '**Why it happens:**');
-		expect(validateErrorReference(edited)).toEqual([]);
+		expect(checkDocument(edited)).toEqual([]);
 		const incomplete = document.replace(/^- \*\*[^*]+\*\* [^\x60\r\n].+$/m, '');
-		expect(validateErrorReference(incomplete)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
+		expect(checkDocument(incomplete)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
 		const [first, second] = document.match(/^[-*] \*\*[^*\r\n]+\*\* [^\x60\r\n].*$/gm);
 		const duplicate = document.replace(second, first);
-		expect(validateErrorReference(duplicate)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
+		expect(checkDocument(duplicate)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
 		const entry = ADAPTER_ERROR_REGISTRY[0];
-		expect(validateErrorReference(document.replace(entry.help, 'invalid')))
+		expect(checkDocument(document.replace(entry.help, 'invalid')))
 			.toContain(entry.id + ': missing help value ' + entry.help);
-		expect(validateErrorReference(document.replace(entry.messagePrefix, 'incorrect')))
+		expect(checkDocument(document.replace(entry.messagePrefix, 'incorrect')))
 			.toContain(entry.id + ': missing or incorrect index code or message prefix');
 		expect(releaseDocumentationRef('1.0.0-beta.1')).toBe('dev');
 		expect(releaseDocumentationRef('1.0.0')).toBe('main');
@@ -72,6 +74,9 @@ describe('operational error reference', () => {
 	it('checks quoted metric names in operator guidance against the signal manifest', () => {
 		const entry = byId.get(ADAPTER_ERROR_IDS.EGRESS_EVICTED);
 		expect(entry.nextAction).toContain('`egress_window_evicted_total{scope}`');
+		const anchor = '<a id="' + entry.anchor + '"></a>';
+		const edited = read('docs/errors.md').replace(anchor, anchor + '\n\nWatch `egress_evicted_total{scope}`.');
+		expect(checkDocument(edited)).toContain(entry.id + ': unknown metric reference: egress_evicted_total');
 		for (const field of ['cause', 'consequence', 'automaticRecovery', 'nextAction']) {
 			const changed = { ...entry, [field]: 'Watch `egress_evicted_total{scope}`.' };
 			expect(validateErrorRegistry([changed])).toContain(entry.id + ': unknown metric reference: egress_evicted_total');
@@ -101,7 +106,7 @@ describe('operational error reference', () => {
 	});
 
 	it('derives the emitted event inventory from the runtime source', () => {
-		const scan = scanEmittedEvents();
+		const scan = runtimeEvents;
 		const names = scan.events.map((record) => record.event);
 		expect(new Set(names).size).toBe(names.length);
 		for (const expected of [
@@ -125,7 +130,7 @@ describe('operational error reference', () => {
 	});
 
 	it('detects an emitted event missing from the reference', () => {
-		const scan = scanEmittedEvents();
+		const scan = runtimeEvents;
 		const grown = {
 			idKeyReferences: scan.idKeyReferences,
 			// Informational on purpose: a failure severity would be caught by the
@@ -142,7 +147,7 @@ describe('operational error reference', () => {
 	});
 
 	it('rejects ghost registry entries whose event nothing emits', () => {
-		expect(findGhostRegistryEntries(ADAPTER_ERROR_REGISTRY)).toEqual([]);
+		expect(findGhostRegistryEntries(ADAPTER_ERROR_REGISTRY, runtimeEvents)).toEqual([]);
 		const ghost = {
 			...ADAPTER_ERROR_REGISTRY[0],
 			id: 'ADAPTER-ERR-GHOST',
@@ -154,11 +159,11 @@ describe('operational error reference', () => {
 			event: 'ghost.never-emitted',
 			sources: ['src/runtime/diagnostic.js']
 		};
-		const failures = findGhostRegistryEntries([ghost]);
+		const failures = findGhostRegistryEntries([ghost], runtimeEvents);
 		expect(failures.length).toBe(1);
 		expect(failures[0]).toContain('ADAPTER-ERR-GHOST');
 		expect(failures[0]).toContain('ghost.never-emitted');
-		expect(validateErrorReference('', [ghost])).toContain(failures[0]);
+		expect(validateErrorReference('', [ghost], runtimeEvents)).toContain(failures[0]);
 	});
 
 	it('soft-checks sibling error documents only when a checkout exists', () => {
@@ -383,7 +388,7 @@ describe('operational error reference', () => {
 		});
 
 		it('passes on the real tree', () => {
-			expect(findUnindexedFailures()).toEqual([]);
+			expect(findUnindexedFailures(runtimeEvents)).toEqual([]);
 		});
 
 		it('refuses a new failure event that has no registry entry', () => {
