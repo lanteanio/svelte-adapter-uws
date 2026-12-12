@@ -242,13 +242,11 @@ describe('browser client bundles', () => {
 		}
 	});
 
-	it('links the topic plane through every export that needs it', async () => {
-		for (const name of ['connect', 'on', 'crud', 'lookup', 'latest', 'count', 'once', 'onDerived', 'registerWireCodec']) {
-			const bundle = await bundleForBrowser(`import { ${name} } from 'svelte-adapter-uws/client'; globalThis.keep = [${name}];`);
-			// Only the plane itself sends a subscribe-batch; client-topics.js can
-			// be present for makeScan or managedTopics without the plane.
-			expect(bundle.text, name).toContain('subscribe-batch');
-		}
+	it.each(['connect', 'on', 'crud', 'lookup', 'latest', 'count', 'once', 'onDerived', 'registerWireCodec'])('links the topic plane through %s', async (name) => {
+		const bundle = await bundleForBrowser(`import { ${name} } from 'svelte-adapter-uws/client'; globalThis.keep = [${name}];`);
+		// Only the plane itself sends a subscribe-batch; client-topics.js can
+		// be present for makeScan or managedTopics without the plane.
+		expect(bundle.text, name).toContain('subscribe-batch');
 	});
 
 	it('adds nothing to a bundle that imports the client only for its side effects', async () => {
@@ -274,39 +272,37 @@ describe('the sideEffects declaration', () => {
 		for (const file of declared) expect(files).toContain(file.slice(2));
 	});
 
-	it('leaves out only modules with no top-level code a bundler keeps', async () => {
-		for (const file of undeclared) {
-			const absolute = path.join(root, file);
-			// Bundle a bare import of the module alone, every import of its own
-			// external, and resolve it through a plugin so the package.json
-			// declaration under test does not decide the answer.
-			const result = await build({
-				stdin: { contents: `import ${JSON.stringify(absolute.replaceAll('\\', '/'))};`, resolveDir: root, loader: 'js' },
-				bundle: true,
-				format: 'esm',
-				platform: 'neutral',
-				minifySyntax: true,
-				write: false,
-				logLevel: 'silent',
-				plugins: [{
-					name: 'isolate',
-					setup(b) {
-						b.onResolve({ filter: /.*/ }, (args) => args.importer === '<stdin>'
-							? { path: absolute, sideEffects: true }
-							: { path: args.path, external: true });
-					}
-				}]
-			});
-			const code = parse(result.outputFiles[0].text, { sourceType: 'module', ecmaVersion: 'latest' });
-			const kept = code.body.filter((node) => node.type !== 'ImportDeclaration'
-				&& node.type !== 'ExportAllDeclaration'
-				&& (node.type !== 'ExportNamedDeclaration' || node.declaration));
-			expect(kept.map((node) => node.type), file).toEqual([]);
-			const original = parse(readFileSync(absolute, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' });
-			const bareImports = original.body.filter((node) => node.type === 'ImportDeclaration' && node.specifiers.length === 0);
-			expect(bareImports.map((node) => node.source.value), file).toEqual([]);
-		}
-	}, 15000);
+	it.each(undeclared)('can omit %s without dropping top-level effects', async (file) => {
+		const absolute = path.join(root, file);
+		// Bundle a bare import of the module alone, every import of its own
+		// external, and resolve it through a plugin so the package.json
+		// declaration under test does not decide the answer.
+		const result = await build({
+			stdin: { contents: `import ${JSON.stringify(absolute.replaceAll('\\', '/'))};`, resolveDir: root, loader: 'js' },
+			bundle: true,
+			format: 'esm',
+			platform: 'neutral',
+			minifySyntax: true,
+			write: false,
+			logLevel: 'silent',
+			plugins: [{
+				name: 'isolate',
+				setup(b) {
+					b.onResolve({ filter: /.*/ }, (args) => args.importer === '<stdin>'
+						? { path: absolute, sideEffects: true }
+						: { path: args.path, external: true });
+				}
+			}]
+		});
+		const code = parse(result.outputFiles[0].text, { sourceType: 'module', ecmaVersion: 'latest' });
+		const kept = code.body.filter((node) => node.type !== 'ImportDeclaration'
+			&& node.type !== 'ExportAllDeclaration'
+			&& (node.type !== 'ExportNamedDeclaration' || node.declaration));
+		expect(kept.map((node) => node.type), file).toEqual([]);
+		const original = parse(readFileSync(absolute, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' });
+		const bareImports = original.body.filter((node) => node.type === 'ImportDeclaration' && node.specifiers.length === 0);
+		expect(bareImports.map((node) => node.source.value), file).toEqual([]);
+	});
 
 	it.each(['crdt', 'cursor', 'presence', 'smooth'])('keeps the %s client codec registration on bare import', async (plugin) => {
 		const contents = 'import ' + JSON.stringify(pkg.name + '/plugins/' + plugin + '/client') + ';';
