@@ -7,13 +7,15 @@ import uWS from 'svelte-adapter-uws/internal/native';
 import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { env } from '../env.js';
+import { env, readBootSettings } from '../env.js';
 import { parseTlsCipherPolicy, tlsOptions } from '../utils/tls-policy.js';
 import { parseCanonicalHostAliases } from '../utils/canonical-host.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { parse_as_bytes, parse_origin, originFromHeaders, OriginHeaderError, refusedHeaderSetting } from '../utils.js';
 import { monotonicNow } from '../runtime.js';
 import { createTrustedProxyMatcher, createClientIpResolver, untrustedHop } from '../utils/trusted-proxies.js';
+
+const bootSettings = readBootSettings();
 
 export const textDecoder = new TextDecoder();
 
@@ -33,7 +35,7 @@ export const is_tls = !!(ssl_cert && ssl_key);
  * "just works"); SSL_WATCH=0 opts out. A non-SNI / unmatched-SNI client keeps the
  * boot-time cert until a restart (the uWS default context is not hot-swappable).
  */
-export const ssl_watch = is_tls && env('SSL_WATCH', '1') !== '0';
+export const ssl_watch = is_tls && bootSettings.sslWatch;
 
 /** Debounce window (ms) coalescing a burst of cert-file writes into one reload. */
 const _ssl_debounce_raw = parseInt(env('SSL_RELOAD_DEBOUNCE_MS', '500'), 10);
@@ -78,7 +80,7 @@ export const trusted_proxies = createTrustedProxyMatcher(env('TRUSTED_PROXIES', 
  * clients would let them spoof their address the same way an ungated
  * ADDRESS_HEADER does.
  */
-export const proxy_protocol = env('PROXY_PROTOCOL', '') === '1';
+export const proxy_protocol = bootSettings.proxyProtocol;
 
 let warnedUntrustedClaim = false;
 /** One-shot warning for an address claim arriving from an untrusted peer. */
@@ -100,10 +102,7 @@ function warnUntrustedClaim(hop, kind) {
  * replacement. Default 5000 (zero-config gets the good behavior); 0 restores the
  * exact legacy shutdown (no advisory frame).
  */
-const _reconnect_dispersal_raw = parseInt(env('RECONNECT_DISPERSAL_MS', '5000'), 10);
-export const reconnect_dispersal_ms = Number.isFinite(_reconnect_dispersal_raw) && _reconnect_dispersal_raw >= 0
-	? _reconnect_dispersal_raw
-	: 5000;
+export const reconnect_dispersal_ms = bootSettings.reconnectDispersalMs;
 
 /**
  * Resolve the real client IP from a raw socket address, applying the
@@ -172,7 +171,7 @@ export const boot_cert_fingerprint = (() => {
 
 // WS_DEBUG=1 enables per-event logging for subscribe/publish/open/close.
 // Read once at module load so it is never sampled inside a hot callback.
-export const wsDebug = WS_ENABLED && env('WS_DEBUG', '') === '1';
+export const wsDebug = WS_ENABLED && bootSettings.wsDebug;
 
 // Per-connection traffic counters are only populated when the user has
 // wired a `close` hook - the only place they surface. Sampled once at

@@ -64,7 +64,7 @@ if (!hasUWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {
 /**
  * Every environment variable the built runtime reads at MODULE EVAL, and which
  * therefore cannot be changed after the import. Kept in sync with the `env(...)`
- * reads in `src/runtime/handler/config.js` - `test/real-runtime-env-scrub.test.js`
+ * reads in `src/runtime/handler/config.js` and `src/runtime/env.js` - `test/real-runtime-env-scrub.test.js`
  * fails if that file grows one this list does not have.
  */
 export const EVAL_TIME_ENV = [
@@ -72,6 +72,8 @@ export const EVAL_TIME_ENV = [
 	'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',
 	'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',
 	'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH',
+	// Validated by the handler and acted on only in the primary.
+	'RESTART_ON_STATE_DIVERGENCE',
 	// Read by `src/runtime/index.js`, the server BOOT entry - which this helper
 	// does not import (it imports the built `handler.js`, and nothing in that
 	// graph reads either name). So scrubbing these two is DEFENSIVE, not
@@ -113,7 +115,7 @@ export const OBSERVABLE = [
 	{
 		env: 'SSL_WATCH',
 		read: (c) => c.ssl_watch,
-		expect: (raw, c) => (c.is_tls ? raw !== '0' : false)
+		expect: (raw, c) => c.is_tls && (raw ?? '1') === '1'
 	},
 	{
 		env: 'SSL_RELOAD_DEBOUNCE_MS',
@@ -140,10 +142,7 @@ export const OBSERVABLE = [
 	{
 		env: 'RECONNECT_DISPERSAL_MS',
 		read: (c) => c.reconnect_dispersal_ms,
-		expect: (raw) => {
-			const n = parseInt(raw ?? '5000', 10);
-			return Number.isFinite(n) && n >= 0 ? n : 5000;
-		}
+		expect: (raw) => Number(raw ?? '5000')
 	},
 	// Every fixture variant enables WebSockets - they exist to exercise the WS
 	// runtime - so `WS_ENABLED` is true and `wsDebug` reduces to the env read. A
@@ -162,7 +161,7 @@ export const OBSERVABLE = [
  * every entry in EVAL_TIME_ENV is either observable or listed here, so a knob
  * added later forces the choice instead of quietly landing in a blind spot.
  */
-export const UNOBSERVABLE_EVAL_TIME_ENV = ['CLUSTER_WORKERS', 'CLUSTER_MODE'];
+export const UNOBSERVABLE_EVAL_TIME_ENV = ['CLUSTER_WORKERS', 'CLUSTER_MODE', 'RESTART_ON_STATE_DIVERGENCE'];
 
 /**
  * Reduce a config value to something comparable: absent for empty, a joined

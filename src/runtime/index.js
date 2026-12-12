@@ -5,7 +5,7 @@
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
 import { dirname } from 'node:path';
-import { env } from 'ENV';
+import { env, readBootSettings } from 'ENV';
 import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
 import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer } from './runtime.js';
@@ -147,12 +147,8 @@ const relay_frame_max_bytes = parseIntEnv(
 	0
 ) * 1024;
 
-// Cross-worker state-hash divergence ACTION gate. The primary owns
-// worker.terminate() and never sees the per-build websocket options, so the
-// restart action is threaded as a primary-level env var (consistent with the
-// other cluster knobs above). Default off: a detected divergence is logged and
-// counted (via a notice the worker increments) but no worker is auto-killed.
-const restart_on_state_divergence = env('RESTART_ON_STATE_DIVERGENCE', '') === '1';
+let bootSettings = readBootSettings();
+
 // Optional primary override for the epoch-bucket width used to group worker hash
 // reports. Unset (0) derives it from each worker's advertised reporting interval
 // (twice the interval, so one fixed-period round from every worker lands in one
@@ -310,6 +306,7 @@ if (is_primary) {
 	let app_worker_data = null;
 	if (typeof primaryInit === 'function') {
 		app_worker_data = (await primaryInit({ env: process.env })) ?? null;
+		bootSettings = readBootSettings();
 		ssl_cipher_policy = cipherPolicyOrExit();
 		checkTlsFilesOrExit();
 	}
@@ -354,7 +351,7 @@ if (is_primary) {
 	// primary reads the same env. Default-ON when SSL is configured (opt out with
 	// SSL_WATCH=0). The primary owns the cert-directory watch in cluster mode; a
 	// single-process server watches worker-side (lifecycle.js).
-	const ssl_watch = is_tls && env('SSL_WATCH', '1') !== '0';
+	const ssl_watch = is_tls && bootSettings.sslWatch;
 	const _ssl_debounce_raw = parseInt(env('SSL_RELOAD_DEBOUNCE_MS', '500'), 10);
 	const ssl_reload_debounce_ms = Number.isFinite(_ssl_debounce_raw) && _ssl_debounce_raw >= 0 ? _ssl_debounce_raw : 500;
 	const ssl_sni_hosts = env('SSL_SNI_HOSTS', '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
@@ -1070,7 +1067,7 @@ if (is_primary) {
 					// exit handler respawns them under the restart budget so they
 					// reconnect and re-converge. Off = log + metric only, never
 					// auto-kill.
-					if (restart_on_state_divergence) {
+					if (bootSettings.restartOnStateDivergence) {
 						for (const [w] of workers) {
 							if (minoritySet.has(w.threadId)) {
 								console.error(`[primary] asking minority worker %d to exit to re-converge (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, w.threadId);
@@ -1158,7 +1155,7 @@ if (is_primary) {
 				// Same action gate as a divergence, for the same reason: the worker is
 				// missing state its siblings have, and a restart is what re-syncs it.
 				// Off by default - logged and counted, never auto-killed.
-				if (restart_on_state_divergence) {
+				if (bootSettings.restartOnStateDivergence) {
 					console.error(`[primary] asking worker %d to exit to re-sync after a relay gap (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, msg.threadId);
 					requestWorkerExit(worker, 1);
 				}

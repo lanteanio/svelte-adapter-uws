@@ -23,12 +23,18 @@ import {
 	evalTimeEnvMismatches
 } from './helpers/real-runtime.js';
 
-const CONFIG = 'src/runtime/handler/config.js';
+const CONFIG = ['src/runtime/handler/config.js', 'src/runtime/env.js'];
+
+function configReads() {
+	return CONFIG.flatMap((file) => {
+		const src = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+		return [...src.matchAll(/\b(?:env|envFlag)\(\s*'([A-Z0-9_]+)'/g)].map((m) => m[1]);
+	});
+}
 
 describe('the real-runtime env scrub covers every eval-time knob', () => {
 	it(`names every env(...) read in ${CONFIG}`, () => {
-		const src = readFileSync(new URL(`../${CONFIG}`, import.meta.url), 'utf8');
-		const read = [...src.matchAll(/\benv\(\s*'([A-Z0-9_]+)'/g)].map((m) => m[1]);
+		const read = configReads();
 		expect(read.length, 'the matcher must find the config reads at all').toBeGreaterThan(5);
 
 		const missing = [...new Set(read)].filter((k) => !EVAL_TIME_ENV.includes(k)).sort();
@@ -45,8 +51,7 @@ describe('the real-runtime env scrub covers every eval-time knob', () => {
 		// CLUSTER_MODE are deliberately listed without being config.js reads,
 		// because they change the topology at boot.
 		const DELIBERATE = ['CLUSTER_WORKERS', 'CLUSTER_MODE'];
-		const src = readFileSync(new URL(`../${CONFIG}`, import.meta.url), 'utf8');
-		const read = new Set([...src.matchAll(/\benv\(\s*'([A-Z0-9_]+)'/g)].map((m) => m[1]));
+		const read = new Set(configReads());
 		const orphans = EVAL_TIME_ENV.filter((k) => !read.has(k) && !DELIBERATE.includes(k));
 		expect(orphans, `no longer read by ${CONFIG}: ${orphans.join(', ')}`).toEqual([]);
 	});

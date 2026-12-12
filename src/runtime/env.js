@@ -64,3 +64,30 @@ export function env(name, fallback) {
 	const value = process.env[prefixed];
 	return value !== undefined ? value : fallback;
 }
+
+/** @param {string} name @param {'0' | '1'} fallback */
+function envFlag(name, fallback) {
+	const value = env(name, fallback);
+	if (value === '0') return false;
+	if (value === '1') return true;
+	throw new Error(`${ENV_PREFIX}${name} must be '0' or '1'.`);
+}
+
+/**
+ * Read these values before any feature gates. The primary also checks the
+ * environment left by the app's init hook before passing it to workers.
+ */
+export function readBootSettings() {
+	const raw = env('RECONNECT_DISPERSAL_MS', '5000');
+	const reconnectDispersalMs = Number(raw);
+	if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(reconnectDispersalMs)) {
+		throw new Error(`${ENV_PREFIX}RECONNECT_DISPERSAL_MS must be a non-negative decimal integer up to ${Number.MAX_SAFE_INTEGER}.`);
+	}
+	return {
+		reconnectDispersalMs,
+		proxyProtocol: envFlag('PROXY_PROTOCOL', '0'),
+		wsDebug: envFlag('WS_DEBUG', '0'),
+		sslWatch: envFlag('SSL_WATCH', '1'),
+		restartOnStateDivergence: envFlag('RESTART_ON_STATE_DIVERGENCE', '0')
+	};
+}

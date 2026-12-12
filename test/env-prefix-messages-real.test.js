@@ -9,8 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { hasUWS, freePort } from './helpers/real-runtime.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { EVAL_TIME_ENV, hasUWS, freePort } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { FIXTURE_VARIANTS, variantOut } from './fixture/variants.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -47,9 +47,9 @@ function entryFor(variant) {
  * @param {{ until?: string, shutdown?: boolean }} [options]
  */
 async function boot(variant, settings, { until, shutdown = false } = {}) {
-	const prefix = FIXTURE_VARIANTS[variant].envPrefix;
+	const prefix = FIXTURE_VARIANTS[variant].envPrefix ?? '';
 	const env = { ...process.env };
-	for (const key of Object.keys(env)) if (key.startsWith(prefix)) delete env[key];
+	for (const key of Object.keys(env)) if (prefix ? key.startsWith(prefix) : EVAL_TIME_ENV.includes(key)) delete env[key];
 	delete env.VITEST; delete env.VITEST_WORKER_ID; delete env.VITEST_POOL_ID;
 	if (env.NODE_ENV === 'test') delete env.NODE_ENV;
 	const port = await freePort();
@@ -74,7 +74,7 @@ async function boot(variant, settings, { until, shutdown = false } = {}) {
 		};
 		proc.stdout.on('data', scan);
 		proc.stderr.on('data', scan);
-		proc.on('exit', (code) => { clearTimeout(deadline); children.delete(proc); resolve({ code, output }); });
+		proc.on('close', (code) => { clearTimeout(deadline); children.delete(proc); resolve({ code, output }); });
 	});
 }
 
@@ -122,6 +122,60 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		if (omitted) expect(output).not.toContain(omitted);
 	}, 40000);
 
+	it.each([
+		['PROXY_PROTOCOL', 'true'],
+		['WS_DEBUG', 'yes'],
+		['RESTART_ON_STATE_DIVERGENCE', 'true'],
+		['SSL_WATCH', 'false'],
+		['RECONNECT_DISPERSAL_MS', '12-private-value']
+	])('refuses invalid %s before listening, even with inactive features', async (name, value) => {
+		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
+		expect(code, output).toBe(1);
+		const rule = name === 'RECONNECT_DISPERSAL_MS' ? 'a non-negative decimal integer' : "'0' or '1'";
+		expect(output).toContain(`TEST_PROXY_${name} must be ${rule}`);
+		expect(output).not.toContain('Listening on');
+		expect(output).not.toContain(value);
+	}, 40000);
+
+	it('parses complete decimal windows and exact flags, with defaults only for absent settings', async () => {
+		const { readBootSettings } = await import(pathToFileURL(path.join(fixtureDir, variantOut('hookcrashproxy'), 'env.js')).href);
+		const flags = ['PROXY_PROTOCOL', 'WS_DEBUG', 'RESTART_ON_STATE_DIVERGENCE', 'SSL_WATCH'];
+		const windowKey = 'TEST_PROXY_RECONNECT_DISPERSAL_MS';
+		try {
+			for (const name of flags) vi.stubEnv('TEST_PROXY_' + name, undefined);
+			vi.stubEnv(windowKey, undefined);
+			vi.stubEnv('WS_DEBUG', 'bare');
+			expect(readBootSettings()).toEqual({
+				proxyProtocol: false, wsDebug: false, restartOnStateDivergence: false,
+				sslWatch: true, reconnectDispersalMs: 5000
+			});
+			for (const name of flags) {
+				const key = 'TEST_PROXY_' + name;
+				for (const value of ['', ' ', '0 ', '01', '2']) {
+					vi.stubEnv(key, value);
+					expect(readBootSettings).toThrow(key + " must be '0' or '1'.");
+				}
+				vi.stubEnv(key, undefined);
+			}
+			for (const value of ['', '-1', '1.5', '12ms', '0x10', '1e2', ' 1', '9007199254740992']) {
+				vi.stubEnv(windowKey, value);
+				expect(readBootSettings).toThrow(windowKey + ' must be a non-negative decimal integer');
+			}
+			vi.stubEnv(windowKey, '0123');
+			expect(readBootSettings().reconnectDispersalMs).toBe(123);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it('accepts explicit flag values and a zero reconnect window', async () => {
+		const { output } = await boot('hookcrashproxy', {
+			PROXY_PROTOCOL: '1', WS_DEBUG: '0', SSL_WATCH: '0',
+			RESTART_ON_STATE_DIVERGENCE: '1', RECONNECT_DISPERSAL_MS: '0'
+		}, { until: 'Listening on' });
+		expect(output).toContain('Listening on');
+	}, 40000);
+
 	it('names the prefixed settings when reuseport cannot be used', async () => {
 		const linux = process.platform === 'linux';
 		const { code, output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'reuseport', ...(linux ? { PORT: '0' } : {}) });
@@ -145,6 +199,24 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 	it('names the prefixed shutdown budget in the cluster primary', async () => {
 		const { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor', SHUTDOWN_TIMEOUT: '0' }, { until: 'istening on', shutdown: true });
 		expect(output).toContain('[primary] TEST_PROXY_SHUTDOWN_TIMEOUT=0: no shutdown budget');
+	}, 40000);
+});
+
+describeUWS('cluster settings before and after primaryInit', () => {
+	beforeAll(() => { expect(buildFixtureOnce('slowprimary')).toBe(true); }, 400000);
+
+	it.each([
+		['before', { PROXY_PROTOCOL: 'private-value' }],
+		['after', { PRIMARY_INIT_PROXY_PROTOCOL: 'private-value' }]
+	])('refuses an invalid flag %s primaryInit without spawning workers', async (phase, settings) => {
+		const { code, output } = await boot('slowprimary', {
+			CLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor', SLOW_PRIMARY_INIT_MS: '1', ...settings
+		}, { until: 'Primary thread starting' });
+		expect(code, output).toBe(1);
+		expect(output.includes('__PRIMARY_INIT_HOLDING__')).toBe(phase === 'after');
+		expect(output).toContain("PROXY_PROTOCOL must be '0' or '1'.");
+		expect(output).not.toContain('private-value');
+		expect(output).not.toContain('Primary thread starting');
 	}, 40000);
 });
 

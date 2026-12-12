@@ -13,6 +13,10 @@
  * primary does with a value it never saw at boot.
  */
 export default async function primaryInit({ env }) {
+	if (env.PRIMARY_INIT_PROXY_PROTOCOL !== undefined) {
+		console.log('__PRIMARY_INIT_PROXY_SET__');
+		env.PROXY_PROTOCOL = env.PRIMARY_INIT_PROXY_PROTOCOL;
+	}
 	const policy = env.PRIMARY_INIT_CIPHER_POLICY;
 	if (policy !== undefined) {
 		console.log('__PRIMARY_INIT_POLICY_SET__');
