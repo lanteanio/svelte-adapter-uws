@@ -34,14 +34,9 @@ svelte-adapter-uws-extensions. The 0.6 prereleases support SvelteKit 2 and 3
 and wire revision 1. The published package lists its peer ranges and tested
 Kit versions in [installTuple](./docs/releasing.md#install-tuples).
 
-```bash
-# 0.6 prerelease
-npm install svelte-adapter-uws@next
-npm exec -- svelte-adapter-uws-preflight
-```
-
-If your app also uses extensions and realtime, use this command **instead**
-to resolve their peers together. Omit packages you do not use.
+For the adapter alone, follow [installation](#adding-the-adapter).
+If your app also uses extensions or realtime, install all the packages
+you use in one command to resolve their peers together. Omit unused packages.
 
 ```bash
 npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@next svelte-realtime@next
@@ -98,6 +93,14 @@ SvelteKit 2.62 and later in the 2.x line warn and ignore that file when
 you pass options to `sveltekit(...)`.
 
 ### Adding the adapter
+
+For the 0.6 prerelease, run this in the application directory. If you also
+use extensions or realtime, use the [combined install](#version-compatibility)
+instead.
+
+```bash
+npm install svelte-adapter-uws@next
+```
 
 Keep the adapter in production dependencies. Installation runs no adapter
 scripts. The adapter loads uWebSockets.js when SvelteKit calls `adapt()`,
