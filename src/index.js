@@ -719,11 +719,22 @@ export default function (opts = {}) {
 	}
 	const staticDotfiles = opts.staticDotfiles === true;
 
-	// Normalize websocket config: true -> {}, false/undefined -> null
-	const websocket =
-		opts.websocket === true
-			? {}
-			: opts.websocket || null;
+	if (typeof precompress !== 'boolean') {
+		throw new Error(
+			`precompress must be a boolean - got ${describeValue(precompress)}. ` +
+			'Convert an environment setting explicitly, e.g. process.env.PRECOMPRESS === "true".'
+		);
+	}
+
+	const ws = opts.websocket;
+	if (ws !== undefined && typeof ws !== 'boolean' &&
+		(typeof ws !== 'object' || ws === null || Array.isArray(ws) || Object.prototype.toString.call(ws) !== '[object Object]')) {
+		throw new Error(
+			`websocket must be a boolean or an options object - got ${describeValue(ws)}. ` +
+			'Convert an environment setting explicitly, e.g. process.env.WEBSOCKET === "true".'
+		);
+	}
+	const websocket = ws === true ? {} : ws || null;
 	const waitingRoomTemplate = websocket?.upgradeAdmission?.waitingRoom?.template;
 	const waitingRoomRenderer = websocket?.upgradeAdmission?.waitingRoom?.renderer;
 	if (waitingRoomRenderer != null && typeof waitingRoomRenderer !== 'string') {

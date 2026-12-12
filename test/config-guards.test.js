@@ -62,6 +62,28 @@ it('reports the expected factory option without echoing its rejected contents', 
 	expect(object.toJSON).not.toHaveBeenCalled();
 });
 
+describe('build switches', () => {
+	it.each(['websocket', 'precompress'])('rejects non-boolean %s values without echoing them', (key) => {
+		const expected = key === 'websocket' ? 'a boolean or an options object' : 'a boolean';
+		for (const value of ['false', 'true', 'yes', 'private-value', '', null, 0, 1, [], () => {}, Object(false), new Date(0)]) {
+			let error;
+			try { adapter({ [key]: value }); } catch (caught) { error = caught; }
+			expect(error?.message).toContain(key + ' must be ' + expected + ' - got ');
+			expect(error.message).toMatch(/environment/);
+			expect(error.message).not.toContain('private-value');
+		}
+	});
+
+	it('accepts booleans and WebSocket options, including an empty options object', () => {
+		for (const flag of [undefined, false, true]) {
+			expect(() => adapter({ precompress: flag, websocket: flag })).not.toThrow();
+		}
+		expect(() => adapter({ websocket: {} })).not.toThrow();
+		expect(adapter({ websocket: { path: '/realtime' } }).websocketPath).toBe('/realtime');
+		expect(() => adapter({ precompress: {} })).toThrow(/precompress must be a boolean/);
+	});
+});
+
 it('distinguishes a below-floor number from a fractional count without rendering either value', () => {
 	expect(() => serializeWsOptions({ egress: { maxKeys: 782 } }, false)).toThrow(/got a number below 1024/);
 	expect(() => serializeWsOptions({ egress: { maxKeys: 2048.5 } }, false)).toThrow(/got a fractional number/);
