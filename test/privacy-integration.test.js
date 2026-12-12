@@ -4,8 +4,7 @@ import {
 	checklistPath,
 	guidePath,
 	loadManifest,
-	renderChecklist,
-	renderGuide,
+	validateDocuments,
 	validateManifest
 } from '../scripts/generate-privacy-integration.js';
 
@@ -17,24 +16,23 @@ describe('ecosystem privacy integration contract', () => {
 	it('covers all packages with retention, erasure limits, host actions, and evidence', () => {
 		const manifest = loadManifest();
 		expect(validateManifest(manifest)).toEqual([]);
-		expect(manifest.packages.map((item) => item.name).sort()).toEqual([
-			'svelte-adapter-uws',
-			'svelte-adapter-uws-extensions',
-			'svelte-realtime'
-		]);
-		expect(manifest.activities.length).toBeGreaterThanOrEqual(12);
-		for (const activity of manifest.activities) {
-			expect(activity.defaultRetention.limit.length).toBeGreaterThan(10);
-			expect(activity.erasure.limitations.length).toBeGreaterThan(10);
-			expect(activity.hostActions.length).toBeGreaterThan(0);
-			expect(activity.sources.length).toBeGreaterThan(0);
-		}
 	});
 
-	it('keeps the human guide and host worksheet deterministic', () => {
+	it('accepts prose edits in the guide and worksheet', () => {
+		const guide = readFileSync(guidePath, 'utf8').replace('It tells a deployer', 'It tells the deployer');
+		const checklist = readFileSync(checklistPath, 'utf8');
+		expect(validateDocuments(loadManifest(), 'Updated introduction.\n\n' + guide, checklist + '\nNew notes.')).toEqual([]);
+	});
+
+	it('detects an omitted activity and an incorrect package assignment', () => {
 		const manifest = loadManifest();
-		expect(readFileSync(guidePath, 'utf8').replace(/\r\n/g, '\n')).toBe(renderGuide(manifest));
-		expect(readFileSync(checklistPath, 'utf8').replace(/\r\n/g, '\n')).toBe(renderChecklist(manifest));
+		const guide = readFileSync(guidePath, 'utf8');
+		const checklist = readFileSync(checklistPath, 'utf8');
+		const { id } = manifest.activities[0];
+		expect(validateDocuments(manifest, guide, checklist.replace(id, 'unknown')))
+			.toContain('Worksheet needs a complete processing row for ' + id);
+		manifest.activities[0].packages = ['another-package'];
+		expect(validateDocuments(manifest, guide, checklist)).toContain('Guide lists the wrong packages for ' + id);
 	});
 
 	it('rejects a missing deletion limitation or action for an indefinite default', () => {

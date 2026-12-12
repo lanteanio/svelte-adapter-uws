@@ -198,8 +198,8 @@ and has no config:
   its local links resolve.
 - **check-capacity-kit** - the capacity kit's phases and launch gates are
   present and internally consistent.
-- **generate-privacy-integration --check** - the documented processing
-  activities match the generated privacy docs.
+- **generate-privacy-integration --check** - the processing manifest is valid
+  and each activity appears in the guide and the deployment worksheet.
 - **check-diagnostic-attribution** - every diagnostic is attributed to a
   canonical area rather than an ad-hoc string.
 - **generate-legacy-diagnostics --check** - the published

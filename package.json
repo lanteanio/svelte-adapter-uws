@@ -342,7 +342,6 @@
 		"check:capacity": "node scripts/check-capacity-kit.js",
 		"capacity:run": "node scripts/capacity/open-arrival.mjs",
 		"check:privacy": "node scripts/generate-privacy-integration.js --check",
-		"privacy:generate": "node scripts/generate-privacy-integration.js",
 		"drill:operations": "node scripts/check-operations-pack.js",
 		"drill:respawner": "node scripts/drill-respawner.js",
 		"check:errors": "node scripts/generate-error-reference.js --check",

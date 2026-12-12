@@ -1,10 +1,8 @@
 # Host privacy, RoPA, DPA, and transfer worksheet
 
-<!-- GENERATED TEMPLATE by scripts/generate-privacy-integration.js. Copy before filling. -->
-
 Based on **privacy-data-flow-retention/v1** revision 1. This is an engineering template, not legal advice.
 
-Do not edit this generated template in place. Copy it into the deployment record,
+Copy this template into the deployment record,
 replace every `[HOST: ...]` field, add application-specific rows, record approvers,
 and review it when package versions, configuration, vendors, regions, purposes,
 or retention periods change.
