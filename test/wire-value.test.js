@@ -111,6 +111,11 @@ describe('wire-value round trips', () => {
 		}
 	});
 
+	it('rejects a raw non-finite f64 literal', () => {
+		expect(() => decodeValue(Uint8Array.of(TAG_FLOAT, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0)))
+			.toThrow('wire-value: non-finite float');
+	});
+
 	it.each([NaN, Infinity, -Infinity])('rejects non-finite f64 values from the reader (%s)', (value) => {
 		class NonFiniteF64Reader extends ByteReader {
 			f64() {

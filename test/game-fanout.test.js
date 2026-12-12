@@ -11,12 +11,19 @@ import { readFileSync } from 'node:fs';
 import { createTestServer } from '../src/testing.js';
 import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 import { encodeValue, decodeValue } from '../src/runtime/wire-value.js';
-import { GAME_INGRESS_SCHEMA_VERSION, GAME_FANOUT_SCHEMA_VERSION } from '../src/runtime/handler/game-ingress.js';
+import { decodeGameFrame, GAME_INGRESS_SCHEMA_VERSION, GAME_FANOUT_SCHEMA_VERSION } from '../src/runtime/handler/game-ingress.js';
 
 const vectors = JSON.parse(readFileSync(new URL('../test-vectors/game-fanout-compact.json', import.meta.url), 'utf8'));
 const caseById = Object.fromEntries(vectors.cases.map((c) => [c.id, c]));
 
 const TOPIC = 'arena:1';
+
+it('drops a game frame carrying a non-finite f64 literal', () => {
+	// Inline pair ["x", data] with a raw double as the data field.
+	const frame = (high) => Uint8Array.of(0x62, 0x41, 0x78, 4, high, 0xf0, 0, 0, 0, 0, 0, 0);
+	expect(decodeGameFrame(frame(0x3f))).toEqual({ event: 'x', data: 1, id: undefined });
+	expect(decodeGameFrame(frame(0x7f))).toBe(null);
+});
 
 function relayHandler() {
 	return {

@@ -249,6 +249,13 @@ describe('decodeSmooth malformed input', () => {
 		expect(decodeSmooth(removeFrame, new SmoothDecodeDict())).toBe(null);
 	});
 
+	it('drops a command carrying a non-finite f64 literal', () => {
+		// One command with id 1. Only the float exponent differs.
+		const command = (high) => Uint8Array.of(1, 1, 4, high, 0xf0, 0, 0, 0, 0, 0, 0);
+		expect(decodeSmoothCommandBatch(command(0x3f))).toEqual([{ id: 1, cmd: 1 }]);
+		expect(decodeSmoothCommandBatch(command(0x7f))).toBe(null);
+	});
+
 	it('drops overflowing varints in command ids, acks, stamps, and delta counts', () => {
 		const nanVarint = [...Array(200).fill(0x80), 1];
 		const infVarint = [...Array(160).fill(0xff), 1];
