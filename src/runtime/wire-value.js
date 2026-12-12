@@ -262,8 +262,19 @@ export function readValue(r) {
  * @returns {any}
  */
 function readNode(r, depth) {
+	// Keep the common numeric path small enough to inline in array loops.
 	const tag = r.u8();
 	if (tag >= INLINE_INT_BASE) return tag - INLINE_INT_BIAS;
+	if (tag === TAG_FLOAT || tag === TAG_F32) {
+		const value = tag === TAG_F32 ? r.f32() : r.f64();
+		if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
+		return value;
+	}
+	return readOtherNode(r, depth, tag);
+}
+
+/** @param {ByteReader} r @param {number} depth @param {number} tag */
+function readOtherNode(r, depth, tag) {
 	if (tag >= INLINE_STR_BASE) {
 		if (tag <= INLINE_STR_END) return r.utf8(tag & 0x1f);
 		if (tag <= INLINE_ARR_END) return readArray(r, tag & 0x0f, depth);
@@ -278,12 +289,6 @@ function readNode(r, depth) {
 			if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
-		}
-		case TAG_FLOAT:
-		case TAG_F32: {
-			const value = tag === TAG_F32 ? r.f32() : r.f64();
-			if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
-			return value;
 		}
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY:

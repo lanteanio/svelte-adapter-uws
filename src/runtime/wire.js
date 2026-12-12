@@ -263,6 +263,17 @@ export class ByteReader {
 	 */
 	utf8(len) {
 		const start = this._takeRange(len);
+		// Avoid a temporary byte view and a decoder call for short ASCII
+		// field names. Decode the whole slice if any byte has its high bit set.
+		if (len <= 12) {
+			let key = '';
+			for (let i = start; i < start + len; i++) {
+				const byte = this._buf[i];
+				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
+				key += String.fromCharCode(byte);
+			}
+			return key;
+		}
 		return DEC.decode(this._buf.subarray(start, start + len));
 	}
 
