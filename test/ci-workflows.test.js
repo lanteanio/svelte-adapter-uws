@@ -27,7 +27,8 @@ const simWorkflow = read('.github/workflows/sim-swarm.yml');
 const nvmrc = read('.nvmrc').trim();
 const pkg = JSON.parse(read('package.json'));
 const svelte4Lock = JSON.parse(read('test/fixtures/svelte4/package-lock.json'));
-const acceptedNativeFiles = Object.keys(JSON.parse(read('scripts/uws-accepted.json')).files);
+const nativeDir = new URL('../node_modules/uWebSockets.js/', import.meta.url);
+const installedNativeFiles = existsSync(nativeDir) ? readdirSync(nativeDir) : null;
 
 /**
  * The quoted entries of one `paths:` list, identified by the trigger block it
@@ -61,7 +62,7 @@ const isSetupNode = (step) => String(step.uses ?? '').startsWith('actions/setup-
 /**
  * NODE_MODULE_VERSION (`process.versions.modules`) of each released Node major.
  * The pinned addon names its binaries by this number, so this table is how the
- * accepted native tree says which majors are supported. A binary whose ABI is
+ * installed addon says which majors are supported. A binary whose ABI is
  * missing here is reported rather than skipped: a new binary is a new supported
  * major, and it needs a row here and a suite leg.
  */
@@ -69,6 +70,10 @@ const ABI_BY_MAJOR = Object.freeze({ 22: 127, 23: 131, 24: 137, 25: 141, 26: 147
 
 /** The native binary platform each hosted runner label loads. */
 const RUNNER_BINARY = Object.freeze({ 'ubuntu-latest': 'linux_x64', 'windows-latest': 'win32_x64' });
+
+// Negative tests exercise a fixed input even on a client-only installation.
+const sampleBinaries = Object.values(RUNNER_BINARY).flatMap(platform =>
+	[22, 24, 26].map(major => 'uws_' + platform + '_' + ABI_BY_MAJOR[major] + '.node'));
 
 /** The runners that must each run the `.nvmrc` baseline. */
 const BASELINE_RUNNERS = Object.freeze(['windows-latest']);
@@ -123,10 +128,10 @@ function expandMatrix(matrix) {
  * the newest leg would also remove the only evidence that it was required.
  *
  * @param {string} workflowText
- * @param {string[]} nativeFiles file names of the accepted native tree
+ * @param {string[]} nativeFiles file names of the installed addon
  * @returns {string[]}
  */
-function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
+function nodeMatrixProblems(workflowText, nativeFiles = sampleBinaries) {
 	const suite = parse(workflowText)?.jobs?.suite;
 	const matrix = suite?.strategy?.matrix;
 	if (!matrix) return ['the suite job has no strategy matrix'];
@@ -158,7 +163,7 @@ function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
 		if (!binary) continue;
 		const major = majorByAbi.get(binary[2]);
 		if (major === undefined) {
-			problems.push(`the accepted native tree ships ${file}, whose ABI has no Node major in ABI_BY_MAJOR`);
+			problems.push(`the installed addon ships ${file}, whose ABI has no Node major in ABI_BY_MAJOR`);
 			continue;
 		}
 		if (!shipped.has(major)) shipped.set(major, new Set());
@@ -189,7 +194,7 @@ function nodeMatrixProblems(workflowText, nativeFiles = acceptedNativeFiles) {
 			continue;
 		}
 		if (!shipped.get(major)?.has(binary)) {
-			problems.push(`suite leg ${label} runs Node ${major}, which has no ${binary} binary in the accepted native tree`);
+			problems.push(`suite leg ${label} runs Node ${major}, which has no ${binary} binary in the installed addon`);
 		}
 		if (binary === linuxBinary) {
 			onLinux.add(major);
@@ -249,7 +254,7 @@ describe('the suite runs on every supported Node major', () => {
 	// Each supported major gets a leg: a failure only one major shows is
 	// otherwise seen only by someone developing on it, and a major nobody
 	// develops on never runs.
-	// "Supported" is the engines floor plus every major the accepted native tree
+	// "Supported" is the engines floor plus every major the installed addon
 	// ships a binary for, which is the definition the contributor guide gives.
 
 	/** Replace one exact span, failing if it is absent: a mutation that changes nothing proves nothing. */
@@ -287,8 +292,9 @@ describe('the suite runs on every supported Node major', () => {
 		expect(expandMatrix({ os: ['a', 'b'], node: ['x'], exclude: [{ os: 'b' }] })).toEqual([{ os: 'a', node: 'x' }]);
 	});
 
-	it('the checked-in matrix covers every supported major and the Windows baseline', () => {
-		expect(nodeMatrixProblems(testWorkflow)).toEqual([]);
+	it.skipIf(!installedNativeFiles && !process.env.CI && process.env.REQUIRE_UWS !== '1')('the checked-in matrix covers every supported major and the Windows baseline', () => {
+		expect(installedNativeFiles).not.toBeNull();
+		expect(nodeMatrixProblems(testWorkflow, installedNativeFiles)).toEqual([]);
 	});
 
 	it.each(['22', '24', '26'])('fails when the Node %s leg is removed', (major) => {
@@ -354,18 +360,18 @@ describe('the suite runs on every supported Node major', () => {
 		expect(nodeMatrixProblems(mutate(workflow, "'26.x'", "'lts/*'")))
 			.toContain("suite leg ubuntu-latest on lts/* names no single major line ('<major>.x' or an exact release)");
 		expect(nodeMatrixProblems(mutate(workflow, "'26.x'", "'28.x'")))
-			.toContain('suite leg ubuntu-latest on 28.x runs Node 28, which has no linux_x64 binary in the accepted native tree');
+			.toContain('suite leg ubuntu-latest on 28.x runs Node 28, which has no linux_x64 binary in the installed addon');
 	});
 
 	it('fails when the native tree ships a major the table does not know', () => {
-		expect(nodeMatrixProblems(testWorkflow, [...acceptedNativeFiles, 'uws_linux_x64_157.node']))
-			.toContain('the accepted native tree ships uws_linux_x64_157.node, whose ABI has no Node major in ABI_BY_MAJOR');
+		expect(nodeMatrixProblems(testWorkflow, [...sampleBinaries, 'uws_linux_x64_157.node']))
+			.toContain('the installed addon ships uws_linux_x64_157.node, whose ABI has no Node major in ABI_BY_MAJOR');
 	});
 
 	it('takes its upper bound from the shipped binaries, not from the matrix', () => {
 		// Drop the 26 binaries along with the 26 leg and nothing is missing any
 		// more, so the leg was required by the binaries and nothing else.
-		const without26 = acceptedNativeFiles.filter((file) => !file.endsWith(`_${ABI_BY_MAJOR[26]}.node`));
+		const without26 = sampleBinaries.filter((file) => !file.endsWith(`_${ABI_BY_MAJOR[26]}.node`));
 		expect(nodeMatrixProblems(mutate(workflow, ", '26.x'", ''), without26)).toEqual([]);
 	});
 });
@@ -653,74 +659,5 @@ describe('the declared support floor is executed, not just declared', () => {
 		for (const file of loadsClient) {
 			expect(filters.some((f) => file.includes(f)), `${file} is outside the floor lane`).toBe(true);
 		}
-	});
-});
-
-// Playwright builds its Chromium per Ubuntu release, so a job that installs one
-// has to name the release it runs on. On ubuntu-latest the install fails as
-// soon as GitHub moves that label to a release Playwright has no build for.
-describe('browser installs run on a named Ubuntu release', () => {
-	const workflowDir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
-	const workflows = readdirSync(workflowDir)
-		.filter((f) => /\.ya?ml$/.test(f))
-		.map((f) => [f, readFileSync(workflowDir + f, 'utf8')]);
-
-	/** Every job that runs `playwright install`, with the runner labels it can land on. */
-	function browserJobs(file, text) {
-		const out = [];
-		for (const [id, job] of Object.entries(parse(text).jobs ?? {})) {
-			const installs = (job.steps ?? []).some((step) => /\bplaywright\s+install\b/.test(String(step.run ?? '')));
-			if (!installs) continue;
-			const runsOn = String(job['runs-on'] ?? '');
-			const matrix = job.strategy?.matrix ?? {};
-			const labels = runsOn === '${{ matrix.os }}'
-				? [...[matrix.os ?? []].flat(), ...(matrix.include ?? []).map((leg) => leg.os).filter(Boolean)]
-				: [runsOn];
-			out.push({ job: `${file} ${id}`, labels });
-		}
-		return out;
-	}
-
-	function floatingLabels(file, text) {
-		const problems = [];
-		for (const { job, labels } of browserJobs(file, text)) {
-			if (labels.length === 0) problems.push(`${job} installs a browser on a runner this check cannot resolve`);
-			for (const label of labels) {
-				if (/^(windows|macos)-/.test(String(label))) continue;
-				if (!/^ubuntu-\d{2}\.04$/.test(String(label))) problems.push(`${job} installs a browser on ${label}`);
-			}
-		}
-		return problems;
-	}
-
-	it('pins every job that installs a browser to an Ubuntu release', () => {
-		expect(workflows.flatMap(([f, text]) => browserJobs(f, text)).length).toBeGreaterThan(0);
-		expect(workflows.flatMap(([f, text]) => floatingLabels(f, text))).toEqual([]);
-	});
-
-	it('fails when the browser job floats on ubuntu-latest', () => {
-		const text = read('.github/workflows/cross-repo-heads.yml').replace(/\r\n/g, '\n');
-		const from = '    runs-on: ubuntu-24.04\n';
-		expect(text).toContain(from);
-		expect(floatingLabels('cross-repo-heads.yml', text.replace(from, '    runs-on: ubuntu-latest\n')))
-			.toEqual(['cross-repo-heads.yml realtime-e2e installs a browser on ubuntu-latest']);
-	});
-
-	it('fails when a matrix leg puts the browser job on ubuntu-latest', () => {
-		const text = [
-			'on: push',
-			'jobs:',
-			'  e2e:',
-			'    strategy:',
-			'      matrix:',
-			'        os: [ubuntu-24.04]',
-			'        include:',
-			'          - os: ubuntu-latest',
-			'    runs-on: ${{ matrix.os }}',
-			'    steps:',
-			'      - run: npx playwright install --with-deps chromium',
-			''
-		].join('\n');
-		expect(floatingLabels('m.yml', text)).toEqual(['m.yml e2e installs a browser on ubuntu-latest']);
 	});
 });

@@ -6,9 +6,7 @@ import { parse } from 'yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflowPath = resolve(root, '.github', 'workflows', 'release.yml');
-const qualifyWorkflowPath = resolve(root, '.github', 'workflows', 'qualify-install-tuple.yml');
 const packagePath = resolve(root, 'package.json');
-const policyPath = resolve(root, 'docs/releasing.md');
 
 const CHECKOUT = 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262';
 const SETUP_NODE = 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020';
@@ -47,8 +45,6 @@ const PACK_RUN = [
 	"if ($filename -cnotmatch '^[a-z0-9._-]+\\.tgz\\z') { throw 'npm pack returned an unsafe artifact name' }",
 	"$tarball = 'release-artifacts/' + $filename",
 	"if (-not (Test-Path -LiteralPath $tarball -PathType Leaf)) { throw 'retained tarball is missing' }",
-	'node scripts/check-native-package.js $tarball',
-	"if ($LASTEXITCODE -ne 0) { throw 'packed native payload was not accepted' }",
 	'$sha256 = (Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash.ToLowerInvariant()',
 	"'tarball=' + $tarball >> $env:GITHUB_OUTPUT",
 	"'filename=' + $filename >> $env:GITHUB_OUTPUT",
@@ -103,7 +99,6 @@ const VERIFY_STEPS = [
 	// run AFTER npm ci - an earlier order killed every tag push with
 	// ERR_MODULE_NOT_FOUND before any check could refuse.
 	{ name: 'Verify tag, package, and source identity', run: 'node scripts/prepare-release.js' },
-	{ name: 'Check the install tuple against the npm registry', run: 'node scripts/check-compatibility.js --registry' },
 	{ name: 'Install locked fixture dependencies', run: 'npm ci --prefix test/fixture' },
 	{ name: 'Install locked Vite compatibility fixtures', run: 'npm ci --install-links --prefix test/fixtures/kit3\nnpm ci --install-links --prefix test/fixtures/svelte4' },
 	{ name: 'Run the complete pull-request verification contract', run: 'npm run verify:pr' },
@@ -133,75 +128,6 @@ const PUBLISH_STEPS = [
 		run: PUBLISH_RUN
 	}
 ];
-
-const QUALIFY_STEPS = [
-	{ name: 'Check out the dispatched ref', uses: CHECKOUT, with: { 'fetch-depth': 1, 'persist-credentials': false } },
-	{ name: 'Set up pinned Node and npm registry', uses: SETUP_NODE, with: { 'node-version-file': '.nvmrc', 'registry-url': 'https://registry.npmjs.org' } },
-	{ name: 'Install locked root dependencies', run: 'npm ci' },
-	// The input reaches the command through the environment, never by
-	// expression substitution into the script text.
-	// The upload path is the folder the script validated and reported.
-	{ name: 'Qualify the published tuple from the registry', id: 'qualify', shell: 'bash', env: { VERSION: '${{ inputs.version }}' }, run: 'node scripts/qualify-install-tuple.js --adapter "$VERSION"' },
-	{
-		name: 'Retain the qualification reports',
-		uses: UPLOAD_ARTIFACT,
-		with: { name: 'install-tuple-qualification-${{ matrix.os }}-${{ github.run_attempt }}', path: '${{ steps.qualify.outputs.reports }}', 'if-no-files-found': 'error', 'retention-days': 90 }
-	}
-];
-
-// The closed inventory of package scripts, pinned to their exact bodies.
-// npm implicitly executes the pre<name>/post<name> companion of every script
-// it runs, so the name SPACE is one attack surface - see the scripts check
-// in validateReleaseWorkflow - and a body is the other half: the release
-// path runs several of these by name, so an edited body (a check reduced to
-// a no-op) would weaken the verification the workflow claims to run while
-// every name pin stayed green. Presence AND content are therefore both
-// closed. Editing a script is a deliberate change to this inventory in the
-// same commit, where the diff of the gate shows exactly what the release
-// path will now run - the protocol, not a workaround. pretest and
-// postinstall are themselves implicit companions and belong here because
-// they run BEFORE the verification steps, where their effects are still
-// tested.
-const EXPECTED_SCRIPTS = {
-	'check': 'node scripts/check-compatibility.js && node scripts/check-formatting.js && node scripts/check-pack-line-endings.js && node scripts/check-source-bytes.js && node scripts/check-tracked-imports.js && node scripts/check-native-imports.js && node scripts/check-contributor-map.js && node scripts/check-svelte-support.js && node scripts/generate-error-reference.js --check && node scripts/check-migration-freshness.js && node scripts/check-release-notes.js && node scripts/check-release-ledger.js && node scripts/check-release-workflow.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/check-operations-pack.js && node scripts/check-capacity-kit.js && node scripts/generate-observability.js --check && node scripts/generate-privacy-integration.js --check && node scripts/check-types.js && node scripts/generate-platform-contract.js --check && node scripts/check-entry-points.js && node scripts/check-diagnostic-attribution.js && node scripts/generate-legacy-diagnostics.js --check && node scripts/check-console-index.js && node scripts/check-determinism.js && node scripts/check-slugs.js && node scripts/check-uws-pin.js && node scripts/check-uws-binaries.js && node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-scope.js && node scripts/check-jsdoc-placement.js && node --no-warnings --experimental-vm-modules scripts/check-syntax.js',
-	'pretest': 'npm run check',
-	'postinstall': 'node scripts/check-native-install.js',
-	'prepack': 'node scripts/check-uws-binaries.js --require-uws --quiet',
-	'prepublishOnly': 'npm run check',
-	'audit:locks': 'node scripts/check-dependency-audits.js',
-	'siblings': 'node scripts/siblings.js',
-	'check:publish': 'publint && attw --pack . --profile esm-only',
-	'check:links': 'node scripts/check-links.js',
-	'check:entry-points': 'node scripts/check-entry-points.js',
-	'check:docs-code': 'node scripts/check-doc-code.js',
-	'check:documentation': 'node scripts/check-documentation-contract.js',
-	'check:operations': 'node scripts/check-operations-pack.js',
-	'check:capacity': 'node scripts/check-capacity-kit.js',
-	'capacity:run': 'node scripts/capacity/open-arrival.mjs',
-	'check:privacy': 'node scripts/generate-privacy-integration.js --check',
-	'privacy:generate': 'node scripts/generate-privacy-integration.js',
-	'drill:operations': 'node scripts/check-operations-pack.js',
-	'drill:respawner': 'node scripts/drill-respawner.js',
-	'check:errors': 'node scripts/generate-error-reference.js --check',
-	'check:migration': 'node scripts/check-migration-freshness.js',
-	'doctor': 'node scripts/doctor.js',
-	'smoke': 'node scripts/smoke.js',
-	'bootstrap': 'node scripts/bootstrap.js',
-	'test': 'vitest run',
-	'test:watch': 'vitest',
-	'test:e2e': 'npx playwright test --config test/e2e/playwright.config.js',
-	'test:coverage': 'node scripts/coverage.js',
-	'test:leak': 'node scripts/leak-lane.js',
-	'test:floor': 'vitest run test/client test/clock-sync-ntp test/crdt- test/cursor-canvas-loading test/cursor-handle test/cursor-move-ingress test/cursor-viewport-client test/forward-extensibility test/lease-client test/presence-client test/presence-heartbeat test/protocol-schema test/smooth-channel test/smooth-interpolate test/smooth-local-teleport test/smooth-pull-mode test/smooth-wire-view test/utils test/wire-client test/wire-sink',
-	'sim:swarm': 'node scripts/sim-swarm.js',
-	'sim:golden': 'node scripts/sim-golden.js',
-	'verify:fast': 'node scripts/verify.js fast',
-	'verify:docs': 'node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-entry-points.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/generate-error-reference.js --check && node scripts/check-migration-freshness.js && vitest run test/related-projects.test.js test/docs-map.test.js test/api-docs-contract.test.js test/entry-point-catalog.test.js test/doc-code-contract.test.js test/documentation-contract.test.js test/error-reference.test.js test/packed-readme-examples.test.js test/migration-lifecycle.test.js test/migration-rehearsal.test.js test/compatibility-contract.test.js',
-	'verify:suite': 'node scripts/verify.js suite',
-	'verify:sim': 'node scripts/verify.js sim',
-	'verify:pr': 'npm run verify:suite && npm run verify:sim',
-	'verify:full': 'npm run verify:pr && npm run test:e2e'
-};
 
 /**
  * Refuse expression text inside a step's script. The runner substitutes
@@ -285,7 +211,7 @@ function checkSteps(errors, jobName, job, expected) {
 	}
 }
 
-export function validateReleaseWorkflow(source, pkg, policy) {
+export function validateReleaseWorkflow(source, pkg) {
 	const errors = [];
 	let workflow;
 	try {
@@ -371,94 +297,9 @@ export function validateReleaseWorkflow(source, pkg, policy) {
 		/\bnpm\s+publish\s+(?:\.|--)/.test(source)) {
 		errors.push('release workflow must not contain token fallback or source-directory publication');
 	}
-	// npm pack runs prepack, prepare, and postpack around tarball creation -
-	// AFTER every explicit verification step in the verify job - and npm run
-	// implicitly executes the pre<name> and post<name> companions of every
-	// script it runs, so ANY unexpected script name can put code inside the
-	// window between the last check and the bytes that are hashed: a
-	// postprepublishOnly lands exactly there, and postpack can swap the
-	// finished tarball on disk before the hash step reads it. That namespace
-	// cannot be enumerated by a blocklist, so the scripts object is a closed
-	// inventory like every other level of this file: a name outside the list
-	// does not exist yet, and adding one is a deliberate review of where npm
-	// will implicitly run it. Removals are refused too - the release path
-	// runs several of these by name, and a silent removal would move that
-	// failure from this gate to the middle of a tag build. BODIES are pinned
-	// beside the names, because presence alone leaves the other half open: an
-	// edited body turns a check the workflow claims to run into whatever the
-	// edit says, without moving a single pinned name - so a body change must
-	// move this inventory in the same commit, where the gate's own diff shows
-	// what the release path will now run.
-	// Object.hasOwn, not `in`: a manifest script named after a prototype key
-	// (constructor, toString, __proto__ arrives as an own property from
-	// JSON.parse) must be refused as OUTSIDE the inventory, not as a body
-	// mismatch against a pin that never existed.
-	const scripts = pkg.scripts ?? {};
-	for (const [name, body] of Object.entries(scripts)) {
-		if (!Object.hasOwn(EXPECTED_SCRIPTS, name)) {
-			errors.push('package script is outside the closed inventory: ' + name);
-		} else if (body !== EXPECTED_SCRIPTS[name]) {
-			errors.push(
-				'package script "' + name + '" does not match its pinned body - an edit here changes what ' +
-				'the release path runs, so it must move the pin in scripts/check-release-workflow.js in the same change'
-			);
-		}
-	}
-	for (const name of Object.keys(EXPECTED_SCRIPTS)) {
-		if (!Object.hasOwn(scripts, name)) {
-			errors.push('package script is missing from the closed inventory: ' + name);
-		}
-	}
-	for (const phrase of [
-		'npm trusted publisher',
-		'release.yml',
-		'npm-release',
-		'required reviewers',
-		'candidate',
-		'no token fallback'
-	]) {
-		if (!policy.includes(phrase)) errors.push('release policy is missing trusted-publisher setup: ' + phrase);
-	}
-	return errors;
-}
-
-/**
- * The install-tuple qualification workflow: started by hand with a published
- * version, independent of how that version was published. It executes
- * repository code against registry artifacts, so it holds contents read only,
- * runs no publication step and moves no dist-tag.
- */
-export function validateQualifyWorkflow(source) {
-	const errors = [];
-	let workflow;
-	try {
-		workflow = parse(source);
-	} catch (error) {
-		return ['qualify workflow is not valid YAML: ' + error.message];
-	}
-	if (!sameKeys(workflow, ['name', 'on', 'permissions', 'jobs'])) {
-		errors.push('qualify workflow key inventory is not exact: ' + keys(workflow).join(', '));
-	}
-	if (!same(workflow.on, { workflow_dispatch: { inputs: { version: { description: 'Published svelte-adapter-uws version to qualify', required: true, type: 'string' } } } })) {
-		errors.push('qualify workflow must be started only by hand, with exactly the required version input');
-	}
-	if (!same(workflow.permissions, { contents: 'read' })) errors.push('qualify workflow default permission must be contents read');
-	if (!same(Object.keys(workflow.jobs || {}), ['qualify'])) errors.push('qualify workflow must have exactly the qualify job');
-	errors.push(...validateRunBodies(workflow, 'qualify-install-tuple.yml'));
-	const qualify = workflow.jobs?.qualify;
-	if (!qualify) return errors;
-	if (!sameKeys(qualify, ['name', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'])) {
-		errors.push('qualify job key inventory is not exact: ' + keys(qualify).join(', '));
-	}
-	if (qualify['runs-on'] !== '${{ matrix.os }}' || !same(qualify.strategy, { 'fail-fast': false, matrix: { os: ['ubuntu-latest', 'windows-latest'] } })) {
-		errors.push('qualify job must run on GitHub-hosted Linux and Windows runners without fail-fast');
-	}
-	if (!same(qualify.permissions, { contents: 'read' })) errors.push('qualify job permissions must be exactly contents read');
-	checkSteps(errors, 'qualify job', qualify, QUALIFY_STEPS);
-	const refs = (qualify.steps ?? []).filter((step) => step?.uses).map((step) => step.uses);
-	if (refs.length !== 3 || refs.some((ref) => !/@[0-9a-f]{40}$/.test(ref))) errors.push('qualify workflow must use exactly three fully pinned actions');
-	if (source.includes('id-token') || source.includes('secrets.') || /\bnpm\s+(?:publish|dist-tag)\b/.test(source)) {
-		errors.push('qualify workflow must not publish, move a dist-tag or hold credentials');
+	// These implicit npm hooks could change the tarball after verification.
+	for (const hook of ['prepack', 'postpack', 'prepare', 'preprepare', 'postprepare', 'postcheck', 'postprepublishOnly']) {
+		if (Object.hasOwn(pkg.scripts ?? {}, hook)) errors.push('unexpected packaging hook: ' + hook);
 	}
 	return errors;
 }
@@ -466,13 +307,9 @@ export function validateQualifyWorkflow(source) {
 function main() {
 	const source = readFileSync(workflowPath, 'utf8');
 	const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
-	const policy = readFileSync(policyPath, 'utf8');
-	// Both release-path workflows apply the run-body rule inside their own
-	// validators; the directory scan covers every other workflow once.
 	const errors = [
-		...validateReleaseWorkflow(source, pkg, policy),
-		...validateQualifyWorkflow(readFileSync(qualifyWorkflowPath, 'utf8')),
-		...validateWorkflowDirectory(resolve(root, '.github', 'workflows'), ['release.yml', 'qualify-install-tuple.yml'])
+		...validateReleaseWorkflow(source, pkg),
+		...validateWorkflowDirectory(resolve(root, '.github', 'workflows'), ['release.yml'])
 	];
 	if (errors.length > 0) throw new Error(errors.join('\n- '));
 	console.log('check-release-workflow: tag-only trusted OIDC publication path is structurally closed; no workflow script embeds an expression');

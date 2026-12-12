@@ -39,7 +39,6 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 [compatibility manifest](./docs/compatibility.v2.csv) |
 [protocol conformance](./docs/protocol-conformance.md) |
 [protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |
-[current release](./docs/releases/0.6.0-next.99.md) |
 [release history](./CHANGELOG.md)
 
 **Documentation ownership (`docs-ownership-v1`):**
@@ -62,7 +61,7 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 | `svelte-adapter-uws/connection` | Connection identity and the close contract | Node runtime | supported | [Session resume](#session-resume) | none |
 | `svelte-adapter-uws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | [Plugins](#plugins) | none |
 | `svelte-adapter-uws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | [External bus egress](./docs/tenancy.md#external-bus-egress-configuration) | none |
-| `svelte-adapter-uws/internal/native` | Verified native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
+| `svelte-adapter-uws/internal/native` | Native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
 | `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
 | `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |
 | `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./docs/connection-url-provider.md#rpc-only-clients) | none |
@@ -196,28 +195,26 @@ deployments should follow the ordered [ecosystem sequence](./docs/migrations/eco
 The three ecosystem packages move together. Bump them as a group:
 
 <!-- compatibility:start -->
-> **Prerelease channel:** This branch documents the staged, unpublished `0.6.0-next.99` candidate. Maintainers qualify and publish all three ecosystem packages together before the exact candidate is installable. The moving `@next` tag may currently resolve an earlier published candidate; `@latest` remains the stable `0.5.x` line.
-
-| Channel | `svelte-adapter-uws` | `svelte-realtime` | `svelte-adapter-uws-extensions` | SvelteKit the adapter gate builds | Install tag | Runtime |
-|---|---|---|---|---|---|---|
-| legacy | `0.4.x` | `0.4.x` | `0.4.x` | n/a | n/a | n/a |
-| stable | `0.5.12` | `0.5.x` | `0.5.x` | n/a | `@latest` | Node `>=22.0.0`; uWS `v20.69.0` |
-| prerelease | `0.6.0-next.99` | `0.6.0-next` | `0.6.0-next` | `2.70.4`, `3.4.1` | `@next` after publish; may currently be older | Node `>=22.0.0`; uWS `v20.69.0` |
-
-Adapter release facts (`installTuple` schema v2 in `svelte-adapter-uws/package.json`; sibling pairings are qualified per release train and resolved from registry metadata, see [releasing](./docs/releasing.md#install-tuples)):
-
-| Release | `svelte-adapter-uws` | Wire protocol | SvelteKit range (tested) | Runtime |
-|---|---|---|---|---|
-| this release | `0.6.0-next.99` | `1` | `^2.0.0 \|\| ^3.0.0` (`2.70.4`, `3.4.1`) | Node `>=22.0.0`; uWS `v20.69.0` |
-
-Choose one complete adapter/native-addon row; do not mix lines. Install matching sibling packages (`svelte-realtime`, `svelte-adapter-uws-extensions`) from the same release train:
+Use the same release line for the adapter, svelte-realtime and
+svelte-adapter-uws-extensions. The 0.6 prereleases support SvelteKit 2 and 3
+and wire revision 1. The published package lists its peer ranges and tested
+Kit versions in [installTuple](./docs/releasing.md#install-tuples).
 
 ```bash
-# prerelease: svelte-adapter-uws 0.6.0-next.99 (staged; run only after coordinated publication)
-npm install svelte-adapter-uws@0.6.0-next.99
+# 0.6 prerelease
+npm install svelte-adapter-uws@next
 npm exec -- svelte-adapter-uws-preflight
-# @next is moving and may still resolve an earlier published candidate.
-# stable: svelte-adapter-uws 0.5.12 (@latest)
+```
+
+The 0.6 adapter fetches uWebSockets.js **v20.72.0** from the upstream GitHub
+release archive. It supports the 20.x API from v20.69.0 on platforms with a
+matching Node binary. An application can select another compatible release as
+a direct dependency or with a package manager override. To install on a network
+that cannot reach GitHub, use [svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws).
+
+The stable 0.5.12 install uses a Git dependency and requires a Git client on PATH.
+
+```bash
 npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0
 ```
 <!-- compatibility:end -->
@@ -253,14 +250,13 @@ the sidecar file.
 
 ### Adding the adapter
 
-Use the matched commands in [Version compatibility](#version-compatibility). Bundled releases include their accepted native addon; keep the adapter in production dependencies.
+Keep the adapter in production dependencies. Its install check loads the
+native addon so an incompatible binary reports the original loader error.
+With pnpm 11 or 12, set `blockExoticSubdeps: false` in the project's
+`pnpm-workspace.yaml` to allow Git and URL dependencies across the project.
+Review the lockfile and approve the adapter's install check with
+`pnpm approve-builds`. See [package managers](docs/native-security.md#package-managers).
 
-> **Note:** This release includes the accepted uWebSockets.js files in the
-> adapter package, and its postinstall check verifies them before loading the
-> platform binary. npm and bun need nothing more; pnpm asks you to approve that
-> check, and yarn needs one `resolutions` line ([package managers](docs/native-security.md#package-managers)).
-> An incompatible binary fails with the original loader cause instead of surfacing later during a build.
->
 > **Docker:** Use `node:22-trixie-slim` or another glibc >= 2.38 image. Bookworm-based images and Alpine won't work. See [Deploying with Docker](#deploying-with-docker).
 
 The supported set is exactly what the pinned addon ships prebuilt binaries for - there is no source build to fall back on:
@@ -277,7 +273,7 @@ For an intentional client-only installation, set
 `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` to skip the postinstall import. A
 package manager configured with lifecycle scripts disabled also cannot run the
 check. Both paths skip the eager platform check. Server builds and production loads
-still verify the bundled file set before loading the native addon.
+still require the native addon.
 
 If you plan to use WebSockets during development, also install `ws`:
 
@@ -3848,12 +3844,8 @@ node build
 
 ### "Could not load uWebSockets.js"
 
-uWebSockets.js is a native C++ addon bundled with this adapter from an exact
-GitHub HTTPS tag archive, not resolved independently from npm. It ships prebuilt
-binaries and has no source build fallback.
-
-Reinstall `svelte-adapter-uws` if native integrity verification refuses the bundled payload. An install without the bundle loads the
-accepted archive installed next to the adapter after the same check, and the error names the step for your case ([package managers](docs/native-security.md#package-managers)).
+Check that GitHub is reachable and optional dependencies are enabled.
+Reinstall the upstream release with your [package manager](docs/native-security.md#package-managers).
 The adapter's postinstall import preserves the native loader cause, so use that message to identify an unsupported Node ABI, CPU, OS, or libc.
 
 **On Windows:** The published native binary supports x64, not arm64. Changing
@@ -3863,7 +3855,7 @@ compiler tooling cannot add a missing prebuilt target.
 and installing a compiler does not provide a fallback binary.
 
 **On Docker:** Use `node:22-trixie-slim` or another image with glibc >= 2.38.
-Git is not required to acquire the bundled archive:
+The HTTPS archive needs no Git client.
 
 ```dockerfile
 FROM node:22-trixie-slim
@@ -3871,17 +3863,7 @@ FROM node:22-trixie-slim
 
 For an intentional client-only installation, set
 `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1`. Disabling lifecycle scripts skips the
-install-time probe, while runtime loading still verifies the bundled payload;
-either skips install-time readiness checks and is not suitable for a build check.
-
-**Working in a clone of this repository:** the installed addon is verified byte
-for byte against `scripts/uws-accepted.json` - the exact archive, lockfile
-integrity, upstream source commit, and a SHA-256 per shipped file. A
-`check-uws-binaries FAILED` message means the installed binaries are not the
-ones this tree was tested against, and the repair is `npm install`, not editing
-the record. A deliberate pin bump is re-accepted with
-`node scripts/check-uws-binaries.js --update`; review that diff, it is the
-record of which binaries changed.
+install-time probe. Run the preflight command on the target host before deploying.
 
 ### "I can't see what's happening with WebSocket messages"
 

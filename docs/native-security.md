@@ -1,56 +1,26 @@
 # Native transport security policies
 
-## Accepted native payload
-
-The package bundles the accepted uWebSockets.js payload. A fresh install uses those
-bytes from the adapter tarball, including its JavaScript wrappers and prebuilt
-binaries. The publication gate checks every bundled file against
-`scripts/uws-accepted.json` before the exact tarball is retained and hashed.
-
-Generated servers load `svelte-adapter-uws/internal/native`, which checks the
-accepted file set before loading anything. The package-local bundle is used
-whenever it exists, and a bundle that fails the check refuses the load without
-looking further. An install without the bundle (a package manager that drops
-bundled dependencies, or a linked checkout) loads the uWebSockets.js that Node
-module lookup reaches from the adapter, under the same per-file check; a copy that
-fails it refuses the load and the error names its path. The check also runs when
-installation scripts were disabled. An absent, changed, extra or linked payload
-entry refuses the load; a client-only install bypass skips the eager platform check
-but does not disable runtime integrity verification.
-
-Install a bundled release through its adapter package. Generated servers use the
-adapter package at runtime, so retain it in production dependencies when pruning or
-relocating a deployment. The build output uses a portable package import; no
-build-host path is embedded. Copy the production node_modules tree with the
-built server, as in the documented Docker deployment.
-
-`scripts/uws-accepted.json` and the lockfile remain the acquisition record for
-development: the record names the archive, its npm integrity and a SHA-256 per
-file, and the lockfile resolves the declared version to that archive.
-
-To update the payload, declare the deliberate new version, let the lockfile resolve
-it to that release archive, review its source and binary changes, and regenerate `scripts/uws-accepted.json` with
-`node scripts/check-uws-binaries.js --update`. Keep the resulting accepted record
-and native pin together. Pack with the native dependency installed, then run
-`node scripts/check-native-package.js <tarball>` on the exact publication file.
-
 ## Package managers
 
-`package.json` declares the accepted uWebSockets.js version, 20.69.0, which the
-bundled copy satisfies. That version is not published on the npm registry, so a
-package manager that resolves it there instead of using the bundle needs the
-accepted archive named for it.
+Generated servers import `svelte-adapter-uws/internal/native`. Keep the adapter
+and its dependencies in the production installation. The adapter declares
+the upstream GitHub release archive as an optional dependency. A server needs
+the native addon even if the package manager skips lifecycle scripts.
 
-| Package manager | What the install needs |
-| --- | --- |
-| npm 10 and 11 | Nothing. The bundle is kept, `npm ls --all` and `npm ls uWebSockets.js` pass, and `npm ci` from the application lockfile installs the same payload. |
-| pnpm 12 | Approve the adapter install check with `pnpm approve-builds`. Until then the install ends with `ERR_PNPM_IGNORED_BUILDS`; the bundle is in place either way. |
-| bun | Nothing. bun reports a 404 for `uWebSockets.js@20.69.0` and keeps the bundle. |
-| yarn 1, and yarn 2 and later with either linker | Add `"resolutions": { "uWebSockets.js": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.69.0.tar.gz" }` to the application package.json. Without it the install stops at that 404. With it, yarn 1 and the PnP linker keep the bundle, and the node-modules linker installs the archive next to the adapter, which loads it after the same check. |
+npm, Yarn 1, Yarn 4 and Bun can fetch the HTTPS archive directly.
+For a pnpm 11 or 12 project, set `blockExoticSubdeps: false` in the
+project's `pnpm-workspace.yaml`. This allows URL and Git dependencies
+throughout the project. Check the lockfile before accepting changes.
+Run `pnpm approve-builds` and select `svelte-adapter-uws` to allow its
+install check, then run `pnpm install` again.
 
-`svelte-adapter-uws-preflight` runs the same check under every package manager
-(`npm exec`, `pnpm exec`, `yarn` or `bunx`). A linked source checkout loads
-its own dependencies: run `npm ci` in the checkout.
+A direct uWebSockets.js dependency at the installation root takes precedence
+over a nested adapter default. For a hoisted workspace, set the override
+at the workspace root so all applications use the same release.
+
+Use `npm exec -- svelte-adapter-uws-preflight`, `pnpm exec svelte-adapter-uws-preflight`,
+`yarn svelte-adapter-uws-preflight` or `bunx svelte-adapter-uws-preflight` to
+check the installed binary on the deployment host.
 
 ## Request body budgets
 
@@ -332,7 +302,7 @@ the native call.
 
 ## PROXY protocol v2 and the transport address
 
-The published uWebSockets.js v20.69.0 binaries include `UWS_WITH_PROXY` and
+The published uWebSockets.js v20.72.0 binaries include `UWS_WITH_PROXY` and
 `UWS_REMOTE_ADDRESS_USERSPACE`. uWS can parse a PROXY protocol v2 preamble, and
 the adapter uses the direct socket peer as the transport address by default.
 Set `PROXY_PROTOCOL=1` to use the address supplied by the proxy. With
@@ -345,7 +315,7 @@ The same rule gates `HOST_HEADER`, `PROTOCOL_HEADER` and `PORT_HEADER`: with
 and any PROXY-protocol source are listed, and otherwise builds the request
 origin from `Host` and the listener's own TLS state.
 The installed package records its build source in `source_commit`.
-[Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L134-L157).
+[Upstream build flags](https://github.com/uNetworking/uWebSockets.js/blob/42aee84b3677747ec7417c406c593898e81f2100/build.c#L134-L157).
 
 ## One spelling per client address
 
@@ -384,13 +354,13 @@ ADAPTER-ERR-TLS-CIPHER-POLICY before its primary init hook runs, and again after
 hook, which is handed the environment its workers inherit. A terminating proxy owns
 its external TLS policy independently.
 
-The published uWebSockets.js v20.69.0 binary links BoringSSL. Its TLS 1.2
+The published uWebSockets.js v20.72.0 binary links BoringSSL. Its TLS 1.2
 server rejects client-initiated renegotiation. When several offered suites
 meet the cipher policy and match the certificate, the client's order decides.
 Both `aead` and `compatibility` use these rules. The JavaScript binding exposes
 the TLS 1.2 cipher list through `ssl_ciphers` and provides no option for
 renegotiation or server cipher preference.
-[Pinned addon build](https://github.com/uNetworking/uWebSockets.js/blob/faf115275bb9c55edf739a06406849e42e89ec04/build.c#L130-L162),
+[Pinned addon build](https://github.com/uNetworking/uWebSockets.js/blob/42aee84b3677747ec7417c406c593898e81f2100/build.c#L130-L162),
 [uSockets context](https://github.com/uNetworking/uSockets/blob/86097c490263ab662d62e8e7b541390bdec7d149/src/crypto/openssl.c#L436-L531),
 [BoringSSL server renegotiation policy](https://github.com/google/boringssl/blob/617634bc015344093f5ea0b0a5b653c924cfa20d/include/openssl/ssl.h#L4929-L4931),
 and [TLS 1.2 cipher selection](https://github.com/google/boringssl/blob/617634bc015344093f5ea0b0a5b653c924cfa20d/ssl/handshake_server.cc#L173-L198).

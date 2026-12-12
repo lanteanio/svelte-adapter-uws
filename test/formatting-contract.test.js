@@ -48,7 +48,6 @@ describe('the tree conforms to its own formatting declaration', () => {
 describe('the declaration matches the files it governs', () => {
 	for (const file of [
 		'package.json',
-		'scripts/uws-accepted.json',
 		'docs/documentation.v1.json'
 	]) {
 		it(`${file} is declared tab-indented, matching its bytes`, () => {

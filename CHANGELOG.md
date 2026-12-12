@@ -5,6 +5,22 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The adapter now installs uWebSockets.js from GitHub (v20.72.0 by default).
+  Applications can select their own compatible version. Unlike next.98 and
+  next.99, a fresh server install needs GitHub access. Use svelte-adapter-ws
+  if your network blocks GitHub.
+- Documentation tests compile the examples directly from Markdown and run the
+  marked examples against the packed package. On Windows they use the system
+  tar executable under both PowerShell and Git Bash.
+- The adapter reports its own supported versions and wire revision. Test
+  local package combinations with `npm run siblings` in the consuming project.
+- Metric label tests follow instrument registrations. Frame-copy tests check
+  data flow and prototype writes without requiring source hashes.
+
 ## [0.6.0-next.99] - 2026-12-12
 
 <!-- consumer-release-summary:start -->

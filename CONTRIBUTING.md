@@ -109,11 +109,8 @@ If it will not load:
 - The supported Node majors are the ABIs with published binaries in the pinned
   archive, currently Node 22, 24 and 26. `engines` alone cannot guarantee an ABI
   binary exists.
-- `package.json` declares the accepted version in `optionalDependencies`, and
-  the lockfile resolves it to the exact HTTPS archive that
-  `scripts/uws-accepted.json` records. Every generated install command and
-  runtime recovery hint names that archive, so no Git client or SSH credential
-  is required.
+- The optional dependency in `package.json` and the lockfile name the upstream
+  release archive. No Git client is required for this dependency.
 
 Without the addon you can still work on the client, the plugins' pure logic,
 the simulator and anything in `src/runtime/utils/**` - the pure suites run
@@ -152,9 +149,8 @@ client-only case. You cannot verify a runtime behaviour claim.
 The gates in `npm run check`, each of which answers exactly one question
 and has no config:
 
-- **check-compatibility** - the versioned compatibility manifest owns install
-  commands and the adapter/extensions/realtime version matrix; generated README
-  and migration blocks must match it exactly.
+- **check-compatibility** - compare the package with its lockfile, protocol
+  schema and installed framework fixture versions.
 - **check-formatting** - every tracked file matches what `.editorconfig`
   declares for it: indent style, final newline, trailing whitespace, and the
   committed line ending. It reports and refuses; it never rewrites.
@@ -188,30 +184,12 @@ and has no config:
   fixture's generated `test/fixture/build*` output, which the suite's global
   setup produces in every clone, is the one untracked target a test may
   import.
-- **check-native-imports** - bare native addon imports and lookups in product
-  source and scripts are refused; native requests use the verified package-local
-  loader.
-- **check-contributor-map** - this file's three inventories are derived from
-  their real sources: every gate below runs in `npm run check`, every hosted
-  job is named, and every `npm run` lane it sends you to exists. It is why the
-  map can be relied on rather than merely written carefully.
 - **check-svelte-support** - the published Svelte support row is generated from
   the locked Svelte 4 fixture's own metadata, so the claim and the tested tuple
   cannot disagree.
 - **generate-error-reference --check** - every emitted diagnostic has a stable
   id and a `docs/errors.md` entry naming cause, consequence, recovery and next
   action, generated from the owning registry.
-- **check-migration-freshness** - the migration guide carries a digest of the
-  public surface it describes. Change a declaration, review what moved, then
-  re-pin with `npm run check:migration -- --write`.
-- **check-release-notes** - the newest changelog entry is action-first and
-  bounded, its release page and routes exist, and `docs/releases/` holds no
-  other page or file (macOS `.DS_Store` aside).
-- **check-release-ledger** - the published-releases table in
-  `docs/release-manifest.md` and the changelog headings reconcile offline:
-  every published version has a heading, unpublished headings carry the
-  not-published marker, and the current version stays unpublished and
-  unmarked.
 - **check-release-workflow** - the tag-only trusted-publishing path is
   structurally closed: closed key inventories at workflow, job and step level,
   full-commit action pins, and exact command bodies. It also refuses a
@@ -263,19 +241,6 @@ and has no config:
   the dev server is never replayed.
 - **check-slugs** - every `svti.me/<slug>` short link referenced from `src/`,
   `README.md` or `MIGRATION.md` is registered in `scripts/known-slugs.txt`.
-- **check-uws-pin** - every copy-pasteable uWebSockets.js HTTPS tag archive in
-  a tracked file names the tag `package.json` pins, so no document hands
-  a reader a version the tree is not tested against. Legacy Git specs remain
-  detectable during migration. Prose about a past version is not matched,
-  `CHANGELOG.md` is skipped, and a lockfile is reported rather than enforced.
-- **check-uws-binaries** - the installed native addon is the tree this
-  repository accepted: the exact archive URL, npm lockfile integrity, upstream
-  source commit, and a SHA-256 per shipped file. A retagged archive has different
-  integrity even when its version string is unchanged. Without the addon
-  installed it prints a visible SKIP and passes; under `REQUIRE_UWS=1` or `CI`
-  the skip is a failure. Re-accept a deliberate pin bump with
-  `node scripts/check-uws-binaries.js --update` and review the diff - it is the
-  record of which binaries changed.
 - **check-links** - every owned Markdown link and anchor resolves, a link in
   a packaged document cannot point at a repository-only file missing from the
   npm tarball, and a same-repo GitHub source URL is validated against the
@@ -714,8 +679,7 @@ its own.
 SemVer. Every shipped change gets an entry, written for someone who will read it
 a year from now with no other context: what was wrong, what it now does, and what
 they have to do about it. Publication, promotion, hotfix and rollback follow
-[`releasing.md`](./docs/releasing.md), with immutable identities in
-[`release-manifest.md`](./docs/release-manifest.md).
+[`releasing.md`](./docs/releasing.md).
 
 ## Proposing the change
 

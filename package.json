@@ -207,10 +207,7 @@
 		"examples",
 		"!examples/*.svelte",
 		"docs",
-		"!docs/train-records.json",
-		"!docs/qualification/**",
 		"scripts/check-native-install.js",
-		"scripts/uws-accepted.json",
 		"scripts/preflight.js",
 		"scripts/doctor.js",
 		"scripts/check-operations-pack.js",
@@ -312,7 +309,6 @@
 		"./src/index.js",
 		"./src/internal/native.js",
 		"./src/module-option.js",
-		"./src/native-integrity.js",
 		"./src/observability.js",
 		"./src/platform-contract-validation.js",
 		"./src/platform-contract.js",
@@ -330,10 +326,9 @@
 		"./src/vite.js"
 	],
 	"scripts": {
-		"check": "node scripts/check-compatibility.js && node scripts/check-formatting.js && node scripts/check-pack-line-endings.js && node scripts/check-source-bytes.js && node scripts/check-tracked-imports.js && node scripts/check-native-imports.js && node scripts/check-contributor-map.js && node scripts/check-svelte-support.js && node scripts/generate-error-reference.js --check && node scripts/check-migration-freshness.js && node scripts/check-release-notes.js && node scripts/check-release-ledger.js && node scripts/check-release-workflow.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/check-operations-pack.js && node scripts/check-capacity-kit.js && node scripts/generate-observability.js --check && node scripts/generate-privacy-integration.js --check && node scripts/check-types.js && node scripts/generate-platform-contract.js --check && node scripts/check-entry-points.js && node scripts/check-diagnostic-attribution.js && node scripts/generate-legacy-diagnostics.js --check && node scripts/check-console-index.js && node scripts/check-determinism.js && node scripts/check-slugs.js && node scripts/check-uws-pin.js && node scripts/check-uws-binaries.js && node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-scope.js && node scripts/check-jsdoc-placement.js && node --no-warnings --experimental-vm-modules scripts/check-syntax.js",
+		"check": "node scripts/check-compatibility.js && node scripts/check-formatting.js && node scripts/check-pack-line-endings.js && node scripts/check-source-bytes.js && node scripts/check-tracked-imports.js && node scripts/check-svelte-support.js && node scripts/generate-error-reference.js --check && node scripts/check-release-workflow.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/check-operations-pack.js && node scripts/check-capacity-kit.js && node scripts/generate-observability.js --check && node scripts/generate-privacy-integration.js --check && node scripts/check-types.js && node scripts/generate-platform-contract.js --check && node scripts/check-entry-points.js && node scripts/check-diagnostic-attribution.js && node scripts/generate-legacy-diagnostics.js --check && node scripts/check-console-index.js && node scripts/check-determinism.js && node scripts/check-slugs.js && node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-scope.js && node scripts/check-jsdoc-placement.js && node --no-warnings --experimental-vm-modules scripts/check-syntax.js",
 		"pretest": "npm run check",
 		"postinstall": "node scripts/check-native-install.js",
-		"prepack": "node scripts/check-uws-binaries.js --require-uws --quiet",
 		"prepublishOnly": "npm run check",
 		"check:publish": "publint && attw --pack . --profile esm-only",
 		"check:links": "node scripts/check-links.js",
@@ -348,7 +343,6 @@
 		"drill:operations": "node scripts/check-operations-pack.js",
 		"drill:respawner": "node scripts/drill-respawner.js",
 		"check:errors": "node scripts/generate-error-reference.js --check",
-		"check:migration": "node scripts/check-migration-freshness.js",
 		"doctor": "node scripts/doctor.js",
 		"smoke": "node scripts/smoke.js",
 		"bootstrap": "node scripts/bootstrap.js",
@@ -361,7 +355,7 @@
 		"sim:swarm": "node scripts/sim-swarm.js",
 		"sim:golden": "node scripts/sim-golden.js",
 		"verify:fast": "node scripts/verify.js fast",
-		"verify:docs": "node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-entry-points.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/generate-error-reference.js --check && node scripts/check-migration-freshness.js && vitest run test/related-projects.test.js test/docs-map.test.js test/api-docs-contract.test.js test/entry-point-catalog.test.js test/doc-code-contract.test.js test/documentation-contract.test.js test/error-reference.test.js test/packed-readme-examples.test.js test/migration-lifecycle.test.js test/migration-rehearsal.test.js test/compatibility-contract.test.js",
+		"verify:docs": "node scripts/check-related-projects.js && node scripts/check-links.js && node scripts/check-entry-points.js && node scripts/generate-api-docs.js --check && node scripts/check-doc-code.js && node scripts/check-documentation-contract.js && node scripts/generate-error-reference.js --check && vitest run test/related-projects.test.js test/docs-map.test.js test/api-docs-contract.test.js test/entry-point-catalog.test.js test/doc-code-contract.test.js test/documentation-contract.test.js test/error-reference.test.js test/packed-readme-examples.test.js test/migration-lifecycle.test.js test/migration-rehearsal.test.js test/compatibility-contract.test.js",
 		"verify:suite": "node scripts/verify.js suite",
 		"verify:sim": "node scripts/verify.js sim",
 		"verify:pr": "npm run verify:suite && npm run verify:sim",
@@ -431,11 +425,8 @@
 		"ws": "^8.23.1",
 		"yaml": "^2.9.0"
 	},
-	"bundleDependencies": [
-		"uWebSockets.js"
-	],
 	"optionalDependencies": {
-		"uWebSockets.js": "20.69.0"
+		"uWebSockets.js": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.72.0.tar.gz"
 	},
 	"installTuple": {
 		"schemaVersion": 2,

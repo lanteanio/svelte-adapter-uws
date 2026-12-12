@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
 	cpSync,
 	existsSync,
@@ -12,11 +12,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { verifyNativePackage } from '../scripts/check-native-package.js';
-import { readAcceptedNativeManifest } from '../src/native-integrity.js';
 import { hasUWS } from './helpers/real-runtime.js';
 import { runNpm } from './helpers/run-npm.js';
-import { nativeIdentity } from '../scripts/install-tuple.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/migration-0.5', import.meta.url));
@@ -50,6 +47,7 @@ function packInto(temp) {
 		timeout: 120000
 	}));
 	expect(packed).toHaveLength(1);
+	expect(packed[0].files.filter(({ path }) => path.endsWith('.node') || path.includes('node_modules/uWebSockets.js/'))).toEqual([]);
 	const tarball = path.join(temp, packed[0].filename);
 	expect(existsSync(tarball)).toBe(true);
 	return tarball;
@@ -81,15 +79,14 @@ function migrateConsumer(consumer) {
 // package's files without its declared dependency tree, so a runtime module
 // importing a production dependency fails at import time and the rehearsal
 // proves nothing about what a consumer actually gets. npm resolves the same
-// graph a consumer would. Even without lifecycle scripts or separate optional
-// installs, the bundled native payload remains available to the packed loader.
+// graph a consumer would.
 function prepareMigratedConsumer(temp, tarball) {
 	const consumer = path.join(temp, 'consumer');
 	cpSync(fixture, consumer, { recursive: true });
 	migrateConsumer(consumer);
 
 	runNpm(['install', tarball,
-		'--no-audit', '--no-fund', '--omit=optional', '--ignore-scripts'
+		'--no-audit', '--no-fund', '--ignore-scripts'
 	], {
 		cwd: consumer,
 		encoding: 'utf8',
@@ -103,20 +100,12 @@ function prepareMigratedConsumer(temp, tarball) {
 describe('0.5 to 0.6 executable migration route', () => {
 	let packDir;
 	let tarball;
-	const accepted = readAcceptedNativeManifest();
-	const differentExpectedDigest = { ...accepted, files: { ...accepted.files, source_commit: '0'.repeat(64) } };
 	beforeAll(() => {
 		packDir = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-pack-'));
 		tarball = packInto(packDir);
-		expect(verifyNativePackage(readFileSync(tarball), accepted)).toEqual({ files: Object.keys(accepted.files).length });
 	}, 150_000);
 	afterAll(() => {
 		if (packDir) rmSync(packDir, { recursive: true, force: true });
-	});
-
-	it('refuses the publication archive against a conflicting reviewed metadata digest', () => {
-		expect(() => verifyNativePackage(readFileSync(tarball), differentExpectedDigest))
-			.toThrow(/Bundled native bytes differ: source_commit/);
 	});
 
 	it('migrates the locked 0.5.12 consumer to the packed candidate and executes its modules', async () => {
@@ -133,16 +122,10 @@ describe('0.5 to 0.6 executable migration route', () => {
 		expect(baseline.dependencies['svelte-adapter-uws']).toBe('0.5.12');
 		expect(lock['adapter.version']).toBe(baseline.dependencies['svelte-adapter-uws']);
 		expect(lock['adapter.integrity']).toBe('sha512-j/Ss6JbeNQZ1tiuDgqb4s5//CTZ2EHM+LSLKOMu7NbHWcXn1zKgOcAmrJkuvQlUA2OtCB8g9GIigl3N+Y/xViw==');
-		// The baseline quotes its era's native install spec WHOLE and verbatim
-		// - decomposing it into pieces would hide it from the pin scanner and
-		// from anyone grepping for the tag. The scanner detects it and allows
-		// exactly its own era's ref, because that ref is an authenticated
-		// historical compatibility fact; a baseline naming any other tag fails
-		// the pin gate like a stale spec.
 		expect(era, 'the compatibility manifest no longer records the baseline era').toBeTruthy();
 		expect(lock['uwebsockets']).toBe(era.uwebsockets);
-		expect(candidate.adapter_version).toBe(currentPackage.version);
-		expect(candidate.uwebsockets).toBe(nativeIdentity(currentPackage));
+		expect(currentPackage.version).toMatch(new RegExp('^' + candidate.adapter.replaceAll('.', '\\.') + '\\.'));
+		expect(candidate.uwebsockets).toBe(currentPackage.optionalDependencies['uWebSockets.js']);
 
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-'));
 		try {
@@ -193,14 +176,12 @@ describe('0.5 to 0.6 executable migration route', () => {
 			writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'npm-ls-consumer', version: '1.0.0', private: true }));
 			const npm = (args) => runNpm(args, { cwd: consumer, encoding: 'utf8', timeout: 300000 });
 			npm(['install', tarball, '--no-audit', '--no-fund']);
-			expect(existsSync(path.join(consumer, 'node_modules', 'svelte-adapter-uws', 'node_modules', 'uWebSockets.js', 'uws.js'))).toBe(true);
-			expect(existsSync(path.join(consumer, 'node_modules', 'uWebSockets.js'))).toBe(false);
 			// execFileSync throws on a non-zero exit, with npm's report attached.
 			npm(['ls', '--all']);
 			npm(['ls', 'uWebSockets.js']);
 			const listed = JSON.parse(npm(['ls', '--all', '--json']));
 			expect(listed.problems ?? []).toEqual([]);
-			expect(listed.dependencies['svelte-adapter-uws'].dependencies['uWebSockets.js'].version).toBe(currentPackage.optionalDependencies['uWebSockets.js']);
+			expect(listed.dependencies['svelte-adapter-uws'].dependencies['uWebSockets.js'].version).toBe(currentPackage.optionalDependencies['uWebSockets.js'].match(/v([\d.]+)\.tar\.gz$/)[1]);
 		} finally {
 			rmSync(temp, { recursive: true, force: true });
 		}
@@ -210,36 +191,12 @@ describe('0.5 to 0.6 executable migration route', () => {
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-wire-'));
 		try {
 			const consumer = prepareMigratedConsumer(temp, tarball);
-			const installed = path.join(consumer, 'node_modules', 'svelte-adapter-uws');
-			const bundled = path.join(installed, 'node_modules', 'uWebSockets.js');
-			const verifier = await import(pathToFileURL(path.join(installed, 'src', 'native-integrity.js')).href);
-			expect(existsSync(path.join(consumer, 'node_modules', 'uWebSockets.js'))).toBe(false);
-			expect(verifier.readAcceptedNativeManifest()).toEqual(accepted);
-			expect(verifier.verifyNativeIntegrity().directory).toBe(bundled);
-
-			// Load and exercise the real consumer from a child. Windows can only
-			// remove the bundled native DLL after the child has exited.
+			// A child releases the Windows DLL before cleanup.
 			execFileSync(process.execPath, ['verify-wire.mjs'], {
 				cwd: consumer,
 				encoding: 'utf8',
 				timeout: 30_000
 			});
-
-			// Corrupt the first byte of this scratch install's binary. The child
-			// must give the bundled verifier's error before the OS can load it.
-			const file = `uws_${process.platform}_${process.arch}_${process.versions.modules}.node`;
-			const binaryPath = path.join(bundled, file);
-			const bytes = readFileSync(binaryPath);
-			bytes[0] ^= 0xff;
-			writeFileSync(binaryPath, bytes);
-			const refused = spawnSync(process.execPath, ['verify-wire.mjs'], {
-				cwd: consumer,
-				encoding: 'utf8',
-				timeout: 30_000
-			});
-			expect(refused.error).toBeUndefined();
-			expect(refused.status).not.toBe(0);
-			expect(refused.stderr).toContain('a payload file changed: ' + file);
 		} finally {
 			rmSync(temp, { recursive: true, force: true });
 		}
