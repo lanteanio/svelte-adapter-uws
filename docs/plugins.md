@@ -1464,6 +1464,12 @@ channel.onEvent((e) => {
 channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on ack
 ```
 
+The default `mode: "push"` schedules frames for `onFrame`. Calling `sample()` while that consumer is attached throws, so it cannot consume a pending update before the scheduled paint.
+
+For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
+
+Pull mode schedules no frame loop or fallback command timer. Keep sampling even when no redraw is needed, or queued commands will wait. The channel still honors `cmdRate`. In a browser omit the time argument. The timestamp from `requestAnimationFrame` is relative to the browser's time origin, while `sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
+
 **Mechanics:** On every acknowledgement, the client rebases on the server state and replays its unacknowledged command tail. The simulation adopts corrections immediately; rendering hides small corrections and eases larger ones over `smoothTimeMs`.
 
 **Limits:** A correction arriving over `snapGapMs` after the previous acknowledgement snaps instead of easing. `snapSpeedPerSec` also snaps ordinary-cadence local placements: it compares correction speed over `smoothTimeMs` with eight times the peak of the last 32 tick-like command intervals, with only an explicit ceiling before two intervals are measured; sync/reset clears this history and `0` disables it. Snaps clear render offsets but keep unacknowledged replay. Beyond the prediction-window bounds, prediction stops at the last authoritative state and the channel resyncs automatically.

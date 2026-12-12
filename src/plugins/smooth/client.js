@@ -993,7 +993,7 @@ export function createSmoothChannel(options) {
 		},
 
 		/**
-		 * Advance one render frame without per-frame allocations (flushes queued
+		 * Advance one render frame using the channel-owned view (flushes queued
 		 * commands per `cmdRate`, checks remote stall and prediction overflow,
 		 * advances interpolation, and renders local prediction/easing) and return
 		 * the reused channel-owned frame view. Accepts `sample()`,
@@ -1009,6 +1009,9 @@ export function createSmoothChannel(options) {
 				throw new Error('smooth: sample() cannot be called re-entrantly');
 			}
 			if (destroyed) return clearFrameView();
+			// Only the active render loop can consume pending updates and the
+			// preceding frame's motion flag.
+			if (frameCb !== null) throw new Error('smooth: sample() cannot run while onFrame is attached');
 			let visitor = null;
 			let monoNow;
 			if (typeof a === 'function') {

@@ -20,7 +20,7 @@ export type SmoothFreshness = 'live' | 'coasting' | 'stale';
  *   command-flush timer; the caller drives flushing, stall/overflow checks,
  *   prediction rendering, and remote interpolation by calling `sample()` from
  *   its own frame loop (e.g. a canvas, WebGL, PixiJS, or Three.js render loop)
- *   with zero per-frame allocations. `onFrame` throws in `'pull'` mode.
+ *   without cloning remote state per frame. `onFrame` throws in `'pull'` mode.
  */
 export type SmoothRenderMode = 'push' | 'pull';
 
@@ -48,7 +48,7 @@ export type SmoothRemoteVisitor<State = any> = (
  * Reused local-entity sample view exposed on {@link SmoothSample.local}.
  *
  * Owned by the channel and mutated in place on every {@link SmoothChannel.sample}
- * call so the frame loop allocates nothing per frame. Read its fields before the
+ * call. Read its fields before the
  * next `sample()` call and do not mutate `state` (it is the uncloned
  * `channel.predicted` reference, or `null` after `destroy()`).
  */
@@ -66,9 +66,8 @@ export interface SmoothLocalSample<State = any> {
 /**
  * Reused frame sample view returned by {@link SmoothChannel.sample}.
  *
- * Owned by the channel and mutated in place on every `sample()` call (zero
- * per-frame allocations). Read its fields within the current frame before the
- * next `sample()` call.
+ * Owned by the channel and mutated in place on every `sample()` call.
+ * Read its fields within the current frame before the next `sample()` call.
  */
 export interface SmoothSample<State = any> {
 	/** The reused local-entity sample view. */
@@ -228,7 +227,7 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 * Frame delivery mode: `'push'` (default) runs an internal
 	 * `requestAnimationFrame` loop once `onFrame` is attached; `'pull'` disables
 	 * internal rAF and fallback flush timers so the caller drives the channel
-	 * zero-allocation from its own frame loop via `sample()` and
+	 * from its own frame loop via `sample()` and
 	 * `forEachRemote()`.
 	 */
 	mode?: SmoothRenderMode;
@@ -284,12 +283,13 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * `cmdRate`, checking remote stall and prediction overflow, advancing
 	 * interpolation delay slew, and rendering local prediction/easing) and
 	 * return the channel-owned reused {@link SmoothSample} view without
-	 * allocating per frame.
+	 * rebuilding a remote Map or cloning each entity.
 	 *
 	 * Pass a {@link SmoothRemoteVisitor} to visit every tracked remote entity
 	 * inline, or omit it to check `frame.changed` first and call
 	 * {@link SmoothChannel.forEachRemote} only on frames that need redrawing.
-	 * Works in both `'pull'` and `'push'` modes.
+	 * Works in `'pull'` mode and in `'push'` mode before attaching `onFrame`.
+	 * Throws while an `onFrame` consumer owns the render loop.
 	 *
 	 * Browser `requestAnimationFrame` callers should omit `monoNow`: do not pass
 	 * the rAF callback's `DOMHighResTimeStamp`, because the channel's internal

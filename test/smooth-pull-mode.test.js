@@ -1039,6 +1039,31 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		expect(view.remoteCount).toBe(0);
 	});
 
+	it('keeps a pending non-positional update for the push consumer when sample is called', async () => {
+		const t = makeTransport({ states: [{ key: 'other', state: { hp: 75 } }] });
+		const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t });
+		const original = globalThis.requestAnimationFrame;
+		let frame;
+		globalThis.requestAnimationFrame = cb => { frame = cb; return 1; };
+		try {
+			await drainMicrotasks();
+			const seen = [];
+			ch.onFrame((_local, remote) => seen.push(remote.get('other').hp));
+			frame();
+			expect(seen).toEqual([75]);
+			MockWebSocket._last.emit({
+				topic: wire(t), event: 'update',
+				data: { key: 'other', data: { hp: 10 } }, t: fakeServerBase + 1
+			});
+			expect(() => ch.sample()).toThrow(/onFrame/);
+			frame();
+			expect(seen).toEqual([75, 10]);
+		} finally {
+			globalThis.requestAnimationFrame = original;
+			ch.destroy();
+		}
+	});
+
 	it('supports sample() and forEachRemote() on a default push-mode channel without onFrame and cancels pending flushTimer', async () => {
 		const cleared = [];
 		const scheduled = [];
