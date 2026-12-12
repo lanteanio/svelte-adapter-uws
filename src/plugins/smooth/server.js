@@ -63,6 +63,7 @@ import {
 	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
 	SmoothEncodeDict,
 	encodeSmooth,
+	encodeSmoothInto,
 	canEncodeSmooth,
 	createCommandV2DecoderState,
 	decodeSmoothCommandV2
@@ -1048,7 +1049,7 @@ export function createSmoothWireCodec(options = {}) {
 		capability: SMOOTH_CAPABILITY,
 		schemaVersion: SMOOTH_SCHEMA_VERSION,
 		canEncode: canEncodeSmooth,
-		[FRAME_ENCODER]: encodeSmooth,
+		[FRAME_ENCODER]: { encode: encodeSmooth, write: encodeSmoothInto },
 		encode: encodeSmooth,
 		state: {
 			onAttach(ws) {

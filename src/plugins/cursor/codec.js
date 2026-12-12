@@ -380,10 +380,19 @@ const CURSOR_COLLECTION_MAX = DEFAULT_MAX_ENTRIES;
  * @param {CursorEncodeDict} [state] - per-connection dictionary for the
  *   schemaVersion-2 wire; omit (or pass a non-dictionary value) for the
  *   full-string schemaVersion-1 wire.
- * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodeCursor(event, data, state, scratch) {
+export function encodeCursor(event, data, state) {
+	return encodeCursorInto(event, data, state);
+}
+
+/**
+ * @param {string} event
+ * @param {any} data
+ * @param {CursorEncodeDict} [state]
+ * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
+ */
+export function encodeCursorInto(event, data, state, scratch) {
 	const sv = state != null ? state.schemaVersion : 0;
 	const dict = (sv === CURSOR_SCHEMA_VERSION_DICT || sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM) ? state : null;
 	const stamped = sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM;

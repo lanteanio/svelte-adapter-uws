@@ -303,7 +303,7 @@ export class ByteReader {
 }
 
 // The handler and its server plugins can be built as separate module graphs.
-// A codec opts in by recording its encoder under this key. Replacing the
+// A codec pairs its public encoder with a private writer here. Replacing the
 // encoder (for example with an application wrapper) opts out again.
 export const FRAME_ENCODER = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.frame-encoder.v1');
 

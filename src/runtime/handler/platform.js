@@ -968,10 +968,10 @@ export const platform = {
 						// Native send consumes the frame synchronously. A shared, relayed,
 						// deferred or application-owned send always gets independent bytes.
 						const encoder = relayReport === null && !deliveryAuthorization.armed ? wire[FRAME_ENCODER] : null;
-						const scratch = encoder && encoder === wire.encode ? borrowFrameWriter() : null;
+						const scratch = encoder && encoder.encode === wire.encode ? borrowFrameWriter() : null;
 						try {
 							const payload = scratch
-								? encoder(event, data, state, scratch)
+								? encoder.write(event, data, state, scratch)
 								: relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
 							if (payload === RELAY_CODEC_FAILED) {
 								poisonWireState(ws, ud, wire.capability);

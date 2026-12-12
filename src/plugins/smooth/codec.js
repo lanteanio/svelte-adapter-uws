@@ -1065,10 +1065,19 @@ export function canEncodeSmooth(event, data) {
  * @param {any} data - the same value the JSON envelope would carry
  * @param {SmoothEncodeDict} [state] - per-connection dictionary; without one
  *   every frame declines to JSON (the smooth wire is dictionary-only).
- * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodeSmooth(event, data, state, scratch) {
+export function encodeSmooth(event, data, state) {
+	return encodeSmoothInto(event, data, state);
+}
+
+/**
+ * @param {string} event
+ * @param {any} data
+ * @param {SmoothEncodeDict} [state]
+ * @param {import('../../runtime/wire.js').ByteWriter} [scratch] Borrowed only for a synchronous native send.
+ */
+export function encodeSmoothInto(event, data, state, scratch) {
 	const dict = state != null && state.schemaVersion === SMOOTH_SCHEMA_VERSION ? state : null;
 	if (!dict) return null;
 	try {

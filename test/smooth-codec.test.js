@@ -5,6 +5,7 @@ import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.j
 import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	encodeSmooth,
+	encodeSmoothInto,
 	decodeSmooth,
 	encodeSmoothCommandBatch,
 	decodeSmoothCommandBatch,
@@ -24,6 +25,15 @@ function scriptedTime(values) {
 	return () => values[Math.min(i++, values.length - 1)];
 }
 
+it('ignores extra arguments to the public smooth encoder', () => {
+	const data = { key: 'p', data: { x: 10, y: 20 } };
+	const codec = createSmoothWireCodec();
+	const enc = new SmoothEncodeDict(() => 1234);
+	const expected = encodeSmooth('update', data, new SmoothEncodeDict(() => 1234));
+	expect(expected).toBeInstanceOf(Uint8Array);
+	expect(codec.encode('update', data, enc, SMOOTH_SCHEMA_VERSION)).toEqual(expected);
+});
+
 it('can reuse byte and bit buffers without changing smooth deltas or retained codec outputs', () => {
 	const normal = new SmoothEncodeDict(() => 1234);
 	const borrowed = new SmoothEncodeDict(() => 1234);
@@ -36,8 +46,9 @@ it('can reuse byte and bit buffers without changing smooth deltas or retained co
 		copies.push(owned.slice());
 		const scratch = borrowFrameWriter();
 		try {
-			const view = encodeSmooth('update', data, borrowed, scratch);
+			const view = encodeSmoothInto('update', data, borrowed, scratch);
 			expect(view).toEqual(owned);
+			expect(view.buffer).toBe(scratch.take().buffer);
 		} finally {
 			scratch.release();
 		}
