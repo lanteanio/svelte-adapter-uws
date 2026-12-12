@@ -138,6 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a send callback queues more commands.
 - Smooth acknowledgements for arrays, primitives and null now use the
   native frame buffer, including when a large value needs JSON encoding.
+- The datagram acknowledgement layout in the protocol now places the
+  subtype in the flags byte before the absolute id and timestamp.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression

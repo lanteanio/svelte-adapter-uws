@@ -2111,13 +2111,27 @@ remain on the reliable stream.
   sequence. Discard the client's repeat history on rebind.
 - **Stateless acknowledgement.** The server MAY return an `OP_ACK` as a
   self-contained smooth schema 1 payload on the bound egress topic. Use a
-  datagram with sequence zero or the reliable stream fallback below. Its
-  payload is `[0x03][id:varint][t:varint][sub:u8][state]` where `id` is
-  the last accepted command id and `t` is the authoritative sample time in
-  nonnegative integer milliseconds. Subtype 0 carries two big-endian
-  float32 coordinates, x then y. Subtype 1 carries a varint byte length
-  followed by a UTF-8 JSON snapshot. Neither form reads or updates a
-  dictionary. The client ignores stale acknowledgements and retires pending
+  datagram with sequence zero or the reliable stream fallback below. The
+  inner payload is `[0x03][flags:u8][id:varint][t:varint][state]`. The
+  `flags` byte carries the subtype in bits 2-4. Bits 0 and 1 (id and time
+  deltas) and bits 5-7 (reserved) MUST be zero. Both `id`, the last accepted
+  command id, and `t`, the authoritative sample time in nonnegative integer
+  milliseconds, are absolute. The flags byte MUST have one of two values.
+
+  - `0x00` (subtype 0) carries two big-endian float32 coordinates, x then y.
+    For id 9, time 10 and position (1, 2), the payload is
+    `03 00 09 0a 3f 80 00 00 40 00 00 00`.
+  - `0x04` (subtype 1) carries a varint byte length followed by a UTF-8 JSON
+    snapshot. For the same id and time with state `{}`, the payload is
+    `03 04 09 0a 02 7b 7d`.
+
+  Encode and decode each datagram independently. Discard its temporary
+  state after the frame. Neither endpoint may read or update the reliable
+  stream's acknowledgement baseline or dictionaries for a datagram. On
+  fallback, encode the acknowledgement through the reliable stream's normal
+  codec so its sender and receiver advance together.
+
+  The client ignores stale acknowledgements and retires pending
   commands through the acknowledged id. This confirms the state after that
   input, without promising that every lower id arrived. A lost acknowledgement
   leaves the client waiting for a later snapshot. It does not reset a stream,

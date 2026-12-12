@@ -599,6 +599,15 @@ describe('smooth.protocol:1 OP_UPDATE_BATCH & f32 delta streams', () => {
 });
 
 describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA, BINARY)', () => {
+	it('decodes independent schema 1 snapshots with absolute ids and times', () => {
+		const xy = Buffer.from('0300090a3f80000040000000', 'hex');
+		const json = Buffer.from('0304090a027b7d', 'hex');
+		const data = { id: 9, t: 10, state: { x: 1, y: 2 } };
+		expect(Buffer.from(encodeSmooth('ack', data, new SmoothEncodeDict(() => 10)))).toEqual(xy);
+		expect(decodeSmooth(xy, new SmoothDecodeDict(), 1)).toEqual({ event: 'ack', data });
+		expect(decodeSmooth(json, new SmoothDecodeDict(), 1)).toEqual({ event: 'ack', data: { ...data, state: {} } });
+	});
+
 	it('shrinks consecutive ack.id & ack.t to 2 bytes and handles negative clock-step deltas exactly', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000]), { version: 1 });
 		const dec = new SmoothDecodeDict({ version: 1 });
