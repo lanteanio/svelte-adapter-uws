@@ -31,7 +31,6 @@ async function connect(url, topic) {
 	const frames = [];
 	ws.on('message', (data, binary) => { if (!binary) frames.push(JSON.parse(data.toString())); });
 	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-	ws.send(JSON.stringify({ type: 'hello', caps: ['seq.epoch:1'] }));
 	ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
 	await until(() => frames.some((f) => f.type === 'subscribed'), 'the subscribed ack');
 	return { ws, frames, ack: frames.find((f) => f.type === 'subscribed') };

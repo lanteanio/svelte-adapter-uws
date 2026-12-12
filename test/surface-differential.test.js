@@ -111,6 +111,10 @@ function grantHandler() {
 				const denial = await platform.subscribe(ws, msg.topic);
 				platform.send(ws, 'probe', 'granted', { topic: msg.topic, denial: denial ?? null });
 			}
+			if (msg?.type === 'epoch-probe') {
+				platform.send(ws, msg.topic, 'numbered', 1, { seq: 7 });
+				platform.send(ws, msg.topic, 'plain', 2, { seq: false, epoch: 123 });
+			}
 			if (msg?.type === 'cap-probe') {
 				const subscriptions = ws.getUserData()?.[SUBSCRIPTIONS_SLOT];
 				if (!(subscriptions instanceof Set)) throw new Error('cap probe has no subscription Set');
@@ -248,6 +252,22 @@ function clientApi(raw) {
 			if (hit === null) return { type: '(no answer)', reason: null };
 			const p = hit.parsed ?? hit;
 			return { type: p.type, reason: p.reason ?? null };
+		},
+		async epochProbe(topic, ref) {
+			raw.send({ type: 'subscribe', topic, ref });
+			const ack = await raw.waitFor((p) => p?.ref === ref && p?.type === 'subscribed' && p?.topic === topic, 2000);
+			if (ack === null) return '(no subscription)';
+			const { epoch } = ack.parsed ?? ack;
+			raw.send({ type: 'epoch-probe', topic });
+			const numbered = await raw.waitFor((p) => p?.topic === topic && p?.event === 'numbered', 2000);
+			const plain = await raw.waitFor((p) => p?.topic === topic && p?.event === 'plain', 2000);
+			if (numbered === null || plain === null) return '(missing event)';
+			const frame = numbered.parsed ?? numbered;
+			return {
+				seq: frame.seq,
+				matchesEpoch: Number.isInteger(epoch) && frame.epoch === epoch,
+				plain: plain.parsed ?? plain
+			};
 		},
 		/** Subscribe and prove whether the app/plugin hook chain was entered. */
 		async subscribeWithHookProbe(topic, ref) {
@@ -1044,6 +1064,14 @@ async function assertDifferential(adapters, scenario, firstSurface) {
 // ceiling in front of the canonical one would refuse a sub-canonical size here
 // while every armed suite and every platform-lane probe stayed green.
 const OPEN_SCENARIOS = [
+	{
+		name: 'a client without a hello receives the subscribed epoch only on numbered sends',
+		expected: { seq: 7, matchesEpoch: true, plain: { topic: 'epoch-test', event: 'plain', data: 2 } },
+		async run(surface) {
+			const client = await surface.client();
+			return client.epochProbe('epoch-test', 30);
+		}
+	},
 	{
 		name: 'an unheld observer needs base membership with a legacy marked join hook',
 		expected: { denial: 'FORBIDDEN', observerJoin: false, actualJoin: true },

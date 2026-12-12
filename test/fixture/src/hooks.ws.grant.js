@@ -97,6 +97,10 @@ export async function message(ws, { data, platform }) {
 		const denial = await platform.subscribe(ws, msg.topic);
 		platform.send(ws, 'probe', 'granted', { topic: msg.topic, denial: denial ?? null });
 	}
+	if (msg.type === 'epoch-probe') {
+		platform.send(ws, msg.topic, 'numbered', 1, { seq: 7 });
+		platform.send(ws, msg.topic, 'plain', 2, { seq: false, epoch: 123 });
+	}
 	if (msg.type === 'cap-probe') {
 		const subscriptions = ws.getUserData()?.[subscriptionsSlot];
 		if (!(subscriptions instanceof Set)) throw new Error('cap probe has no subscription Set');

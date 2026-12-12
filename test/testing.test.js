@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { once } from 'node:events';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
 let uWS;
 try {
@@ -23,6 +24,16 @@ async function connectClient(url, options) {
 		ws.on('error', reject);
 	});
 	return ws;
+}
+
+async function subscribeEpoch(ws, topic) {
+	const next = once(ws, 'message');
+	ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+	const [raw] = await next;
+	const epoch = server.platform.topicEpoch(topic);
+	expect(epoch).toBeTypeOf('number');
+	expect(JSON.parse(raw.toString())).toEqual({ type: 'subscribed', topic, ref: 1, epoch });
+	return epoch;
 }
 
 describeUWS('createTestServer', () => {
@@ -204,8 +215,7 @@ describeUWS('createTestServer', () => {
 
 		const ws = await connectClient(server.wsUrl);
 
-		ws.send(JSON.stringify({ type: 'subscribe', topic: 'todos' }));
-		await new Promise(r => setTimeout(r, 20));
+		const epoch = await subscribeEpoch(ws, 'todos');
 
 		const msgPromise = new Promise((resolve) => {
 			ws.on('message', (data) => resolve(JSON.parse(data.toString())));
@@ -213,7 +223,7 @@ describeUWS('createTestServer', () => {
 
 		server.platform.publish('todos', 'created', { id: 1, text: 'hello' });
 		const msg = await msgPromise;
-		expect(msg).toEqual({ topic: 'todos', event: 'created', data: { id: 1, text: 'hello' }, seq: 1 });
+		expect(msg).toEqual({ topic: 'todos', event: 'created', data: { id: 1, text: 'hello' }, seq: 1, epoch });
 
 		ws.close();
 	});
@@ -224,8 +234,7 @@ describeUWS('createTestServer', () => {
 
 		const ws = await connectClient(server.wsUrl);
 
-		ws.send(JSON.stringify({ type: 'subscribe', topic: 'items' }));
-		await new Promise(r => setTimeout(r, 20));
+		const epoch = await subscribeEpoch(ws, 'items');
 
 		const messages = [];
 		ws.on('message', (data) => messages.push(JSON.parse(data.toString())));
@@ -234,12 +243,10 @@ describeUWS('createTestServer', () => {
 		items.created({ id: 1 });
 		items.updated({ id: 1, name: 'changed' });
 		items.deleted({ id: 1 });
-		await new Promise(r => setTimeout(r, 50));
-
-		expect(messages).toHaveLength(3);
-		expect(messages[0]).toEqual({ topic: 'items', event: 'created', data: { id: 1 }, seq: 1 });
-		expect(messages[1]).toEqual({ topic: 'items', event: 'updated', data: { id: 1, name: 'changed' }, seq: 2 });
-		expect(messages[2]).toEqual({ topic: 'items', event: 'deleted', data: { id: 1 }, seq: 3 });
+		await vi.waitFor(() => expect(messages).toHaveLength(3));
+		expect(messages[0]).toEqual({ topic: 'items', event: 'created', data: { id: 1 }, seq: 1, epoch });
+		expect(messages[1]).toEqual({ topic: 'items', event: 'updated', data: { id: 1, name: 'changed' }, seq: 2, epoch });
+		expect(messages[2]).toEqual({ topic: 'items', event: 'deleted', data: { id: 1 }, seq: 3, epoch });
 
 		ws.close();
 	});
