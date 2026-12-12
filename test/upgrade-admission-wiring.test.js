@@ -24,17 +24,27 @@ let server;
 // main-lane upgrade.
 async function attemptUpgrade(url, subprotocol, headers) {
 	const { WebSocket } = await import('ws');
-	return await new Promise((resolve) => {
+	return await new Promise((resolve, reject) => {
 		const ws = new WebSocket(url, subprotocol || undefined, headers ? { headers } : undefined);
 		const result = { opened: false, status: null, body: '', headers: null, ws: null };
 		ws.on('open', () => { result.opened = true; result.ws = ws; resolve(result); });
 		ws.on('unexpected-response', (_req, res) => {
+			// Handling the refusal transfers cleanup to us. Keep the socket
+			// reference while the response still owns it and close it after the body.
+			const socket = res.socket;
 			result.status = res.statusCode;
 			result.headers = res.headers;
 			const chunks = [];
 			res.on('data', (c) => chunks.push(c));
-			res.on('end', () => { result.body = Buffer.concat(chunks).toString('utf8'); resolve(result); });
-			res.on('error', () => { result.body = Buffer.concat(chunks).toString('utf8'); resolve(result); });
+			res.on('end', () => {
+				socket.destroy();
+				result.body = Buffer.concat(chunks).toString('utf8');
+				resolve(result);
+			});
+			res.on('error', (err) => {
+				socket.destroy();
+				reject(err);
+			});
 		});
 		ws.on('error', () => {
 			if (result.status === null && !result.opened) resolve(result);
