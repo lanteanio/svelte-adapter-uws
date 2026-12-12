@@ -725,9 +725,8 @@ export function createReplay(options = {}) {
 		state.newer = null;
 	}
 
-	/** Refresh recency without rewriting a hash entry. @param {TopicState} state */
-	function touchTopicState(state) {
-		if (newest === state) return;
+	/** Promote a non-head topic without rewriting a hash entry. @param {TopicState} state */
+	function promoteTopic(state) {
 		unlinkTopic(state);
 		appendTopic(state);
 	}
@@ -740,7 +739,7 @@ export function createReplay(options = {}) {
 	 */
 	function touchTopic(topic) {
 		const state = topics.get(topic);
-		if (state !== undefined) touchTopicState(state);
+		if (state !== undefined && state !== newest) promoteTopic(state);
 	}
 
 	// Topics whose first publish is still inside platform.publish. They do not
@@ -910,7 +909,16 @@ export function createReplay(options = {}) {
 		const last = state.delivery;
 		if (last === null || last.epoch !== state.epoch) state.delivery = noteDelivered(state.topic, state.epoch, seq);
 		else if (seq > last.seq) last.seq = seq;
-		syncPlatformEpoch(platform, state.topic, state.epoch, state, reservation);
+		// Successful writes always have a ring. Synchronize directly without
+		// the vacant-token bookkeeping. The provider getter can still retire,
+		// replace or rotate the generation, so recheck it before calling.
+		const epoch = state.epoch;
+		try {
+			const sync = platform[WS_SYNC_TOPIC_EPOCH];
+			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+				sync.call(platform, state.topic, epoch);
+			}
+		} catch { /* best effort */ }
 	}
 
 	/** @param {number} seq @param {boolean} broadcasted @returns {ReplayPublishOutcome} */
@@ -1043,27 +1051,26 @@ export function createReplay(options = {}) {
 			}
 		}
 		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
-		lastPlatform = platform;
-		touchTopicState(state);
-		// Push into the ring. start + len stays below twice the size, so one
-		// subtraction replaces the division a modulo would cost on every
-		// publish. On a caller-numbered topic, overwriting the oldest message
-		// raises the floor to its seq: seqs only grow within a generation,
-		// and a cursor below it can no longer be continued from this buffer.
-		// A counter-numbered topic keeps no floor.
+		if (lastPlatform !== platform) lastPlatform = platform;
+		if (newest !== state) promoteTopic(state);
+		// A partial ring always starts at zero. Once full, it stays full
+		// and the next write replaces the oldest row. Keep its fields for
+		// rollback and the attempted seq for reentrant delivery. On a
+		// caller-numbered topic the overwritten seq becomes the new floor.
 		const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
-		let slot = prevStart + prevLen;
-		if (slot >= maxSize) slot -= maxSize;
-		// Reuse occupied slots. Readers take a copy of the row and a nested
-		// write can replace the same slot, so keep the attempted seq local.
-		const overwritten = state.buf[slot];
-		const oldEvent = overwritten?.event, oldData = overwritten?.data, oldSeq = overwritten?.seq;
+		let slot, overwritten, oldEvent, oldData, oldSeq;
 		const next = seq !== undefined ? seq : prevSeq + 1;
 		state.seq = next;
 		if (prevLen < maxSize) {
+			slot = prevLen;
 			state.len = prevLen + 1;
 			state.buf[slot] = { seq: next, topic, event, data: snapshot };
 		} else {
+			slot = prevStart;
+			overwritten = state.buf[slot];
+			oldEvent = overwritten.event;
+			oldData = overwritten.data;
+			oldSeq = overwritten.seq;
 			if (seq !== undefined) state[CALLER_FLOOR] = oldSeq;
 			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			overwritten.seq = next;

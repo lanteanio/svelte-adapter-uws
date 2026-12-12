@@ -368,6 +368,62 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.since('fresh', 0).map((m) => m.data)).toEqual(['i']);
 	});
 
+	it.each(['normal', 'replace', 'rotate', 'throw'])('rechecks a live delivery after the epoch sync getter can %s', (action) => {
+		const topic = 'sync-getter-' + action;
+		const next = createReplay();
+		let epoch = 0xe1234567;
+		const provider = {
+			...platform,
+			topicEpoch() { return epoch; },
+			[WS_SYNC_TOPIC_EPOCH](_topic, stamp) { epoch = stamp; }
+		};
+		replay.publish(provider, topic, 'seed', 1);
+		const original = epoch;
+		let reads = 0;
+		const calls = [];
+		const wrapped = {
+			...provider,
+			get [WS_SYNC_TOPIC_EPOCH]() {
+				reads++;
+				if (action === 'replace') next.publish(provider, topic, 'new', 3);
+				if (action === 'rotate') {
+					const failed = { ...provider, publish() { throw new Error('fan-out failed'); } };
+					replay.publish(failed, topic, 'uncertain', 3);
+				}
+				if (action === 'throw') throw new Error('unavailable');
+				return function (name, stamp) {
+					calls.push([this === wrapped, name, stamp]);
+					epoch = stamp;
+				};
+			}
+		};
+		expect(replay.publish(wrapped, topic, 'outer', 2)).toMatchObject({ outcome: 'committed', seq: 2 });
+		expect(reads).toBe(1);
+		expect(calls).toEqual(action === 'normal' ? [[true, topic, original]] : []);
+		if (action === 'replace' || action === 'rotate') expect(epoch).not.toBe(original);
+		expect(epoch).toBe((action === 'replace' ? next : replay).currentEpoch(topic));
+	});
+
+	it('restores partial and wrapped odd-sized rings and refreshes topic recency on writes', () => {
+		const buffer = createReplay({ size: 3, maxTopics: 2 });
+		const failed = { publish() { throw new Error('refused'); } };
+		const send = (target, id) => buffer.publish(target, 'odd', 'row', id, { seq: id * 10 });
+		send(platform, 1);
+		expect(send(failed, 2).outcome).toBe('indeterminate');
+		expect(buffer.read('odd', 9)).toMatchObject({ complete: true, seq: 10 });
+		for (let i = 2; i <= 5; i++) send(platform, i);
+		expect(send(failed, 6).outcome).toBe('indeterminate');
+		expect(buffer.read('odd', 20)).toMatchObject({ complete: true, seq: 50 });
+		expect(buffer.since('odd', 0).map(row => row.data)).toEqual([3, 4, 5]);
+		buffer.publish(platform, 'idle', 'row', 1);
+		send(platform, 6);
+		buffer.publish(platform, 'new', 'row', 1);
+		expect(buffer.seq('idle')).toBe(0);
+		expect(buffer.since('odd', 0).map(row => row.data)).toEqual([4, 5, 6]);
+		expect(buffer.read('odd', 20).complete).toBe(false);
+		expect(buffer.read('odd', 30).complete).toBe(true);
+	});
+
 	it('rejects a stale or mixed sequence before a platform getter can clear the topic', () => {
 		replay.publish(platform, 'feed', 'seed', 1, { seq: 40 });
 		const clearing = {
