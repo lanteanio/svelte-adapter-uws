@@ -14,9 +14,12 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
 import { variantOut } from './fixture/variants.js';
+import { nativeHostError } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
+// A backslash ends the URL authority but still reaches the adapter on 20.72.
+const invalidHost = 'Host: a\\__realtime\\introspect';
 
 /**
  * @param {number} port
@@ -83,9 +86,18 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 	const warnings = () => warn.mock.calls.map((args) => String(args[0])).filter((m) => m.includes('400 Bad Request'));
 
 	it('judges the forwarded values, and does not read a Host header the URL is not built from', async () => {
-		const served = await get(server.port, ['Host: a/__realtime/introspect?', 'X-Forwarded-Host: example.com']);
+		const forwarded = 'X-Forwarded-Host: example.com';
+		const served = await get(server.port, [invalidHost, forwarded]);
 		expect(served.status).toBe(200);
+		expect(served.body).toContain('hello from ssr');
 		expect(served.body).not.toContain('appRouteReached');
+		// Some native parsers stop a slash in Host before forwarding.
+		const host = 'a/__realtime/introspect?';
+		const error = await nativeHostError(host);
+		const path = await get(server.port, ['Host: ' + host, forwarded]);
+		expect(path.status).toBe(error === null ? 200 : 400);
+		if (error !== null) expect(path.body).toBe(error);
+		expect(path.body).not.toContain('appRouteReached');
 		expect((await get(server.port, ['Host: 127.0.0.1', 'X-Forwarded-Port: 8443', 'X-Forwarded-Proto: https'])).status).toBe(200);
 	});
 
@@ -94,8 +106,9 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 	it('refuses a forwarded value that cannot be part of an origin, and warns once naming its header and setting', async () => {
 		// A refused Host header is the client's alone, so it says nothing to the
 		// operator.
-		const hostOnly = await get(server.port, ['Host: a/__realtime/introspect?']);
+		const hostOnly = await get(server.port, [invalidHost]);
 		expect(hostOnly.status).toBe(400);
+		expect(hostOnly.body).toBe('Bad Request');
 		expect(warnings(), 'a client\'s Host header is not a proxy fault').toEqual([]);
 
 		const forwarded = await get(server.port, ['Host: 127.0.0.1', 'X-Forwarded-Host: a/__realtime/introspect?']);

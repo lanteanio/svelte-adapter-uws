@@ -21,11 +21,19 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import net from 'node:net';
 import { invalidHost } from '../src/runtime/utils/request-target.js';
+import { nativeHostError } from './helpers/native-parser.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
 const BACKSLASH = String.fromCharCode(92);
+
+// Native parsers can reject a malformed Host before routing. For every
+// Host that reaches the adapter, require its own plain-text 400 body.
+/** @param {string} host */
+async function refusalBody(host) {
+	return (await nativeHostError(host)) ?? 'Bad Request';
+}
 
 /**
  * Send one request verbatim and read the whole answer.
@@ -88,7 +96,7 @@ describeUWS('the Host header on the built runtime', () => {
 		]) {
 			const answer = await get(server.port, '/', host);
 			expect(answer.status, host).toBe(400);
-			expect(answer.body, host).toBe('Bad Request');
+			expect(answer.body, host).toBe(await refusalBody(host));
 		}
 		const control = await get(server.port, '/', '127.0.0.1');
 		expect(control.status, 'the same request with a plain Host renders').toBe(200);
@@ -105,13 +113,12 @@ describeUWS('the Host header on the built runtime', () => {
 	});
 
 	it('answers 400, not 500, for a Host that cannot be part of an origin', async () => {
-		// Each used to answer 500. The grammar refuses the first four; the last
-		// three pass it, and the URL parser refuses them. The client sent every
-		// one.
+		// Of those that reach the adapter, the last three pass its authority
+		// grammar and fail during URL parsing instead.
 		for (const host of ['', 'a b', 'user@a', 'a:80:80', 'a%2f__realtime', 'a:99999', '[1:2:3]']) {
 			const answer = await get(server.port, '/', host);
 			expect(answer.status, JSON.stringify(host)).toBe(400);
-			expect(answer.body, JSON.stringify(host)).toBe('Bad Request');
+			expect(answer.body, JSON.stringify(host)).toBe(await refusalBody(host));
 		}
 	});
 

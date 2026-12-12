@@ -111,7 +111,9 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 	it.each([
 		['the alias redirect', 'POST /form HTTP/1.1\r\nHost: www.example.com\r\n', 308],
 		['the alias method refusal', 'TRACE / HTTP/1.1\r\nHost: www.example.com\r\n', 405],
-		['the Host refusal', 'POST / HTTP/1.1\r\nHost: www.example.com/path\r\n', 400],
+		// A slash is refused by uWS itself since 20.72. A backslash still
+		// reaches the adapter's Host grammar and exercises its body drain.
+		['the Host refusal', 'POST / HTTP/1.1\r\nHost: www.example.com\\path\r\n', 400],
 		['the port refusal', 'POST / HTTP/1.1\r\nHost: www.example.com:99999\r\n', 400],
 		['the repeated header refusal', 'POST / HTTP/1.1\r\nHost: www.example.com\r\nOrigin: http://a.test\r\nOrigin: http://b.test\r\n', 400]
 	])('answers %s once a body still coming has arrived', async (_case, head, status) => {
