@@ -469,7 +469,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 		vi.useRealTimers();
 	});
 
-	it('bundles 3 sim-tick commands per packet (3x fewer packets) with stateful delta compression', () => {
+	it('sends nine commands in three frames with a confirmed base for each delta', () => {
 		const frames = [];
 		const dec = createCommandV2DecoderState();
 		const bundler = createCommandBundler({
@@ -483,6 +483,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 
 		for (let i = 1; i <= 9; i++) {
 			bundler.push(i, { dx: 1, dy: 0 });
+			if (i % 3 === 0) expect(bundler.acknowledge(i)).toBe(true);
 		}
 		expect(bundler.pendingCount).toBe(0);
 		expect(frames).toHaveLength(3); // 9 commands packed into 3 packets (3x reduction)
@@ -495,6 +496,63 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 		expect(decoded[2].absolute).toBe(false);
 		expect(decoded.flatMap((d) => d.entries.map((e) => e.id))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 		bundler.destroy();
+	});
+
+	it.each([[20, 9], [80, 0]])('keeps command ids exact with %i ms round trips and 50 ms flushes', (roundTripMs, relativeFrames) => {
+		vi.useFakeTimers();
+		const dec = createCommandV2DecoderState();
+		const received = [];
+		const frames = [];
+		const bundler = createCommandBundler({
+			maxBatch: 3,
+			send(payload, version) {
+				const batch = decodeSmoothCommandV2(payload, dec, version);
+				frames.push(batch.absolute);
+				received.push(...batch.entries.map((entry) => entry.id));
+				const last = batch.entries.at(-1).id;
+				setTimeout(() => bundler.acknowledge(last), roundTripMs);
+				return true;
+			}
+		});
+		const ids = Array.from({ length: 30 }, (_, i) => 20000 + i);
+		for (const id of ids) {
+			bundler.push(id, id);
+			if (bundler.pendingCount === 0) vi.advanceTimersByTime(50);
+		}
+		expect(received).toEqual(ids);
+		expect(frames).toHaveLength(10);
+		expect(frames.filter((absolute) => !absolute)).toHaveLength(relativeFrames);
+		bundler.destroy();
+		vi.runOnlyPendingTimers();
+	});
+
+	it('ignores stale confirmations, including after a declined send or a binding reset', () => {
+		const frames = [];
+		let accept = true;
+		const bundler = createCommandBundler({
+			maxBatch: 1,
+			send(payload) {
+				frames.push(payload[1]);
+				return accept;
+			}
+		});
+		bundler.push(1, 'a');
+		bundler.push(2, 'b');
+		expect(bundler.acknowledge(1)).toBe(false);
+		expect(bundler.acknowledge(3)).toBe(false);
+		expect(bundler.acknowledge(2)).toBe(true);
+		expect(bundler.acknowledge(2)).toBe(false);
+		accept = false;
+		bundler.push(3, 'c');
+		expect(bundler.acknowledge(2)).toBe(false);
+		accept = true;
+		bundler.push(4, 'd');
+		bundler.reset();
+		expect(bundler.acknowledge(4)).toBe(false);
+		bundler.push(5, 'e');
+		bundler.destroy();
+		expect(bundler.acknowledge(5)).toBe(false);
+		expect(frames).toEqual([1, 1, 0, 1, 1]);
 	});
 
 	it('flushes on flushIntervalMs timer when below maxBatch', () => {
@@ -562,7 +620,8 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 			absolute: true
 		});
 
-		// Subsequent flush returns to compact delta mode.
+		// Confirmed delivery restores compact delta mode.
+		expect(bundler.acknowledge(12)).toBe(true);
 		bundler.push(13, 'delta');
 		const d3 = decodeSmoothCommandV2(received[2], dec);
 		expect(d3).toEqual({
@@ -692,6 +751,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 		});
 
 		bundler.push(1, { dx: 1 });
+		expect(bundler.acknowledge(1)).toBe(true);
 		expect(bundler.sendCenter(10.5, -20.25)).toBe(true);
 		expect(bundler.sendCenterClear()).toBe(true);
 		expect(bundler.sendAction({ id: 7, x: 1, y: 2, angle: 0.25, data: 'select' })).toBe(true);
@@ -831,7 +891,7 @@ describe('smooth.command:2 re-entrant callbacks and command id limits', () => {
 		expect(bundler2.initialized).toBe(false);
 		expect(bundler2.push(6, 'ignored')).toBe(false);
 
-		// Case 3: re-entrant push()+flush() inside send() drains AFTER outer commit in strict delta lockstep.
+		// Case 3: re-entrant push()+flush() inside send() drains after outer commit, ahead of any acknowledgement.
 		const frames3 = [];
 		let bundler3;
 		let reentered = false;
@@ -858,7 +918,7 @@ describe('smooth.command:2 re-entrant callbacks and command id limits', () => {
 		expect(decodeSmoothCommandV2(frames3[1], dec3)).toEqual({
 			op: 'batch',
 			entries: [{ id: 2, input: 'second' }],
-			absolute: false
+			absolute: true
 		});
 		bundler3.destroy();
 

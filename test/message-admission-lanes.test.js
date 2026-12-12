@@ -129,6 +129,53 @@ describeUWS('established-message application lanes', () => {
 		expect(series.get(metricKey('queue_full', 'global'))).toBe(1);
 	});
 
+	it('never interprets a later Smooth input under the id of a shed batch', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { createCommandBundler } = await import('../src/plugins/smooth/client.js');
+		const { smoothCommandV2IngressCodec } = await import('../src/plugins/smooth/server.js');
+		const hold = deferred();
+		const seen = [];
+		const codec = smoothCommandV2IngressCodec({
+			onBatch(_ws, _target, batch) {
+				seen.push(batch);
+				if (seen.length === 1) return hold.promise;
+			}
+		});
+		registerIngress(codec.kind, codec);
+		server = await createTestServer({
+			messageAdmission: { perConnectionConcurrent: 1, maxQueue: 0 },
+			handler: { message() {} }
+		});
+		client = await connect(server.wsUrl);
+		client.ws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));
+		await client.waitFor((frame) => frame.type === 'ingress-ok');
+		client.ws.send(JSON.stringify({ type: 'ingress-bind', id: 8, kind: codec.kind, target: 'shape' }));
+		await client.waitFor((frame) => frame.type === 'ingress-bound' && frame.id === 8);
+		const bundler = createCommandBundler({
+			maxBatch: 3,
+			send(payload, version) {
+				client.ws.send(buildBinaryFrame(version, 8, 0, payload));
+				return true;
+			}
+		});
+		try {
+			// The first route holds the only permit. The transport accepts
+			// both sends, but the server never decodes the second batch.
+			for (let id = 1; id <= 6; id++) bundler.push(id, 'input-' + id);
+			await client.waitFor((frame) => frame.type === 'message-overloaded');
+			expect(seen).toHaveLength(1);
+			hold.resolve();
+			for (let id = 7; id <= 9; id++) bundler.push(id, 'input-' + id);
+			await expect.poll(() => seen.length).toBe(2);
+			expect(seen.flatMap((batch) => batch.entries)).toEqual(
+				[1, 2, 3, 7, 8, 9].map((id) => ({ id, input: 'input-' + id }))
+			);
+		} finally {
+			hold.resolve();
+			bundler.destroy();
+		}
+	});
+
 	it('rate-sheds the game publish lane before fan-out and keeps the socket open', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const { metrics, series } = captureMetrics();

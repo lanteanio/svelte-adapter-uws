@@ -421,19 +421,18 @@ export interface SmoothCommandBundlerOptions {
 	/**
 	 * Transport send callback receiving the encoded `smooth.command:2` payload
 	 * bytes and schema version (`2`). Return `true` when the transport accepted
-	 * the frame (committing `prevCmdId`), or `false` when declined/dropped (the
-	 * encoder state stays at the last committed watermark and the next flush
-	 * self-heals with `CMD_FLAG_ABSOLUTE`).
+	 * the frame (committing `prevCmdId`), or `false` to drop it without requeue.
+	 * The next batch is absolute until `acknowledge` confirms the latest send.
 	 */
-	send: (bytes: Uint8Array, schemaVersion: number) => boolean;
+	send: (bytes: Uint8Array, schemaVersion: 2) => boolean;
 	/** Maximum buffered commands before auto-flushing into one `CMD_OP_BATCH` frame (`1..4096`, default `16`). */
 	maxBatch?: number;
 	/** Optional timer-driven flush cadence in ms (`0` disables timer, default `0`). */
 	flushIntervalMs?: number;
 	/**
 	 * Number of previously sent commands (`0..16`, default `0`) kept in a ring
-	 * buffer and prepended with `CMD_FLAG_ABSOLUTE` on each batch flush so
-	 * unreliable transports survive K-packet loss with zero gaps.
+	 * buffer. A positive value forces absolute frames. A batch includes as
+	 * much history as fits beside its new commands within the 4096-entry cap.
 	 */
 	redundantCommands?: number;
 	/** Always set `CMD_FLAG_ABSOLUTE` on every batch frame (e.g. for unreliable datagrams, default `false`). */
@@ -457,6 +456,13 @@ export interface SmoothCommandBundler<Input = any> {
 	push(entry: { id: number; input: Input } | { id: number; cmd: Input }): boolean;
 	/** Flush all buffered commands into one `CMD_OP_BATCH` frame; returns whether `send` accepted it. */
 	flush(): boolean;
+	/**
+	 * Confirm delivery of the latest sent batch on this binding by its last
+	 * command id. Only then may the next ordered batch use a relative id.
+	 * Returns false for stale, duplicate or unknown ids. Reset on rebind and
+	 * discard acknowledgements belonging to an earlier binding.
+	 */
+	acknowledge(id: number): boolean;
 	/** Send a binary `CMD_OP_CENTER` (`0x02`, 9-byte payload) over the same binding. */
 	sendCenter(x: number, y: number): boolean;
 	/** Send a binary `CMD_OP_CENTER_CLEAR` (`0x03`, 1-byte payload) over the same binding. */

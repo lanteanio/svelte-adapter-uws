@@ -425,7 +425,12 @@ export function commitCommandV2EncoderState(state: SmoothCommandV2State, lastCmd
 /** Reset a `smooth.command:2` encoder or decoder state back to `{ prevCmdId: 0, initialized: false }`. */
 export function resetCommandV2State(state: SmoothCommandV2State | null | undefined): void;
 
-/** Encode a `smooth.command:2` `CMD_OP_BATCH` (`0x01`) payload. */
+/**
+ * Encode a `smooth.command:2` `CMD_OP_BATCH` (`0x01`) payload. Low-level
+ * encoders require `absolute: true` unless the peer has confirmed the
+ * current base on this ordered binding. A successful send alone cannot
+ * confirm delivery through admission control.
+ */
 export function encodeSmoothCommandBatchV2<Input = any>(
 	entries: Array<SmoothCommandV2BatchInputEntry<Input>>,
 	state?: SmoothCommandV2State | null,

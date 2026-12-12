@@ -406,5 +406,38 @@ describe('built runtime bumpInUserData and synchronous handler.js message path',
 			{ isArrayBuffer: true, isBinary: false, byteLength: textPayload.byteLength },
 			{ isArrayBuffer: true, isBinary: false, byteLength: malformedPayload.byteLength }
 		]);
+
+		// 4. A real stateful codec uses the same synchronous production path.
+		const { createCommandBundler } = await import('../src/plugins/smooth/client.js');
+		const { smoothCommandV2IngressCodec } = await import('../src/plugins/smooth/server.js');
+		const sequence = [];
+		const record = (_ws, _target, msg) => { sequence.push(msg); };
+		const smooth = smoothCommandV2IngressCodec({ onBatch: record, onAction: record, onCenter: record, onCenterClear: record });
+		ingressMod.registerIngress(smooth.kind, smooth);
+		expect(ingressMod.bindIngress(ud, ws, 10, smooth.kind, 'shape')).toBe(true);
+		const bundler = createCommandBundler({
+			maxBatch: 1,
+			send(payload, version) {
+				const frame = buildBinaryFrame(version, 10, 0, payload);
+				getUserDataCalls = 0;
+				expect(capturedBehavior.message(ws, frame.slice().buffer, true)).toBeUndefined();
+				expect(getUserDataCalls).toBe(1);
+				return true;
+			}
+		});
+		bundler.push(20000, 'first');
+		bundler.acknowledge(20000);
+		bundler.sendCenter(4, 3);
+		bundler.sendAction({ data: 'select' });
+		bundler.sendCenterClear();
+		bundler.push(20001, 'next');
+		bundler.destroy();
+		expect(sequence).toEqual([
+			{ op: 'batch', absolute: true, entries: [{ id: 20000, input: 'first' }] },
+			{ op: 'center', x: 4, y: 3 },
+			{ op: 'action', data: 'select' },
+			{ op: 'center-clear' },
+			{ op: 'batch', absolute: false, entries: [{ id: 20001, input: 'next' }] }
+		]);
 	}, 180_000);
 });

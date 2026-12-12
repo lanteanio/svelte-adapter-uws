@@ -120,3 +120,43 @@ void budgetFlag; void bytes; void errCode;
 `;
 	checkTypes(new URL('./crdt-replica-consumer.mts', import.meta.url), source);
 });
+
+it('types the action payload and acknowledgement on a Smooth command binding', () => {
+	const source = `
+import {
+	createSmoothAuthority, features, smoothCommandV2IngressCodec, registerIngress,
+	encodeSmoothActionV2, decodeSmoothCommandV2, CMD_OP_ACTION, CMD_ACTION_FLAG_XY,
+	type SmoothCommandV2ActionMessage
+} from 'svelte-adapter-uws/plugins/smooth';
+import { createCommandBundler, type SmoothCommandV2ActionOptions } from 'svelte-adapter-uws/plugins/smooth/client';
+type Input = { delta: number };
+type Select = { target: string };
+const op: 4 = CMD_OP_ACTION;
+const xy: 2 = CMD_ACTION_FLAG_XY;
+const supported: true = features.commandV2;
+const authority = createSmoothAuthority<number, Input>({ apply: (state, input) => state + input.delta });
+const codec = smoothCommandV2IngressCodec<Input, Select>({
+	authority,
+	onAction(ws, target, msg) {
+		const item: SmoothCommandV2ActionMessage<Select> = msg;
+		const op: 'action' = item.op;
+		const selected: string | undefined = item.data?.target;
+	}
+});
+registerIngress(codec.kind, codec);
+const batch = createCommandBundler<Input>({ send(bytes, version) { const schema: 2 = version; return true; } });
+batch.push(1, {delta: 2});
+batch.flush();
+const confirmed: boolean = batch.acknowledge(1);
+const msg: SmoothCommandV2ActionOptions<Select> = { data: { target: 'shape' } };
+batch.sendAction<Select>(msg);
+const payload = encodeSmoothActionV2<Select>(msg);
+const decoded = decodeSmoothCommandV2<Input, Select>(payload);
+if (decoded?.op === 'action') { const cmd: Select | undefined = decoded.data; }
+// @ts-expect-error acknowledgement ids are numbers
+batch.acknowledge('1');
+// @ts-expect-error action payload is application typed
+batch.sendAction<Select>({data: {target: 10}});
+`;
+	checkTypes(new URL('./command-wire-consumer.mts', import.meta.url), source);
+});

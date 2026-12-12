@@ -1219,11 +1219,14 @@ export function createSmoothChannel(options) {
  * optionally prepends the last `redundantCommands` (`0..16`) sent commands with
  * `CMD_FLAG_ABSOLUTE` for loss resilience over unreliable transports, and
  * commits `encoderState.prevCmdId` ONLY after `send(bytes, schemaVersion)`
- * returns truthy. Also exposes `sendCenter`, `sendCenterClear`, and `sendAction`
+ * returns truthy. Before the peer confirms that exact id via `acknowledge`,
+ * the next batch sends its first id in full. An accepted send can still be
+ * shed before the receiver decodes it. A declined batch is dropped.
+ * Also exposes `sendCenter`, `sendCenterClear`, and `sendAction`
  * for binary sub-ops on the same ingress binding.
  *
  * @param {{
- *   send: (bytes: Uint8Array, schemaVersion: number) => boolean,
+ *   send: (bytes: Uint8Array, schemaVersion: 2) => boolean,
  *   maxBatch?: number,
  *   flushIntervalMs?: number,
  *   redundantCommands?: number,
@@ -1261,7 +1264,7 @@ export function createCommandBundler(options) {
 	if (options.absolute !== undefined && typeof options.absolute !== 'boolean') {
 		throw new Error('smooth: absolute must be a boolean');
 	}
-	const alwaysAbsolute = options.absolute === true;
+	const alwaysAbsolute = options.absolute === true || redundantCommands > 0;
 
 	const encoderState = createCommandV2EncoderState();
 	/** @type {Array<{ id: number, input: any }>} */
@@ -1270,7 +1273,12 @@ export function createCommandBundler(options) {
 	let history = [];
 	let timer = null;
 	let destroyed = false;
-	let needsAbsolute = false;
+	// Only a delivery acknowledgement for this binding can establish a
+	// shared base. Clear the candidate before send so re-entrant callbacks,
+	// refusals and throws cannot revive a previous base.
+	/** @type {number | null} */
+	let awaitingAck = null;
+	let confirmed = false;
 	let flushing = false;
 	let flushRequested = false;
 	let resetEpoch = 0;
@@ -1308,8 +1316,6 @@ export function createCommandBundler(options) {
 				const fresh = pending;
 				pending = [];
 				let entries = fresh;
-				let hasRedundant = false;
-				const nonMonotoneToHistory = history.length > 0 && fresh[0].id <= history[history.length - 1].id;
 				if (redundantCommands > 0 && history.length > 0) {
 					const firstFreshId = fresh[0].id;
 					const maxPrefix = Math.min(history.length, BUNDLER_MAX_BATCH - fresh.length);
@@ -1321,32 +1327,21 @@ export function createCommandBundler(options) {
 							if (history[i].id < firstFreshId) combined.push(history[i]);
 						}
 						if (combined.length > 0) {
-							hasRedundant = true;
 							for (let i = 0; i < fresh.length; i++) combined.push(fresh[i]);
 							entries = combined;
 						}
 					}
 				}
-				const useAbsolute = alwaysAbsolute || needsAbsolute || hasRedundant || nonMonotoneToHistory;
+				const useAbsolute = alwaysAbsolute || !confirmed;
 				const prepared = prepareSmoothCommandV2({ op: 'batch', entries }, encoderState, { absolute: useAbsolute });
 				const epoch = resetEpoch;
-				let ok = false;
-				try {
-					ok = Boolean(send(prepared.bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
-				} catch (error) {
-					if (!destroyed && epoch === resetEpoch) {
-						needsAbsolute = true;
-					}
-					throw error;
-				}
-				if (!destroyed && epoch === resetEpoch) {
-					if (ok) {
-						prepared.commit();
-						needsAbsolute = false;
-						recordHistory(fresh);
-					} else {
-						needsAbsolute = true;
-					}
+				awaitingAck = null;
+				confirmed = false;
+				const ok = Boolean(send(prepared.bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
+				if (ok && !destroyed && epoch === resetEpoch) {
+					prepared.commit();
+					awaitingAck = prepared.nextPrevCmdId;
+					recordHistory(fresh);
 				}
 				result = ok;
 			} while (flushRequested && !destroyed && pending.length > 0);
@@ -1411,6 +1406,19 @@ export function createCommandBundler(options) {
 		flush,
 
 		/**
+		 * Confirm the latest sent command id for this ordered binding. Ignore
+		 * stale acknowledgements and unrelated ids without changing the base.
+		 * @param {number} id
+		 * @returns {boolean}
+		 */
+		acknowledge(id) {
+			if (awaitingAck === null || id !== awaitingAck) return false;
+			awaitingAck = null;
+			confirmed = true;
+			return true;
+		},
+
+		/**
 		 * Send a binary `CMD_OP_CENTER` (`0x02`, 9-byte payload) over the same binding.
 		 * @param {number} x
 		 * @param {number} y
@@ -1452,7 +1460,8 @@ export function createCommandBundler(options) {
 			}
 			pending = [];
 			history = [];
-			needsAbsolute = false;
+			awaitingAck = null;
+			confirmed = false;
 			resetCommandV2State(encoderState);
 		},
 
@@ -1468,7 +1477,8 @@ export function createCommandBundler(options) {
 			}
 			pending = [];
 			history = [];
-			needsAbsolute = false;
+			awaitingAck = null;
+			confirmed = false;
 			resetCommandV2State(encoderState);
 		},
 
