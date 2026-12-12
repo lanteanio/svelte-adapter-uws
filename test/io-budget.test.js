@@ -1774,6 +1774,7 @@ function assertFanoutCopyAuthority(source, functionName) {
 	const fn = namedFunction(ast, functionName);
 	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(ast, fn);
 	const gateBinding = hasDeliveryGateBinding(ast, fn);
+	const borrowedBinding = hasDeliveryGateBinding(ast, fn, 'sendBorrowedFrame');
 	const binaryValues = new Set(['payload', 'sharedPayload', 'frame']);
 	const flow = deriveBinaryFlow(fn, binaryValues);
 	const binaryCatchClauses = flow.binaryCatchClauses;
@@ -1820,6 +1821,7 @@ function assertFanoutCopyAuthority(source, functionName) {
 		}
 		if (node.type !== 'CallExpression' || !node.arguments.some((arg) => expressionCarriesBinary(arg, flow))) return;
 		if (node.callee.type === 'Identifier' && allowedConsumers.has(node.callee.name)) return;
+		if (borrowedBinding && node.callee.type === 'Identifier' && node.callee.name === 'sendBorrowedFrame') return;
 		if (nativeBrandBinding && node.callee.type === 'Identifier' &&
 			node.callee.name === 'isUint8Array' && node.arguments.length === 1) return;
 		if (node.callee.type === 'MemberExpression') {
@@ -1838,11 +1840,11 @@ function assertFanoutCopyAuthority(source, functionName) {
 
 // The delivery boundary is a counted consumer only under the name its module
 // imports: a local rebinding could route the bytes anywhere.
-function hasDeliveryGateBinding(ast, fn) {
+function hasDeliveryGateBinding(ast, fn, name = 'deliveryAuthorization') {
 	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
 		node.source.value === './delivery-authorization.js' && node.specifiers.some(specifier =>
-			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'deliveryAuthorization' &&
-			specifier.local.name === 'deliveryAuthorization'));
+			specifier.type === 'ImportSpecifier' && specifier.imported.name === name &&
+			specifier.local.name === name));
 	if (!imported) return false;
 	const localBindings = new Set();
 	walkAst(fn, node => {
@@ -1852,7 +1854,7 @@ function hasDeliveryGateBinding(ast, fn) {
 		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
 		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
 	});
-	return !localBindings.has('deliveryAuthorization');
+	return !localBindings.has(name);
 }
 
 // The imported name must resolve to one boundary built by the checked factory.
@@ -1863,8 +1865,8 @@ function assertDeliveryGateSingleton(source) {
 		node.specifiers[0].type === 'ImportSpecifier' &&
 		node.specifiers[0].imported.name === 'createDeliveryAuthorization' &&
 		node.specifiers[0].local.name === 'createDeliveryAuthorization');
-	const exported = ast.body.filter(node => node.type === 'ExportNamedDeclaration' ||
-		node.type === 'ExportDefaultDeclaration' || node.type === 'ExportAllDeclaration');
+	const exported = ast.body.filter(node => node.type === 'ExportNamedDeclaration' &&
+		node.declaration?.declarations?.some(decl => decl.id.name === 'deliveryAuthorization'));
 	const declaration = exported.length === 1 ? exported[0].declaration : null;
 	const declarator = declaration?.type === 'VariableDeclaration' && declaration.kind === 'const' &&
 		declaration.declarations.length === 1 ? declaration.declarations[0] : null;
@@ -3248,19 +3250,22 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(() => assertDeliveryGateCopyAuthority(parseFirst)).toThrow('binary branch');
 
 		// The consumers trust the boundary only under its imported name.
-		const importLine = "import { deliveryAuthorization } from './delivery-authorization.js';";
+		const fanoutImport = "import { deliveryAuthorization } from './delivery-authorization.js';";
+		const importLine = "import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';";
 		expect(PLATFORM_SOURCE).toContain(importLine);
-		expect(FANOUT_SOURCE).toContain(importLine);
+		expect(FANOUT_SOURCE).toContain(fanoutImport);
 		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';
 		for (const altered of [
 			PLATFORM_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';"),
 			PLATFORM_SOURCE.replace(importLine, "import { other as deliveryAuthorization } from './delivery-authorization.js';"),
+			PLATFORM_SOURCE.replace(method, method + '\n const sendBorrowedFrame = (ws, f) => f.slice();'),
+			PLATFORM_SOURCE.replace(importLine, fanoutImport),
 			PLATFORM_SOURCE.replace(method, method + '\n const deliveryAuthorization = { send: (ws, f) => f.slice() };')
 		]) {
 			expect(altered).not.toBe(PLATFORM_SOURCE);
 			expect(() => assertFanoutCopyAuthority(altered, 'publishWire')).toThrow('uncounted consumer');
 		}
-		const alteredSend = FANOUT_SOURCE.replace(importLine, "import { deliveryAuthorization } from './elsewhere.js';");
+		const alteredSend = FANOUT_SOURCE.replace(fanoutImport, "import { deliveryAuthorization } from './elsewhere.js';");
 		expect(() => assertSendCopyAuthority(alteredSend)).toThrow('uncounted call boundary');
 		const otherGate = PLATFORM_SOURCE.replace(
 			'deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }',
