@@ -1,9 +1,5 @@
 # Reference queries
 
-Generated from the adapter's signal manifest by `scripts/generate-observability.js`.
-Do not edit by hand - a test regenerates this file and fails if it differs, so a new
-metric cannot ship without an entry here.
-
 These assume you scrape [`platform.metricsSnapshot()`](../../README.md#cluster-wide-metrics),
 which returns one already-merged document for one deployment target. Add the scrape target
 label `adapter="svelte-adapter-uws"`; the rules correlate each adapter target with its own

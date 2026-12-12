@@ -10,14 +10,14 @@ import {
 	TELEMETRY_LEVELS,
 	validateObservabilityContract
 } from '../src/observability.js';
-import { renderContract, renderTypes } from '../scripts/generate-observability.js';
+import { validateContract } from '../scripts/generate-observability.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8')
 	.replace(/\r\n/g, '\n');
 
 describe('public observability contract', () => {
 	it('is complete, versioned, and fail-closed', () => {
-		expect(OBSERVABILITY_SCHEMA_VERSION).toBe(1);
+		expect(OBSERVABILITY_SCHEMA_VERSION).toBe(TELEMETRY_CONTRACT.schemaVersion);
 		expect(validateObservabilityContract()).toEqual([]);
 		expect(TELEMETRY_LEVELS).toEqual(['debug', 'info', 'warn', 'error', 'fatal']);
 		expect(Object.keys(DATA_CLASSES)).toEqual([
@@ -144,15 +144,18 @@ describe('public observability contract', () => {
 		expect(validateObservabilityContract()).toEqual([]);
 	});
 
-	it('generates the public document and ships the typed entry point', () => {
-		expect(read('docs/observability.md')).toBe(renderContract());
-		expect(read('src/observability.generated.d.ts')).toBe(renderTypes());
+	it('checks documented fields against the manifest and ships the typed entry point', () => {
+		const document = read('docs/observability.md');
+		expect(validateContract('A revised introduction.\n\n' + document)).toEqual([]);
+		const name = SIGNALS[0].name;
+		expect(validateContract(document.replaceAll(name, 'wrong_metric')))
+			.toContain('Missing or incorrect observability fields for ' + name);
 		const pkg = JSON.parse(read('package.json'));
 		expect(pkg.exports['./observability']).toEqual({
 			types: './src/observability.d.ts',
 			default: './src/observability.js'
 		});
-		// The generated contract lives under docs/, which the docs entry publishes.
+		// The public contract lives under docs/, which the docs entry publishes.
 		expect(pkg.files).toContain('docs');
 		const declarations = read('src/observability.d.ts');
 		for (const name of [

@@ -216,8 +216,9 @@ and has no config:
 - **check-related-projects** - the examples use valid extension imports. When
   given sibling manifests, the check also verifies both package names and the
   extensions admission export.
-- **generate-observability --check** - public observability prose, reference
-  queries, and literal declaration types match the runtime signal manifest.
+- **generate-observability --check** - the signal manifest agrees with the
+  documented fields, PromQL examples and public literal types. Derived queries
+  match the recording rules in `examples/observability/rules.yml`.
 - **check-types** - every `exports` target exists, every `types` condition is a
   real `.d.ts`, every target is covered by the `files` publish allowlist, and
   every named runtime export has a matching declaration. This is what catches
