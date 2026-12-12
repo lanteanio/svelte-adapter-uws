@@ -15,6 +15,7 @@ import {
 	hasMultipleWorkers
 } from '../src/runtime/handler/cluster-sequence-policy.js';
 import { stampSeq, stampSeqValue } from '../src/runtime/utils/epoch.js';
+import { snapshotBatchEntries } from '../src/runtime/utils/publish-options.js';
 
 describe('cluster sequence authority policy', () => {
 	const cluster = { totalWorkers: 3, ioWorkers: 2 };
@@ -194,6 +195,47 @@ describe('cluster sequence authority policy', () => {
 		}
 	});
 
+	it('checks the exact options handed to delivery, once per entry, before touching payloads', () => {
+		const reads = [];
+		const onCommit = () => {};
+		const options = Object.create({
+			get seq() { reads.push('seq'); return 41; },
+			get epoch() { reads.push('epoch'); return 3; },
+			get relay() { reads.push('relay'); return false; },
+			get compress() { reads.push('compress'); return true; },
+			get jitterMs() { reads.push('jitterMs'); return 12; },
+			get onCommit() { reads.push('onCommit'); return onCommit; }
+		});
+		const entry = options => ({
+			topic: 't', event: 'e', options,
+			get data() { throw new Error('premature payload read'); }
+		});
+		const checked = [];
+		const capture = messages => snapshotBatchEntries(messages, undefined, snap => {
+			checked.push(snap);
+			assertClusterSequenceAuthority(snap, cluster);
+		});
+		const { entries } = capture([entry({ seq: false }), entry(options)]);
+		expect(reads).toEqual(['seq', 'epoch', 'relay', 'compress', 'jitterMs', 'onCommit']);
+		expect(checked).toHaveLength(2);
+		expect(entries).toHaveLength(checked.length);
+		expect(checked[1]).toEqual({ seq: 41, epoch: 3, relay: false, compress: true, jitterMs: 12, onCommit });
+		expect(checked[1]).not.toBe(options);
+		for (const [i, row] of entries.entries()) expect(row.options).toBe(checked[i]);
+
+		const tooLarge = 2n ** 53n;
+		for (const [last, reason] of [
+			[undefined, CLUSTER_SEQUENCE_ERROR],
+			[{ seq: true }, CLUSTER_SEQUENCE_ERROR],
+			[{ seq: tooLarge, relay: true }, CLUSTER_SEQUENCE_ERROR],
+			[{ seq: tooLarge, relay: false }, /safe-integer range/]
+		]) {
+			checked.length = 0;
+			expect(() => capture([entry({ seq: false }), entry({ seq: 7, relay: false }), entry(last)])).toThrow(reason);
+			expect(checked).toHaveLength(3);
+		}
+	});
+
 	it('guards every production sequence-stamping entry point before mutation', () => {
 		const read = (relative) =>
 			readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -360,19 +402,18 @@ describe('cluster sequence authority policy', () => {
 		// batch() snapshots each message's option fields once and judges the
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
-		expect(loopBatch).toContain(': { seq: o.seq, epoch: resolvePublishEpoch(o.epoch), relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
-		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
-		expect(loopBatch.indexOf('assertClusterSequenceAuthority(snap);'),
-			'batch must vet every snapshot before the first publish')
-			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
-		expect(loopBatch).toContain('let snap = snapshots[i];');
-		expect(loopBatch).toContain('builtinPublish.call(platform, topic, event, data, snap)');
-		// The topology check above short-circuits on a single worker without
-		// reading the value, so the pre-pass has to ask the value question
-		// itself or the all-or-nothing promise holds only in a cluster.
-		expectStatement(loopBatch, 'assertStampableSeq(snap?.seq);', 'batch asks the value question itself');
-		expect(loopBatch.indexOf('assertStampableSeq('), 'batch must vet every value before the first publish')
-			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
+		const capture = 'const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);';
+		expectStatement(loopBatch, capture, 'batch supplies the cluster guard to the shared pre-pass');
+		for (const call of ['entries.map(', 'deliveryAuthorization.begin(', 'builtinPublish.call(platform,']) {
+			expect(codeLineIndex(loopBatch, capture), 'batch must vet every entry before ' + call)
+				.toBeLessThan(codeLineIndex(loopBatch, call));
+		}
+		expectStatementBlockCount(loopBatch, [
+			'const captured = entries.map(({ topic, event, message, options }) => {',
+			'let snap = options;'
+		], 1, 'deferred delivery captures the vetted options');
+		expectStatement(loopBatch, 'let snap = entries[i].options;', 'batch uses the vetted snapshot');
+		expectStatement(loopBatch, 'results.push(builtinPublish.call(platform, topic, event, data, snap));', 'batch publishes that snapshot');
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp, the monotone-max branch, and the
 		// relay filter all consume the captured values.
