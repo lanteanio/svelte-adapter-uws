@@ -11,7 +11,7 @@
  * The socket here is a deliberately minimal protocol client, not a port of
  * client.js:
  *
- *   - `hello` advertises ONLY the cursor codec capabilities. Without 'batch'
+ *   - `hello` advertises cursor codecs and liveness. Without 'batch'
  *     the server never sends batch envelopes here, and without 'lease' flow
  *     control never activates - this socket's egress is a throttled viewport
  *     rect, nothing worth windowing - so neither demux arm exists.
@@ -21,10 +21,9 @@
  *     snapshot installs the cursor tap and returns the catalog in either case.
  *   - No resume/session state: cursors are ephemeral presence. A reconnect
  *     re-requests the snapshot and rebuilds state from scratch.
- *   - Reconnect uses the shared backoff curve, and a 30s liveness check
- *     recycles the socket when nothing (data or control) arrived for 150s -
- *     mirroring the main connection's zombie detection so a half-dead cursor
- *     socket cannot stall silently.
+ *   - The main connection and the worker share close-code handling and
+ *     drain windows. Quiet sockets use negotiated liveness probes, with
+ *     a 150s inactivity timeout when the server does not confirm support.
  *   - Per-connection wire state (topic-id map, short-id decode dictionary)
  *     resets on every (re)connect, in lock-step with the server's fresh
  *     encoder dictionary.
@@ -52,7 +51,7 @@
  * @module svelte-adapter-uws/plugins/cursor/cursor-worker
  */
 
-import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, nextReconnectDelay } from '../../client-runtime.js';
+import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
@@ -72,7 +71,7 @@ export const CURSOR_SUBPROTOCOL = 'svelte-realtime-cursor';
 const TOPIC_PREFIX = '__cursor:';
 const RECONNECT_BASE_MS = 3000;
 const RECONNECT_MAX_MS = 300000;
-const ZOMBIE_CHECK_MS = 30000;
+const PROBE_TIMEOUT_MS = 15000;
 const SERVER_TIMEOUT_MS = 150000;
 const VIEWPORT_WIRE_MIN_INTERVAL_MS = 100;
 const MAX_FRAME_BYTES = 1048576;
@@ -152,7 +151,11 @@ export function attachCursorWorker(scope) {
 	let ws = null;
 	let attempt = 0;
 	let reconnectTimer = null;
-	let zombieTimer = null;
+	let idleTimer = null;
+	let idleMs = SERVER_TIMEOUT_MS;
+	let probeDeadline = 0;
+	/** @type {ReturnType<typeof drainAdvisory>} */
+	let advisory = null;
 	let sweepTimer = null;
 	let rosterTimer = null;
 	let feedTimer = null;
@@ -210,7 +213,8 @@ export function attachCursorWorker(scope) {
 	}
 
 	function handleWireMessage(raw) {
-		lastServerMessage = now();
+		lastServerMessage = monotonicNow();
+		probeDeadline = 0;
 		if (raw instanceof ArrayBuffer) {
 			if (raw.byteLength > MAX_FRAME_BYTES) return;
 			const parsed = parseBinaryFrame(new Uint8Array(raw));
@@ -224,6 +228,18 @@ export function attachCursorWorker(scope) {
 		let msg;
 		try { msg = JSON.parse(raw); } catch { return; }
 		if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return;
+		if (msg.type === 'reconnect') {
+			advisory = drainAdvisory(msg) ?? advisory;
+			return;
+		}
+		if (msg.type === 'liveness' || (msg.type === 'hello-ok' && msg.liveness === true)) {
+			if (idleMs === SERVER_TIMEOUT_MS) {
+				idleMs = 30000 + randomFloat() * 5000;
+				clearTimer(idleTimer);
+				idleTimer = setTimer(checkIdle, idleMs);
+			}
+			return;
+		}
 		if (awaitingBase && msg.topic === topic && msg.ref === 1) {
 			if (msg.type === 'subscribed') {
 				awaitingBase = false;
@@ -257,13 +273,57 @@ export function attachCursorWorker(scope) {
 		if (reconnectTimer !== null) { clearTimer(reconnectTimer); reconnectTimer = null; }
 	}
 
-	function scheduleReconnect() {
+	function clearIdle() {
+		if (idleTimer !== null) clearTimer(idleTimer);
+		idleTimer = null;
+		probeDeadline = 0;
+		idleMs = SERVER_TIMEOUT_MS;
+	}
+
+	function checkIdle() {
+		idleTimer = null;
+		if (ws?.readyState !== 1) return;
+		const mono = monotonicNow();
+		const elapsed = mono - lastServerMessage;
+		if (probeDeadline === 0 && elapsed < idleMs) {
+			idleTimer = setTimer(checkIdle, Math.ceil(idleMs - elapsed));
+			return;
+		}
+		// A timer delayed by background suspension cannot establish that the
+		// peer went silent. Give a fresh probe its own reply window.
+		if (idleMs !== SERVER_TIMEOUT_MS && (probeDeadline === 0 || mono > probeDeadline + 5000)) {
+			try {
+				ws.send('{"type":"liveness"}');
+				probeDeadline = mono + PROBE_TIMEOUT_MS;
+				idleTimer = setTimer(checkIdle, PROBE_TIMEOUT_MS);
+				return;
+			} catch { /* recycle below */ }
+		}
+		// A silent transport might never complete the closing handshake.
+		closeSocket();
+		scheduleReconnect();
+	}
+
+	/** @param {number} [code] */
+	function scheduleReconnect(code) {
 		if (phase !== 'running' || reconnectTimer !== null) return;
-		const delay = nextReconnectDelay(RECONNECT_BASE_MS, RECONNECT_MAX_MS, attempt++);
+		const cls = classifyCloseCode(code);
+		if (cls === 'TERMINAL') {
+			stopRuntime();
+			phase = 'paused';
+			postRoster();
+			if (feedRate > 0) postFeed();
+			return;
+		}
+		if (cls === 'THROTTLE') attempt = Math.max(attempt, 5);
+		const delay = advisory && monotonicNow() < advisory.deadline
+			? dispersedReconnectDelay(advisory.afterMs, advisory.windowMs)
+			: nextReconnectDelay(RECONNECT_BASE_MS, RECONNECT_MAX_MS, attempt++);
 		reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, delay);
 	}
 
 	function connect() {
+		advisory = null;
 		if (phase !== 'running') return;
 		// Fresh per-connection wire state, in lock-step with the server's new
 		// encoder dictionary and topic-id space. The smoother resets with it:
@@ -285,7 +345,8 @@ export function attachCursorWorker(scope) {
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
 			attempt = 0;
-			lastServerMessage = now();
+			lastServerMessage = monotonicNow();
+			idleTimer = setTimer(checkIdle, idleMs);
 			// The time and stream capabilities are advertised only when this
 			// pipeline smooths: stamped frames cost one extra byte steady-state a
 			// non-smoothing canvas would pay for and never read, and the temporal
@@ -293,8 +354,8 @@ export function attachCursorWorker(scope) {
 			sock.send(JSON.stringify({
 				type: 'hello',
 				caps: smoother
-					? [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM]
-					: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT]
+					? [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, 'liveness:1']
+					: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1']
 			}));
 			// This socket needs its own base grant when the app subscribes to
 			// the base topic. A public observer can request the snapshot directly.
@@ -308,15 +369,17 @@ export function attachCursorWorker(scope) {
 			sendViewportWire();
 		};
 		sock.onmessage = (ev) => { if (ws === sock) handleWireMessage(ev.data); };
-		sock.onclose = () => {
+		sock.onclose = (ev) => {
 			if (ws !== sock) return;
 			ws = null;
-			scheduleReconnect();
+			clearIdle();
+			scheduleReconnect(ev?.code);
 		};
 		sock.onerror = () => { /* onclose follows and owns recovery */ };
 	}
 
 	function closeSocket() {
+		clearIdle();
 		const sock = ws;
 		ws = null;
 		if (sock) {
@@ -464,7 +527,6 @@ export function attachCursorWorker(scope) {
 
 	function stopRuntime() {
 		clearReconnect();
-		if (zombieTimer !== null) { clearIntervalTimer(zombieTimer); zombieTimer = null; }
 		if (rosterTimer !== null) { clearIntervalTimer(rosterTimer); rosterTimer = null; }
 		if (sweepTimer !== null) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
 		if (feedTimer !== null) { clearIntervalTimer(feedTimer); feedTimer = null; }
@@ -494,12 +556,6 @@ export function attachCursorWorker(scope) {
 		phase = 'running';
 		smoother = smoothCfg ? createSmoother(smoothCfg) : null;
 		connect();
-		zombieTimer = setIntervalTimer(() => {
-			if (ws && ws.readyState === 1 && now() - lastServerMessage > SERVER_TIMEOUT_MS) {
-				// Half-dead socket: close and let the reconnect path recycle it.
-				try { ws.close(); } catch { /* already closing */ }
-			}
-		}, ZOMBIE_CHECK_MS);
 		rosterTimer = setIntervalTimer(() => {
 			if (sweepRoster(state)) {
 				if (smoother) smoother.compact(state.positionMap);

@@ -1,3 +1,5 @@
+import { REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
+
 // Injectable runtime environment for the BROWSER client bundle: the clock, RNG
 // and timers that the client reads through named helpers instead of touching the
 // native primitives directly. The same helper names and env shape as the
@@ -68,6 +70,47 @@ export const clearTimer = (h) => current.timers.clear(h);
 export const clearIntervalTimer = (h) => current.timers.clearInterval(h);
 export const microtask = (cb) => current.timers.queueMicrotask(cb);
 export const effectiveTimeZone = () => current.tz;
+
+export const UNAUTHORIZED_CLOSE_CODE = 4401;
+
+/**
+ * Classify a WebSocket close code into one of three reconnect behaviors.
+ *
+ * - `'TERMINAL'`: the server has permanently rejected this client.
+ *   Reconnecting would be pointless. The client store transitions to a
+ *   permanently-closed state and stops trying. Codes: 1008 (policy
+ *   violation), 4401 (unauthorized), 4403 (forbidden).
+ * - `'THROTTLE'`: the server is rate-limiting. Reconnect is still
+ *   attempted but the client jumps ahead in the backoff curve to avoid
+ *   hammering a busy server. Code: 4429 (too many requests).
+ * - `'RETRY'`: every other code, including normal closes (1000/1001) and
+ *   abnormal ones (1006/1011/1012). The client reconnects with the
+ *   standard backoff curve.
+ *
+ * Pure: no I/O, no globals. Suitable for unit tests.
+ *
+ * @param {number | undefined} code
+ * @returns {'TERMINAL' | 'THROTTLE' | 'RETRY'}
+ */
+export function classifyCloseCode(code) {
+	if (code === 1008) return 'TERMINAL';
+	if (typeof code !== 'number' || code < UNAUTHORIZED_CLOSE_CODE) return 'RETRY';
+	if (code === UNAUTHORIZED_CLOSE_CODE || code === REVOCATION_CLOSE_CODE) return 'TERMINAL';
+	if (code === 4429) return 'THROTTLE';
+	return 'RETRY';
+}
+
+/**
+ * Keep a drain window until close, with five seconds of grace. A later
+ * unrelated disconnect must use the ordinary reconnect backoff.
+ * @param {any} msg
+ */
+export function drainAdvisory(msg) {
+	const windowMs = msg.windowMs;
+	if (typeof windowMs !== 'number' || !(windowMs > 0)) return null;
+	const afterMs = typeof msg.afterMs === 'number' && msg.afterMs > 0 ? msg.afterMs : 0;
+	return { afterMs, windowMs, deadline: monotonicNow() + afterMs + windowMs + 5000 };
+}
 
 /**
  * Compute the next reconnect delay using exponential backoff with

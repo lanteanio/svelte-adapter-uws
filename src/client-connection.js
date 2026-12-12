@@ -9,7 +9,7 @@
 import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
-import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
+import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
@@ -568,10 +568,6 @@ function failureDiagnosticText(diagnosticReason) {
 	return { diagnosticReason, reason: diagnosticReason };
 }
 
-// Close codes that indicate the server has permanently rejected this client.
-// Reconnecting would be pointless (credentials invalid, policy violation, etc.).
-const UNAUTHORIZED_CLOSE_CODE = 4401;
-
 /**
  * How long one connection attempt may take - the auth preflight, or the
  * WebSocket handshake - before it is abandoned and handed to the ordinary
@@ -590,32 +586,7 @@ export const ATTEMPT_TIMEOUT_MS = 15_000;
 // close contract the server reads too.
 const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
 
-/**
- * Classify a WebSocket close code into one of three reconnect behaviors.
- *
- * - `'TERMINAL'`: the server has permanently rejected this client.
- *   Reconnecting would be pointless. The client store transitions to a
- *   permanently-closed state and stops trying. Codes: 1008 (policy
- *   violation), 4401 (unauthorized), 4403 (forbidden).
- * - `'THROTTLE'`: the server is rate-limiting. Reconnect is still
- *   attempted but the client jumps ahead in the backoff curve to avoid
- *   hammering a busy server. Code: 4429 (too many requests).
- * - `'RETRY'`: every other code, including normal closes (1000/1001) and
- *   abnormal ones (1006/1011/1012). The client reconnects with the
- *   standard backoff curve.
- *
- * Pure: no I/O, no globals. Suitable for unit tests.
- *
- * @param {number | undefined} code
- * @returns {'TERMINAL' | 'THROTTLE' | 'RETRY'}
- */
-export function classifyCloseCode(code) {
-	if (code === 1008) return 'TERMINAL';
-	if (typeof code !== 'number' || code < UNAUTHORIZED_CLOSE_CODE) return 'RETRY';
-	if (code === UNAUTHORIZED_CLOSE_CODE || code === REVOCATION_CLOSE_CODE) return 'TERMINAL';
-	if (code === 4429) return 'THROTTLE';
-	return 'RETRY';
-}
+export { classifyCloseCode };
 
 /**
  * @param {import('./client.js').ConnectOptions} options
@@ -1294,23 +1265,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					return;
 				}
 				if (msg.type === 'reconnect') {
-					// Server drain advisory: it is about to close this socket (it is
-					// draining or restarting) and wants us to reconnect on a jittered
-					// schedule so a whole fleet does not stampede the replacement in one
-					// backoff window. Each client rolls its own delay in
-					// [afterMs, afterMs + windowMs) - the frame advertises the WINDOW, not
-					// a pre-rolled offset. We only STASH it here; the dispersed reconnect
-					// is armed in onclose when the close actually arrives.
-					const windowMs = typeof msg.windowMs === 'number' && msg.windowMs > 0 ? msg.windowMs : 0;
-					if (windowMs > 0) {
-						const afterMs = typeof msg.afterMs === 'number' && msg.afterMs > 0 ? msg.afterMs : 0;
-						// Validity grace: honor the advisory only if the server's close lands
-						// within the dispersal window plus this slack, so a stray advisory
-						// whose close never comes goes stale instead of deferring a genuine
-						// later reconnect.
-						const graceMs = 5000;
-						reconnectAdvisory = { afterMs, windowMs, deadline: now() + afterMs + windowMs + graceMs };
-					}
+					reconnectAdvisory = drainAdvisory(msg) ?? reconnectAdvisory;
 					return;
 				}
 				if (msg.type === 'liveness') {
@@ -1390,7 +1345,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			// node, not backing off a failure.
 			const advisory = reconnectAdvisory;
 			reconnectAdvisory = null;
-			if (advisory && now() < advisory.deadline) {
+			if (advisory && monotonicNow() < advisory.deadline) {
 				failureStore.set({ kind: 'ws-close', class: 'DRAIN', code, ...failureDiagnosticText(reason) });
 				if (!currentAttempt(generation)) return;
 				resetBackoff();

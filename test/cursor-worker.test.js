@@ -37,9 +37,9 @@ class MockWebSocket {
 		sockets.push(this);
 	}
 	send(s) { this.sent.push(s); }
-	close() {
+	close(code) {
 		this.readyState = 3;
-		if (this.onclose) this.onclose({});
+		if (this.onclose) this.onclose({ code });
 	}
 	open() {
 		this.readyState = 1;
@@ -125,11 +125,11 @@ describe('handshake', () => {
 		expect(CURSOR_SUBPROTOCOL).toBe(CURSOR_LANE_SUBPROTOCOL);
 	});
 
-	it('on open sends hello with ONLY the codec caps, then the snapshot request - and never a wire subscribe', () => {
+	it('on open sends hello with the cursor and liveness caps, then the snapshot request - and never a wire subscribe', () => {
 		const { ctrl, sock } = boot();
 		sock().open();
 		const frames = sentJson(sock());
-		expect(frames[0]).toEqual({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT] });
+		expect(frames[0]).toEqual({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1'] });
 		expect(frames[1]).toEqual({ type: 'cursor-snapshot', topic: 't' });
 		ctrl.handleMessage({ type: 'viewport', rect: { x: 0, y: 0, w: 10, h: 10, zoom: 1 } });
 		expect(sentJson(sock()).some((f) => f && (f.type === 'subscribe' || f.type === 'subscribe-batch'))).toBe(false);
@@ -337,6 +337,66 @@ describe('connection lifecycle', () => {
 		const frames = sentJson(sockets[1]);
 		expect(frames[0].type).toBe('hello');
 		expect(frames[1]).toEqual({ type: 'cursor-snapshot', topic: 't' });
+	});
+
+	it.each([4401, 4403, 1008])('stops the worker on terminal close %i even during a drain', (code) => {
+		const { ctrl, sock } = boot();
+		openWithBoard(ctrl, sock());
+		sock().message(JSON.stringify({ type: 'reconnect', windowMs: 1000 }));
+		sock().close(code);
+		vi.advanceTimersByTime(60_000);
+		expect(sockets).toHaveLength(1);
+		expect(ctrl._state.positionMap.size).toBe(0);
+		expect(ctrl._phase).toBe('paused');
+	});
+
+	it('honors a fresh drain window once, starting at close, and expires a stale one', () => {
+		const { sock } = boot();
+		sock().open();
+		const advisory = JSON.stringify({ type: 'reconnect', afterMs: 8000, windowMs: 1000 });
+		sock().message(advisory);
+		vi.advanceTimersByTime(10_000);
+		expect(sockets).toHaveLength(1);
+		sock().close(1001);
+		vi.advanceTimersByTime(7999);
+		expect(sockets).toHaveLength(1);
+		vi.advanceTimersByTime(1001);
+		expect(sockets).toHaveLength(2);
+		sock().open();
+		sock().message(advisory);
+		vi.advanceTimersByTime(15_000);
+		sock().close(1001);
+		vi.advanceTimersByTime(4000);
+		expect(sockets).toHaveLength(3);
+	});
+
+	it('backs off after a throttled close', () => {
+		const { sock } = boot();
+		sock().open();
+		sock().close(4429);
+		vi.advanceTimersByTime(60_000);
+		expect(sockets).toHaveLength(1);
+		vi.advanceTimersByTime(140_000);
+		expect(sockets).toHaveLength(2);
+	});
+
+	it.each([{ type: 'liveness' }, { type: 'hello-ok', liveness: true }])('probes only after confirmation, accepts any reply, and resets on reconnect (%j)', (confirmation) => {
+		const { sock } = boot();
+		const probes = () => sentJson(sock()).filter((f) => f.type === 'liveness').length;
+		sock().open();
+		vi.advanceTimersByTime(40_000);
+		expect(probes()).toBe(0);
+		sock().message(JSON.stringify(confirmation));
+		vi.advanceTimersByTime(35_000);
+		expect(probes()).toBe(1);
+		sock().message(JSON.stringify({ topic: '__cursor:t', event: 'remove', data: { key: 'p' } }));
+		vi.advanceTimersByTime(35_000);
+		expect(probes()).toBe(2);
+		vi.advanceTimersByTime(20_000);
+		expect(sockets).toHaveLength(2);
+		sock().open();
+		vi.advanceTimersByTime(40_000);
+		expect(probes()).toBe(0);
 	});
 
 	it('recycles a half-dead socket via the zombie check', () => {

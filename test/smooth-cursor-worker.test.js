@@ -138,14 +138,14 @@ describe('smoothing handshake', () => {
 		sock().open();
 		expect(sentJson(sock())[0]).toEqual({
 			type: 'hello',
-			caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM]
+			caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, 'liveness:1']
 		});
 	});
 
 	it('a non-smoothing worker keeps the lean caps and no smoother', () => {
 		const { ctrl, sock } = boot({ smooth: null });
 		sock().open();
-		expect(sentJson(sock())[0]).toEqual({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT] });
+		expect(sentJson(sock())[0]).toEqual({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1'] });
 		expect(ctrl._smoother).toBe(null);
 	});
 });
