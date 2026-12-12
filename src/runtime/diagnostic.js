@@ -303,6 +303,36 @@ export function emitOperationalEvent(input) {
 	return record;
 }
 
+/**
+ * Lifecycle output keeps its existing console spelling until a sink is
+ * installed. Let emitOperationalEvent own all failure handling after that.
+ * Keep configuration text bounded and never hand a sink a live SNI list.
+ *
+ * @param {string} event
+ * @param {string} message
+ * @param {Record<string, string | number | boolean | null | string[]>} fields
+ * @param {() => void} writeLine
+ */
+export function emitLifecycleEvent(event, message, fields, writeLine) {
+	if (typeof globalThis[OPERATIONAL_EVENT_SINK] !== 'function') {
+		writeLine();
+		return;
+	}
+	const attributes = { ...fields };
+	for (const [key, value] of Object.entries(fields)) {
+		if (typeof value === 'string') attributes[key] = value.slice(0, 512);
+		else if (Array.isArray(value)) attributes[key] = value.slice(0, 16).map(host => host.slice(0, 255));
+	}
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.lifecycle',
+		event,
+		severity: 'info',
+		message,
+		attributes
+	});
+}
+
 const LEGACY_PREFIXES = new Map([
 	['svelte-adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],
 	['adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],

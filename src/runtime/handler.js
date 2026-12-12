@@ -18,7 +18,7 @@ import { metricsRegistry } from './metrics-bridge.js';
 import { waitingRoomRenderer } from './waiting-room-renderer-bridge.js';
 import { PRESSURE_REASON_CODES } from './observability-manifest.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage, adapterErrorDefinition } from './error-registry.js';
-import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagnostic.js';
+import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagnostic.js';
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
@@ -529,7 +529,10 @@ declareSingleValuedProxyHeaders([protocol_header, host_header, port_header, addr
 
 cacheDir(path.join(clientDir, base), base, true, STATIC_HEADERS, STATIC_CACHE_CONTROL);
 cacheDir(path.join(prerenderedDir, base), base, false, STATIC_HEADERS, STATIC_CACHE_CONTROL);
-console.log(`[svelte-adapter-uws] Static files indexed in ${(monotonicNow() - _t_static).toFixed(1)}ms (${staticCache.size} entries)`);
+const indexMs = (monotonicNow() - _t_static).toFixed(1);
+emitLifecycleEvent('runtime.static.indexed', 'Static files indexed.',
+	{ threadId, durationMs: Number(indexMs), entries: staticCache.size },
+	() => console.log(`[svelte-adapter-uws] Static files indexed in ${indexMs}ms (${staticCache.size} entries)`));
 
 // - TLS config (must be before origin warning) ------------------------------
 
@@ -1911,7 +1914,9 @@ if (WS_ENABLED) {
 			}));
 		});
 
-		console.log(`[svelte-adapter-uws] WebSocket auth endpoint registered at ${authPath}`);
+		emitLifecycleEvent('runtime.websocket.auth-registered', 'WebSocket auth endpoint registered.',
+			{ threadId, path: authPath },
+			() => console.log(`[svelte-adapter-uws] WebSocket auth endpoint registered at ${authPath}`));
 	}
 
 	// - Waiting-room poll + holding page ----------------------------------
@@ -4086,9 +4091,13 @@ if (WS_ENABLED) {
 	// their data requests and any spelling that resolves onto the path.
 	if (!admissionCeiling) yieldsToApp(WS_PATH);
 
-	console.log(`[svelte-adapter-uws] WebSocket endpoint registered at ${WS_PATH}`);
+	emitLifecycleEvent('runtime.websocket.registered', 'WebSocket endpoint registered.',
+		{ threadId, path: WS_PATH },
+		() => console.log(`[svelte-adapter-uws] WebSocket endpoint registered at ${WS_PATH}`));
 	if (WS_PATH !== '/ws') {
-		console.log(`[svelte-adapter-uws] Client must match: connect({ path: '${WS_PATH}' })`);
+		emitLifecycleEvent('runtime.websocket.client-path', 'The client must use the configured WebSocket path.',
+			{ threadId, path: WS_PATH },
+			() => console.log(`[svelte-adapter-uws] Client must match: connect({ path: '${WS_PATH}' })`));
 	}
 
 	startPressureSampling(wsOptions.pressure, osPressureSources ?? undefined);
@@ -4164,7 +4173,9 @@ if (READINESS_CHECK_PATH) {
 if (WS_ENABLED && ADMIN_PATH !== false && typeof wsModule.admin === 'function') {
 	route('any', ADMIN_PATH + '/*', handleAdminRequest);
 	markAdminRouteMounted();
-	console.log(`[svelte-adapter-uws] Admin route registered at ${ADMIN_PATH}/*`);
+	emitLifecycleEvent('runtime.admin.registered', 'Admin route registered.',
+		{ threadId, path: ADMIN_PATH },
+		() => console.log(`[svelte-adapter-uws] Admin route registered at ${ADMIN_PATH}/*`));
 	// The adapter cannot see whether the app's admin() handler gates its own
 	// requests, so it says so once at boot. An operator who HAS gated it sets
 	// `adminAuthAcknowledged: true` to silence the line - a warning that

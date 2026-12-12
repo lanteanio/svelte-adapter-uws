@@ -98,6 +98,22 @@ describeMaybe('ADAPTER-ERR-TLS-RELOAD-SKIPPED', () => {
 			expect(after.generation).toBe(0);
 			expect(after.degraded).toBeTruthy();
 			expect(String(after.degraded)).toContain('previous one is still being served');
+
+			// Complete the renewal. A second watcher notification for the same
+			// certificate must not repeat either lifecycle record.
+			copyFileSync(renewal.key, join(certDir, 'key.pem'));
+			server.handler.reloadTls();
+			server.handler.reloadTls();
+			expect(events.filter(event => event.component === 'runtime.lifecycle')).toMatchObject([
+				{
+					event: 'tls.reload.served', severity: 'info',
+					attributes: { hosts: ['localhost'], hostCount: 1, generation: 1, expires: expect.any(String) }
+				},
+				{
+					event: 'tls.reload.recovered', severity: 'info',
+					attributes: { previousReason: after.degraded, remainingReason: null }
+				}
+			]);
 		} finally {
 			dispose();
 		}

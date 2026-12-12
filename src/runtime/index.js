@@ -21,7 +21,7 @@ import { startPostureExport } from './utils/posture-export.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/operational-diagnostic.js';
-import { emitOperationalEvent, diagnosticError } from './diagnostic.js';
+import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from './diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { describeValue } from './utils/option-values.js';
@@ -159,7 +159,11 @@ const is_primary = cluster_workers && isMainThread;
 
 // Exactly once per process. Worker threads share the primary's package graph,
 // so only their main thread announces the resolved ecosystem tuple.
-if (isMainThread) console.log(formatVersionBanner(runtimeVersionInfo));
+if (isMainThread) {
+	emitLifecycleEvent('runtime.version', 'Runtime package versions and protocol revision.',
+		runtimeVersionInfo,
+		() => console.log(formatVersionBanner(runtimeVersionInfo)));
+}
 
 // Descriptor-budget preflight: fires once per process (main thread only -
 // worker threads share the single process fd table, so per-worker repeats
@@ -244,10 +248,14 @@ if (is_primary) {
 			// spawn would never complete. It is also the wrong message - STOPPING
 			// announces the orderly shutdown of a RUNNING service, and this one
 			// never reached READY.
-			console.log(`[svelte-adapter-uws] Primary received ${reason} before any worker was spawned; exiting.`);
+			emitLifecycleEvent('cluster.boot.cancelled', 'The primary will exit before spawning workers.',
+				{ signal: reason },
+				() => console.log(`[svelte-adapter-uws] Primary received ${reason} before any worker was spawned; exiting.`));
 			process.exit(0);
 		} else {
-			console.log(`[svelte-adapter-uws] Primary received ${reason} during boot; shutting down once the fleet is up.`);
+			emitLifecycleEvent('cluster.boot.shutdown-pending', 'The primary will shut down once the fleet is up.',
+				{ signal: reason },
+				() => console.log(`[svelte-adapter-uws] Primary received ${reason} during boot; shutting down once the fleet is up.`));
 		}
 	};
 	process.on('SIGTERM', () => onPrimarySignal('SIGTERM'));
@@ -367,10 +375,12 @@ if (is_primary) {
 			: uWS.App();
 	}
 
-	console.log(
-		`[svelte-adapter-uws] Primary thread starting ${num} workers ` +
-		`(${io_count} io${compute_count ? `, ${compute_count} compute` : ''}, ${cluster_mode} mode)...`
-	);
+	emitLifecycleEvent('cluster.starting', 'The primary is starting workers.',
+		{ workers: num, io: io_count, compute: compute_count, mode: cluster_mode },
+		() => console.log(
+			`[svelte-adapter-uws] Primary thread starting ${num} workers ` +
+			`(${io_count} io${compute_count ? `, ${compute_count} compute` : ''}, ${cluster_mode} mode)...`
+		));
 
 	/**
 	 * Per-worker metadata. `role` is the worker's assigned role ('io' | 'compute')
@@ -629,7 +639,9 @@ if (is_primary) {
 			uWS.us_listen_socket_close(listen_socket);
 			listen_socket = null;
 			listening = false;
-			console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready');
+			emitLifecycleEvent('cluster.acceptor.paused', 'The acceptor paused until a replacement worker is ready.',
+				{ registeredWorkers: 0 },
+				() => console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready'));
 		}
 	}
 	/** @param {import('node:worker_threads').Worker} worker @param {number} code */
@@ -874,7 +886,9 @@ if (is_primary) {
 				if (exit_requested.has(worker) || leaving.has(worker)) return;
 				meta.descriptor = msg.descriptor;
 				acceptorApp.addChildAppDescriptor(msg.descriptor);
-				console.log(`[svelte-adapter-uws] Worker thread ${worker.threadId} registered`);
+				emitLifecycleEvent('cluster.worker.registered', 'Worker thread registered.',
+					{ threadId: worker.threadId },
+					() => console.log(`[svelte-adapter-uws] Worker thread ${worker.threadId} registered`));
 				// The restart budget's uptime clock is stamped on `relay-attached`,
 				// not here: ready-but-never-attached is a death the watchdog
 				// escalates, and it must count against the budget like any other.
@@ -886,7 +900,11 @@ if (is_primary) {
 					acceptorApp.listen(host, portNum, (socket) => {
 						if (socket) {
 							listen_socket = socket;
-							console.log(`[svelte-adapter-uws] Acceptor listening on ${is_tls ? 'https' : 'http'}://${host}:${uWS.us_socket_local_port(socket)}`);
+							const scheme = is_tls ? 'https' : 'http';
+							const boundPort = uWS.us_socket_local_port(socket);
+							emitLifecycleEvent('cluster.acceptor.bound', 'The acceptor bound its listening socket.',
+								{ scheme, host, port: boundPort },
+								() => console.log(`[svelte-adapter-uws] Acceptor listening on ${scheme}://${host}:${boundPort}`));
 							sdReadyOnce();
 						} else {
 							emitOperationalDiagnostic(listenFailureDiagnostic(host, portNum));
@@ -901,9 +919,14 @@ if (is_primary) {
 				// restart budget's uptime clock is stamped on `relay-attached`, so a
 				// worker the attach regime kills is charged as a fast flapper rather
 				// than a stable one.
-				if (msg.role === 'compute') console.log(`[svelte-adapter-uws] Compute worker ${worker.threadId} ready`);
-				else {
-					console.log(`[svelte-adapter-uws] Worker thread ${worker.threadId} listening on :${port}`);
+				if (msg.role === 'compute') {
+					emitLifecycleEvent('cluster.compute.ready', 'Compute worker ready.',
+						{ threadId: worker.threadId },
+						() => console.log(`[svelte-adapter-uws] Compute worker ${worker.threadId} ready`));
+				} else {
+					emitLifecycleEvent('cluster.worker.listening', 'Worker thread listening.',
+						{ threadId: worker.threadId, port },
+						() => console.log(`[svelte-adapter-uws] Worker thread ${worker.threadId} listening on :${port}`));
 					// First listening worker = the service accepts traffic.
 					sdReadyOnce();
 				}
@@ -1199,10 +1222,15 @@ if (is_primary) {
 				const slot = meta?.slot ?? { role, index: 0 };
 				const outcome = restartSupervisor.noteExit(slot);
 				if (outcome && !('exhausted' in outcome)) {
-					console.log(
-						`[svelte-adapter-uws] Worker thread ${deadThreadId} (${slot.role}#${slot.index}) exited with code ${code}, ` +
-						`restarting in ${outcome.delay}ms... (attempt ${outcome.attempts}/${RESTART_MAX_ATTEMPTS})`
-					);
+					emitLifecycleEvent('cluster.worker.restarting', 'An exited worker is scheduled to restart.',
+						{
+							threadId: deadThreadId, role: slot.role, index: slot.index, code,
+							delayMs: outcome.delay, attempt: outcome.attempts, maxAttempts: RESTART_MAX_ATTEMPTS
+						},
+						() => console.log(
+							`[svelte-adapter-uws] Worker thread ${deadThreadId} (${slot.role}#${slot.index}) exited with code ${code}, ` +
+							`restarting in ${outcome.delay}ms... (attempt ${outcome.attempts}/${RESTART_MAX_ATTEMPTS})`
+						));
 				}
 			}
 			// If shutting down and all workers have exited, exit immediately
@@ -1293,8 +1321,12 @@ if (is_primary) {
 	const primaryTlsLedger = createTlsDegradedLedger({
 		health: primaryTlsHealth,
 		onRecovered: (was, still) => {
-			if (still === null) console.log(`[tls] primary certificate read recovered (was: ${was})`);
-			else console.log(`[tls] primary certificate read recovered (was: ${was}); still degraded: ${still}`);
+			emitLifecycleEvent('tls.primary.recovered', 'The primary can read the certificate again.',
+				{ previousReason: was, remainingReason: still },
+				() => {
+					if (still === null) console.log(`[tls] primary certificate read recovered (was: ${was})`);
+					else console.log(`[tls] primary certificate read recovered (was: ${was}); still degraded: ${still}`);
+				});
 		},
 		armSentinel: () => primaryTlsArmSentinel(),
 		disarmSentinel: primaryTlsDisarm
@@ -1361,7 +1393,10 @@ if (is_primary) {
 				}
 			});
 			primaryCertWatcher.start();
-			console.log(`[tls] primary watching ${dirname(ssl_cert)} for certificate renewals (cluster broadcast reload)`);
+			const directory = dirname(ssl_cert);
+			emitLifecycleEvent('tls.primary.watch-started', 'The primary is watching for cluster certificate renewals.',
+				{ directory },
+				() => console.log(`[tls] primary watching ${directory} for certificate renewals (cluster broadcast reload)`));
 		} catch (err) {
 			primaryCertWatcher = null;
 			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH), err && err.message ? err.message : err);
@@ -1399,7 +1434,9 @@ if (is_primary) {
 		sd_ready_withheld = true;
 		sdNotify.stopping();
 		sdNotify.disarmWatchdog();
-		console.log(`[svelte-adapter-uws] Primary received ${reason}, shutting down ${workers.size} workers...`);
+		emitLifecycleEvent('cluster.shutdown.started', 'The primary is shutting down workers.',
+			{ signal: reason, workers: workers.size },
+			() => console.log(`[svelte-adapter-uws] Primary received ${reason}, shutting down ${workers.size} workers...`));
 
 		// Cancel all pending worker restarts so we don't spawn during shutdown.
 		// (The supervisor also re-checks shutting_down when a timer fires, so a
@@ -1420,13 +1457,17 @@ if (is_primary) {
 		for (const [worker] of workers) {
 			try { worker.postMessage({ type: 'drain' }); } catch { /* worker already exiting */ }
 		}
-		console.log(`[primary] Readiness now reports NOT ready on ${workers.size} worker(s); still accepting.`);
+		emitLifecycleEvent('cluster.draining', 'The primary requested a readiness drain on all workers.',
+			{ workers: workers.size },
+			() => console.log(`[primary] Readiness now reports NOT ready on ${workers.size} worker(s); still accepting.`));
 
 		// Step 2: Keep accepting connections until the load balancer has
 		// had time to remove this pod from rotation (Kubernetes rolling updates).
 		// SHUTDOWN_DELAY_MS=0 (default) skips this and is correct for non-k8s deploys.
 		if (shutdown_delay > 0) {
-			console.log(`[primary] Waiting ${shutdown_delay}ms for load balancer drain...`);
+			emitLifecycleEvent('cluster.shutdown.waiting', 'The primary is waiting for load balancer drain.',
+				{ delayMs: shutdown_delay },
+				() => console.log(`[primary] Waiting ${shutdown_delay}ms for load balancer drain...`));
 			await new Promise((resolve) => setTimer(resolve, shutdown_delay));
 		}
 
@@ -1463,7 +1504,9 @@ if (is_primary) {
 				for (const [worker] of workers) requestWorkerExit(worker, 0);
 			}, shutdown_timeout * 1000).unref();
 		} else {
-			console.log(`[primary] ${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - workers exit when their own teardown finishes, however long that takes.`);
+			emitLifecycleEvent('cluster.shutdown.unbounded', 'The primary will wait for workers to finish without a shutdown budget.',
+				{ envPrefix: ENV_PREFIX, timeoutSeconds: 0 },
+				() => console.log(`[primary] ${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - workers exit when their own teardown finishes, however long that takes.`));
 		}
 	}
 
@@ -1488,6 +1531,16 @@ if (is_primary) {
 	// at two separate moments - see the drain-before-delay ordering below.
 	const { beginDrain, abortInFlightRequests } = await import('./handler/lifecycle.js');
 	const { closeRelayRingWriter } = await import('./handler/relay.js');
+
+	// A boot-time signal or a primary drain message can precede shutdown.
+	// Only the first transition to draining gets a record.
+	/** @param {() => void} writeLine */
+	function reportDrain(writeLine) {
+		if (beginDrain()) {
+			emitLifecycleEvent('runtime.draining', 'Readiness is off while the server is still accepting connections.',
+				{ threadId }, writeLine);
+		}
+	}
 
 	/** @type {RingReader | null} */
 	let relayReader = null;
@@ -1700,7 +1753,9 @@ if (is_primary) {
 			sdNotify.disarmWatchdog();
 		}
 		const prefix = isMainThread ? '' : `[worker ${threadId}] `;
-		console.log(`[svelte-adapter-uws] ${prefix}Received ${reason}, shutting down gracefully...`);
+		emitLifecycleEvent('runtime.shutdown.started', 'Graceful shutdown started.',
+			{ threadId, reason, signal: reason === 'shutdown' ? null : reason },
+			() => console.log(`[svelte-adapter-uws] ${prefix}Received ${reason}, shutting down gracefully...`));
 
 		// Step 1: readiness OFF, BEFORE the delay below. The delay exists so a load
 		// balancer can deregister this instance before its sockets close, and the
@@ -1709,12 +1764,14 @@ if (is_primary) {
 		// requests keep being routed here for the whole propagation window and then
 		// meet a closed socket. Draining is not closing: the listen socket stays
 		// open and in-flight and newly arriving requests are still served.
-		if (beginDrain()) console.log(`[svelte-adapter-uws] ${prefix}Readiness now reports NOT ready (draining); still accepting.`);
+		reportDrain(() => console.log(`[svelte-adapter-uws] ${prefix}Readiness now reports NOT ready (draining); still accepting.`));
 
 		// Step 2: Load balancer drain delay (only for OS signals, not when the
 		// primary tells us to shutdown  - the primary already waited its own delay).
 		if (shutdown_delay > 0 && (reason === 'SIGTERM' || reason === 'SIGINT')) {
-			console.log(`[svelte-adapter-uws] ${prefix}Waiting ${shutdown_delay}ms for load balancer drain...`);
+			emitLifecycleEvent('runtime.shutdown.waiting', 'Waiting for load balancer drain.',
+				{ threadId, delayMs: shutdown_delay },
+				() => console.log(`[svelte-adapter-uws] ${prefix}Waiting ${shutdown_delay}ms for load balancer drain...`));
 			await new Promise((resolve) => setTimer(resolve, shutdown_delay));
 		}
 
@@ -1755,10 +1812,12 @@ if (is_primary) {
 		// actually fire. With no budget every phase simply awaits.
 		const signal = bounded ? expiry.signal : null;
 		if (!bounded) {
-			console.log(
-				`[svelte-adapter-uws] ${prefix}${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - the shutdown hook, the in-flight drain and the ` +
-				'cleanup listeners are awaited for as long as they take, so a wedged one holds this process until it is killed.'
-			);
+			emitLifecycleEvent('runtime.shutdown.unbounded', 'Shutdown will wait for hooks, requests and cleanup without a time limit.',
+				{ threadId, envPrefix: ENV_PREFIX, timeoutSeconds: 0 },
+				() => console.log(
+					`[svelte-adapter-uws] ${prefix}${ENV_PREFIX}SHUTDOWN_TIMEOUT=0: no shutdown budget - the shutdown hook, the in-flight drain and the ` +
+					'cleanup listeners are awaited for as long as they take, so a wedged one holds this process until it is killed.'
+				));
 		}
 		const t_close = monotonicNow();
 
@@ -1807,8 +1866,11 @@ if (is_primary) {
 			clearTimer(budget_timer);
 			closeWorkerRelay();
 			const spent = (monotonicNow() - t_close).toFixed(0);
-			if (drained && cleaned) console.log(`[svelte-adapter-uws] ${prefix}Shutdown complete in ${spent}ms.`);
-			else console.error(`[svelte-adapter-uws] ${prefix}Shutdown finished in ${spent}ms but was NOT clean (see the lines above).`);
+			if (drained && cleaned) {
+				emitLifecycleEvent('runtime.shutdown.complete', 'Graceful shutdown completed.',
+					{ threadId, durationMs: Number(spent) },
+					() => console.log(`[svelte-adapter-uws] ${prefix}Shutdown complete in ${spent}ms.`));
+			} else console.error(`[svelte-adapter-uws] ${prefix}Shutdown finished in ${spent}ms but was NOT clean (see the lines above).`);
 			exitWorkerClean(0);
 		}
 	}
@@ -1846,7 +1908,7 @@ if (is_primary) {
 			if (booted) { graceful_shutdown(reason); return; }
 			if (boot_signal) { exitWorkerClean(1); return; }
 			boot_signal = reason;
-			if (beginDrain()) console.log('[svelte-adapter-uws] Readiness now reports NOT ready (draining); still accepting.');
+			reportDrain(() => console.log('[svelte-adapter-uws] Readiness now reports NOT ready (draining); still accepting.'));
 		};
 		process.on('SIGTERM', () => onSignal('SIGTERM'));
 		process.on('SIGINT', () => onSignal('SIGINT'));
@@ -1887,7 +1949,7 @@ if (is_primary) {
 		 * has already built, and never a route, a socket or the relay.
 		 */
 		function applyDrain() {
-			if (beginDrain()) console.log(`[worker ${threadId}] Readiness now reports NOT ready (draining); still accepting.`);
+			reportDrain(() => console.log(`[worker ${threadId}] Readiness now reports NOT ready (draining); still accepting.`));
 		}
 
 		// Control messages that need the handler graph. `drain` is deliberately NOT

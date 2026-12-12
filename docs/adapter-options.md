@@ -531,8 +531,8 @@ const line = formatDiagnostic({
 const parsed = parseDiagnostic(line);
 // { format: 'canonical', record: { source, component, event, severity, ... } }
 
-// One process-wide sink receives adapter, extensions, and realtime failures.
-// Omit this to keep the canonical one-line JSON console default.
+// This sink receives lifecycle events as well as failures from all three packages.
+// Omit this to keep the default console output.
 const restore = setOperationalEventSink((record) => {
   productionLogger[record.severity]({ operationalEvent: record });
 });
@@ -550,13 +550,36 @@ emitOperationalEvent({
 restore();
 ```
 
-The sink is shared through one process-global symbol, so configuring it from
-the adapter observability entry point also captures events emitted by
-`svelte-adapter-uws-extensions` and `svelte-realtime` in that process.
-Sink throws and rejected promises cannot hide the original failure: the event
-and an `operational.sink.failed` record fall back to the canonical console
-line. Operational callbacks such as realtime `onError` remain supported but
-do not suppress this framework-owned record.
+The adapter, `svelte-adapter-uws-extensions` and `svelte-realtime` share the
+sink through a global symbol in each JavaScript realm. To capture the version
+banner and all workers, register the sink in a preload module and start the
+server with `node --import ./logging.mjs build/index.js`. Worker threads run
+the preload in their own realm. A sink registered later in an application
+hook receives only subsequent events in that thread.
+
+The server sends lifecycle messages to the installed sink once with component
+`runtime.lifecycle` and severity `info`. Without a sink it keeps the original
+console lines. A throwing or rejecting sink sends the event and an
+`operational.sink.failed` notice to the canonical console fallback. Sinks run
+without delaying shutdown for pending promises. Application logs, opt-in
+WebSocket debug lines and legacy console warnings and errors remain separate.
+
+| Phase | Lifecycle events |
+| --- | --- |
+| Startup | `runtime.version`, `runtime.kit.initialized`, `runtime.static.indexed` |
+| Routes | `runtime.websocket.auth-registered`, `runtime.websocket.registered`, `runtime.websocket.client-path`, `runtime.admin.registered` |
+| Serving | `runtime.listen.bound`, `runtime.warmup.done`, `runtime.ready` |
+| TLS | `tls.watch.started`, `tls.reload.served`, `tls.reload.recovered`, `tls.primary.watch-started`, `tls.primary.recovered` |
+| Shutdown | `runtime.shutdown.started`, `runtime.draining`, `runtime.shutdown.waiting`, `runtime.shutdown.unbounded`, `runtime.shutdown.complete` |
+| Cluster | `cluster.starting`, `cluster.worker.registered`, `cluster.worker.listening`, `cluster.compute.ready`, `cluster.worker.restarting`, `cluster.acceptor.bound`, `cluster.acceptor.paused` |
+| Cluster shutdown | `cluster.boot.cancelled`, `cluster.boot.shutdown-pending`, `cluster.shutdown.started`, `cluster.draining`, `cluster.shutdown.waiting`, `cluster.shutdown.unbounded` |
+
+Use `attributes.durationMs` for elapsed milliseconds and `attributes.port` on
+the bound event for the actual listening port. Redact host names and paths in
+your sink as needed. Lifecycle strings are capped at 512 UTF-16 code units.
+`tls.reload.served` includes the full `hostCount` and up to 16 `hosts` of 255
+code units each. Operational callbacks such as realtime `onError` remain
+supported and do not suppress framework diagnostics.
 
 The `message` is fixed package-owned English fallback text. Topics, paths,
 names, errors, and other externally supplied values remain in `attributes`,

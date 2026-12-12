@@ -7,11 +7,60 @@ import {
 	setOperationalEventSink
 } from '../src/observability.js';
 import { readFileSync } from 'node:fs';
-import { legacyDiagnosticPrefixes } from '../src/runtime/diagnostic.js';
+import { emitLifecycleEvent, legacyDiagnosticPrefixes } from '../src/runtime/diagnostic.js';
 
 afterEach(() => {
 	setOperationalEventSink(null);
 	vi.restoreAllMocks();
+});
+
+describe('lifecycle event routing', () => {
+	it('uses the original console line only while no sink is installed', () => {
+		const writeLine = vi.fn();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const records = [];
+		const emit = () => emitLifecycleEvent('runtime.ready', 'Ready for traffic.', { durationMs: 42 }, writeLine);
+		emit();
+		const dispose = setOperationalEventSink(record => { records.push(record); });
+		emit();
+		expect(writeLine).toHaveBeenCalledTimes(1);
+		expect(records).toEqual([expect.objectContaining({
+			source: 'svelte-adapter-uws', component: 'runtime.lifecycle', event: 'runtime.ready',
+			severity: 'info', level: 'info', message: 'Ready for traffic.', attributes: { durationMs: 42 }
+		})]);
+		expect(info).not.toHaveBeenCalled();
+		dispose();
+		emit();
+		expect(writeLine).toHaveBeenCalledTimes(2);
+		expect(records).toHaveLength(1);
+	});
+
+	it('bounds configuration text and gives the sink its own copy of the SNI names', () => {
+		const hosts = Array(25).fill('a'.repeat(300));
+		const sink = vi.fn();
+		setOperationalEventSink(sink);
+		emitLifecycleEvent('tls.reload.served', 'Renewed certificate now served.',
+			{ hosts, hostCount: hosts.length, directory: 'x'.repeat(1000) }, vi.fn());
+		const { attributes } = sink.mock.calls[0][0];
+		expect(attributes.directory).toHaveLength(512);
+		expect(attributes.hostCount).toBe(25);
+		expect(attributes.hosts).toEqual(Array(16).fill('a'.repeat(255)));
+		attributes.hosts.pop();
+		expect(hosts).toHaveLength(25);
+	});
+
+	it('falls back once through the canonical pipeline if the sink fails', () => {
+		const writeLine = vi.fn();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		setOperationalEventSink(() => { throw new Error('collector unavailable'); });
+		emitLifecycleEvent('runtime.ready', 'Ready for traffic.', { durationMs: 42 }, writeLine);
+		expect(writeLine).not.toHaveBeenCalled();
+		expect(info).toHaveBeenCalledTimes(1);
+		expect(parseDiagnostic(info.mock.calls[0][0]).record.event).toBe('runtime.ready');
+		expect(error).toHaveBeenCalledTimes(1);
+		expect(parseDiagnostic(error.mock.calls[0][0]).record.event).toBe('operational.sink.failed');
+	});
 });
 
 describe('cross-package diagnostic contract', () => {

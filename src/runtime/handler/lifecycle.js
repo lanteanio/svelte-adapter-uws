@@ -4,7 +4,7 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 /* global WS_ENABLED */
 /* global WARMUP_PATHS */
 import uWS from 'svelte-adapter-uws/internal/native';
-import { workerData } from 'node:worker_threads';
+import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
@@ -18,10 +18,9 @@ import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegraded
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
 import { mirrorRoutes } from './route-registry.js';
-import { parentPort } from 'node:worker_threads';
 import { dirname } from 'node:path';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/operational-diagnostic.js';
-import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { runWarmup } from './warmup.js';
 import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
 
@@ -144,8 +143,12 @@ function disarmTlsExpirySentinel() {
 const tlsLedger = createTlsDegradedLedger({
 	health: tlsHealth,
 	onRecovered: (was, still) => {
-		if (still === null) console.log(`[tls] certificate reload recovered (was: ${was})`);
-		else console.log(`[tls] certificate reload recovered (was: ${was}); still degraded: ${still}`);
+		emitLifecycleEvent('tls.reload.recovered', 'Certificate reload recovered.',
+			{ threadId, previousReason: was, remainingReason: still },
+			() => {
+				if (still === null) console.log(`[tls] certificate reload recovered (was: ${was})`);
+				else console.log(`[tls] certificate reload recovered (was: ${was}); still degraded: ${still}`);
+			});
 	},
 	armSentinel: armTlsExpirySentinel,
 	disarmSentinel: disarmTlsExpirySentinel
@@ -201,10 +204,15 @@ export function reloadTls() {
 		tlsHealth.generation++;
 		tlsHealth.lastReloadAt = wallEpoch();
 		recordServedCertExpiry();
-		console.log(
-			`[tls] renewed certificate now served (SNI: ${result.hosts.join(', ')}; expires ${tlsHealth.notAfterText ?? 'unknown'}; ` +
-			`generation ${tlsHealth.generation})`
-		);
+		emitLifecycleEvent('tls.reload.served', 'Renewed certificate now served.',
+			{
+				threadId, hosts: result.hosts, hostCount: result.hosts.length,
+				expires: tlsHealth.notAfterText, generation: tlsHealth.generation
+			},
+			() => console.log(
+				`[tls] renewed certificate now served (SNI: ${result.hosts.join(', ')}; expires ${tlsHealth.notAfterText ?? 'unknown'}; ` +
+				`generation ${tlsHealth.generation})`
+			));
 		tlsRecovered();
 	} catch (err) {
 		const msg = err && err.message ? err.message : err;
@@ -316,7 +324,10 @@ function initTlsReload() {
 			});
 			certWatcher.start();
 			tlsHealth.watching = true;
-			console.log(`[tls] watching ${dirname(ssl_cert)} for certificate renewals`);
+			const directory = dirname(ssl_cert);
+			emitLifecycleEvent('tls.watch.started', 'Watching for certificate renewals.',
+				{ threadId, directory },
+				() => console.log(`[tls] watching ${directory} for certificate renewals`));
 		} catch (err) {
 			certWatcher = null;
 			emitOperationalEvent({
@@ -524,7 +535,11 @@ export async function start(host, port, opts) {
 					// Bound, not ready: readiness stays 503 until the init hook commits
 					// below, and saying "ready" here is what let a balancer route into
 					// an instance whose app boot work had not run.
-					console.log(`[svelte-adapter-uws] Listening on ${is_tls ? 'https' : 'http'}://${host}:${uWS.us_socket_local_port(socket)} (bound in ${startup}ms)`);
+					const scheme = is_tls ? 'https' : 'http';
+					const boundPort = uWS.us_socket_local_port(socket);
+					emitLifecycleEvent('runtime.listen.bound', 'The server bound its listening socket.',
+						{ threadId, scheme, host, port: boundPort, durationMs: Number(startup) },
+						() => console.log(`[svelte-adapter-uws] Listening on ${scheme}://${host}:${boundPort} (bound in ${startup}ms)`));
 					resolve();
 				} else {
 					emitOperationalDiagnostic(listenFailureDiagnostic(host, port));
@@ -566,7 +581,12 @@ export async function start(host, port, opts) {
 	// must not be pulled back into rotation by its own init finishing.
 	if (lifecycle_state === 'starting') {
 		setLifecycleState('ready');
-		if (doListen) console.log(`[svelte-adapter-uws] Ready for traffic (${(monotonicNow() - _t_app).toFixed(0)}ms since boot)`);
+		if (doListen) {
+			const bootMs = (monotonicNow() - _t_app).toFixed(0);
+			emitLifecycleEvent('runtime.ready', 'Ready for traffic.',
+				{ threadId, durationMs: Number(bootMs) },
+				() => console.log(`[svelte-adapter-uws] Ready for traffic (${bootMs}ms since boot)`));
+		}
 	}
 }
 

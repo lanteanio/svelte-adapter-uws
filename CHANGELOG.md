@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An installed `setOperationalEventSink` now receives startup, readiness,
+  TLS renewal, cluster and shutdown messages as structured `info` events.
+  Without a sink the runtime keeps its existing console output.
 - CellSnap reuses a bounded scratch buffer and writes structured updates
   directly into each frame. Encoded payloads still own their bytes.
 - `replay.publish()` returns a `ReplayPublishOutcome` directly. Replace

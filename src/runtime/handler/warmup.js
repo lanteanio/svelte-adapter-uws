@@ -21,10 +21,11 @@
 // lets the app's own hooks recognize the warmup render and skip side effects
 // (analytics, rate-count, audit log) that a real visit would incur.
 
+import { threadId } from 'node:worker_threads';
 import { server } from '../_init.js';
 import { origin } from './config.js';
 import { monotonicNow, setTimer, clearTimer } from '../runtime.js';
-import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { isDedupBufferable } from './ssr-dedup.js';
 import { tagWarmupRequest } from './warmup-registry.js';
 
@@ -134,6 +135,8 @@ export async function runWarmup(config) {
 			attributes: { reason: 'total warmup budget exceeded', budgetMs: WARMUP_TOTAL_BUDGET_MS }
 		});
 	} else if (warmed > 0) {
-		console.log(`[svelte-adapter-uws] Warmed ${warmed} SSR path(s) before readiness (${ms}ms)`);
+		emitLifecycleEvent('runtime.warmup.done', 'SSR warmup completed before readiness.',
+			{ threadId, warmed, durationMs: Number(ms) },
+			() => console.log(`[svelte-adapter-uws] Warmed ${warmed} SSR path(s) before readiness (${ms}ms)`));
 	}
 }

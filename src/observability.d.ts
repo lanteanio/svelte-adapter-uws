@@ -119,6 +119,12 @@ export declare function parseDiagnostic(
 	options?: Readonly<{ defaultSeverity?: TelemetryLevel }>
 ): ParsedDiagnostic | null;
 export type OperationalEventSink = (record: DiagnosticRecord) => void | Promise<void>;
+/**
+ * Receive operational diagnostics and info-level runtime.lifecycle events.
+ * Install before server startup in each thread to capture the entire lifecycle.
+ * Without a sink the runtime prints its usual lifecycle lines. The returned
+ * function removes this registration. Passing null clears all registrations.
+ */
 export declare function setOperationalEventSink(sink: OperationalEventSink | null): () => void;
 export declare function emitOperationalEvent<T = unknown>(input: DiagnosticInput<T>): DiagnosticRecord<T>;
 
