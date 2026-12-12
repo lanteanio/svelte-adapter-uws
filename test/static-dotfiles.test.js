@@ -281,15 +281,22 @@ describeMaybe('index-time exclusion (built runtime)', () => {
 		// and its generated page still promise the whole tree, so the inventory
 		// comes from the tree.
 		const root = fileURLToPath(new URL('..', import.meta.url));
-		const tracked = execFileSync('git', ['ls-files', '*.md', '*.ts', '*.js'], {
+		// Whitespace folding cannot create the literal segment. Ask Git for
+		// tracked working files containing it, including mixed-case mentions,
+		// before reading and normalising their prose.
+		const candidates = execFileSync('git', [
+			'grep', '-i', '-l', '-z', '-F', '--text', '-e', '.well-known', '--', '*.md', '*.ts', '*.js'
+		], {
 			cwd: root, encoding: 'utf8', maxBuffer: 1 << 24
 		})
-			.split('\n')
+			.split('\0')
 			.filter((p) => p && !p.startsWith('test/fixture/'));
 
 		const offenders = [];
-		for (const relative of tracked) {
+		const documenting = [];
+		for (const relative of candidates) {
 			const text = fs.readFileSync(path.join(root, relative), 'utf8');
+			if (text.includes('.well-known')) documenting.push(relative);
 			for (const found of wellKnownPromises(text)) {
 				if (!found.qualified) offenders.push(`${relative}: ${found.snippet}`);
 			}
@@ -298,9 +305,6 @@ describeMaybe('index-time exclusion (built runtime)', () => {
 
 		// The check must still be looking at something, so a rename that empties the
 		// inventory cannot read as success.
-		const documenting = tracked.filter((relative) =>
-			fs.readFileSync(path.join(root, relative), 'utf8').includes('.well-known')
-		);
 		expect(documenting.length).toBeGreaterThan(4);
 		expect(documenting).toContain('src/index.d.ts');
 		// The adapter options guide owns the carve-out, inside its own section;
