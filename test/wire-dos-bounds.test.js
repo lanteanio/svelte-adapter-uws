@@ -533,7 +533,7 @@ describeUWS('concurrent resume cap and subscribe-batch CONTROL_GONE exit (create
 		expect(ackOrDenyCount).toBeLessThan(10);
 	});
 
-	it('latches controlGone when ws.subscribe throws on a socket closed during await, avoiding repeated dead-socket throws', async () => {
+	it.each([true, false])('settles every pending batch topic after teardown or a failed subscribe (closed during hook: %s)', async (closed) => {
 		/** @type {((val: Record<string, boolean>) => void) | null} */
 		let releaseBatch = null;
 		const server = await createTestServer({
@@ -547,24 +547,32 @@ describeUWS('concurrent resume cap and subscribe-batch CONTROL_GONE exit (create
 
 		const { ws } = await openClient(server.wsUrl);
 		expect(await waitUntil(() => server.wsConnections.size === 1)).toBe(true);
-		const ud = [...server.wsConnections][0].getUserData();
+		const socket = [...server.wsConnections][0];
+		const ud = socket.getUserData();
 
 		const topics = Array.from({ length: 40 }, (_, i) => `closed-${i}`);
 		ws.send(JSON.stringify({ type: 'subscribe-batch', topics, ref: 'cl' }));
 		expect(await waitUntil(() => releaseBatch !== null)).toBe(true);
 		expect(pendingSubscribeTotal(ud)).toBe(40);
 
-		// Close the socket while the batch hook is parked so ws.subscribe throws.
-		ws.terminate();
-		expect(await waitUntil(() => server.wsConnections.size === 0)).toBe(true);
+		// A closed socket is detected before landing. If the socket still
+		// looks open but subscribe throws, only the first call reaches it.
+		const subscribe = vi.fn(() => { throw new Error('subscribe unavailable'); });
+		socket.subscribe = subscribe;
+		if (closed) {
+			ws.terminate();
+			expect(await waitUntil(() => server.wsConnections.size === 0)).toBe(true);
+		}
 
 		const abortsBefore = server.platform.closedWsAborts;
 		releaseBatch({});
+		await new Promise((resolve) => setImmediate(resolve));
 		expect(await waitUntil(() => pendingSubscribeTotal(ud) === 0)).toBe(true);
 		expect(ud[WS_PENDING_SUBSCRIBES].size).toBe(0);
 		expect(ud[WS_SUBSCRIPTIONS].size).toBe(0);
-		// Only the first topic's ws.subscribe throws; the remaining 39 settle cleanly without re-throwing.
-		expect(server.platform.closedWsAborts - abortsBefore).toBe(1);
+		expect(subscribe).toHaveBeenCalledTimes(closed ? 0 : 1);
+		expect(server.platform.closedWsAborts - abortsBefore).toBe(closed ? 0 : 1);
+		if (!closed) ws.terminate();
 	});
 });
 
