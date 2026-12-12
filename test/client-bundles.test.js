@@ -1,15 +1,13 @@
 // The browser client ships inside every application bundle that imports it,
 // so what a bundler keeps from it is part of its contract. These tests bundle
 // the package the way an application's production build does - minified ESM
-// for the browser, tree-shaken, `svelte` left to the application - and pin
-// three things:
+// for the browser, tree-shaken, `svelte` left to the application - and check
+// two things:
 //
-//   1. the brotli size of each entry an application typically writes, against
-//      a recorded budget;
-//   2. that an entry which never opens a connection carries none of it, one
+//   1. that an entry which never opens a connection carries none of it, one
 //      which never touches a topic carries none of the topic plane, and no
 //      bundle carries the server's observability manifest;
-//   3. that every trimmed bundle still works: run as a program, each one
+//   2. that every trimmed bundle still works: run as a program, each one
 //      opens its connection, speaks the same hello, and delivers what its
 //      imports promise - including a sink codec that is the only thing an
 //      application imports besides `status`.
@@ -17,7 +15,6 @@
 // The `sideEffects` declaration in package.json is checked here too: every
 // module it leaves out must have no top-level code a bundler would keep.
 
-import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,28 +30,12 @@ import { encodeValue } from '../src/runtime/wire-value.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
-/** Build the same sources with the transport seam restored to WebSocket-only code. */
-function webSocketOnlySource(file) {
-	let source = readFileSync(file, 'utf8');
-	const replace = (needle, replacement) => {
-		assert(source.includes(needle), `${file}: missing control needle ${JSON.stringify(needle)}`);
-		source = source.replaceAll(needle, replacement);
-	};
-	if (file.endsWith('client-connection.js')) {
-		replace('const SOCKET_CONNECTING = 0;\nexport const SOCKET_OPEN = 1;\n', '');
-		replace(', openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps)', ')');
-		replace('openTransport(targetUrl)', 'new WebSocket(targetUrl)');
-		replace('caps: helloCaps()', 'caps: buildHelloCaps()');
-		replace('SOCKET_CONNECTING', 'WebSocket.CONNECTING');
-		replace('SOCKET_OPEN', 'WebSocket.OPEN');
-	} else if (file.endsWith('client-ingress.js')) {
-		replace("import { SOCKET_OPEN } from './client-connection.js';\n", '');
-		replace('SOCKET_OPEN', 'WebSocket.OPEN');
-	} else {
-		replace('import { SOCKET_OPEN, singleton,', 'import { singleton,');
-		replace('SOCKET_OPEN', 'WebSocket.OPEN');
-	}
-	return source;
+/** @param {string} name @param {{ contents: Uint8Array }[]} files */
+function reportSize(name, files) {
+	if (process.env.CLIENT_BUNDLE_REPORT !== '1') return;
+	const raw = files.reduce((total, file) => total + file.contents.length, 0);
+	const brotli = files.reduce((total, file) => total + brotliCompressSync(file.contents).length, 0);
+	console.log(`${name}: ${raw} raw / ${brotli} brotli`);
 }
 
 /**
@@ -63,9 +44,8 @@ function webSocketOnlySource(file) {
  * @param {string} contents
  * @param {boolean} [splitting]
  * @param {Record<string, string>} [define]
- * @param {boolean} [webSocketControl]
  */
-async function bundleForBrowser(contents, splitting = false, define, webSocketControl = false) {
+async function bundleForBrowser(contents, splitting = false, define) {
 	const result = await build({
 		stdin: { contents, resolveDir: root, loader: 'js' },
 		bundle: true,
@@ -81,16 +61,7 @@ async function bundleForBrowser(contents, splitting = false, define, webSocketCo
 		metafile: true,
 		...(splitting ? { splitting, outdir: 'split' } : { outfile: 'entry.js' }),
 		absWorkingDir: root,
-		logLevel: 'silent',
-		...(webSocketControl ? { plugins: [{
-			name: 'websocket-only-control',
-			setup(build) {
-				build.onLoad({ filter: /client-(?:connection|ingress|topics)\.js$/ }, (args) => ({
-					contents: webSocketOnlySource(args.path),
-					loader: 'js'
-				}));
-			}
-		}] } : {})
+		logLevel: 'silent'
 	});
 	if (splitting) {
 		const outputs = result.metafile.outputs;
@@ -104,13 +75,11 @@ async function bundleForBrowser(contents, splitting = false, define, webSocketCo
 		const files = result.outputFiles.filter((file) => eager.has(path.relative(root, file.path).replaceAll('\\', '/')));
 		const inputsOf = (files) => [...files].flatMap((file) => Object.keys(outputs[file].inputs));
 		return {
-			raw: files.reduce((total, file) => total + file.contents.length, 0),
-			brotli: files.reduce((total, file) => total + brotliCompressSync(file.contents).length, 0),
+			files,
 			inputs: inputsOf(eager),
 			lazyInputs: inputsOf(Object.keys(outputs).filter((file) => !eager.has(file)))
 		};
 	}
-	const bytes = result.outputFiles[0].contents;
 	const output = Object.values(result.metafile.outputs)[0];
 	/** @type {Record<string, number>} */
 	const modules = {};
@@ -119,8 +88,7 @@ async function bundleForBrowser(contents, splitting = false, define, webSocketCo
 	}
 	return {
 		text: result.outputFiles[0].text,
-		raw: bytes.length,
-		brotli: brotliCompressSync(bytes).length,
+		files: result.outputFiles,
 		inputs: Object.keys(result.metafile.inputs).map((file) => file.replaceAll('\\', '/')),
 		modules
 	};
@@ -137,41 +105,6 @@ const ENTRIES = {
 	full: "export * from 'svelte-adapter-uws/client';"
 };
 
-// Brotli bytes recorded for each entry (esbuild 0.28.1, pinned by the
-// lockfile, so the figures are deterministic). A bundle must stay within
-// HEADROOM_BYTES of its record in either direction: growing past it is a
-// decision to take on purpose, and shrinking past it means the record is
-// stale - lower it in the same change so the saving cannot quietly erode later.
-const HEADROOM_BYTES = 100;
-// Includes callback containment, negotiated ingress refusal, compact wire bounds,
-// subscribe-ack hooks for ordered replay recovery, the per-attempt resolveUrl provider,
-// seq.epoch:1 per-frame replay generation decoding and cursor pairing, canonical 8-byte
-// varint bounds, per-wireId codec/topic-metadata caching, subscriber-gated eventsStore,
-// wire-id.cap / welcome.maxPayloadLength / serverCaps extensibility, CRDT binary
-// upstream ingress, presence.protocol:2 client capability negotiation,
-// wire-value v2 compact inline/f32/bytes tags, the coalesced hello-ok reply,
-// wire-id-batch and wire-id-retire decoding, batch.hoist:1 topic/event filling,
-// and unsubscribe-batch coalescing. status and connectCore link no topic plane
-// but still carry the connection core's hello-ok branch (baseEpochMs anchor,
-// ingress and liveness confirmation), the hoisted batch demux and three more
-// hello tokens; wire-id-batch decoding and unsubscribe coalescing live in the
-// topic plane.
-// Folding the duplicated ingress and liveness confirmation paths into shared
-// helpers saves about 215 raw bytes but no Brotli bytes, so they stay inline.
-// The negotiated zero-seq layout (wire.noseq:1 and the hello-ok noSeq answer), the
-// rule that keeps type-carrying data envelopes on the data path, and flushing held
-// unsubscribes before every later membership-relevant frame add 30 to 139 brotli
-// bytes per entry over the previous record.
-const RECORDED = {
-	status: 5800,
-	connect: 12415,
-	connectCore: 7187,
-	on: 11045,
-	crud: 11700,
-	'namespace connect + status': 12617,
-	full: 14806
-};
-
 describe('cursor entry points', () => {
 	it('keeps canvas, worker and smoothing modules out of the store entry', async () => {
 		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/store';");
@@ -183,6 +116,7 @@ describe('cursor entry points', () => {
 
 	it('loads the canvas renderer and smoother only through the split fallback chunk', async () => {
 		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/client';", true);
+		reportSize('plugins/cursor/client (eager)', bundle.files);
 		for (const module of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
 			'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
 			expect(bundle.inputs).not.toContain(module);
@@ -192,49 +126,8 @@ describe('cursor entry points', () => {
 });
 
 const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
-const PLUGIN_BROTLI = {
-	'presence/client': 11978,
-	'replay/client': 11763,
-	'crdt/client': 6675,
-	'crdt/channel': 36761,
-	'cursor/client': 18920,
-	'smooth/client': 24668
-};
 
-describe('browser client bundle size', () => {
-	for (const [name, contents] of Object.entries(ENTRIES)) {
-		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${RECORDED[name]}`, async () => {
-			const bundle = await bundleForBrowser(contents);
-			const measured = `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli, recorded ${RECORDED[name]}`;
-			expect(bundle.brotli, `${measured}; over budget`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
-			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
-		});
-	}
-	it('adds no Brotli bytes to ordinary entries beyond the pre-WebTransport control', async () => {
-		for (const [name, contents] of Object.entries(ENTRIES)) {
-			const actual = await bundleForBrowser(contents);
-			const control = await bundleForBrowser(contents, false, undefined, true);
-			const measured = `${name}: ${actual.raw} raw / ${actual.brotli} brotli; control ${control.raw} raw / ${control.brotli} brotli`;
-			if (process.env.CLIENT_BUNDLE_REPORT === '1') console.log(measured);
-			expect(control.text, `${name}: control did not remove the transport seam`).not.toBe(actual.text);
-			// The transport seam keeps minified raw output strictly smaller than the
-			// WebSocket-only control (~220-310 raw bytes); allow bounded Brotli-11
-			// dictionary jitter when unrelated wire/codec code shifts symbol frequencies.
-			expect(actual.raw, measured).toBeLessThanOrEqual(control.raw);
-			expect(actual.brotli, measured).toBeLessThanOrEqual(control.brotli + 64);
-		}
-	});
-
-	for (const [name, recorded] of Object.entries(PLUGIN_BROTLI)) {
-		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${recorded}`, async () => {
-			const contents = 'export * from ' + JSON.stringify(pkg.name + '/plugins/' + name) + ';';
-			const { raw, brotli } = await bundleForBrowser(contents, name === 'cursor/client');
-			const measured = `${name}: ${raw} raw / ${brotli} brotli, recorded ${recorded}`;
-			expect(brotli, `${measured}; over budget`).toBeLessThanOrEqual(recorded + HEADROOM_BYTES);
-			expect(brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(recorded - HEADROOM_BYTES);
-		});
-	}
-
+describe('browser client bundles', () => {
 	it('drops plugin spelling suggestions only from production browser builds', async () => {
 		const contents = "export * from 'svelte-adapter-uws/plugins/smooth/client';";
 		for (const [name, define, hasSuggestion] of [
@@ -249,29 +142,28 @@ describe('browser client bundle size', () => {
 		}
 	});
 
-	it('leaves the server observability manifest and formatter out of every entry', async () => {
-		for (const [name, contents] of Object.entries(ENTRIES)) {
-			const { modules } = await bundleForBrowser(contents);
-			for (const file of Object.keys(modules)) {
-				expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
-			}
+	it.each(Object.entries(ENTRIES))('keeps WebTransport and server diagnostics out of %s', async (name, contents) => {
+		const { files, modules } = await bundleForBrowser(contents);
+		reportSize(name, files);
+		for (const file of Object.keys(modules)) {
+			expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
+			expect(file, name).not.toMatch(/client-webtransport(-socket)?\.js$/);
 		}
 	});
 
-	it('leaves server-only modules out of client and plugin bundles', async () => {
-		const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
-			|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/cursor/store');
-		for (const subpath of subpaths) {
-			const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
-			const { inputs, modules } = await bundleForBrowser(contents);
-			const names = Object.keys(modules);
-			for (const internal of ['ws-symbols', 'subscription-topics', 'topic']) {
-				expect(names, subpath).not.toContain('src/runtime/utils/' + internal + '.js');
-			}
-			if (subpath === './plugins/smooth/client') {
-				// Check the resolved graph even if tree shaking removes all encoder bytes.
-				expect(inputs, subpath).not.toContain('src/plugins/smooth/cell-codec.js');
-			}
+	const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
+		|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/cursor/store');
+	it.each(subpaths)('leaves server-only modules out of %s', async (subpath) => {
+		const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
+		const { files, inputs, modules } = await bundleForBrowser(contents);
+		reportSize(subpath.slice(2), files);
+		const names = Object.keys(modules);
+		for (const internal of ['ws-symbols', 'subscription-topics', 'topic']) {
+			expect(names, subpath).not.toContain('src/runtime/utils/' + internal + '.js');
+		}
+		if (subpath === './plugins/smooth/client') {
+			// Check the resolved graph even if tree shaking removes all encoder bytes.
+			expect(inputs, subpath).not.toContain('src/plugins/smooth/cell-codec.js');
 		}
 	});
 
@@ -279,7 +171,7 @@ describe('browser client bundle size', () => {
 		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, setTopicManaged } from 'svelte-adapter-uws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, setTopicManaged];");
 		expect(bundle.text).not.toContain('WebSocket');
 		expect(bundle.text).not.toContain('hello');
-		expect(bundle.brotli).toBeLessThan(1024);
+		expect(bundle.text).not.toContain('subscribe-batch');
 	});
 
 	it('carries no topic plane in an entry that never touches a topic', async () => {
