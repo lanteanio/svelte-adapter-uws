@@ -339,6 +339,11 @@ describe('KeyEncodeDict indexed min-heap oracle, scale, and smooth batch pinning
 
 	function assertHeapInvariant(dict) {
 		const h = dict._heap;
+		if (dict.byKey.size < dict.maxEntries) {
+			expect(h).toHaveLength(0);
+			for (const entry of dict.byKey.values()) expect(entry.heapIdx).toBe(-1);
+			return;
+		}
 		expect(h.length).toBe(dict.byKey.size);
 		for (let i = 0; i < h.length; i++) {
 			expect(h[i].heapIdx).toBe(i);
@@ -353,6 +358,22 @@ describe('KeyEncodeDict indexed min-heap oracle, scale, and smooth batch pinning
 			}
 		}
 	}
+
+	it('carries below-cap hits and pins into the first eviction', () => {
+		const dict = new KeyEncodeDict(4);
+		const writer = new ByteWriter(64);
+		dict.beginFrame();
+		for (const key of ['a', 'b', 'c']) dict.writeKey(writer, key);
+		dict.beginFrame();
+		dict.touch('a');
+		dict.writeKey(writer, 'b');
+		assertHeapInvariant(dict);
+		dict.writeKey(writer, 'd');
+		assertHeapInvariant(dict);
+		dict.writeKey(writer, 'e');
+		expect([...dict.byKey.keys()]).toEqual(['a', 'b', 'd', 'e']);
+		assertHeapInvariant(dict);
+	});
 
 	it('is 100% byte-for-byte identical to a linear-scan reference across 500 randomized frames', () => {
 		// Deterministic xorshift32 PRNG.

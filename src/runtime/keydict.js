@@ -62,7 +62,7 @@ function entryBefore(a, b) {
  * Per-connection encoder dictionary: maps each key to a small integer id so a
  * frame carries a 1-2 byte ref rather than the full key string on every entry.
  *
- * Uses an indexed binary min-heap keyed by `(lastUsed, insertSeq)` so LRU
+ * Once full, uses an indexed binary min-heap keyed by `(lastUsed, insertSeq)` so LRU
  * eviction at `maxEntries` runs in O(log N) while keeping tie-breaking
  * byte-identical to a Map-insertion-order scan.
  */
@@ -100,7 +100,9 @@ export class KeyEncodeDict {
 	 */
 	touch(key) {
 		const entry = this.byKey.get(key);
-		if (entry === undefined || entry.lastUsed === this.clock) return;
+		if (entry === undefined) return;
+		if (this._heap.length === 0) { entry.lastUsed = this.clock; return; }
+		if (entry.lastUsed === this.clock) return;
 		const prev = entry.lastUsed;
 		entry.lastUsed = this.clock;
 		if (this.clock > prev) this._siftDown(entry.heapIdx);
@@ -118,7 +120,8 @@ export class KeyEncodeDict {
 	writeKey(w, key) {
 		const entry = this.byKey.get(key);
 		if (entry !== undefined) {
-			if (entry.lastUsed !== this.clock) {
+			if (this._heap.length === 0) entry.lastUsed = this.clock;
+			else if (entry.lastUsed !== this.clock) {
 				const prev = entry.lastUsed;
 				entry.lastUsed = this.clock;
 				if (this.clock > prev) this._siftDown(entry.heapIdx);
@@ -133,10 +136,22 @@ export class KeyEncodeDict {
 			w.str(key);
 			return;
 		}
-		const next = { key, id, lastUsed: this.clock, insertSeq: this._insertSeq++, heapIdx: this._heap.length };
-		this._heap.push(next);
-		this._siftUp(next.heapIdx);
+		const next = { key, id, lastUsed: this.clock, insertSeq: this._insertSeq++, heapIdx: -1 };
 		this.byKey.set(key, next);
+		// Before the dictionary fills, every hit only updates its timestamp.
+		// Build the index once, in linear time at the last free id. Every
+		// subsequent eviction and replacement then costs O(log N).
+		if (this._heap.length > 0) {
+			next.heapIdx = this._heap.length;
+			this._heap.push(next);
+			this._siftUp(next.heapIdx);
+		} else if (this.byKey.size === this.maxEntries) {
+			for (const item of this.byKey.values()) {
+				item.heapIdx = this._heap.length;
+				this._heap.push(item);
+			}
+			for (let i = (this._heap.length >> 1) - 1; i >= 0; i--) this._siftDown(i);
+		}
 		w.varint(0);
 		w.varint(id);
 		w.str(key);
