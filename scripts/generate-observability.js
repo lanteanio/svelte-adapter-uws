@@ -5,6 +5,7 @@ import { parser } from '@prometheus-io/lezer-promql';
 import { parse as parseYaml } from 'yaml';
 import { tableRows } from './document-tables.js';
 import { isScriptEntry } from './script-entry.js';
+import { equivalentSource } from './source-equivalence.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -182,7 +183,7 @@ if (isScriptEntry(import.meta.url)) {
 			...validateQueries(readFileSync(queryTarget, 'utf8'), readFileSync(rulesTarget, 'utf8')),
 			...validateContract(readFileSync(contractTarget, 'utf8'))
 		];
-		if (readFileSync(typeTarget, 'utf8').replace(/\r\n/g, '\n') !== renderTypes()) {
+		if (!equivalentSource(typeTarget, readFileSync(typeTarget, 'utf8'), renderTypes())) {
 			errors.push('The public observability types differ from the signal manifest.');
 		}
 		if (errors.length) {

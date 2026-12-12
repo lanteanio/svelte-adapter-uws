@@ -187,7 +187,9 @@ it('refuses to generate an optional Platform member as a required capability', (
 	try {
 		cpSync(join(root, 'src'), join(temp, 'src'), { recursive: true });
 		mkdirSync(join(temp, 'scripts'));
-		cpSync(join(root, 'scripts', 'generate-platform-contract.js'), join(temp, 'scripts', 'generate-platform-contract.js'));
+		for (const script of ['generate-platform-contract.js', 'source-equivalence.js']) {
+			cpSync(join(root, 'scripts', script), join(temp, 'scripts', script));
+		}
 		const declaration = readFileSync(join(temp, 'src', 'index.d.ts'), 'utf8');
 		const marker = 'export interface Platform {';
 		expect(declaration.split(marker)).toHaveLength(2);

@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { equivalentSource } from '../scripts/source-equivalence.js';
 import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 import { validateErrorReference } from '../scripts/generate-error-reference.js';
 import { anchorsOf, linksOf } from '../scripts/check-links.js';
@@ -33,26 +34,30 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		}
 	});
 
+	it('compares generated code independently of comments and line endings', () => {
+		const declaration = 'export type Name = "hello world";';
+		const edited = asCrlf('/** Updated example. */\n' + declaration + '\n');
+		expect(equivalentSource('types.d.ts', declaration, edited)).toBe(true);
+		expect(equivalentSource('types.d.ts', declaration, edited.replace('hello world', 'helloworld'))).toBe(false);
+		expect(equivalentSource('file.js', 'returnValue(1);', 'returnValue(2);')).toBe(false);
+		expect(() => equivalentSource('file.js', 'fn(', 'fn()')).toThrow('Invalid source');
+	});
+
 	it('resolves the same README links and headings in either form', () => {
 		expect(linksOf(asCrlf(readme))).toEqual(linksOf(asLf(readme)));
 		expect(anchorsOf(asCrlf(readme))).toEqual(anchorsOf(asLf(readme)));
 	});
 
 	it('reaches the same Svelte-support verdict in either form', () => {
-		// The rendered block is matched into the README with `includes`, which a
-		// CRLF copy fails outright however current the block is.
-		// Built by the script's own loader rather than assembled here: a
-		// hand-rolled profile omits fields the validator reads and fails for a
-		// reason that has nothing to do with line endings.
 		const profile = loadSvelte4Profile();
 		const workflow = readFileSync(
 			fileURLToPath(new URL('../.github/workflows/test.yml', import.meta.url)), 'utf8'
 		);
-		const stale = 'README Svelte support block is stale';
-		const fromCrlf = validateSvelte4Profile(profile, asCrlf(readme), workflow).filter((e) => e.includes(stale));
-		const fromLf = validateSvelte4Profile(profile, asLf(readme), workflow).filter((e) => e.includes(stale));
-		expect(fromCrlf).toEqual(fromLf);
-		expect(fromLf).toEqual([]);
+		for (const source of [asLf(readme), asCrlf(readme)]) {
+			expect(validateSvelte4Profile(profile, source, workflow)).toEqual([]);
+			expect(validateSvelte4Profile(profile, source.replaceAll('npm run smoke', 'npm run missing'), workflow))
+				.toContain('the published reproduce sequence is missing the step: npm run smoke');
+		}
 	});
 
 	it('checks extension import paths across line endings', () => {

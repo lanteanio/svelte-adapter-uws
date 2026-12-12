@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { equivalentSource } from './source-equivalence.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -105,8 +106,8 @@ for (const [relative, expected] of outputs) {
 	const target = new URL(relative, root);
 	if (process.argv.includes('--check')) {
 		let actual;
-		try { actual = readFileSync(target, 'utf8').replace(/\r\n/g, '\n'); } catch { actual = ''; }
-		if (actual !== expected) {
+		try { actual = readFileSync(target, 'utf8'); } catch { actual = ''; }
+		if (!equivalentSource(relative, actual, expected)) {
 			console.error(fileURLToPath(target) + ' is stale; run node scripts/generate-platform-contract.js');
 			process.exitCode = 1;
 		}
