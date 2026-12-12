@@ -1,4 +1,4 @@
-import { parse } from 'parse5';
+import { parse } from './html-parser.js';
 
 export const WAITING_ROOM_TEMPLATE_TOKENS = Object.freeze([
 	'queueDepth',

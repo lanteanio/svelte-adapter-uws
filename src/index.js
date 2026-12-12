@@ -1430,6 +1430,16 @@ export default function (opts = {}) {
 					WORKERS_CONFIG: serializeRuntimeLiteral({ compute: computeWorkers })
 				}
 			});
+			// The copied runtime lives in the app, but only the adapter declares
+			// parse5. Anchor the generated import there, including on strict
+			// installs where transitive dependencies are not hoisted.
+			writeFileSync(
+				out + '/utils/html-parser.js',
+				"import { createRequire } from 'node:module';\n" +
+				"import { pathToFileURL } from 'node:url';\n" +
+				"const adapter = createRequire(import.meta.resolve('svelte-adapter-uws/package.json'));\n" +
+				"export const { parse } = await import(pathToFileURL(adapter.resolve('parse5')).href);\n"
+			);
 			// Only the built server resolves the provider. Import failures there
 			// must reach startup, including errors in the provider's dependencies.
 			writeFileSync(
