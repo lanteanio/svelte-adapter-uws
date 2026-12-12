@@ -399,6 +399,40 @@ describe('scratch buffer reuse, spill safety, and zero double-JSON on wire relay
 	});
 });
 
+describe('forwarding validated relay frames', () => {
+	it('forwards a complete prefix before refusing an oversized tail', () => {
+		const seen = [];
+		const reader = new RingReader(createRelayRingBuffer(1024), frames => seen.push(Buffer.from(frames)), {
+			batchFrames: true, maxFrameBytes: 512
+		});
+		const frame = encodePublishFrame('room', '{}', false, 1);
+		reader._parseChunk(Buffer.concat([frame, frame, Buffer.from([1, 2, 0, 0])]));
+		expect(seen).toEqual([Buffer.concat([frame, frame])]);
+		expect(reader.closed).toBe(true);
+	});
+
+	it('keeps split headers, bodies and the following frames in order', () => {
+		const input = Buffer.concat([1, 2, 3].map(i => encodePublishFrame('room', '{}', false, i)));
+		for (let split = 1; split < input.length; split++) {
+			const seen = [];
+			const reader = new RingReader(createRelayRingBuffer(1024), frames => seen.push(Buffer.from(frames)), { batchFrames: true });
+			reader._parseChunk(input.subarray(0, split));
+			reader._parseChunk(input.subarray(split));
+			expect(Buffer.concat(seen)).toEqual(input);
+			reader.close();
+		}
+	});
+
+	it('applies the pending byte ceiling per frame on a slow peer', () => {
+		const overflow = vi.fn();
+		const w = new RingWriter(createRelayRingBuffer(1024), { maxPendingBytes: 0, onOverflow: overflow });
+		const frame = encodePublishFrame('room', 'x'.repeat(600), false, 1);
+		expect(w.writeFrames(Buffer.concat([frame, frame, frame]))).toBe(false);
+		expect(overflow).toHaveBeenCalledWith(expect.objectContaining({ reason: 'bytes', droppedBytes: frame.length * 3 - 1024 }));
+		expect(w.closed).toBe(true);
+	});
+});
+
 describe('batched primary fan-out notify and onDrainStart / onDrainEnd', () => {
 	it('notifies each touched peer ONCE per drain for N frames and samples clock ONCE', async () => {
 		const upSab = createRelayRingBuffer(64 * 1024);
@@ -418,21 +452,15 @@ describe('batched primary fan-out notify and onDrainStart / onDrainEnd', () => {
 
 		let drainStarts = 0;
 		let drainEnds = 0;
-		const touched = [];
-		const forwarder = new RingReader(upSab, (frame) => {
+		const copies = peerWriters.map((writer) => vi.spyOn(writer, 'write'));
+		const forwarder = new RingReader(upSab, (frames) => {
 			for (const pw of peerWriters) {
-				const wasDirty = pw.needsNotify;
-				if (pw.write(frame) && !wasDirty && pw.needsNotify) {
-					touched.push(pw);
-				}
+				if (pw.writeFrames(frames)) pw.flushNotify();
 			}
 		}, {
+			batchFrames: true,
 			onDrainStart: () => { drainStarts++; },
-			onDrainEnd: () => {
-				drainEnds++;
-				for (let i = 0; i < touched.length; i++) touched[i].flushNotify();
-				touched.length = 0;
-			}
+			onDrainEnd: () => { drainEnds++; }
 		});
 		forwarder.start(); // parks on upSab
 
@@ -451,6 +479,7 @@ describe('batched primary fan-out notify and onDrainStart / onDrainEnd', () => {
 		// Exactly 1 drain start and 1 drain end on forwarder for the 100-frame batch.
 		expect(drainStarts).toBe(1);
 		expect(drainEnds).toBe(1);
+		for (const copy of copies) expect(copy).toHaveBeenCalledTimes(1);
 
 		// Total Atomics.notify calls on peer WRITE_IDX: 1 per peer (3 total, NOT 300!).
 		const peerWriteNotifies = peerWriters.map((pw) =>

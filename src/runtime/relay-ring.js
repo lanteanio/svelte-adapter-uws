@@ -84,6 +84,11 @@ function acquireEncodeScratch(size) {
 	};
 }
 
+/** @param {Uint8Array} bytes @param {number} i */
+function frameLength(bytes, i) {
+	return (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24)) >>> 0;
+}
+
 /** Round up to a power of two (ring math masks positions). */
 function powerOfTwo(n) {
 	let p = 1;
@@ -209,6 +214,27 @@ export class RingWriter {
 			this.pendingSince = this._now();
 			this._armAgeLimit();
 			this._armFlush();
+		}
+		return true;
+	}
+
+	/**
+	 * Forward a nonempty run of complete, validated frames from RingReader.
+	 * The sole writer can reserve space by observation: a concurrent reader
+	 * can only increase the available space. On spill, keep the ordinary
+	 * per-frame backlog limit and never commit part of a refused frame.
+	 * @param {Uint8Array} frames
+	 */
+	writeFrames(frames) {
+		if (this.closed) return false;
+		if (this.pendingBytes === 0) {
+			const used = (Atomics.load(this.i32, WRITE_IDX) - Atomics.load(this.i32, READ_IDX)) >>> 0;
+			if (frames.length <= this.cap - used) return this.write(frames);
+		}
+		for (let i = 0; i < frames.length;) {
+			const end = i + 4 + frameLength(frames, i);
+			if (!this.write(frames.subarray(i, end))) return false;
+			i = end;
 		}
 		return true;
 	}
@@ -413,7 +439,8 @@ export class RingWriter {
 
 /**
  * The consuming side of one ring. Exactly one reader may exist per buffer.
- * Emits each complete frame (INCLUDING its 4-byte length prefix, so a
+ * With batchFrames, a forwarder receives runs of complete frames from one
+ * refill. Otherwise emits each complete frame (INCLUDING its 4-byte length prefix, so a
  * forwarder can re-write it verbatim) to `onFrame` in stream order.
  * Note: `frame` passed to `onFrame` is a borrowed view valid for the synchronous
  * duration of the callback; callers retaining bytes asynchronously must copy.
@@ -425,6 +452,7 @@ export class RingReader {
 	 * @param {{
 	 *   maxFrameBytes?: number,
 	 *   onOversized?: (event: { declaredBytes: number, maxFrameBytes: number }) => void,
+	 *   batchFrames?: boolean,
 	 *   onDrainStart?: () => void,
 	 *   onDrainEnd?: () => void
 	 * }} [options]
@@ -435,6 +463,7 @@ export class RingReader {
 		this.cap = this.data.length;
 		this.mask = this.cap - 1;
 		this.onFrame = onFrame;
+		this.batchFrames = options.batchFrames === true;
 		/**
 		 * Largest frame this reader will reassemble. The accumulator grows to hold
 		 * a WHOLE frame before the consumer ever sees it - that is how a frame
@@ -661,8 +690,7 @@ export class RingReader {
 			// drives the parse offset deeply negative. Read as unsigned, the same
 			// bytes are simply an enormous frame, which the ceiling refuses before
 			// allocating.
-			const len =
-				(chunk[offset] | (chunk[offset + 1] << 8) | (chunk[offset + 2] << 16) | (chunk[offset + 3] << 24)) >>> 0;
+			const len = frameLength(chunk, offset);
 			if (len > this.maxFrameBytes) {
 				// Decided from the length PREFIX, before allocating: the point is
 				// not to allocate for it. Stopping the reader is the honest answer -
@@ -680,8 +708,19 @@ export class RingReader {
 				this._partialPos = rem;
 				return;
 			}
-			const frame = chunk.subarray(offset, offset + 4 + len);
+			const start = offset;
 			offset += 4 + len;
+			// A forwarder can copy this whole run before the next refill.
+			// Let the outer loop handle partial or oversized tails after the
+			// complete prefix has reached every eligible peer.
+			if (this.batchFrames) {
+				while (offset + 4 <= chunk.length) {
+					const next = frameLength(chunk, offset);
+					if (next > this.maxFrameBytes || next > chunk.length - offset - 4) break;
+					offset += 4 + next;
+				}
+			}
+			const frame = chunk.subarray(start, offset);
 			try {
 				this.onFrame(frame);
 			} catch {
