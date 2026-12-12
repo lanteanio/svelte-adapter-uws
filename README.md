@@ -4583,11 +4583,9 @@ I've been loving Svelte and SvelteKit for a long time. I always wanted to expand
 
 - [svelte-realtime.dev](https://svelte-realtime.dev/) - Canonical long-form ecosystem guides, searchable reference, and hosted deployment walkthroughs.
 
-<!-- related-projects:start -->
 - [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) - Redis and Postgres extensions for svelte-adapter-uws - distributed pub/sub, replay buffers, presence tracking, rate limiting, groups, and DB change notifications
 - [svelte-realtime](https://github.com/lanteanio/svelte-realtime) - Realtime RPC and reactive subscriptions for SvelteKit, built on svelte-adapter-uws
 - [svelte-realtime-demo](https://github.com/lanteanio/svelte-realtime-demo) - Live demo of svelte-realtime. [Try it here.](https://svelte-realtime-demo.lantean.io/)
-<!-- related-projects:end -->
 
 The [ecosystem architecture](./docs/architecture.md) defines which package owns transport, application dispatch,
 distributed infrastructure, authorization, persistence, failure recovery, and release ordering. Read it when a change crosses repository boundaries.

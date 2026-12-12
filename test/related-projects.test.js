@@ -2,25 +2,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import {
-	EXTENSIONS_DESCRIPTION,
-	REALTIME_DESCRIPTION,
-	renderRelatedProjects,
-	validateRelatedProjects
-} from '../scripts/check-related-projects.js';
+import { validateRelatedProjects } from '../scripts/check-related-projects.js';
 
 const extensionPackage = {
 	name: 'svelte-adapter-uws-extensions',
-	description: EXTENSIONS_DESCRIPTION,
 	exports: { './admission': './src/admission.js' }
 };
 const realtimePackage = {
-	name: 'svelte-realtime',
-	description: REALTIME_DESCRIPTION
+	name: 'svelte-realtime'
 };
 const goodReadme = [
 	'# Adapter',
-	renderRelatedProjects(),
 	'~~~js',
 	"import { createAdmissionControl } from 'svelte-adapter-uws-extensions/admission';",
 	'~~~'
@@ -28,33 +20,24 @@ const goodReadme = [
 
 function errors(readme = goodReadme, extensions = extensionPackage, realtime = realtimePackage) {
 	return validateRelatedProjects({
-		readme,
+		examples: readme,
 		extensionsPackage: extensions,
 		realtimePackage: realtime
 	});
 }
 
-describe('related-project cards', () => {
-	it('accepts cards rendered from current sibling manifests and the exported admission path', () => {
+describe('related projects', () => {
+	it('accepts independent edits to package descriptions and example prose', () => {
+		const changed = { ...realtimePackage, description: 'Realtime RPC and reactive subscriptions for SvelteKit' };
 		expect(errors()).toEqual([]);
+		expect(errors('See the companion packages.\n' + goodReadme, extensionPackage, changed)).toEqual([]);
 	});
 
-	it('rejects stale positioning even when a correct description survives elsewhere', () => {
-		const stale = goodReadme.replace(
-			REALTIME_DESCRIPTION,
-			'Opinionated full-stack starter built on this adapter.'
-		) + '\n' + REALTIME_DESCRIPTION;
-		expect(errors(stale)).toContain(
-			'README related-projects block is stale; regenerate it from sibling manifest descriptions'
-		);
-		expect(errors(stale)).toContain('README contains the retired svelte-realtime positioning');
-	});
-
-	it('rejects manifest drift instead of blessing the local description snapshot', () => {
-		const changed = { ...realtimePackage, description: 'A newly changed product description' };
-		expect(errors(goodReadme, extensionPackage, changed)).toContain(
-			'README related-projects block is stale; regenerate it from sibling manifest descriptions'
-		);
+	it('rejects missing or misidentified sibling manifests', () => {
+		expect(errors(goodReadme, null, realtimePackage)).toContain('both sibling manifests must be supplied together');
+		expect(errors(goodReadme, extensionPackage, null)).toContain('both sibling manifests must be supplied together');
+		expect(errors(goodReadme, realtimePackage, extensionPackage)).toContain('Expected the svelte-realtime manifest');
+		expect(errors(goodReadme, realtimePackage, extensionPackage)).toContain('Expected the svelte-adapter-uws-extensions manifest');
 	});
 
 	it('rejects the nonexistent bare extensions import and a missing admission export', () => {
@@ -73,21 +56,12 @@ describe('related-project cards', () => {
 	});
 
 	it('checks imports after their example moves into a companion reference', () => {
-		const input = { readme: renderRelatedProjects(), examples: goodReadme, extensionsPackage: extensionPackage, realtimePackage };
+		const input = { examples: goodReadme, extensionsPackage: extensionPackage, realtimePackage };
 		expect(validateRelatedProjects(input)).toEqual([]);
 		expect(validateRelatedProjects({ ...input, examples: '' })).toEqual([]);
 		expect(validateRelatedProjects({ ...input, examples: goodReadme.replace('/admission', '/redis') }))
 			.toContain('Reference examples must import createAdmissionControl from the ./admission export');
 		expect(validateRelatedProjects({ ...input, examples: goodReadme + '\nimport { invalid } from \"svelte-adapter-uws-extensions\";' })).toContain('Reference examples import the nonexistent extensions root export');
-	});
-
-	it('rejects duplicate or unbounded generated-card markers', () => {
-		expect(errors(goodReadme + '\n' + renderRelatedProjects())).toContain(
-			'README must contain exactly one bounded related-projects block'
-		);
-		expect(errors(goodReadme.replace('<!-- related-projects:end -->', ''))).toContain(
-			'README must contain exactly one bounded related-projects block'
-		);
 	});
 });
 
@@ -98,11 +72,11 @@ describe('related-project exact-head workflow', () => {
 	);
 	const workflow = parse(source);
 
-	it('runs for README changes and checks one structurally exact command', () => {
+	it('passes both checked-out manifests when examples change', () => {
 		expect(workflow.on.pull_request.paths).toEqual(expect.arrayContaining(['README.md', 'docs/adapter-options.md', 'docs/plugins.md']));
 		const steps = workflow.jobs['packed-heads'].steps;
 		const step = steps.find(
-			(candidate) => candidate.name === 'Verify related-project cards against exact heads'
+			(candidate) => candidate.run?.includes('scripts/check-related-projects.js')
 		);
 		expect(step).toBeTruthy();
 		expect(step.shell).toBe('pwsh');

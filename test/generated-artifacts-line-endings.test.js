@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { generatedContentMatches } from '../scripts/generate-error-reference.js';
 import { anchorsOf, linksOf } from '../scripts/check-links.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
-import { RELATED_PROJECTS_END, validateRelatedProjects } from '../scripts/check-related-projects.js';
+import { validateRelatedProjects } from '../scripts/check-related-projects.js';
 
 const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
 
@@ -61,24 +61,13 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		expect(fromLf).toEqual([]);
 	});
 
-	it('reaches the same related-projects verdict in either form', () => {
-		// Same shape as the compatibility block: rendered with LF, compared against
-		// a slice of the README, so a CRLF checkout differed in nothing but line
-		// endings. Sibling manifests are left out deliberately - omitting both is
-		// the supported call, and it renders the same block from the defaults.
-		const stale = 'README related-projects block is stale';
-		const staleOnly = (source) =>
-			validateRelatedProjects({ readme: source }).filter((error) => error.includes(stale));
-		expect(staleOnly(asCrlf(readme))).toEqual(staleOnly(asLf(readme)));
-		expect(staleOnly(asLf(readme))).toEqual([]);
-
-		// And it must still be able to say stale, from either form - normalising a
-		// comparison is one edit away from disabling it.
-		const drifted = readme.replace(RELATED_PROJECTS_END, 'an extra line\n' + RELATED_PROJECTS_END);
-		expect(staleOnly(asCrlf(drifted))).toEqual([stale +
-			'; regenerate it from sibling manifest descriptions']);
-		expect(staleOnly(asLf(drifted))).toEqual([stale +
-			'; regenerate it from sibling manifest descriptions']);
+	it('checks extension import paths across line endings', () => {
+		const source = "import {\n  createAdmissionControl\n} from 'svelte-adapter-uws-extensions/admission';";
+		for (const examples of [asLf(source), asCrlf(source)]) {
+			expect(validateRelatedProjects({ examples })).toEqual([]);
+			expect(validateRelatedProjects({ examples: examples.replace('/admission', '/redis') }))
+				.toContain('Reference examples must import createAdmissionControl from the ./admission export');
+		}
 	});
 
 	it('the checkout attribute that removes the CRLF class stays in force', () => {

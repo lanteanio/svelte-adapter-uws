@@ -213,8 +213,9 @@ and has no config:
   fails until one of the two is true. The gate reads every module and keeps a
   named exclusion list with a reason each, so a new file is covered the day it
   is added rather than the day someone remembers to list it.
-- **check-related-projects** - the related-projects snapshot and its import
-  path are valid.
+- **check-related-projects** - the examples use valid extension imports. When
+  given sibling manifests, the check also verifies both package names and the
+  extensions admission export.
 - **generate-observability --check** - public observability prose, reference
   queries, and literal declaration types match the runtime signal manifest.
 - **check-types** - every `exports` target exists, every `types` condition is a

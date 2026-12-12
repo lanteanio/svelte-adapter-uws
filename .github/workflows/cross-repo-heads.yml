@@ -109,7 +109,7 @@ jobs:
             Tee-Object -FilePath "logs/$($env:RUNNER_OS)-pack-install-peers.log"
           exit $LASTEXITCODE
 
-      - name: Verify related-project cards against exact heads
+      - name: Check documented extension imports and sibling exports
         shell: pwsh
         run: >
           node heads/svelte-adapter-uws/scripts/check-related-projects.js
