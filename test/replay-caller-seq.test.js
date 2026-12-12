@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS } from './helpers/real-runtime.js';
+import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import * as replayModule from '../src/plugins/replay/server.js';
 
 const { createReplay } = replayModule;
@@ -347,6 +348,110 @@ describe('replay.publish with a caller seq', () => {
 		});
 		expect(replay.seq('fresh')).toBe(9);
 		expect(replay.since('fresh', 0).map((m) => m.data)).toEqual(['i']);
+	});
+
+	it('rejects a stale or mixed sequence before a platform getter can clear the topic', () => {
+		replay.publish(platform, 'feed', 'seed', 1, { seq: 40 });
+		const clearing = {
+			get publish() {
+				replay.clearTopic('feed');
+				return platform.publish;
+			}
+		};
+		expect(refusal(() => replay.publish(clearing, 'feed', 'late', 2, { seq: 25 }))?.code).toBe('REPLAY_SEQ_NOT_INCREASING');
+		expect(refusal(() => replay.publish(clearing, 'feed', 'mixed', 3))?.code).toBe('REPLAY_SEQ_MODE');
+		expect(replay.seq('feed')).toBe(40);
+		expect(platform.published.map((p) => p.event)).toEqual(['seed']);
+	});
+
+	it.each([25, 40])('keeps the write made by a platform epoch lookup before caller seq %i', (seq) => {
+		const buffer = createReplay({ maxTopics: 1 });
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch(topic) {
+				buffer.publish(platform, topic, 'inner', 1, { seq: 30 });
+				return 123;
+			}
+		};
+		const write = () => buffer.publish(provider, 'feed', 'outer', 2, { seq });
+		if (seq === 25) expect(refusal(write)?.code).toBe('REPLAY_SEQ_NOT_INCREASING');
+		else expect(write()).toMatchObject({ outcome: 'committed', seq: 40 });
+		const expected = seq === 25 ? [30] : [30, 40];
+		expect(buffer.since('feed', 0).map((m) => m.seq)).toEqual(expected);
+		expect(platform.published.map((p) => p.options.seq)).toEqual(expected);
+		buffer.publish(platform, 'other', 'evict', 3);
+		expect(buffer.seq('feed')).toBe(0);
+	});
+
+	it('avoids a second platform epoch lookup when the first publishes through the same provider', () => {
+		let reads = 0;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch(topic) {
+				if (++reads === 1) replay.publish(provider, topic, 'inner', 1);
+				return 456;
+			}
+		};
+		expect(replay.publish(provider, 'feed', 'outer', 2)).toMatchObject({ outcome: 'committed', seq: 2 });
+		expect(reads).toBe(1);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: replay.currentEpoch('feed') },
+			{ seq: 2, epoch: replay.currentEpoch('feed') }
+		]);
+	});
+
+	it('does not consult the platform epoch when storage cannot be allocated', () => {
+		const buffer = createReplay({ size: 2 ** 32 });
+		let reads = 0;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch() { reads++; return 321; }
+		};
+		expect(buffer.publish(provider, 'feed', 'row', 1).outcome).toBe('storage-rejected');
+		expect(reads).toBe(0);
+	});
+
+	it('preserves a replacement published while bumping the retired topic epoch', () => {
+		let epoch = 321;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH](_topic, next) { epoch = next; },
+			topicEpoch() { return epoch; },
+			bumpTopicEpoch(topic) {
+				epoch = 654;
+				replay.publish(provider, topic, 'replacement', 2);
+			}
+		};
+		replay.publish(provider, 'feed', 'seed', 1);
+		replay.clearTopic('feed');
+		expect(replay.since('feed', 0).map((m) => m.event)).toEqual(['replacement']);
+		expect(epoch).toBe(replay.currentEpoch('feed'));
+	});
+
+	it.each([true, false])('keeps a replacement generation after successful fan-out, new topic %s', (fresh) => {
+		let epoch = 789;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH](_topic, next) { epoch = next; },
+			topicEpoch() { return epoch; },
+			publish(topic, event, data, options) {
+				const result = platform.publish(topic, event, data, options);
+				if (event === 'outer') {
+					if (fresh) replay.clearTopic(topic);
+					else replay.clear();
+					replay.publish(provider, topic, 'replacement', 2);
+				}
+				return result;
+			}
+		};
+		if (!fresh) replay.publish(provider, 'feed', 'seed', 0);
+		expect(replay.publish(provider, 'feed', 'outer', 1).outcome).toBe('committed');
+		expect(replay.since('feed', 0).map((m) => m.event)).toEqual(['replacement']);
+		expect(epoch).toBe(replay.currentEpoch('feed'));
+		expect(epoch).not.toBe(platform.published[0].options.epoch);
 	});
 
 	it.each([

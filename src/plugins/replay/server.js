@@ -325,7 +325,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & { topic: string, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & { topic: string, retired: boolean, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -556,9 +556,23 @@ export function createReplay(options = {}) {
 		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.keys().next().value);
 	}
 
+	// A provider may publish through this same buffer while looking up an
+	// epoch. A nested first write uses our vacant token without calling back.
+	const resolvingEpochs = new Set();
 	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true) {
 		let epoch = observedVacantTopics.get(topic);
-		if (epoch === undefined) epoch = platformTopicEpoch(platform, topic) ?? null;
+		if (epoch === undefined && platform != null && !resolvingEpochs.has(topic)) {
+			resolvingEpochs.add(topic);
+			try {
+				epoch = platformTopicEpoch(platform, topic);
+			} finally {
+				resolvingEpochs.delete(topic);
+			}
+			const nested = topics.get(topic);
+			if (nested) return nested.epoch;
+			if (observedVacantTopics.has(topic)) epoch = observedVacantTopics.get(topic);
+		}
+		epoch ??= null;
 		// Another buffer may have numbered the platform epoch since the cold
 		// reply. Locally generated tokens do not share that sequence space.
 		if (epoch !== null && namesDeliveredSequence(topic, epoch, firstSeq)) {
@@ -591,27 +605,24 @@ export function createReplay(options = {}) {
 	/** @type {import('../../index.js').Platform | null} */
 	let lastPlatform = null;
 
-	/**
-	 * Record that a topic's sequence restarted. Advances the vacant token past
-	 * every token issued so far, and mints the topic a fresh transport epoch,
-	 * so a resume hook comparing
-	 * `platform.topicEpoch(topic)` cold-rehydrates instead of gap-filling
-	 * against the new sequence.
-	 * @param {string} topic
-	 * @param {import('../../index.js').Platform | null} platform
-	 */
-	function syncPlatformEpoch(platform, topic, epoch) {
-		if (platform != null && typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function') {
-			try { platform[WS_SYNC_TOPIC_EPOCH](topic, epoch); } catch { /* best effort */ }
-		}
+	function syncPlatformEpoch(platform, topic, epoch, state = undefined) {
+		try {
+			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
+			if (typeof sync === 'function' && !state?.retired) sync.call(platform, topic, epoch);
+		} catch { /* best effort */ }
 	}
 
-	function restarted(topic, platform, previousEpoch) {
-		nextVacantEpoch(previousEpoch);
-		if (platform != null && typeof platform.bumpTopicEpoch === 'function') {
-			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
-		}
-		syncPlatformEpoch(platform, topic, vacantEpoch);
+	// A bump callback can itself publish the first row of the next generation.
+	function resetPlatformEpoch(platform, topic) {
+		if (topics.has(topic)) return;
+		try { platform?.bumpTopicEpoch?.(topic); } catch { /* the replay epoch still moved */ }
+		if (!topics.has(topic)) syncPlatformEpoch(platform, topic, vacantEpoch);
+	}
+
+	function restarted(state, platform) {
+		state.retired = true;
+		nextVacantEpoch(state.epoch);
+		resetPlatformEpoch(platform, state.topic);
 	}
 
 	/** @type {TopicState | null} */
@@ -682,7 +693,7 @@ export function createReplay(options = {}) {
 			if (oldest !== null && oldest.topic !== self) {
 				const evicted = oldest;
 				unlinkTopic(evicted);
-				if (topics.delete(evicted.topic)) restarted(evicted.topic, platform, evicted.epoch);
+				if (topics.delete(evicted.topic)) restarted(evicted, platform);
 				return;
 			}
 		} else if (firstPending !== noPending) {
@@ -695,7 +706,7 @@ export function createReplay(options = {}) {
 				nestedPending?.has(evicted.topic))) evicted = evicted.newer;
 			if (evicted === null) return;
 			unlinkTopic(evicted);
-			if (topics.delete(evicted.topic)) restarted(evicted.topic, platform, evicted.epoch);
+			if (topics.delete(evicted.topic)) restarted(evicted, platform);
 			excess--;
 		}
 	}
@@ -802,6 +813,14 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
+	function notePublished(platform, state, seq) {
+		// A clear or eviction during fan-out already retired this generation.
+		// Do not reinstall its epoch over the one a nested publish delivered.
+		if (state.retired) return;
+		noteDelivered(state.topic, state.epoch, seq);
+		syncPlatformEpoch(platform, state.topic, state.epoch, state);
+	}
+
 	/** @param {number} seq @param {boolean} broadcasted @returns {ReplayPublishOutcome} */
 	function committed(seq, broadcasted) {
 		return { outcome: 'committed', persisted: true, broadcasted, phase: 'complete', seq };
@@ -851,8 +870,7 @@ export function createReplay(options = {}) {
 		else if (marked) (nestedPending ??= new Set()).add(topic);
 		try {
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
-			syncPlatformEpoch(platform, topic, state.epoch);
-			noteDelivered(topic, state.epoch, seq);
+			notePublished(platform, state, seq);
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -888,19 +906,19 @@ export function createReplay(options = {}) {
 		if (data != null && typeof data === 'object') {
 			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 		}
+		// Reject an invalid sequence before a platform getter can run.
+		const checked = topics.get(topic);
+		let prevFloor = floorForPublish(checked, seq);
+		const checkedSeq = checked?.seq;
 		if (platform == null) {
 			throw new TypeError('replay: platform must be an object with a publish() method');
 		}
-		// A publish getter can itself change the topic. Read it before the ring.
 		const publishFn = platform.publish;
 		if (typeof publishFn !== 'function') {
 			throw new TypeError('replay: platform.publish must be a function');
 		}
-		let state = topics.get(topic);
-		const prevFloor = floorForPublish(state, seq);
-		lastPlatform = platform;
-		// Nested publishes need to see the assigned seq. Only roll it back if
-		// the platform throws before another publish advances the same topic.
+		// Both platform lookups may publish, clear or replace this topic.
+		let state = checked && !checked.retired ? checked : topics.get(topic);
 		if (state === undefined) {
 			const firstSeq = seq ?? 1;
 			let buf;
@@ -909,19 +927,25 @@ export function createReplay(options = {}) {
 			} catch (error) {
 				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 			}
-			buf[0] = { seq: firstSeq, topic, event, data: snapshot };
 			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false);
-			state = { topic, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
-			if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
-			try {
-				topics.set(topic, state);
-			} catch (error) {
-				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+			state = topics.get(topic);
+			if (state === undefined) {
+				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
+				state = { topic, retired: false, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
+				try {
+					topics.set(topic, state);
+				} catch (error) {
+					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+				}
+				const wasObservedVacant = observedVacantTopics.delete(topic);
+				lastPlatform = platform;
+				appendTopic(state);
+				return publishNew(platform, publishFn, topic, event, data, state, firstSeq, wasObservedVacant);
 			}
-			const wasObservedVacant = observedVacantTopics.delete(topic);
-			appendTopic(state);
-			return publishNew(platform, publishFn, topic, event, data, state, firstSeq, wasObservedVacant);
 		}
+		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
+		lastPlatform = platform;
 		touchTopicState(state);
 		// Push into the ring. start + len stays below twice the size, so one
 		// subtraction replaces the division a modulo would cost on every
@@ -953,8 +977,7 @@ export function createReplay(options = {}) {
 			// client gap-fills its live _lastSeq against the wrong offsets and
 			// duplicates or drops events.
 			const result = publishFn.call(platform, topic, event, data, { seq: msg.seq, epoch: state.epoch });
-			syncPlatformEpoch(platform, topic, state.epoch);
-			noteDelivered(topic, state.epoch, msg.seq);
+			notePublished(platform, state, msg.seq);
 			return committed(msg.seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -1125,6 +1148,7 @@ export function createReplay(options = {}) {
 			const dropped = [];
 			const droppedEpochs = new Set();
 			for (const [topic, state] of topics) {
+				state.retired = true;
 				dropped.push(topic);
 				droppedEpochs.add(state.epoch);
 			}
@@ -1133,13 +1157,7 @@ export function createReplay(options = {}) {
 			newest = null;
 			if (dropped.length === 0) return;
 			nextVacantEpoch(droppedEpochs);
-			for (let i = 0; i < dropped.length; i++) {
-				const topic = dropped[i];
-				if (lastPlatform != null && typeof lastPlatform.bumpTopicEpoch === 'function') {
-					try { lastPlatform.bumpTopicEpoch(topic); } catch { /* best effort */ }
-				}
-				syncPlatformEpoch(lastPlatform, topic, vacantEpoch);
-			}
+			for (const topic of dropped) resetPlatformEpoch(lastPlatform, topic);
 		},
 
 		clearTopic(topic) {
@@ -1147,7 +1165,7 @@ export function createReplay(options = {}) {
 			if (state) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				restarted(topic, lastPlatform, state.epoch);
+				restarted(state, lastPlatform);
 			}
 		}
 	};
