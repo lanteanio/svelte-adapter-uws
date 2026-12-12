@@ -8,7 +8,8 @@
  *   2. a `types`/`typings` condition points at a real `.d.ts`;
  *   3. the target is covered by the `files` publish allowlist, so it actually
  *      ships (a file that resolves locally but is missing from `files` 404s
- *      after publish).
+ *      after publish);
+ *   4. every value export exists on both sides of the subpath.
  *
  * It guards the drift class where an `exports` entry points at a missing or
  * mistyped declaration (silently degrading consumers to `any`) or a file that
@@ -119,16 +120,16 @@ const resolutionOptions = {
 // Runtime resolution must never substitute a declaration for JavaScript.
 const runtimeHost = { ...ts.sys, fileExists: (path) => !/\.(?:d\.)?[cm]?tsx?$/.test(path) && ts.sys.fileExists(path) };
 
-function resolveReexport(specifier, from, declarations) {
-	if (!declarations && specifier.startsWith('.')) {
+function resolveReexport(specifier, from) {
+	if (specifier.startsWith('.')) {
 		const path = resolve(dirname(from), specifier);
 		if (existsSync(path)) return path;
 	} else {
 		const result = ts.resolveModuleName(specifier, from, resolutionOptions,
-			declarations ? ts.sys : runtimeHost, undefined, undefined, ts.ModuleKind.ESNext);
+			runtimeHost, undefined, undefined, ts.ModuleKind.ESNext);
 		if (result.resolvedModule) return result.resolvedModule.resolvedFileName;
 	}
-	errors.push(`${from}: cannot resolve ${declarations ? 'declaration' : 'runtime'} re-export ${specifier}`);
+	errors.push(`${from}: cannot resolve runtime re-export ${specifier}`);
 	return null;
 }
 
@@ -139,22 +140,21 @@ function bindingNames(name, output) {
 	}
 }
 
-function readModule(file, declarations) {
-	const key = `${declarations}:${resolve(file)}`;
+function readModule(file) {
+	const key = resolve(file);
 	if (modules.has(key)) return modules.get(key);
 	const module = { key, explicit: new Map(), imports: new Map(), stars: [] };
 	modules.set(key, module);
 	let source;
 	try { source = readFileSync(file, 'utf8'); }
 	catch { errors.push(`${file}: cannot be read to compare exports`); return module; }
-	const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,
-		declarations ? ts.ScriptKind.TS : ts.ScriptKind.JS);
+	const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 	for (const diagnostic of ast.parseDiagnostics) {
 		errors.push(`${file}: cannot be parsed to read its exports - ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`);
 	}
 	const target = (specifier) => {
-		const path = resolveReexport(specifier.text, file, declarations);
-		return path ? readModule(path, declarations) : null;
+		const path = resolveReexport(specifier.text, file);
+		return path ? readModule(path) : null;
 	};
 	for (const node of ast.statements) {
 		if (ts.isExportDeclaration(node)) {
@@ -235,13 +235,56 @@ function resolveExport(module, name, visited = new Set()) {
 	return found;
 }
 
-function namesIn(file, declarations) {
-	const module = readModule(file, declarations);
+function runtimeValues(file) {
+	const module = readModule(file);
 	return new Set([...exportedNames(module)].filter((name) => {
-		if (name === 'default') return false;
 		const binding = resolveExport(module, name);
 		return binding !== null && binding !== ambiguous;
 	}));
+}
+
+// The value side of a declaration module includes implicit ambient exports.
+// Reading only statements with an export modifier misses those, while treating
+// all named exports as values would also count interfaces and type aliases.
+const declarations = checked.filter((c) => TYPE_CONDITIONS.has(c.condition));
+const program = ts.createProgram(declarations.map(({ target }) => resolve(root, target)), {
+	...resolutionOptions, noLib: true, types: []
+});
+const checker = program.getTypeChecker();
+
+function declaredValues(file, seen = new Set()) {
+	const names = new Set();
+	const ast = program.getSourceFile(file);
+	if (!ast || seen.has(ast)) return names;
+	seen.add(ast);
+	for (const diagnostic of program.getSyntacticDiagnostics(ast)) {
+		errors.push(file + ': cannot be parsed to read its exports - ' + ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
+	}
+	const symbol = checker.getSymbolAtLocation(ast);
+	if (!symbol) return names;
+	const values = checker.getTypeOfSymbolAtLocation(symbol, ast);
+	// TypeScript includes names inherited via export type * in the namespace
+	// type. Collect local declarations and aliases, then follow value stars only.
+	for (const value of checker.getPropertiesOfType(values)) {
+		if (value.declarations?.some((node) => node.getSourceFile() === ast)) names.add(value.name);
+	}
+	for (const node of ast.statements) {
+		if (!ts.isExportDeclaration(node) || !node.moduleSpecifier) continue;
+		const target = checker.getSymbolAtLocation(node.moduleSpecifier);
+		if (!target) {
+			errors.push(file + ': cannot resolve declaration re-export ' + node.moduleSpecifier.text);
+		} else if (!node.isTypeOnly && !node.exportClause) {
+			const source = target.declarations?.find(ts.isSourceFile);
+			if (!source) {
+				errors.push(file + ': cannot read declaration star from ' + node.moduleSpecifier.text);
+				continue;
+			}
+			for (const name of declaredValues(source.fileName, seen)) {
+				if (name !== 'default') names.add(name);
+			}
+		}
+	}
+	return names;
 }
 
 // Pair each subpath's runtime target with its declaration target.
@@ -259,15 +302,14 @@ for (const c of checked) {
 
 let undeclaredCount = 0;
 let declaredCount = 0;
-let pairsChecked = 0;
+let missingCount = 0;
 for (const [subpath, { runtime, types }] of bySubpath) {
 	if (runtime && !types && !subpath.startsWith('(package.')) {
 		errors.push(`${subpath}: ${runtime} has no types condition`);
 	}
 	if (!runtime || !types) continue;
-	const runtimeNames = namesIn(join(root, runtime.replace(/^\.\//, '')), false);
-	const declaredNames = namesIn(join(root, types.replace(/^\.\//, '')), true);
-	pairsChecked++;
+	const runtimeNames = runtimeValues(resolve(root, runtime));
+	const declaredNames = declaredValues(resolve(root, types));
 	for (const name of runtimeNames) {
 		declaredCount++;
 		if (!declaredNames.has(name)) {
@@ -275,12 +317,17 @@ for (const [subpath, { runtime, types }] of bySubpath) {
 			errors.push(`${runtime} exports \`${name}\` but ${types} does not declare it`);
 		}
 	}
+	for (const name of declaredNames) {
+		if (!runtimeNames.has(name)) {
+			missingCount++;
+			errors.push(types + ' declares `' + name + '` but ' + runtime + ' does not export it');
+		}
+	}
 }
 
-const declarations = checked.filter((c) => TYPE_CONDITIONS.has(c.condition));
 console.log(`check-types: ${pkg.name}@${pkg.version}`);
 console.log(`  ${checked.length} export target(s) checked, ${declarations.length} declaration file(s).`);
-console.log(`  ${declaredCount} named runtime export(s) matched against declarations, ${undeclaredCount} undeclared.`);
+console.log(`  ${declaredCount} runtime value export(s) checked, ${undeclaredCount} undeclared, ${missingCount} missing at runtime.`);
 
 if (errors.length) {
 	console.error(`\ncheck-types FAILED (${errors.length} problem(s)):`);

@@ -64,3 +64,6 @@ export function upgradeResponse<UserData>(
 	userData: UserData;
 	headers: Record<string, string | string[]> | undefined;
 };
+
+// Keep the ambient brand private to this module.
+export {};

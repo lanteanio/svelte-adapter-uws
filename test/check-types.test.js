@@ -179,3 +179,34 @@ it('keeps distinct locally re-exported namespace imports ambiguous', () => {
 		'src/index.d.ts': 'export {};\n'
 	}).status).toBe(0);
 });
+
+it('rejects an ambient value that leaks from a declaration module', () => {
+	const source = 'declare const brand: unique symbol; export declare const value: number;';
+	const leaked = check(typed, {}, { 'src/index.d.ts': source });
+	expect(leaked.status).toBe(1);
+	expect(leaked.output).toContain('declares `brand` but ./src/index.js does not export it');
+	expect(check(typed, {}, { 'src/index.d.ts': source + ' export {};' }).status).toBe(0);
+});
+
+it('checks defaults and re-exported values without requiring type-only names', () => {
+	const result = check(typed, {}, {
+		'src/index.d.ts': [
+			"export { value, type Shape, original as alias } from './leaf.js';",
+			"export type * from './types.js';",
+			"export * from './values.js';",
+			'export default function fn(): void;'
+		].join('\n'),
+		'src/leaf.d.ts': 'export declare const value: number, original: number; export declare class Shape {}',
+		'src/types.d.ts': 'export declare class Options {}',
+		'src/values.d.ts': 'export declare const extra: symbol; export interface Config {}'
+	});
+	expect(result.status).toBe(1);
+	for (const name of ['alias', 'default', 'extra']) expect(result.output).toContain('declares `' + name + '`');
+	for (const name of ['Config', 'Shape', 'Options']) expect(result.output).not.toContain('`' + name + '`');
+});
+
+it('does not accept an interface as the declaration of a runtime value', () => {
+	const result = check(typed, {}, { 'src/index.d.ts': 'export interface value {}' });
+	expect(result.status).toBe(1);
+	expect(result.output).toContain('exports `value` but ./src/index.d.ts does not declare it');
+});
