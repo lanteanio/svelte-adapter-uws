@@ -752,6 +752,7 @@ import {
 
 if (!isSafeUrl(userWebhookUrl)) throw new Error("Webhook URL is not allowed");
 
+checkUrl("http://168.63.129.16/"); // Azure WireServer, reason: 'metadata'
 checkUrl("http://169.254.169.254/"); // { safe: false, reason: 'metadata' }
 classifyAddress("8.8.8.8"); // null, i.e. a real public address
 ```

@@ -32,7 +32,8 @@
  * - loopback: IPv4 `127.0.0.0/8`, IPv6 `::1`, and RFC 6761 `localhost`,
  *   `*.localhost`, and `localhost.localdomain` hostnames
  * - link-local IPv4: `169.254.0.0/16`
- * - cloud metadata: `169.254.169.254`, the IPv6 form `fd00:ec2::254`, and the
+ * - cloud metadata: `169.254.169.254`, Azure WireServer `168.63.129.16`,
+ *   the IPv6 form `fd00:ec2::254`, and the
  *   `metadata`, `metadata.goog`, `metadata.google.internal`, `instance-data`,
  *   and `instance-data.ec2.internal` hostnames (reported as `metadata`)
  * - RFC1918 private IPv4: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
@@ -167,7 +168,8 @@ function classifyIpv4(addr) {
 	const c = (addr >>> 8) & 0xff;
 	const d = addr & 0xff;
 
-	// 169.254.169.254 - the highest-value SSRF target, reported distinctly.
+	// Cloud platform services have a distinct refusal reason.
+	if (a === 168 && b === 63 && c === 129 && d === 16) return 'metadata';
 	if (a === 169 && b === 254 && c === 169 && d === 254) return 'metadata';
 	// 0.0.0.0/8 - "this host"; a 0.0.0.0 connect reaches loopback on Linux.
 	if (a === 0) return 'unspecified';

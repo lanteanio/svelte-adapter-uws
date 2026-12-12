@@ -28,6 +28,16 @@ describe('safe-url: blocked ranges (strict mode, the zero-config default)', () =
 		expect(checkUrl('http://169.255.0.1/')).toEqual({ safe: true });
 	});
 
+	it.each(['168.63.129.16', '::ffff:168.63.129.16', '::ffff:a83f:8110'])('classifies Azure platform address %s as metadata', async address => {
+		const url = 'http://' + (address.includes(':') ? '[' + address + ']' : address) + '/';
+		const refused = { safe: false, reason: 'metadata' };
+		expect(checkUrl(url)).toEqual(refused);
+		expect(await checkUrlResolved(url)).toEqual(refused);
+		expect(await checkUrlResolved('https://service.example/', {
+			resolve: async () => ['93.184.216.34', address]
+		})).toEqual(refused);
+	});
+
 	it('blocks the cloud-metadata IP 169.254.169.254 with a distinct reason', () => {
 		expect(checkUrl('http://169.254.169.254/')).toEqual({ safe: false, reason: 'metadata' });
 		expect(checkUrl('http://169.254.169.254/latest/meta-data/iam/security-credentials/'))

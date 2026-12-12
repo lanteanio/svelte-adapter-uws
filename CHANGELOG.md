@@ -52,6 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
+  mapped IPv6 forms as cloud metadata, including in DNS results.
+- Decimal proxy ports compare without leading zeros. Dynamic compression
+  skips responses with cookies or a `no-transform` directive.
+- A refused welcome releases the connection permit before application
+  hooks run. A throwing close callback no longer strands a client socket.
+  Typed metric consumers can use the Smooth source.
+
 - Recovery stops when the socket closes, including in Vite and the test
   server. An upgrade failure after a response starts no longer writes a
   second status. Simulated draining cannot reopen a closed test server.
