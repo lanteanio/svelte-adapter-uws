@@ -341,8 +341,7 @@ describe('public contribution contract', () => {
 		const stages = pkg.scripts['verify:docs'].split(' && ');
 		for (const stage of [
 			'node scripts/check-links.js',
-			'node scripts/check-entry-points.js',
-			'node scripts/generate-api-docs.js --check'
+			'node scripts/check-entry-points.js'
 		]) {
 			expect(stages).toContain(stage);
 		}

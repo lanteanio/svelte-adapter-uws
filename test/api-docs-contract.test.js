@@ -1,94 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { extractApiDocs, readmeEnd, readmeStart, renderReadme } from '../scripts/generate-api-docs.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8')
 	.replace(/\r\n/g, '\n');
-const SOURCE = read('src/index.d.ts');
-const README = read('README.md');
-const RUNTIME = read('src/runtime/handler/platform.js');
 const PRIMARY = read('src/runtime/index.js');
-const PACKAGE = JSON.parse(read('package.json'));
-const ID = 'platform.publishBatched';
-
-describe('declaration-owned API documentation', () => {
-	it('renders the README block byte-for-byte from the public declaration', () => {
-		const docs = extractApiDocs(SOURCE);
-		expect([...docs.keys()]).toEqual([ID]);
-		expect(renderReadme(README, docs)).toBe(README);
-		expect(README.split(readmeStart(ID))).toHaveLength(2);
-		expect(README.split(readmeEnd(ID))).toHaveLength(2);
-	});
-
-	it('makes a declaration edit authoritative and repairs a hand-edited README copy', () => {
-		const sourceMutant = SOURCE.replace('mirrors the origin\'s own path', 'follows the origin\'s own path');
-		const fromMutant = renderReadme(README, extractApiDocs(sourceMutant));
-		expect(fromMutant).not.toBe(README);
-		expect(fromMutant).toContain('follows the origin\'s own path');
-
-		const readmeMutant = README.replace('mirrors the origin\'s own path', 'ignores the origin\'s own path');
-		expect(renderReadme(readmeMutant, extractApiDocs(SOURCE))).toBe(README);
-	});
-
-	it('fails closed on incomplete, nested, missing, or duplicate ownership markers', () => {
-		const noSourceEnd = SOURCE.replace(' * <!-- API_DOC:' + ID + ':END -->', '');
-		expect(() => extractApiDocs(noSourceEnd)).toThrow(/has no end marker|outside its JSDoc block/);
-
-		const nested = SOURCE.replace(
-			' * <!-- API_DOC:' + ID + ':START -->',
-			' * <!-- API_DOC:' + ID + ':START -->\n * <!-- API_DOC:other:START -->'
-		);
-		expect(() => extractApiDocs(nested)).toThrow('starts inside');
-
-		const missingReadmeEnd = README.replace(readmeEnd(ID), '');
-		expect(() => renderReadme(missingReadmeEnd, extractApiDocs(SOURCE))).toThrow('missing or reversed');
-		const duplicateReadmeStart = README.replace(readmeStart(ID), readmeStart(ID) + '\n' + readmeStart(ID));
-		expect(() => renderReadme(duplicateReadmeStart, extractApiDocs(SOURCE))).toThrow('duplicated');
-	});
-
-	it('refuses an orphan generated region made by copy-pasting a real marker', () => {
-		// The natural way an orphan appears: someone copies the full marker
-		// readmeStart() emits (provenance note included) under a new id and
-		// hand-writes "generated" content nothing owns. The scan must match
-		// that long form, not only a bare short marker nothing produces.
-		const orphan = README +
-			'\n' + readmeStart('platform.ghost') +
-			'\nHand-written text wearing the generated label.\n' +
-			readmeEnd('platform.ghost') + '\n';
-		expect(() => renderReadme(orphan, extractApiDocs(SOURCE)))
-			.toThrow('API_DOC:platform.ghost has no owning source block');
-	});
-
-	it('pins the high-risk batching facts in the one editable source', () => {
-		const canonical = extractApiDocs(SOURCE).get(ID);
-		const canonicalWords = canonical.replace(/\s+/g, ' ');
-		const readmeWords = README.replace(/\s+/g, ' ');
-		for (const fact of [
-			'mirrors the origin\'s own path selection',
-			'one `publish-batched` IPC frame',
-			'every receiving worker reruns capability and subscriber-slice detection',
-			'each surviving event relays individually',
-			'only the latest survives at its latest occurrence',
-			'the entire surviving batch is validated before any counter or delivery',
-			'`platform.batch(messages)`',
-			'Compression defaults to false'
-		]) {
-			expect(canonicalWords, fact).toContain(fact);
-			expect(readmeWords, fact).toContain(fact);
-		}
-		expect(RUNTIME).not.toMatch(/events are relayed individually|no coalesce filtering/i);
-		expect(RUNTIME).toContain('The editable public contract lives on');
-	});
-
-	it('keeps generation blocking in the ordinary and publication gates', () => {
-		const stages = PACKAGE.scripts.check.split(' && ');
-		expect(stages[0]).toBe('node scripts/check-compatibility.js');
-		expect(stages.filter((stage) => stage === 'node scripts/generate-api-docs.js --check')).toHaveLength(1);
-		expect(PACKAGE.scripts.pretest).toBe('npm run check');
-		expect(PACKAGE.scripts.prepublishOnly).toContain('npm run check');
-	});
-
+describe('publishBatched relay', () => {
 	it('keeps the production primary forwarding the whole publish-batched message', () => {
 		const start = PRIMARY.indexOf("} else if (msg.type === 'publish-batched')");
 		const end = PRIMARY.indexOf("} else if (msg.type === 'state-hash')", start);

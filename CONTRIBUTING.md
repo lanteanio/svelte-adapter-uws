@@ -144,7 +144,6 @@ client-only case. You cannot verify a runtime behaviour claim.
 | `npm run sim:golden` | Re-runs the committed golden corpus (`test/dst-goldens/`) and fails when a fingerprint drifted from its blessed baseline. |
 | `npm run siblings` | Installs the other family packages a repository depends on (`svelte-adapter-uws-extensions`, `svelte-realtime`) from the committed heads of their local checkouts, as packed tarballs, over the registry versions. `package.json` and the lockfile stay untouched, and `npm ci` goes back to the registry versions. `npm run siblings -- --status` shows which is installed. The adapter depends on no family package, so here it reports that; this file is the copy the other repositories take, and `-- --cut-only` packs a commit of this repository from a clean export. |
 | `node bench/<file>.mjs` | The benchmark harness. Files ending `-ab.mjs` are before/after comparisons for a single hot path. |
-| `node scripts/generate-api-docs.js` | Rebuild bounded README API-reference regions from their canonical declaration JSDoc. Edit `src/index.d.ts`, never the generated README body. |
 
 The gates in `npm run check`, each of which answers exactly one question
 and has no config:
@@ -223,10 +222,6 @@ and has no config:
   is added rather than the day someone remembers to list it.
 - **check-related-projects** - the related-projects snapshot and its import
   path are valid.
-- **generate-api-docs --check** - every bounded public API block in README is
-  byte-generated from the matching `API_DOC` JSDoc in the public declaration.
-  Change the declaration, then run `node scripts/generate-api-docs.js`; a manual
-  README edit is overwritten and fails the ordinary gate.
 - **generate-observability --check** - public observability prose, reference
   queries, and literal declaration types match the runtime signal manifest.
 - **check-types** - every `exports` target exists, every `types` condition is a

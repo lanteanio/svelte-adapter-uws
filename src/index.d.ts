@@ -905,7 +905,7 @@ export interface WebSocketOptions {
 	 * the window's charged bytes have reached it (a publish's byte weight
 	 * exists only after serialization, which must not precede admission), so
 	 * the crossing publish is delivered and the next is refused. A batching
-	 * primitive that builds one wire frame - `publishBatched`,
+	 * primitive with pooled admission - `publishBatched`,
 	 * `publishWireBatch` - is atomic: it is admitted against the pooled weight
 	 * of every topic it spans and every tenant that owns them, then delivered
 	 * whole or refused whole. `platform.batch()` is not one of them; it loops
@@ -3644,12 +3644,12 @@ export interface Platform {
 	 * **NOT wire-level batching.** Under the hood this is a `for` loop
 	 * calling the built-in `publish()` once per message, so N submitted messages still
 	 * produce N WebSocket frames per subscribed connection. For
-	 * one-frame-per-subscriber wire batching, use `publishBatched()`.
+	 * wire batching, use `publishBatched()`.
 	 *
 	 * Two distinct contracts:
 	 * - `batch(messages)` -> N frames per subscriber, returns `boolean[]`.
-	 * - `publishBatched(messages)` -> 1 frame per subscriber (events
-	 *   array), returns `void`; opt-in by client capability.
+	 * - `publishBatched(messages)` -> groups events for capable subscribers
+	 *   and returns `void`.
 	 *
 	 * @example
 	 * ```js
@@ -3679,63 +3679,11 @@ export interface Platform {
 	}): boolean[];
 
 	/**
-	 * <!-- API_DOC:platform.publishBatched:START -->
-	 * ### `platform.publishBatched(messages, options?)`
-	 *
-	 * Publish a list of events as one `{type:'batch', events:[...]}` WebSocket
-	 * frame per affected subscriber when the local subscriber shape permits it.
-	 * The method returns `void`. Each message has `topic`, `event`, optional
-	 * `data`, optional `coalesceKey`, and per-message `options.relay` / `options.seq`;
-	 * call-level `options.compress` opts the resulting frames into compression.
-	 *
-	 * ```js
-	 * platform.publishBatched([
-	 *   { topic: 'org:42:items', event: 'updated', data: a },
-	 *   { topic: 'org:42:items', event: 'updated', data: b },
-	 *   { topic: 'org:42:audit', event: 'created', data: c, options: { seq: false } }
-	 * ], { compress: false });
-	 * ```
-	 *
-	 * Each subscriber receives only events for topics it holds, in surviving call
-	 * order; a subscriber with no overlap receives nothing. The fast path is used
-	 * when every interested local subscriber advertised the `batch` capability
-	 * and every interested subscriber sees the same event slice (a single topic
-	 * always has one slice). Otherwise that worker safely falls back to individual
-	 * event envelopes. The bundled client advertises `batch` automatically and
-	 * dispatches each contained event through the ordinary per-topic store path.
-	 *
-	 * **Cross-worker contract.** The relay mirrors the origin's own path
-	 * selection. When the origin takes the fast path, it sends one
-	 * `publish-batched` IPC frame carrying the complete relay-eligible event
-	 * list, and every receiving worker reruns capability and subscriber-slice
-	 * detection against its own sockets - so a peer may emit one local batch
-	 * frame or fall back locally. When the origin itself falls back (a
-	 * subscriber without the `batch` capability, or interested subscribers
-	 * seeing different event slices), each surviving event relays
-	 * individually and peers deliver individual event envelopes. An event
-	 * with `{ relay: false }` is kept in origin-local delivery and omitted
-	 * from the cross-worker list either way.
-	 *
-	 * **Coalescing, order, and sequence.** Events sharing a string `coalesceKey`
-	 * collapse before framing; only the latest survives at its latest occurrence,
-	 * while unkeyed events never collapse. Each survivor is independently stamped
-	 * like `publish()`. `{ seq: false }` omits the stamp; a positive integer stamps
-	 * that exact externally authoritative value. In a multi-worker runtime every
-	 * survivor must use `seq:false` or an authoritative number with `relay:false`;
-	 * the entire surviving batch is validated before any counter or delivery can
-	 * occur. `sendCoalesced` remains a separate per-connection queue and produces
-	 * separate frames.
-	 *
-	 * **Frame and compression budget.** A batch envelope larger than 256 KB emits
-	 * a throttled warning; split it into multiple calls. Compression defaults to
-	 * false. `{ compress: true }` applies consistently to the shared-frame fast
-	 * path and every individual-frame fallback when WebSocket compression is
-	 * configured.
-	 *
-	 * Do not confuse this with `platform.batch(messages)`: that method is a
-	 * `publish()` loop, returns one boolean per message, and always produces
-	 * individual event frames. Use `publishBatched()` for wire batching.
-	 * <!-- API_DOC:platform.publishBatched:END -->
+	 * Publish events in order, coalescing repeated keys at their last occurrence.
+	 * Capable subscribers receive batches split at event boundaries to fit
+	 * 1 MiB per frame. An event that cannot fit a batch travels individually.
+	 * A single event must itself fit the receiver's frame budget. Each
+	 * worker selects its own delivery path. See the README for relay rules.
 	 */
 	publishBatched(messages: Array<{
 		topic: string;

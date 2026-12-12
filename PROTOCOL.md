@@ -400,8 +400,11 @@ retry blindly.
 
 - `batch` carries N data-event envelopes (section 4) in one frame; it is sent
   only to a client that advertised the `batch` capability. A client decodes it by
-  dispatching each element as if it had arrived on its own. Batched events never
-  carry `j` (section 4): they are envelopes produced without a jitter window.
+  dispatching each element as if it had arrived on its own. Each entry keeps its own
+  optional `j` window (section 4). The adapter splits oversized batches
+  between entries to keep each encoded UTF-8 batch at or below 1 MiB after
+  hoisting. An entry that cannot fit the wrapper travels individually and
+  remains subject to the receiver's frame limit.
   When the client also advertised `batch.hoist:1` and every item in the batch
   shares the same `topic` (and optionally the same `event`), the server MAY hoist
   `topic` (and `event`, when `topic` is also hoisted) to the top-level `batch`
@@ -507,6 +510,9 @@ pressure posture and MAY ignore `request-n`'s `n`**: `n` is advisory, and a
 client MUST NOT build credit math that assumes the next grant equals the `n` it
 sent. A client that does not advertise `lease` never sees these frames and is
 never flow-controlled at the protocol layer.
+
+Each side measures the lease duration (`ttlMs`) using its own monotonic
+clock. Adjusting the wall clock does not change the remaining credit window.
 
 `queued` is the sender's permit-starved backlog at request time: how many
 sends are waiting because the current window is spent or expired. It is an

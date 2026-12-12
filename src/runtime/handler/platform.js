@@ -3044,13 +3044,6 @@ export const platform = {
 		return results;
 	},
 
-	/**
-	 * Wire-batching implementation. The editable public contract lives on
-	 * `Platform.publishBatched` in `src/index.d.ts`; its bounded JSDoc region
-	 * generates the README via `scripts/generate-api-docs.js`. Keep only
-	 * implementation mechanics here so this file cannot become a third manual
-	 * API reference.
-	 */
 	publishBatched(messages, options) {
 		const onCommit = readCommitHook(options, 'publishBatched');
 		if (!Array.isArray(messages) || messages.length === 0) return;

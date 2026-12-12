@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The client preserves game input ids. Lease deadlines use a monotonic
+  clock. Cursor workers honor drain notices, terminal close codes and
+  liveness. Cursor decoding commits only complete frames.
+- WebSocket batches split at the 1 MiB boundary. Each event keeps its
+  jitter window and order within the batch.
+- `createCommandBundler` accepts `send`, `maxBatch`, `flushIntervalMs`,
+  `absolute` and `redundantCommands`. Pair it with `smoothCommandV2IngressCodec`.
+  Keep command ids increasing across remounts on the same binding.
+  The authority ignores duplicate or older ids.
+- The Smooth client exposes `mode`, `sample()`, `forEachRemote()`,
+  `SmoothRenderMode`, `SmoothRemoteVisitor`, `SmoothLocalSample` and
+  `SmoothSample`. Calling `sample()` with an attached `onFrame` callback
+  throws. Prediction can reuse an acknowledged command slot.
+
 - Smooth updates, acknowledgements and cell batches support application
   state bytes. Acknowledgements can use field deltas. Cell updates can
   share a timestamp and use numeric ids. Upgrade clients and servers

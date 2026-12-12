@@ -1943,13 +1943,12 @@ onRequest(async (event, data) => {
 
 Throw or reject from the handler to send an error reply; the server's awaiting Promise rejects with the same message. With no handler installed, request frames are dropped silently and the server times out.
 
-<!-- GENERATED API_DOC:platform.publishBatched:START (source: src/index.d.ts; run node scripts/generate-api-docs.js) -->
 ### `platform.publishBatched(messages, options?)`
 
-Publish a list of events as one `{type:'batch', events:[...]}` WebSocket
-frame per affected subscriber when the local subscriber shape permits it.
+Publish a list of events in `{type:'batch', events:[...]}` WebSocket
+frames when the local subscriber shape permits it.
 The method returns `void`. Each message has `topic`, `event`, optional
-`data`, optional `coalesceKey`, and per-message `options.relay` / `options.seq`;
+`data`, optional `coalesceKey`, and per-message `options.relay`, `options.seq`, `options.epoch` and `options.jitterMs`;
 call-level `options.compress` opts the resulting frames into compression.
 
 ```js
@@ -1972,8 +1971,8 @@ dispatches each contained event through the ordinary per-topic store path.
 selection. When the origin takes the fast path, it sends one
 `publish-batched` IPC frame carrying the complete relay-eligible event
 list, and every receiving worker reruns capability and subscriber-slice
-detection against its own sockets - so a peer may emit one local batch
-frame or fall back locally. When the origin itself falls back (a
+detection against its own sockets - so a peer may emit local batch
+frames or fall back locally. When the origin itself falls back (a
 subscriber without the `batch` capability, or interested subscribers
 seeing different event slices), each surviving event relays
 individually and peers deliver individual event envelopes. An event
@@ -1990,16 +1989,17 @@ the entire surviving batch is validated before any counter or delivery can
 occur. `sendCoalesced` remains a separate per-connection queue and produces
 separate frames.
 
-**Frame and compression budget.** A batch envelope larger than 256 KB emits
-a throttled warning; split it into multiple calls. Compression defaults to
-false. `{ compress: true }` applies consistently to the shared-frame fast
+**Frame and compression budget.** The server splits batches between events
+when the encoded UTF-8 envelope would exceed 1 MiB after any shared fields
+are hoisted. An event that cannot fit the wrapper is sent individually.
+Keep each event within the receiver's limit. The relay limit still applies
+to the whole inter-worker message. Compression defaults to false. `{ compress: true }` applies consistently to the shared-frame fast
 path and every individual-frame fallback when WebSocket compression is
 configured.
 
 Do not confuse this with `platform.batch(messages)`: that method is a
 `publish()` loop, returns one boolean per message, and always produces
 individual event frames. Use `publishBatched()` for wire batching.
-<!-- GENERATED API_DOC:platform.publishBatched:END -->
 
 **Guarantee:** The complete relay-eligible batch crosses workers as one IPC
 message, and each receiver independently chooses its local batch or fallback
