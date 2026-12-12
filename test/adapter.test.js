@@ -583,36 +583,6 @@ describe('pathname decode cache', () => {
 	});
 });
 
-describe('ETag generation', () => {
-	it('produces consistent ETags from mtime and size', () => {
-		const mtimeMs = 1710000000000;
-		const size = 1234;
-		const etag = `W/"${mtimeMs.toString(36)}-${size.toString(36)}"`;
-
-		// Same inputs produce same ETag
-		const etag2 = `W/"${mtimeMs.toString(36)}-${size.toString(36)}"`;
-		expect(etag).toBe(etag2);
-
-		// ETag is a valid weak validator
-		expect(etag.startsWith('W/"')).toBe(true);
-		expect(etag.endsWith('"')).toBe(true);
-	});
-
-	it('produces different ETags for different mtimes', () => {
-		const size = 1000;
-		const etag1 = `W/"${(1710000000000).toString(36)}-${size.toString(36)}"`;
-		const etag2 = `W/"${(1710000001000).toString(36)}-${size.toString(36)}"`;
-		expect(etag1).not.toBe(etag2);
-	});
-
-	it('produces different ETags for different sizes', () => {
-		const mtimeMs = 1710000000000;
-		const etag1 = `W/"${mtimeMs.toString(36)}-${(1000).toString(36)}"`;
-		const etag2 = `W/"${mtimeMs.toString(36)}-${(2000).toString(36)}"`;
-		expect(etag1).not.toBe(etag2);
-	});
-});
-
 describe('precompressed file validation', () => {
 	it('rejects compressed files larger than original', () => {
 		const original = Buffer.alloc(100);

@@ -1,6 +1,7 @@
 // Substituted by the adapter's build step; free identifiers until then.
 /* global PRECOMPRESS */
 /* global STATIC_DOTFILES */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -355,7 +356,9 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
-			etag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"`;
+			// Hash the indexed bytes once. Encoders can produce different bytes
+			// for equivalent content, so each coding keeps its own weak tag.
+			etag = 'W/"' + createHash('sha256').update(buffer).digest('base64url') + '"';
 			// A future or pre-1900 file time cannot supply an HTTP date. Keep
 			// the ETag, but omit Last-Modified and ignore date preconditions.
 			lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
@@ -460,11 +463,10 @@ export const _t_static = monotonicNow();
 
 /**
  * Whether an ETag list header names `tag`, by OPAQUE EQUALITY. `*` matches any
- * existing representation. Opaque rather than RFC strong comparison is a
- * design position, not an oversight: every validator this lane issues is weak
- * by construction (mtime plus size), and strict strong comparison would answer
- * 412 to a client echoing the exact validator the server handed it. The list
- * splits on commas, which no validator this lane issues can contain.
+ * existing representation. This lane issues weak validators. Strict strong
+ * comparison would answer 412 to a client echoing the exact validator the
+ * server handed it. The list splits on commas, which no issued validator
+ * can contain.
  *
  * @param {string} header
  * @param {string} tag - a validator this lane issued, or empty for immutable assets
@@ -526,9 +528,9 @@ function weakEtagListHas(header, tag) {
  * unusable here: splicing across a weak match produces a corrupt body under a
  * 206 that says it is fine.
  *
- * Every validator this lane issues is weak by construction (mtime and size,
- * spelled W/"..."), so an `If-Range` carrying one falls through to the full
- * representation - the same fallback a malformed or multi-range header takes.
+ * Every validator this lane issues is weak (spelled W/"..."). An `If-Range`
+ * carrying one falls through to the full representation, as a malformed
+ * or multi-range header does.
  * A plain `Range` with no `If-Range` is unaffected: it makes no consistency
  * claim to break, and it is what a resuming download manager actually sends.
  *

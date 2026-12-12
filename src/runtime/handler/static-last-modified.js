@@ -2,7 +2,7 @@ const MIN_HTTP_DATE = Date.UTC(1900, 0, 1);
 
 /**
  * Resolve a file validator against the clock snapshot held during indexing.
- * Unrepresentable or future dates are omitted; the raw-mtime ETag stays valid.
+ * Unrepresentable or future dates are omitted. The ETag stays valid.
  * @param {number} mtimeMs
  * @param {number} indexNowMs
  * @returns {number | undefined}

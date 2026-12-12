@@ -1,7 +1,7 @@
 // Static content negotiation: a content-coding is a distinct representation.
 //
 // The defect this suite pins was silent file corruption. Every cache entry
-// carried ONE validator - computed from the identity file's mtime and size -
+// carried ONE validator across codings,
 // and the range path always cut its slice out of the identity buffer, no matter
 // which coding the request had negotiated. A client that fetched with
 // `Accept-Encoding: br` therefore stored brotli bytes, and its resume
@@ -246,7 +246,7 @@ describeMaybe('static assets: per-encoding representations', () => {
 	it('refuses a range whose If-Range carries a weak validator', () => {
 		// RFC 9110 s13.1.5 evaluates If-Range with the STRONG comparison, and a
 		// weak validator never strong-matches. This lane issues nothing BUT weak
-		// validators (mtime and size), so an If-Range here can never authorise a
+		// validators, so an If-Range here can never authorise a
 		// splice - and authorising one anyway is how a client joins a slice onto
 		// a prefix of different octets that happened to share a tag, ending up
 		// with a corrupt body under a 206 that says it is fine.
