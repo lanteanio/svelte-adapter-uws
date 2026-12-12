@@ -410,8 +410,8 @@ export const CMD_OP_CENTER: 2;
 /** Smooth command v2 sub-op: interest center clear (`0x03`). */
 export const CMD_OP_CENTER_CLEAR: 3;
 
-/** Smooth command v2 sub-op: binary shoot event (`0x04`). */
-export const CMD_OP_SHOOT: 4;
+/** Smooth command v2 sub-op: application-defined action (`0x04`). */
+export const CMD_OP_ACTION: 4;
 
 /** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint (`0x01`). */
 export const CMD_FLAG_ABSOLUTE: 1;
@@ -440,8 +440,8 @@ export interface SmoothCommandBundlerOptions {
 	absolute?: boolean;
 }
 
-/** Shoot sub-op payload accepted by {@link SmoothCommandBundler.sendShoot}. */
-export interface SmoothCommandV2ShootOptions<Data = any> {
+/** Action sub-op payload accepted by {@link SmoothCommandBundler.sendAction}. */
+export interface SmoothCommandV2ActionOptions<Data = any> {
 	id?: number;
 	x?: number;
 	y?: number;
@@ -461,8 +461,8 @@ export interface SmoothCommandBundler<Input = any> {
 	sendCenter(x: number, y: number): boolean;
 	/** Send a binary `CMD_OP_CENTER_CLEAR` (`0x03`, 1-byte payload) over the same binding. */
 	sendCenterClear(): boolean;
-	/** Send a binary `CMD_OP_SHOOT` (`0x04`) over the same binding. */
-	sendShoot<Data = any>(opts?: SmoothCommandV2ShootOptions<Data>): boolean;
+	/** Send a binary `CMD_OP_ACTION` (`0x04`) over the same binding. */
+	sendAction<Data = any>(opts?: SmoothCommandV2ActionOptions<Data>): boolean;
 	/** Reset encoder delta state, pending buffer, and redundant history (call on reconnect). */
 	reset(): void;
 	/** Stop timers, clear buffers, and mark the bundler destroyed. */
@@ -480,7 +480,7 @@ export interface SmoothCommandBundler<Input = any> {
  * Packs consecutive sim-tick commands into one `CMD_OP_BATCH` frame, supports
  * optional last-K redundant command resends with `CMD_FLAG_ABSOLUTE`, commits
  * `prevCmdId` only on truthy `send`, and provides `sendCenter`,
- * `sendCenterClear`, and `sendShoot` helpers on the same binding.
+ * `sendCenterClear`, and `sendAction` helpers on the same binding.
  */
 export function createCommandBundler<Input = any>(
 	options: SmoothCommandBundlerOptions

@@ -25,12 +25,12 @@ import {
 	CMD_OP_BATCH,
 	CMD_OP_CENTER,
 	CMD_OP_CENTER_CLEAR,
-	CMD_OP_SHOOT,
+	CMD_OP_ACTION,
 	CMD_FLAG_ABSOLUTE,
-	CMD_SHOOT_FLAG_ID,
-	CMD_SHOOT_FLAG_XY,
-	CMD_SHOOT_FLAG_ANGLE,
-	CMD_SHOOT_FLAG_DATA,
+	CMD_ACTION_FLAG_ID,
+	CMD_ACTION_FLAG_XY,
+	CMD_ACTION_FLAG_ANGLE,
+	CMD_ACTION_FLAG_DATA,
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -38,7 +38,7 @@ import {
 	encodeSmoothCommandBatchV2,
 	encodeSmoothCenterV2,
 	encodeSmoothCenterClearV2,
-	encodeSmoothShootV2,
+	encodeSmoothActionV2,
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
@@ -73,19 +73,19 @@ describe('smooth.command:2 constants and backward compatibility', () => {
 		expect(CMD_OP_BATCH).toBe(0x01);
 		expect(CMD_OP_CENTER).toBe(0x02);
 		expect(CMD_OP_CENTER_CLEAR).toBe(0x03);
-		expect(CMD_OP_SHOOT).toBe(0x04);
+		expect(CMD_OP_ACTION).toBe(0x04);
 		expect(CMD_FLAG_ABSOLUTE).toBe(0x01);
-		expect(CMD_SHOOT_FLAG_ID).toBe(0x01);
-		expect(CMD_SHOOT_FLAG_XY).toBe(0x02);
-		expect(CMD_SHOOT_FLAG_ANGLE).toBe(0x04);
-		expect(CMD_SHOOT_FLAG_DATA).toBe(0x08);
+		expect(CMD_ACTION_FLAG_ID).toBe(0x01);
+		expect(CMD_ACTION_FLAG_XY).toBe(0x02);
+		expect(CMD_ACTION_FLAG_ANGLE).toBe(0x04);
+		expect(CMD_ACTION_FLAG_DATA).toBe(0x08);
 		expect(features.commandV2).toBe(true);
 	});
 
 	it('keeps smooth.command:1 100% backward compatible and version-isolated from v2', () => {
 		expect(SMOOTH_COMMAND_CAPABILITY).toBe('smooth.command:1');
 		expect(SMOOTH_COMMAND_SCHEMA_VERSION).toBe(1);
-		const v1Batch = [{ id: 10, cmd: [1, -2, 0.5] }, { id: 11, cmd: { fire: true } }];
+		const v1Batch = [{ id: 10, cmd: [1, -2, 0.5] }, { id: 11, cmd: { active: true } }];
 		const v1Bytes = encodeSmoothCommandBatch(v1Batch);
 		expect(decodeSmoothCommandBatch(v1Bytes)).toEqual(v1Batch);
 		expect(decodeSmoothCommandBatch(v1Bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION)).toBeNull();
@@ -309,7 +309,7 @@ describe('smooth.command:2 stateful prevCmdId delta compression', () => {
 	});
 });
 
-describe('smooth.command:2 binary sub-ops (OP_CENTER, OP_CENTER_CLEAR, OP_SHOOT)', () => {
+describe('smooth.command:2 binary sub-ops (OP_CENTER, OP_CENTER_CLEAR, OP_ACTION)', () => {
 	it('encodes OP_CENTER as exact 9-byte payload / 12-byte 0x03 NO_SEQ frame and rejects non-finite floats', () => {
 		const payload = encodeSmoothCenterV2(128.5, -42.25);
 		expect(payload.byteLength).toBe(9);
@@ -364,47 +364,47 @@ describe('smooth.command:2 binary sub-ops (OP_CENTER, OP_CENTER_CLEAR, OP_SHOOT)
 		expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_CENTER_CLEAR, 0x00))).toBeNull();
 	});
 
-	it('round-trips OP_SHOOT across all 16 flag combinations and rejects invalid flags / floats', () => {
+	it('round-trips OP_ACTION across all 16 flag combinations and rejects invalid flags / floats', () => {
 		for (let mask = 0; mask <= 0x0f; mask++) {
 			/** @type {any} */
-			const msg = { op: 'shoot' };
-			if (mask & CMD_SHOOT_FLAG_ID) msg.id = 1000 + mask;
-			if (mask & CMD_SHOOT_FLAG_XY) {
+			const msg = { op: 'action' };
+			if (mask & CMD_ACTION_FLAG_ID) msg.id = 1000 + mask;
+			if (mask & CMD_ACTION_FLAG_XY) {
 				msg.x = 12.5 + mask;
 				msg.y = -7.25 - mask;
 			}
-			if (mask & CMD_SHOOT_FLAG_ANGLE) msg.angle = 0.5;
-			if (mask & CMD_SHOOT_FLAG_DATA) msg.data = { weapon: 'rail', charges: [1, 2, mask] };
+			if (mask & CMD_ACTION_FLAG_ANGLE) msg.angle = 0.5;
+			if (mask & CMD_ACTION_FLAG_DATA) msg.data = { tool: 'brush', samples: [1, 2, mask] };
 
 			const bytes = encodeSmoothCommandV2(msg);
-			expect(bytes[0]).toBe(CMD_OP_SHOOT);
+			expect(bytes[0]).toBe(CMD_OP_ACTION);
 			expect(bytes[1]).toBe(mask);
 			expect(decodeSmoothCommandV2(bytes)).toEqual(msg);
 		}
 
-		// Empty shoot is exact 2 bytes [0x04, 0x00].
-		expect(encodeSmoothShootV2()).toEqual(Uint8Array.of(CMD_OP_SHOOT, 0));
+		// Empty action is exact 2 bytes [0x04, 0x00].
+		expect(encodeSmoothActionV2()).toEqual(Uint8Array.of(CMD_OP_ACTION, 0));
 
 		// Reject unknown flag bits on decode.
 		for (const badFlags of [0x10, 0x20, 0x40, 0x80, 0xff]) {
-			expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_SHOOT, badFlags))).toBeNull();
+			expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_ACTION, badFlags))).toBeNull();
 		}
 
 		// Reject non-finite floats and partial x/y on encode.
-		expect(() => encodeSmoothShootV2({ x: 1 })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ y: 2 })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ x: NaN, y: 1 })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ x: 1, y: Infinity })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ angle: NaN })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ angle: 1e39 })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ id: -1 })).toThrow(RangeError);
-		expect(() => encodeSmoothShootV2({ id: 1.5 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ x: 1 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ y: 2 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ x: NaN, y: 1 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ x: 1, y: Infinity })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ angle: NaN })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ angle: 1e39 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ id: -1 })).toThrow(RangeError);
+		expect(() => encodeSmoothActionV2({ id: 1.5 })).toThrow(RangeError);
 
 		// Reject non-finite floats and trailing bytes on decode.
-		expect(decodeSmoothCommandV2(new Uint8Array([CMD_OP_SHOOT, CMD_SHOOT_FLAG_XY, ...f32Bytes(0x7fc00000), ...f32Bytes(0)]))).toBeNull();
-		expect(decodeSmoothCommandV2(new Uint8Array([CMD_OP_SHOOT, CMD_SHOOT_FLAG_ANGLE, ...f32Bytes(0x7f800000)]))).toBeNull();
-		expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_SHOOT, 0x00, 0x99))).toBeNull();
-		expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_SHOOT))).toBeNull();
+		expect(decodeSmoothCommandV2(new Uint8Array([CMD_OP_ACTION, CMD_ACTION_FLAG_XY, ...f32Bytes(0x7fc00000), ...f32Bytes(0)]))).toBeNull();
+		expect(decodeSmoothCommandV2(new Uint8Array([CMD_OP_ACTION, CMD_ACTION_FLAG_ANGLE, ...f32Bytes(0x7f800000)]))).toBeNull();
+		expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_ACTION, 0x00, 0x99))).toBeNull();
+		expect(decodeSmoothCommandV2(Uint8Array.of(CMD_OP_ACTION))).toBeNull();
 	});
 });
 
@@ -681,7 +681,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 		expect(authority.drain().acks[0]).toMatchObject({ id: 2, state: 30 });
 	});
 
-	it('sends OP_CENTER, OP_CENTER_CLEAR, and OP_SHOOT over the same binding without perturbing prevCmdId', () => {
+	it('sends OP_CENTER, OP_CENTER_CLEAR, and OP_ACTION over the same binding without perturbing prevCmdId', () => {
 		const sent = [];
 		const bundler = createCommandBundler({
 			maxBatch: 1,
@@ -694,7 +694,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 		bundler.push(1, { dx: 1 });
 		expect(bundler.sendCenter(10.5, -20.25)).toBe(true);
 		expect(bundler.sendCenterClear()).toBe(true);
-		expect(bundler.sendShoot({ id: 7, x: 1, y: 2, angle: 0.25, data: 'pew' })).toBe(true);
+		expect(bundler.sendAction({ id: 7, x: 1, y: 2, angle: 0.25, data: 'select' })).toBe(true);
 		bundler.push(2, { dx: 2 });
 
 		const dec = createCommandV2DecoderState();
@@ -703,7 +703,7 @@ describe('createCommandBundler + server enqueue deduplication', () => {
 			{ op: 'batch', entries: [{ id: 1, input: { dx: 1 } }], absolute: true },
 			{ op: 'center', x: 10.5, y: -20.25 },
 			{ op: 'center-clear' },
-			{ op: 'shoot', id: 7, x: 1, y: 2, angle: 0.25, data: 'pew' },
+			{ op: 'action', id: 7, x: 1, y: 2, angle: 0.25, data: 'select' },
 			{ op: 'batch', entries: [{ id: 2, input: { dx: 2 } }], absolute: false }
 		]);
 		bundler.destroy();
@@ -724,7 +724,7 @@ describe('smoothCommandV2IngressCodec end-to-end with registerIngress', () => {
 		});
 		const centers = [];
 		let centerClears = 0;
-		const shoots = [];
+		const actions = [];
 		const wsA = mockWs();
 		const wsB = mockWs();
 		authority.ensure('alice', wsA, { x: 0, y: 0 });
@@ -737,7 +737,7 @@ describe('smoothCommandV2IngressCodec end-to-end with registerIngress', () => {
 			onCenterClear: (_ws, target) => {
 				if (target.entity) centerClears++;
 			},
-			onShoot: (_ws, target, msg) => shoots.push({ entity: target.entity, ...msg })
+			onAction: (_ws, target, msg) => actions.push({ entity: target.entity, ...msg })
 		});
 
 		expect(codec.kind).toBe(SMOOTH_COMMAND_V2_CAP);
@@ -761,21 +761,21 @@ describe('smoothCommandV2IngressCodec end-to-end with registerIngress', () => {
 		const encA = createCommandV2EncoderState();
 		const encB = createCommandV2EncoderState();
 
-		// Alice sends absolute batch [100], then delta batch [101] + center + clear + shoot.
+		// Alice sends absolute batch [100], then delta batch [101] + center + clear + action.
 		sendFor(wsA, udA, encodeSmoothCommandBatchV2([{ id: 100, input: { dx: 1, dy: 0 } }], encA));
 		sendFor(wsB, udB, encodeSmoothCommandBatchV2([{ id: 5, input: { dx: 10, dy: 0 } }], encB));
 		sendFor(wsA, udA, encodeSmoothCommandBatchV2([{ id: 101, input: { dx: 2, dy: 3 } }], encA));
 		sendFor(wsB, udB, encodeSmoothCommandBatchV2([{ id: 6, input: { dx: 20, dy: 0 } }], encB));
 		sendFor(wsA, udA, encodeSmoothCenterV2(50, 60));
 		sendFor(wsA, udA, encodeSmoothCenterClearV2());
-		sendFor(wsA, udA, encodeSmoothShootV2({ id: 9, angle: 1.5, data: { hit: true } }));
+		sendFor(wsA, udA, encodeSmoothActionV2({ id: 9, angle: 1.5, data: { selected: true } }));
 
 		const tick = authority.drain();
 		expect(tick.acks.find((a) => a.key === 'alice')).toMatchObject({ id: 101, state: { x: 3, y: 3 } });
 		expect(tick.acks.find((a) => a.key === 'bob')).toMatchObject({ id: 6, state: { x: 30, y: 0 } });
 		expect(centers).toEqual([{ entity: 'alice', x: 50, y: 60 }]);
 		expect(centerClears).toBe(1);
-		expect(shoots).toEqual([{ entity: 'alice', op: 'shoot', id: 9, angle: 1.5, data: { hit: true } }]);
+		expect(actions).toEqual([{ entity: 'alice', op: 'action', id: 9, angle: 1.5, data: { selected: true } }]);
 
 		// Re-binding allocates a fresh decoder state (resetting prevCmdId to 0).
 		expect(bindIngress(udA, wsA, 1, SMOOTH_COMMAND_V2_CAP, { entity: 'alice' })).toBe(true);
@@ -786,7 +786,7 @@ describe('smoothCommandV2IngressCodec end-to-end with registerIngress', () => {
 	});
 });
 
-describe('smooth.command:2 adversarial review regressions', () => {
+describe('smooth.command:2 re-entrant callbacks and command id limits', () => {
 	it('handles re-entrant reset(), destroy(), and push()+flush() inside createCommandBundler send()', () => {
 		// Case 1: re-entrant reset() inside send() suppresses stale commit and history recording.
 		const frames1 = [];

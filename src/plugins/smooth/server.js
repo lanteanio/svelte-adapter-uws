@@ -77,7 +77,7 @@ import { createCellWireCodec as _createCellWireCodec, decodeCell, CELL_CAPABILIT
 
 const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
-const COMMAND_V2_INGRESS_OPTION_KEYS = new Set(['bind', 'onBatch', 'onCenter', 'onCenterClear', 'onShoot', 'authority', 'resolveKey', 'unpackCommand']);
+const COMMAND_V2_INGRESS_OPTION_KEYS = new Set(['bind', 'onBatch', 'onCenter', 'onCenterClear', 'onAction', 'authority', 'resolveKey', 'unpackCommand']);
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
@@ -98,12 +98,12 @@ export {
 	CMD_OP_BATCH,
 	CMD_OP_CENTER,
 	CMD_OP_CENTER_CLEAR,
-	CMD_OP_SHOOT,
+	CMD_OP_ACTION,
 	CMD_FLAG_ABSOLUTE,
-	CMD_SHOOT_FLAG_ID,
-	CMD_SHOOT_FLAG_XY,
-	CMD_SHOOT_FLAG_ANGLE,
-	CMD_SHOOT_FLAG_DATA,
+	CMD_ACTION_FLAG_ID,
+	CMD_ACTION_FLAG_XY,
+	CMD_ACTION_FLAG_ANGLE,
+	CMD_ACTION_FLAG_DATA,
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -111,7 +111,7 @@ export {
 	encodeSmoothCommandBatchV2,
 	encodeSmoothCenterV2,
 	encodeSmoothCenterClearV2,
-	encodeSmoothShootV2,
+	encodeSmoothActionV2,
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
@@ -1085,14 +1085,14 @@ export function createSmoothWireCodec(options = {}) {
  * cleanly on re-bind or close.
  *
  * Sub-ops route to `onBatch` (or directly into `authority.enqueue` when
- * `authority` is supplied), `onCenter`, `onCenterClear`, and `onShoot`.
+ * `authority` is supplied), `onCenter`, `onCenterClear`, and `onAction`.
  *
  * @param {{
  *   bind?: (ws: any, target: any, platform: any) => boolean,
  *   onBatch?: (ws: any, target: any, msg: { op: 'batch', entries: Array<{ id: number, input: any }>, absolute: boolean }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
  *   onCenter?: (ws: any, target: any, msg: { op: 'center', x: number, y: number }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
  *   onCenterClear?: (ws: any, target: any, msg: { op: 'center-clear' }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
- *   onShoot?: (ws: any, target: any, msg: { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
+ *   onAction?: (ws: any, target: any, msg: { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
  *   authority?: { enqueue: (key: string, commands: Array<{ id: number, cmd: any }>, ws?: any) => boolean },
  *   resolveKey?: (ws: any, target: any, platform: any) => string | null | undefined,
  *   unpackCommand?: (input: any) => any
@@ -1104,12 +1104,12 @@ export function smoothCommandV2IngressCodec(options = {}) {
 		types: 'SmoothCommandV2IngressOptions in svelte-adapter-uws/plugins/smooth',
 		known: COMMAND_V2_INGRESS_OPTION_KEYS
 	});
-	const { bind, onBatch, onCenter, onCenterClear, onShoot, authority, resolveKey, unpackCommand } = options;
+	const { bind, onBatch, onCenter, onCenterClear, onAction, authority, resolveKey, unpackCommand } = options;
 	if (bind !== undefined && typeof bind !== 'function') throw new Error('smooth: bind must be a function');
 	if (onBatch !== undefined && typeof onBatch !== 'function') throw new Error('smooth: onBatch must be a function');
 	if (onCenter !== undefined && typeof onCenter !== 'function') throw new Error('smooth: onCenter must be a function');
 	if (onCenterClear !== undefined && typeof onCenterClear !== 'function') throw new Error('smooth: onCenterClear must be a function');
-	if (onShoot !== undefined && typeof onShoot !== 'function') throw new Error('smooth: onShoot must be a function');
+	if (onAction !== undefined && typeof onAction !== 'function') throw new Error('smooth: onAction must be a function');
 	if (authority !== undefined && (authority === null || typeof authority !== 'object' || typeof authority.enqueue !== 'function')) {
 		throw new Error('smooth: authority must provide an enqueue(key, commands) function');
 	}
@@ -1161,8 +1161,8 @@ export function smoothCommandV2IngressCodec(options = {}) {
 				case 'center-clear':
 					if (onCenterClear !== undefined) return onCenterClear(ws, target, value, platform, seq, sendControl);
 					return;
-				case 'shoot':
-					if (onShoot !== undefined) return onShoot(ws, target, value, platform, seq, sendControl);
+				case 'action':
+					if (onAction !== undefined) return onAction(ws, target, value, platform, seq, sendControl);
 					return;
 			}
 		}

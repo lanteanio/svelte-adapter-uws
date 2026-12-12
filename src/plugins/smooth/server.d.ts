@@ -335,23 +335,23 @@ export const CMD_OP_CENTER: 2;
 /** Smooth command v2 sub-op: interest center clear (`0x03`). */
 export const CMD_OP_CENTER_CLEAR: 3;
 
-/** Smooth command v2 sub-op: binary shoot event (`0x04`). */
-export const CMD_OP_SHOOT: 4;
+/** Smooth command v2 sub-op: application-defined action (`0x04`). */
+export const CMD_OP_ACTION: 4;
 
 /** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint (`0x01`). */
 export const CMD_FLAG_ABSOLUTE: 1;
 
-/** Shoot flag bit 0: optional `id:varint` is present (`0x01`). */
-export const CMD_SHOOT_FLAG_ID: 1;
+/** Action flag bit 0: optional `id:varint` is present (`0x01`). */
+export const CMD_ACTION_FLAG_ID: 1;
 
-/** Shoot flag bit 1: optional `x:f32 BE, y:f32 BE` coordinates are present (`0x02`). */
-export const CMD_SHOOT_FLAG_XY: 2;
+/** Action flag bit 1: optional `x:f32 BE, y:f32 BE` coordinates are present (`0x02`). */
+export const CMD_ACTION_FLAG_XY: 2;
 
-/** Shoot flag bit 2: optional `angle:f32 BE` is present (`0x04`). */
-export const CMD_SHOOT_FLAG_ANGLE: 4;
+/** Action flag bit 2: optional `angle:f32 BE` is present (`0x04`). */
+export const CMD_ACTION_FLAG_ANGLE: 4;
 
-/** Shoot flag bit 3: optional `data:wire-value` payload is present (`0x08`). */
-export const CMD_SHOOT_FLAG_DATA: 8;
+/** Action flag bit 3: optional `data:wire-value` payload is present (`0x08`). */
+export const CMD_ACTION_FLAG_DATA: 8;
 
 /** Per-binding stateful command-id delta tracking state for `smooth.command:2`. */
 export interface SmoothCommandV2State {
@@ -389,9 +389,9 @@ export interface SmoothCommandV2CenterClearMessage {
 	op: 'center-clear';
 }
 
-/** Decoded `CMD_OP_SHOOT` message. */
-export interface SmoothCommandV2ShootMessage<Data = any> {
-	op: 'shoot';
+/** Decoded `CMD_OP_ACTION` message. */
+export interface SmoothCommandV2ActionMessage<Data = any> {
+	op: 'action';
 	id?: number;
 	x?: number;
 	y?: number;
@@ -400,18 +400,18 @@ export interface SmoothCommandV2ShootMessage<Data = any> {
 }
 
 /** Discriminated union of decoded `smooth.command:2` sub-op messages. */
-export type SmoothCommandV2Message<Input = any, ShootData = any> =
+export type SmoothCommandV2Message<Input = any, ActionData = any> =
 	| SmoothCommandV2BatchMessage<Input>
 	| SmoothCommandV2CenterMessage
 	| SmoothCommandV2CenterClearMessage
-	| SmoothCommandV2ShootMessage<ShootData>;
+	| SmoothCommandV2ActionMessage<ActionData>;
 
 /** Input message shape accepted by `encodeSmoothCommandV2` and `prepareSmoothCommandV2`. */
-export type SmoothCommandV2EncodeInput<Input = any, ShootData = any> =
+export type SmoothCommandV2EncodeInput<Input = any, ActionData = any> =
 	| { op: 'batch'; entries: Array<SmoothCommandV2BatchInputEntry<Input>>; absolute?: boolean }
 	| SmoothCommandV2CenterMessage
 	| SmoothCommandV2CenterClearMessage
-	| SmoothCommandV2ShootMessage<ShootData>;
+	| SmoothCommandV2ActionMessage<ActionData>;
 
 /** Create a per-binding encoder state for `smooth.command:2`. */
 export function createCommandV2EncoderState(): SmoothCommandV2State;
@@ -438,8 +438,8 @@ export function encodeSmoothCenterV2(x: number, y: number): Uint8Array;
 /** Encode a `smooth.command:2` `CMD_OP_CENTER_CLEAR` (`0x03`) payload (exact 1 byte). */
 export function encodeSmoothCenterClearV2(): Uint8Array;
 
-/** Encode a `smooth.command:2` `CMD_OP_SHOOT` (`0x04`) payload. */
-export function encodeSmoothShootV2<Data = any>(opts?: {
+/** Encode a `smooth.command:2` `CMD_OP_ACTION` (`0x04`) payload. */
+export function encodeSmoothActionV2<Data = any>(opts?: {
 	id?: number;
 	x?: number;
 	y?: number;
@@ -448,28 +448,28 @@ export function encodeSmoothShootV2<Data = any>(opts?: {
 }): Uint8Array;
 
 /** Encode a discriminated `smooth.command:2` message. */
-export function encodeSmoothCommandV2<Input = any, ShootData = any>(
-	msg: SmoothCommandV2EncodeInput<Input, ShootData>,
+export function encodeSmoothCommandV2<Input = any, ActionData = any>(
+	msg: SmoothCommandV2EncodeInput<Input, ActionData>,
 	state?: SmoothCommandV2State | null,
 	options?: { absolute?: boolean; commit?: boolean }
 ): Uint8Array;
 
 /** Prepare a `smooth.command:2` message without committing encoder state until `commit()` is called. */
-export function prepareSmoothCommandV2<Input = any, ShootData = any>(
-	msg: SmoothCommandV2EncodeInput<Input, ShootData>,
+export function prepareSmoothCommandV2<Input = any, ActionData = any>(
+	msg: SmoothCommandV2EncodeInput<Input, ActionData>,
 	state?: SmoothCommandV2State | null,
 	options?: { absolute?: boolean }
 ): { bytes: Uint8Array; nextPrevCmdId: number; commit: () => void };
 
 /** Decode a `smooth.command:2` payload transactionally; returns `null` on any error or trailing bytes. */
-export function decodeSmoothCommandV2<Input = any, ShootData = any>(
+export function decodeSmoothCommandV2<Input = any, ActionData = any>(
 	payload: Uint8Array,
 	state?: SmoothCommandV2State | null,
 	schemaVersion?: number
-): SmoothCommandV2Message<Input, ShootData> | null;
+): SmoothCommandV2Message<Input, ActionData> | null;
 
 /** Options for {@link smoothCommandV2IngressCodec}. */
-export interface SmoothCommandV2IngressOptions<Input = any, ShootData = any> {
+export interface SmoothCommandV2IngressOptions<Input = any, ActionData = any> {
 	/** Optional bind-time authorization policy forwarded to `registerIngress`. */
 	bind?: (ws: unknown, target: unknown, platform: unknown) => boolean;
 	/** Custom route handler for decoded `CMD_OP_BATCH` messages. */
@@ -499,11 +499,11 @@ export interface SmoothCommandV2IngressOptions<Input = any, ShootData = any> {
 		seq: number,
 		sendControl: (ws: unknown, payload: string) => unknown
 	) => unknown;
-	/** Route handler for decoded `CMD_OP_SHOOT` messages. */
-	onShoot?: (
+	/** Route handler for decoded `CMD_OP_ACTION` messages. */
+	onAction?: (
 		ws: unknown,
 		target: unknown,
-		msg: SmoothCommandV2ShootMessage<ShootData>,
+		msg: SmoothCommandV2ActionMessage<ActionData>,
 		platform: unknown,
 		seq: number,
 		sendControl: (ws: unknown, payload: string) => unknown
@@ -522,7 +522,7 @@ export interface SmoothCommandV2IngressOptions<Input = any, ShootData = any> {
 }
 
 /** Stateful `smooth.command:2` ingress codec/handler returned by {@link smoothCommandV2IngressCodec}. */
-export interface SmoothCommandV2IngressHandler<Input = any, ShootData = any> {
+export interface SmoothCommandV2IngressHandler<Input = any, ActionData = any> {
 	kind: 'smooth.command:2';
 	capability: 'smooth.command:2';
 	schemaVersion: 2;
@@ -536,7 +536,7 @@ export interface SmoothCommandV2IngressHandler<Input = any, ShootData = any> {
 		schemaVersion?: number,
 		seq?: number,
 		state?: unknown
-	) => SmoothCommandV2Message<Input, ShootData> | null;
+	) => SmoothCommandV2Message<Input, ActionData> | null;
 	route: (
 		ws: unknown,
 		target: unknown,
@@ -551,11 +551,11 @@ export interface SmoothCommandV2IngressHandler<Input = any, ShootData = any> {
  * Build a stateful `smooth.command:2` ingress handler suitable for
  * {@link registerIngress}. Allocates a fresh {@link SmoothCommandV2State} per
  * binding via `state.onAttach` / `state.create` and dispatches decoded `batch`,
- * `center`, `center-clear`, and `shoot` sub-ops.
+ * `center`, `center-clear`, and `action` sub-ops.
  */
-export function smoothCommandV2IngressCodec<Input = any, ShootData = any>(
-	options?: SmoothCommandV2IngressOptions<Input, ShootData>
-): SmoothCommandV2IngressHandler<Input, ShootData>;
+export function smoothCommandV2IngressCodec<Input = any, ActionData = any>(
+	options?: SmoothCommandV2IngressOptions<Input, ActionData>
+): SmoothCommandV2IngressHandler<Input, ActionData>;
 
 /** Detect bind-time ingress policy, eviction-stats, and command-v2 support through a namespace import. */
 export const features: Readonly<{ ingressBind: true; evictionStats: true; commandV2: true }>;

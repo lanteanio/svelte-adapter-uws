@@ -131,7 +131,7 @@ export const SMOOTH_COLLECTION_MAX = 65536;
  * Ingress kind / capability for smooth command wire v2: stateful `prevCmdId`
  * delta compression across ordered frames, optional `CMD_FLAG_ABSOLUTE` reset
  * for unreliable / redundant resends, and binary multiplexed sub-ops (`batch`,
- * `center`, `center-clear`, `shoot`) on one `0x03` ingress binding.
+ * `center`, `center-clear`, `action`) on one `0x03` ingress binding.
  */
 export const SMOOTH_COMMAND_V2_CAP = 'smooth.command:2';
 
@@ -150,25 +150,25 @@ export const CMD_OP_CENTER = 0x02;
 /** Smooth command v2 sub-op: interest center clear (`[0x03]`). */
 export const CMD_OP_CENTER_CLEAR = 0x03;
 
-/** Smooth command v2 sub-op: lag-compensated / binary shoot event. */
-export const CMD_OP_SHOOT = 0x04;
+/** Smooth command v2 sub-op: application-defined action. */
+export const CMD_OP_ACTION = 0x04;
 
 /** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint. */
 export const CMD_FLAG_ABSOLUTE = 0x01;
 
-/** Shoot flag bit 0: optional `id:varint` is present. */
-export const CMD_SHOOT_FLAG_ID = 0x01;
+/** Action flag bit 0: optional `id:varint` is present. */
+export const CMD_ACTION_FLAG_ID = 0x01;
 
-/** Shoot flag bit 1: optional `x:f32 BE, y:f32 BE` coordinates are present. */
-export const CMD_SHOOT_FLAG_XY = 0x02;
+/** Action flag bit 1: optional `x:f32 BE, y:f32 BE` coordinates are present. */
+export const CMD_ACTION_FLAG_XY = 0x02;
 
-/** Shoot flag bit 2: optional `angle:f32 BE` is present. */
-export const CMD_SHOOT_FLAG_ANGLE = 0x04;
+/** Action flag bit 2: optional `angle:f32 BE` is present. */
+export const CMD_ACTION_FLAG_ANGLE = 0x04;
 
-/** Shoot flag bit 3: optional `data:wire-value` payload is present. */
-export const CMD_SHOOT_FLAG_DATA = 0x08;
+/** Action flag bit 3: optional `data:wire-value` payload is present. */
+export const CMD_ACTION_FLAG_DATA = 0x08;
 
-const CMD_SHOOT_FLAGS_MASK = 0x0f;
+const CMD_ACTION_FLAGS_MASK = 0x0f;
 
 /**
  * Encode a smooth command flush batch into an ingress `0x03` payload.
@@ -425,48 +425,48 @@ export function encodeSmoothCenterClearV2() {
 }
 
 /**
- * Encode a `smooth.command:2` `CMD_OP_SHOOT` (`0x04`) payload:
+ * Encode a `smooth.command:2` `CMD_OP_ACTION` (`0x04`) payload:
  * `[0x04][flags:u8][id?:varint][x?:f32, y?:f32][angle?:f32][data?:wire-value]`.
  *
  * @param {{ id?: number, x?: number, y?: number, angle?: number, data?: any }} [opts]
  * @returns {Uint8Array}
  */
-export function encodeSmoothShootV2(opts = {}) {
+export function encodeSmoothActionV2(opts = {}) {
 	if (opts === null || typeof opts !== 'object') {
-		throw new TypeError('smooth: shoot options must be an object');
+		throw new TypeError('smooth: action options must be an object');
 	}
 	let flags = 0;
 	if (opts.id !== undefined) {
 		if (typeof opts.id !== 'number' || !Number.isSafeInteger(opts.id) || opts.id < 0) {
-			throw new RangeError('smooth: shoot id must be a non-negative safe integer');
+			throw new RangeError('smooth: action id must be a non-negative safe integer');
 		}
-		flags |= CMD_SHOOT_FLAG_ID;
+		flags |= CMD_ACTION_FLAG_ID;
 	}
 	if (opts.x !== undefined || opts.y !== undefined) {
 		if (!isFiniteF32(opts.x) || !isFiniteF32(opts.y)) {
-			throw new RangeError('smooth: shoot x and y must both be finite float32 values');
+			throw new RangeError('smooth: action x and y must both be finite float32 values');
 		}
-		flags |= CMD_SHOOT_FLAG_XY;
+		flags |= CMD_ACTION_FLAG_XY;
 	}
 	if (opts.angle !== undefined) {
 		if (!isFiniteF32(opts.angle)) {
-			throw new RangeError('smooth: shoot angle must be a finite float32 value');
+			throw new RangeError('smooth: action angle must be a finite float32 value');
 		}
-		flags |= CMD_SHOOT_FLAG_ANGLE;
+		flags |= CMD_ACTION_FLAG_ANGLE;
 	}
 	if (opts.data !== undefined) {
-		flags |= CMD_SHOOT_FLAG_DATA;
+		flags |= CMD_ACTION_FLAG_DATA;
 	}
 	const w = new ByteWriter(24);
-	w.u8(CMD_OP_SHOOT);
+	w.u8(CMD_OP_ACTION);
 	w.u8(flags);
-	if (flags & CMD_SHOOT_FLAG_ID) w.varint(/** @type {number} */ (opts.id));
-	if (flags & CMD_SHOOT_FLAG_XY) {
+	if (flags & CMD_ACTION_FLAG_ID) w.varint(/** @type {number} */ (opts.id));
+	if (flags & CMD_ACTION_FLAG_XY) {
 		w.f32(/** @type {number} */ (opts.x));
 		w.f32(/** @type {number} */ (opts.y));
 	}
-	if (flags & CMD_SHOOT_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
-	if (flags & CMD_SHOOT_FLAG_DATA) writeValue(w, opts.data);
+	if (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
+	if (flags & CMD_ACTION_FLAG_DATA) writeValue(w, opts.data);
 	return w.take();
 }
 
@@ -477,7 +477,7 @@ export function encodeSmoothShootV2(opts = {}) {
  * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
  *   | { op: 'center', x: number, y: number }
  *   | { op: 'center-clear' }
- *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
+ *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
  * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
  * @param {{ absolute?: boolean }} [options]
  * @returns {{ bytes: Uint8Array, nextPrevCmdId: number, commit: () => void }}
@@ -510,8 +510,8 @@ export function prepareSmoothCommandV2(msg, state, options) {
 			return { bytes: encodeSmoothCenterV2(msg.x, msg.y), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
 		case 'center-clear':
 			return { bytes: encodeSmoothCenterClearV2(), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
-		case 'shoot':
-			return { bytes: encodeSmoothShootV2(msg), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
+		case 'action':
+			return { bytes: encodeSmoothActionV2(msg), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
 		default:
 			throw new RangeError('smooth: unknown command v2 op');
 	}
@@ -519,12 +519,12 @@ export function prepareSmoothCommandV2(msg, state, options) {
 
 /**
  * Encode a discriminated `smooth.command:2` message (`batch`, `center`,
- * `center-clear`, or `shoot`).
+ * `center-clear`, or `action`).
  *
  * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
  *   | { op: 'center', x: number, y: number }
  *   | { op: 'center-clear' }
- *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
+ *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
  * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
  * @param {{ absolute?: boolean, commit?: boolean }} [options]
  * @returns {Uint8Array}
@@ -544,8 +544,8 @@ export function encodeSmoothCommandV2(msg, state, options) {
 			return encodeSmoothCenterV2(msg.x, msg.y);
 		case 'center-clear':
 			return encodeSmoothCenterClearV2();
-		case 'shoot':
-			return encodeSmoothShootV2(msg);
+		case 'action':
+			return encodeSmoothActionV2(msg);
 		default:
 			throw new RangeError('smooth: unknown command v2 op');
 	}
@@ -566,7 +566,7 @@ export function encodeSmoothCommandV2(msg, state, options) {
  * @returns {{ op: 'batch', entries: Array<{ id: number, input: any }>, absolute: boolean }
  *   | { op: 'center', x: number, y: number }
  *   | { op: 'center-clear' }
- *   | { op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }
+ *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }
  *   | null}
  */
 export function decodeSmoothCommandV2(payload, state, schemaVersion = SMOOTH_COMMAND_V2_SCHEMA_VERSION) {
@@ -625,29 +625,29 @@ export function decodeSmoothCommandV2(payload, state, schemaVersion = SMOOTH_COM
 				if (!r.done) return null;
 				return { op: 'center-clear' };
 			}
-			case CMD_OP_SHOOT: {
+			case CMD_OP_ACTION: {
 				const flags = r.u8();
-				if ((flags & ~CMD_SHOOT_FLAGS_MASK) !== 0) return null;
-				/** @type {{ op: 'shoot', id?: number, x?: number, y?: number, angle?: number, data?: any }} */
-				const out = { op: 'shoot' };
-				if (flags & CMD_SHOOT_FLAG_ID) {
+				if ((flags & ~CMD_ACTION_FLAGS_MASK) !== 0) return null;
+				/** @type {{ op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} */
+				const out = { op: 'action' };
+				if (flags & CMD_ACTION_FLAG_ID) {
 					const id = r.varint();
 					if (!Number.isSafeInteger(id)) return null;
 					out.id = id;
 				}
-				if (flags & CMD_SHOOT_FLAG_XY) {
+				if (flags & CMD_ACTION_FLAG_XY) {
 					const x = r.f32();
 					const y = r.f32();
 					if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 					out.x = x;
 					out.y = y;
 				}
-				if (flags & CMD_SHOOT_FLAG_ANGLE) {
+				if (flags & CMD_ACTION_FLAG_ANGLE) {
 					const angle = r.f32();
 					if (!Number.isFinite(angle)) return null;
 					out.angle = angle;
 				}
-				if (flags & CMD_SHOOT_FLAG_DATA) {
+				if (flags & CMD_ACTION_FLAG_DATA) {
 					out.data = readValue(r);
 				}
 				if (!r.done) return null;

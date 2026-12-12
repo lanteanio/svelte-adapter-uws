@@ -64,14 +64,14 @@ import {
 	CMD_OP_BATCH,
 	CMD_OP_CENTER,
 	CMD_OP_CENTER_CLEAR,
-	CMD_OP_SHOOT,
+	CMD_OP_ACTION,
 	CMD_FLAG_ABSOLUTE,
 	createCommandV2EncoderState,
 	resetCommandV2State,
 	prepareSmoothCommandV2,
 	encodeSmoothCenterV2,
 	encodeSmoothCenterClearV2,
-	encodeSmoothShootV2
+	encodeSmoothActionV2
 } from './codec.js';
 import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-decode.js';
 
@@ -94,7 +94,7 @@ export {
 	CMD_OP_BATCH,
 	CMD_OP_CENTER,
 	CMD_OP_CENTER_CLEAR,
-	CMD_OP_SHOOT,
+	CMD_OP_ACTION,
 	CMD_FLAG_ABSOLUTE
 } from './codec.js';
 
@@ -1219,7 +1219,7 @@ export function createSmoothChannel(options) {
  * optionally prepends the last `redundantCommands` (`0..16`) sent commands with
  * `CMD_FLAG_ABSOLUTE` for loss resilience over unreliable transports, and
  * commits `encoderState.prevCmdId` ONLY after `send(bytes, schemaVersion)`
- * returns truthy. Also exposes `sendCenter`, `sendCenterClear`, and `sendShoot`
+ * returns truthy. Also exposes `sendCenter`, `sendCenterClear`, and `sendAction`
  * for binary sub-ops on the same ingress binding.
  *
  * @param {{
@@ -1432,13 +1432,13 @@ export function createCommandBundler(options) {
 		},
 
 		/**
-		 * Send a binary `CMD_OP_SHOOT` (`0x04`) over the same binding.
+		 * Send a binary `CMD_OP_ACTION` (`0x04`) over the same binding.
 		 * @param {{ id?: number, x?: number, y?: number, angle?: number, data?: any }} [opts]
 		 * @returns {boolean}
 		 */
-		sendShoot(opts) {
+		sendAction(opts) {
 			if (destroyed) return false;
-			const bytes = encodeSmoothShootV2(opts);
+			const bytes = encodeSmoothActionV2(opts);
 			return Boolean(send(bytes, SMOOTH_COMMAND_V2_SCHEMA_VERSION));
 		},
 
