@@ -1,4 +1,4 @@
-import { runtimeMetrics, getModuleEvalCount, releaseHeldUpgrades } from '../../runtime-metrics-store.js';
+import { runtimeMetrics, boundBeforeInit, getModuleEvalCount, releaseHeldUpgrades } from '../../runtime-metrics-store.js';
 
 export async function GET({ platform, url }) {
 	if (url.searchParams.get('release') === '1') {
@@ -11,6 +11,7 @@ export async function GET({ platform, url }) {
 	return new Response(JSON.stringify({
 		evalCount: getModuleEvalCount(),
 		sameInstance: platform?.metrics === runtimeMetrics,
+		boundBeforeInit,
 		series: runtimeMetrics.snapshot(),
 		instruments: runtimeMetrics.instrumentNames(),
 		serialized: runtimeMetrics.serialize(),

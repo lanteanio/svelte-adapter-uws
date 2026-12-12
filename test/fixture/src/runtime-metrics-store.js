@@ -101,6 +101,16 @@ export const runtimeMetrics = {
 	}
 };
 
+// The configured build imports this registry before init. The hook-only
+// build first attaches the same instance from init.
+export default runtimeMetrics;
+export let boundBeforeInit = false;
+
+export function attachMetrics(platform) {
+	boundBeforeInit = platform.metrics === runtimeMetrics;
+	platform.setMetrics(runtimeMetrics);
+}
+
 export function getModuleEvalCount() {
 	return /** @type {number} */ (g.__runtimeMetricsModuleEvalCount || 0);
 }

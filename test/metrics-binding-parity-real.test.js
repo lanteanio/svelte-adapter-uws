@@ -27,10 +27,13 @@ import { hasUWS, rawUpgrade, startRealRuntime } from './helpers/real-runtime.js'
 	it('binds the same instrument names and types through websocket.metrics and setMetrics', async () => {
 		const option = await report(upfront);
 		const hook = await report(atInit);
+		expect(option.boundBeforeInit).toBe(true);
+		expect(hook.boundBeforeInit).toBe(false);
 		expect(option.sameInstance).toBe(true);
 		expect(hook.sameInstance).toBe(true);
 		expect(option.instruments).toEqual(expect.arrayContaining([
-			'counter:upgrade_rejected_total', 'gauge:pressure_saturation',
+			'counter:upgrade_rejected_total', 'counter:upgrade_deferred_rejected_total',
+			'gauge:pressure_saturation',
 			'histogram:http_request_duration_seconds'
 		]));
 		expect(hook.instruments).toEqual(option.instruments);

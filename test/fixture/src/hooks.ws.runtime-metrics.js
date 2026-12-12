@@ -1,10 +1,10 @@
 import { createSmoothAuthority } from 'svelte-adapter-uws/plugins/smooth';
-import { runtimeMetrics, getModuleEvalCount, registerHeldUpgrade, releaseHeldUpgrades } from './runtime-metrics-store.js';
+import { runtimeMetrics, attachMetrics, getModuleEvalCount, registerHeldUpgrade, releaseHeldUpgrades } from './runtime-metrics-store.js';
 
 const smooth = createSmoothAuthority({ queueCap: 1, apply: (state, command) => state + command, metrics: runtimeMetrics });
 
 export function init({ platform }) {
-	platform.setMetrics(runtimeMetrics);
+	attachMetrics(platform);
 	// Re-attaching the exact same instance must be a safe no-op.
 	platform.setMetrics(runtimeMetrics);
 	smooth.ensure('metric-probe', {}, 0);
