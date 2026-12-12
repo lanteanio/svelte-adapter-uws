@@ -11,6 +11,7 @@
 // byte-level A/B target; this test both drives the reference server imperatively
 // and asserts its output equals that transcript.
 import { describe, it, expect, afterEach } from 'vitest';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createTestServer } from '../src/testing.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
@@ -50,7 +51,17 @@ async function connectClient(url) {
 	return { ws, messages };
 }
 
-const tick = () => new Promise((r) => setTimeout(r, 50));
+// Drain earlier frames on every connection. A sender's frame can fan out
+// after another client's first pong, so that client needs a second round.
+async function flushRelay() {
+	for (let round = 0; round < 2; round++) {
+		await Promise.all(clients.map(({ ws }) => {
+			const pong = once(ws, 'pong');
+			ws.ping();
+			return pong;
+		}));
+	}
+}
 const send = (client, frame) => client.ws.send(JSON.stringify(frame));
 // A `game:1` binary ingress frame: [0x03][schemaVersion][ingressId][seq][payload],
 // payload = encodeValue([event, data]) or ([event, data, id]) (PROTOCOL.md 6.6).
@@ -86,18 +97,18 @@ describe('the game relay lane (conformance oracle)', () => {
 		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(A, { type: 'arm', room: TOPIC });
-		await tick();
+		await flushRelay();
 
 		// 1. Granted, id present: B receives {topic,event,data,seq:1,id:1}; A (the
 		//    sender) receives nothing despite being subscribed (echo suppression).
 		send(A, { type: 'game', event: 'move', data: { dx: 1, dy: 0 }, id: 1 });
-		await tick();
+		await flushRelay();
 		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 1 }]);
 		expect(dataEvents(A)).toEqual([]); // sender excluded
 
 		// 2. Granted, no id: seq increments to 2, envelope carries no id field.
 		send(A, { type: 'game', event: 'move', data: { dx: 0, dy: 1 } });
-		await tick();
+		await flushRelay();
 		expect(dataEvents(B)).toEqual([
 			{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 1 },
 			{ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) }
@@ -108,21 +119,21 @@ describe('the game relay lane (conformance oracle)', () => {
 		// 3. Granted but non-string event: game-denied INVALID to the sender only,
 		//    id echoed; no fan-out, and no seq consumed (B sees nothing new).
 		send(A, { type: 'game', event: 123, data: { x: 1 }, id: 7 });
-		await tick();
+		await flushRelay();
 		expect(denials(A)).toEqual([{ type: 'game-denied', reason: 'INVALID', id: 7 }]);
 		expect(dataEvents(B).length).toBe(2); // unchanged
 
 		// 4. Never granted: game-denied FORBIDDEN to the sender only.
 		send(D, { type: 'game', event: 'move', data: null });
-		await tick();
+		await flushRelay();
 		expect(denials(D)).toEqual([{ type: 'game-denied', reason: 'FORBIDDEN' }]);
 		expect(dataEvents(B).length).toBe(2); // D's frame never reaches the room
 
 		// 5. After revoke, a formerly-granted connection is FORBIDDEN again, id echoed.
 		send(A, { type: 'disarm' });
-		await tick();
+		await flushRelay();
 		send(A, { type: 'game', event: 'move', data: null, id: 9 });
-		await tick();
+		await flushRelay();
 		expect(denials(A)).toEqual([
 			{ type: 'game-denied', reason: 'INVALID', id: 7 },
 			{ type: 'game-denied', reason: 'FORBIDDEN', id: 9 }
@@ -143,7 +154,7 @@ describe('the game relay lane (conformance oracle)', () => {
 		send(A, { type: 'subscribe', topic: golden.topic, ref: 1 });
 		send(B, { type: 'subscribe', topic: golden.topic, ref: 1 });
 		send(A, { type: 'arm', room: golden.topic });
-		await tick();
+		await flushRelay();
 
 		// Per-connection cursor: how many of each frame class we have already
 		// asserted, so each step checks only the frames its `in` produced.
@@ -153,10 +164,10 @@ describe('the game relay lane (conformance oracle)', () => {
 		for (const step of golden.transcript) {
 			if (step.revokeBefore) {
 				send(byName[step.revokeBefore], { type: 'disarm' });
-				await tick();
+				await flushRelay();
 			}
 			send(byName[step.in.conn], step.in.frame);
-			await tick();
+			await flushRelay();
 
 			// Group the step's expected outputs by connection.
 			const expectByConn = {};
@@ -204,17 +215,17 @@ describe('the game relay lane (conformance oracle)', () => {
 		clients = [A, B];
 		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		await tick();
+		await flushRelay();
 
 		send(A, { type: 'probe' });
-		await tick();
+		await flushRelay();
 		expect(grants).toEqual([TOPIC, null]);
 
 		// A server-authored publishGame (senderWs=null) reaches every subscriber of
 		// the room, including A and B, and stamps the room's next seq (1: no wire
 		// game frame consumed one on this fresh topic).
 		const res = server.platform.publishGame(null, TOPIC, 'spawn', { botId: 3 }, 'srv-1');
-		await tick();
+		await flushRelay();
 		expect(res.seq).toBe(1);
 		expect(res.delivered).toBe(2);
 		const want = { topic: TOPIC, event: 'spawn', data: { botId: 3 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 'srv-1' };
@@ -231,9 +242,9 @@ describe('the game relay lane (conformance oracle)', () => {
 		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(A, { type: 'arm', room: TOPIC });
-		await tick();
+		await flushRelay();
 		send(A, { type: 'ingress-bind', id: 1, kind: 'game:1' });
-		await tick();
+		await flushRelay();
 		// Names the envelope writer refuses, plus the empty name and one past the
 		// 256-unit cap. The binary codec carries strings as UTF-8, so a lone
 		// surrogate can only arrive on the JSON twin.
@@ -244,13 +255,13 @@ describe('the game relay lane (conformance oracle)', () => {
 		for (const event of jsonBad) { send(A, { type: 'game', event, data: null, id }); expected.push(id++); }
 		let ingressSeq = 1;
 		for (const event of binaryBad) { sendBinaryGame(A, 1, ingressSeq++, event, null, id); expected.push(id++); }
-		await tick();
+		await flushRelay();
 		expect(denials(A).map((d) => d.id).sort((x, y) => x - y)).toEqual(expected);
 		expect(denials(A).every((d) => d.reason === 'INVALID')).toBe(true);
 		expect(dataEvents(B)).toEqual([]);
 		// The connection and the room still work, and nothing above took a seq.
 		send(A, { type: 'game', event: 'move', data: null, id: 200 });
-		await tick();
+		await flushRelay();
 		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: null, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 200 }]);
 	});
 
@@ -275,32 +286,32 @@ describe('the game relay lane (conformance oracle)', () => {
 		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(A, { type: 'arm', room: TOPIC });
-		await tick();
+		await flushRelay();
 		expect(A.messages.some((m) => m.type === 'ingress-ok')).toBe(true);
 		send(A, { type: 'ingress-bind', id: 1, kind: 'game:1' });
-		await tick();
+		await flushRelay();
 		expect(A.messages.some((m) => m.type === 'ingress-bound' && m.id === 1)).toBe(true);
 
 		// Send the EXACT committed vector bytes: it fans out byte-identically to the
 		// JSON lane - room seq stamped (1 on this fresh topic), id echoed, sender
 		// excluded. Proves the reference server decodes the committed A/B frame.
 		A.ws.send(Buffer.from(bt.hexFrame, 'hex'));
-		await tick();
+		await flushRelay();
 		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 5 }]);
 		expect(dataEvents(A)).toEqual([]); // sender excluded
 
 		// No id -> room seq increments, envelope carries no id (same as JSON).
 		sendBinaryGame(A, 1, 2, 'move', { dx: 0, dy: 1 }, undefined);
-		await tick();
+		await flushRelay();
 		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) });
 
 		// An ungranted connection's binary frame -> game-denied FORBIDDEN, no fan-out.
 		send(D, { type: 'hello', caps: ['wire.ingress:1'] });
-		await tick();
+		await flushRelay();
 		send(D, { type: 'ingress-bind', id: 1, kind: 'game:1' });
-		await tick();
+		await flushRelay();
 		sendBinaryGame(D, 1, 1, 'move', null, undefined);
-		await tick();
+		await flushRelay();
 		expect(denials(D)).toEqual([{ type: 'game-denied', reason: 'FORBIDDEN' }]);
 		expect(dataEvents(B).length).toBe(2); // D never reached the room
 	});
