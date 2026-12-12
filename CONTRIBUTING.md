@@ -324,13 +324,13 @@ Edit that manifest when a package or site route changes, then run
 that exceeds its line budget or a native-version fact copied outside the
 generated compatibility block.
 
-Every README fence is classified in `docs/code-blocks.v1.json`. Standalone
-JavaScript, TypeScript, Svelte, JSON, and YAML blocks compile in the normal
-check; intentional fragments, manual commands, configuration, and output have
-separate visible coverage channels. After changing a fence, review its role and
-run `node scripts/check-doc-code.js --write`, then run `npm run check:docs-code`.
-The writer updates only the manifest under `docs/`; it does not create scratch
-files in the repository root.
+Run `npm run check:docs-code` after editing the README or its reference guides.
+It classifies fences from the current Markdown, compiles JavaScript, TypeScript,
+Svelte, JSON and YAML, and checks package imports and members. The packed test
+runs standalone JavaScript and TypeScript examples. Put `run` after the
+language on the opening fence (for example, `js run`) to require that an
+example stays executable. For an intentional excerpt that cannot parse on its
+own, write `<!-- doc-code: fragment reason="..." -->` directly above the fence.
 
 For an adapter documentation change:
 

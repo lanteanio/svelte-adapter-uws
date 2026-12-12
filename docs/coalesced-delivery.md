@@ -40,7 +40,7 @@ Nothing is delivered on the calling worker. Send to the local subscribers with
 `publish` in its place would deliver the value a second time to the subscribers
 the local loop already reached.
 
-```js
+```js run
 // src/hooks.ws.js - latest cursor per user, on every worker
 export function message(ws, { data, platform }) {
   const msg = JSON.parse(Buffer.from(data).toString());

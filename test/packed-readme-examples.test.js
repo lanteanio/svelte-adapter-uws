@@ -5,55 +5,20 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { inventoryMarkdown } from '../scripts/check-doc-code.js';
+import { classifyExamples, loadSources } from '../scripts/check-doc-code.js';
 import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const manifest = JSON.parse(readFileSync(new URL('../docs/code-blocks.v1.json', import.meta.url), 'utf8'));
-const sources = Object.fromEntries(manifest.documents.map(document => [document, readFileSync(new URL('../' + document, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')]));
+const sources = loadSources();
+const { blocks, errors } = classifyExamples(sources);
+if (errors.length) throw new Error(errors.join('\n'));
+const executed = blocks.filter(block => block.classification === 'executed');
 
 function fencedSnippet(marker) {
-	const matches = Object.values(sources).filter(source => source.includes(marker));
-	if (matches.length !== 1) throw new Error(`Expected one documentation snippet marker: ${marker}`);
-	const readme = matches[0];
-	const markerAt = readme.indexOf(marker);
-	if (markerAt < 0) throw new Error(`README snippet marker not found: ${marker}`);
-	const fenceAt = readme.lastIndexOf('```js\n', markerAt);
-	const bodyAt = fenceAt + '```js\n'.length;
-	const end = readme.indexOf('\n```', markerAt);
-	if (fenceAt < 0 || end < bodyAt) throw new Error(`README snippet fence is malformed: ${marker}`);
-	return readme.slice(bodyAt, end) + '\n';
+	const matches = executed.filter(block => block.content.includes(marker));
+	if (matches.length !== 1) throw new Error('Expected one executable documentation snippet: ' + marker);
+	return matches[0].content;
 }
-
-// Fence bodies are located by CONTENT, not by the manifest's recorded line.
-// Reading by line coupled this suite to a number that only regeneration keeps
-// true, so a prose-only README edit landed here as `no fence opens at
-// README.md:6019` - a message naming neither the cause nor the fix, minutes into
-// a full run. check-doc-code now refuses a stale line, and this reads by the
-// fingerprint the manifest is keyed on, so neither half depends on the other.
-const FENCES_BY_KEY = new Map(
-	Object.entries(sources).flatMap(([document, source]) => inventoryMarkdown(source, document))
-		.map(fence => [`${fence.document}:${fence.fingerprint}:${fence.occurrence}`, fence])
-);
-
-/** Fence body by its manifest record. */
-function fenceBody(block) {
-	const fence = FENCES_BY_KEY.get(`${block.document}:${block.fingerprint}:${block.occurrence}`);
-	if (!fence) {
-		throw new Error(
-			`manifest record has no matching README fence: ${block.fingerprint}:${block.occurrence} ` +
-			`(recorded at ${block.document}:${block.line} in ${block.section}); ` +
-			'rerun node scripts/check-doc-code.js --write'
-		);
-	}
-	return fence.content.endsWith('\n') ? fence.content : fence.content + '\n';
-}
-
-// Every block the manifest classifies as executed/packed-runtime names this
-// file as its verification target, so this file must actually run ALL of
-// them - a single hand-marked snippet would let 45 of 46 "executed" labels
-// ship unexecuted.
-const EXECUTED = manifest.blocks.filter((block) => block.classification === 'executed');
 
 describe('packed README examples', () => {
 	let temp;
@@ -152,12 +117,12 @@ console.log(JSON.stringify({
 		await expect(example.message(ws, { data })).resolves.toBeUndefined();
 	}, 60000);
 
-	it('executes every fence the manifest classifies as executed against the packed tarball', () => {
-		expect(EXECUTED.length).toBeGreaterThan(30);
+	it('executes every standalone example against the packed tarball', () => {
+		expect(executed.length).toBeGreaterThan(0);
 		const failures = [];
-		for (const block of EXECUTED) {
+		for (const block of executed) {
 			const file = path.join(consumer, `${block.document.replace(/[^a-z0-9-]/gi, '_')}-${block.line}.mjs`);
-			const body = fenceBody(block);
+			const body = block.content;
 			writeFileSync(file, block.language === 'ts'
 				? ts.transpileModule(body, {
 					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }

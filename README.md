@@ -336,7 +336,7 @@ Projects on SvelteKit 2.61 and earlier normally call `sveltekit()` with no
 argument and keep Kit options in `svelte.config.js`. For an existing project
 with that shape, retain the two files and replace its adapter there:
 
-```js
+```js run
 // svelte.config.js - legacy projects only
 import adapter from "svelte-adapter-uws";
 
@@ -491,7 +491,7 @@ current `sv` project.
 
 **src/routes/api/notify/+server.js**
 
-```js
+```js run
 export async function POST({ request, platform }) {
   const data = await request.json();
 
@@ -1044,7 +1044,7 @@ The denial is surfaced on the client through the `denials` store. Show it as a b
 
 The server's `subscribe` hook controls denial reasons:
 
-```js
+```js run
 export function subscribe(ws, topic, { platform }) {
   const { userId, role } = ws.getUserData();
   if (!userId) return "UNAUTHENTICATED"; // -> subscribe-denied
@@ -1294,7 +1294,7 @@ values before the 101 response and reserves `Date` for the server.
 Prefer the normal `authenticate` HTTP response for `Set-Cookie` behind strict
 proxies such as Cloudflare.
 
-```js
+```js run
 import { upgradeResponse } from "svelte-adapter-uws/upgrade-response";
 
 export function upgrade() {
@@ -1353,7 +1353,7 @@ of those protections.
 
 **Step 2: opt in from the client**
 
-```js
+```js run
 import { connect } from "svelte-adapter-uws/client";
 
 // Hit /__ws/auth before every WebSocket connect (including reconnects)
@@ -1441,7 +1441,7 @@ Send a message to a single WebSocket connection. Wraps in the same `{ topic, eve
 
 This is useful when you store WebSocket references (e.g. in a `Map`) and need to message specific connections from SvelteKit handlers:
 
-```js
+```js run
 // src/hooks.ws.js - store connections by user ID
 const userSockets = new Map();
 
@@ -1475,7 +1475,7 @@ export async function POST({ request, platform }) {
 
 You can also reply directly from inside `hooks.ws.js` using `platform.send()` or `ws.send()` with the envelope format:
 
-```js
+```js run
 // src/hooks.ws.js
 export function message(ws, { data, platform }) {
   const msg = JSON.parse(Buffer.from(data).toString());
@@ -1528,7 +1528,7 @@ Send a message to all connections whose `userData` matches a filter function. Re
 
 This is simpler than manually maintaining a `Map` of connections - no `hooks.ws.js` needed:
 
-```js
+```js run
 // src/routes/api/dm/+server.js - send to a specific user
 export async function POST({ request, platform }) {
   const { targetUserId, message } = await request.json();
@@ -1710,7 +1710,7 @@ platform.pressure;
 
 `value` folds the worst of the threshold signals and per-connection send-pressure into one number, so `platform.pressure.value > 0.8` is a coarse load gauge when you do not need to branch on the specific `reason`. Reading `platform.pressure` is a property access - safe in hot paths, no I/O. Use it for synchronous shed decisions in request handlers:
 
-```js
+```js run
 // src/routes/api/heavy-write/+server.js
 export async function POST({ platform, request }) {
   if (platform.pressure.reason === "MEMORY") {
@@ -1724,7 +1724,7 @@ The per-connection component is a client-asserted report - a flow-controlled cli
 
 `platform.onPressure(cb)` fires only on **transitions** (when `reason` changes between samples), not on every tick. Returns an unsubscribe function:
 
-```js
+```js run
 // src/hooks.ws.js - notify the connected client when pressure state changes
 export function open(ws, { platform }) {
   const off = platform.onPressure(({ reason, active }) => {
@@ -1742,7 +1742,7 @@ export function close(ws) {
 
 **Thresholds are configurable per-deployment.** Defaults are conservative - a healthy small app should never trip them in steady state. Override via `WebSocketOptions.pressure`:
 
-```js
+```js run
 // vite.config.ts - inside sveltekit({ adapter: ... })
 import adapter from "svelte-adapter-uws";
 
@@ -2012,7 +2012,7 @@ By default only your server code publishes to a topic. The **game lane** lets an
 
 `platform.grantPublish(ws, topic)` binds a connection to publish to exactly one `topic` - typically at join, right after your guard authorizes the connection for the room. `revokePublish(ws)` clears it (session end); `publishGrant(ws)` returns the bound topic or `null`.
 
-```js
+```js run
 // In your join RPC / subscribe gate, once the connection is authorized:
 export function subscribe(ws, topic, { platform }) {
   platform.grantPublish(ws, topic); // the client may now publish to this room
@@ -2543,7 +2543,7 @@ localized UI without parsing either diagnostic string:
 
 Returns a promise that resolves when the WebSocket connection is open:
 
-```js
+```js run
 import { ready } from "svelte-adapter-uws/client";
 
 await ready();
@@ -2560,7 +2560,7 @@ Most users don't need this - `on()` and `status` auto-connect on first use. Afte
 
 **If you pass custom options** (like a non-default `path`), call `connect()` before any `on()`, `status`, `ready()`, or `once()` calls. Those functions auto-connect with defaults, and the connection is locked once created. A console warning will fire if your options are ignored due to ordering:
 
-```js
+```js run
 import { connect } from "svelte-adapter-uws/client";
 
 const ws = connect({
@@ -2641,7 +2641,7 @@ This matters most with `count()`. If your `open` hook does `platform.topic('onli
 
 The fix is to use the `subscribe` hook instead of (or alongside) `open` to send the current value directly to the subscribing client:
 
-```js
+```js run
 // src/hooks.ws.js
 let online = 0;
 
@@ -3552,7 +3552,7 @@ A stream source must stop its timers and unsubscribe from producers in `cancel()
 Enqueueing after cancellation throws inside the callback; an uncaught timer error
 can terminate the server process. For example, an SSE route clears its interval:
 
-```js
+```js run
 // src/routes/events/+server.js
 export function GET() {
   const encoder = new TextEncoder();
@@ -3802,7 +3802,7 @@ Your `upgrade` handler is returning `false`, which rejects the connection with 4
 
 **To debug**, enable debug mode on the client:
 
-```js
+```js run
 import { connect } from "svelte-adapter-uws/client";
 connect({ debug: true });
 ```
@@ -3824,7 +3824,7 @@ Then check the browser's Network tab -> WS tab. You'll see the upgrade request a
 | `4401` | Unauthorized (custom)       |
 | `4403` | Forbidden (custom)          |
 
-```js
+```js run
 // src/hooks.ws.js
 export async function open(ws, { platform }) {
   const userData = ws.getUserData();
@@ -4023,7 +4023,7 @@ adapter({
 
 **Client**
 
-```js
+```js run
 import { connect } from "svelte-adapter-uws/client";
 connect({ path: "/my-ws" });
 ```
@@ -4156,7 +4156,7 @@ server = await createTestServer({
 
 Downstream test code (extensions, app-side integration tests, custom transport bridges) often needs to assert on the same wire shapes the production runtime produces. The `testing` entry point re-exports a curated set of pure helpers and userData slot constants so you don't redeclare helpers that would drift over time:
 
-```js
+```js run
 import {
   createTestServer,
   // wire-protocol helpers
@@ -4289,7 +4289,7 @@ Composes across transports: `makeChaosClient(pgClient, 'query')`, `makeChaosClie
 
 `createTestServer` runs your handler against a real server with real timing. When you need to reproduce a rare interleaving exactly - a drop that only matters when it races a subscribe, an ordering that only breaks under reorder - reach for `svelte-adapter-uws/sim`. It drives the **same** wire dispatch over an in-memory server under a virtual clock and a seeded fault model, so a seed reproduces a run bit-for-bit: a seed plus a commit is the entire bug report.
 
-```js
+```js run
 import { runSim, replaySim } from "svelte-adapter-uws/sim";
 
 const result = await runSim({
@@ -4318,7 +4318,7 @@ The scheduler models the event loop's microtask -> timers -> check phase boundar
 
 `runSimSwarm` runs many seeds and reports pass/fail with an exact reproduce key - the failing seed string is the entire local reproduce command. It owns no wall clock and reads no environment, so it stays deterministic; supply the seed range and let a CI runner stamp the wall-clock metadata.
 
-```js
+```js run
 import { runSimSwarm } from "svelte-adapter-uws/sim";
 
 const { summary } = await runSimSwarm({
@@ -4347,7 +4347,7 @@ DST_COUNT=1000 DST_FAULTS=random DST_CHECK_RATIO=0.05 \
 
 The swarm proves each seed reproduces _itself_, but a code change that deterministically alters sim behavior still reproduces the new behavior - so the swarm passes it unnoticed. The golden gate pins the fingerprints to a committed baseline. `buildSimGoldens` projects a swarm result into a corpus (per-seed `{ seed, weight, fingerprint, digest }` plus the swarm config the fingerprints are only comparable under); `checkSimGoldens` re-runs those seeds and fails when the weighted sum of drifted fingerprints exceeds a budget (default `0` - any drift on a weighted seed fails).
 
-```js
+```js run
 import {
   runSimSwarm,
   buildSimGoldens,
@@ -4391,7 +4391,7 @@ An intentional behavior change is blessed by re-running `--update` and committin
 | `resetProcessEpoch()` | Re-latch the per-process generation token from the (seeded) RNG so subscribe/resume acks reproduce bit-for-bit across runs. The token is opaque - equality-only, never a timestamp. |
 | `DEFAULT_SEED` / `FIXED_EPOCH` | The seed and virtual start epoch a run falls back to when `seed` / `startEpoch` are omitted. |
 
-```js
+```js run
 import {
   createSeededRng,
   createScheduler,
@@ -4455,7 +4455,7 @@ assertNoResourceGrowth(tracker); // throws LeakError (with .leaks) if any series
 
 In the simulator, pass `leakProbe: true` to sample the server's structural sizes each step; the result carries a per-series `resourceGrowth`, and because the samples are structural (Map/Set sizes only) it stays inside the determinism gate - `replaySim` reproduces it bit-for-bit. The bundled `churnScenario` (open+subscribe+publish+close cycles) is a ready workload: a healthy close path sheds every entry, so a clean run reports zero leaks and a regression that retains per-connection state surfaces as a climbing series.
 
-```js
+```js run
 import { runSim, churnScenario } from "svelte-adapter-uws/sim";
 
 const r = await runSim({

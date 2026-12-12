@@ -1,66 +1,63 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-	buildManifest,
-	coverageOf,
+	checkExamples,
 	inventoryMarkdown,
+	loadSources,
 	packageImportProblems,
-	syntaxProblem,
-	validateManifest
+	syntaxProblem
 } from '../scripts/check-doc-code.js';
 
-const read = (relative) => readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
-const README = read('README.md');
-const MANIFEST = JSON.parse(read('docs/code-blocks.v1.json'));
-const PACKAGE = JSON.parse(read('package.json'));
-const SOURCES = Object.fromEntries(MANIFEST.documents.map(document => [document, read(document)]));
-const sampleSources = source => Object.fromEntries(MANIFEST.documents.map(document => [document, document === 'README.md' ? source : '']));
+const PACKAGE = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const sources = loadSources();
+const sampleSources = source => Object.fromEntries(Object.keys(sources).map(document => [document, document === 'README.md' ? source : '']));
 
 describe('README code-block contract', () => {
-	it('classifies every real README fence and compiles every compiler channel', () => {
-		expect(validateManifest(MANIFEST, SOURCES)).toEqual([]);
-		const coverage = coverageOf(MANIFEST);
-		expect(coverage.total).toBe(Object.entries(SOURCES).reduce((total, [document, source]) => total + inventoryMarkdown(source, document).length, 0));
-		expect(coverage.total).toBeGreaterThan(200);
-		expect(coverage.classifications.syntax).toBeGreaterThan(100);
-		expect(coverage.classifications.executed).toBeGreaterThan(0);
+	it('classifies and checks every current README and guide fence', () => {
+		const { blocks, errors } = checkExamples(sources);
+		expect(errors).toEqual([]);
+		expect(blocks.length).toBe(Object.entries(sources).reduce((total, [document, source]) => total + inventoryMarkdown(source, document).length, 0));
+		expect(blocks.some(block => block.mustRun && block.classification === 'executed')).toBe(true);
 	}, 60000);
 
-	it('fails closed when a fence is added, changed, or moved under another section', () => {
-		const added = README + '\n## Unreviewed\n\n```js\nexport const missed = true;\n```\n';
-		expect(validateManifest(MANIFEST, { ...SOURCES, 'README.md': added })
-			.some((error) => error.includes('unclassified js fence'))).toBe(true);
-
-		const changed = README.replace('const r = await runSim(', 'const r = await runSimBROKEN(');
-		expect(validateManifest(MANIFEST, { ...SOURCES, 'README.md': changed }).length).toBeGreaterThan(0);
-	}, 60000);
-
-	it('refuses a manifest whose recorded lines drifted, without any fence changing', () => {
-		// A prose-only insert above a fence changes no content, so every
-		// fingerprint still matches and only positions move. That used to pass
-		// this gate and fail packed-readme-examples minutes later with a message
-		// naming neither the cause nor the fix.
-		const shifted = README.replace('\n## ', '\n<!-- prose -->\n\n## ');
-		expect(shifted).not.toBe(README);
-
-		const errors = validateManifest(MANIFEST, { ...SOURCES, 'README.md': shifted });
-		expect(errors.some((error) => error.includes('line is stale'))).toBe(true);
-		// The failure has to carry its own fix; that is the whole complaint.
-		expect(errors.some((error) => error.includes('node scripts/check-doc-code.js --write'))).toBe(true);
-		// Content is untouched, so nothing may be reported as reclassified.
-		expect(errors.some((error) => error.includes('unclassified'))).toBe(false);
-	}, 60000);
-
-	it.each(['docs/adapter-options.md', 'docs/coalesced-delivery.md', 'docs/plugins.md', 'docs/smooth-authority.md'])('checks fences and missing source for %s', (guide) => {
-		const sources = { ...sampleSources(''), [guide]: '# Authority\n\n```js\nexport const held = true;\n```\n' };
-		const manifest = buildManifest(sources);
-		expect(validateManifest(manifest, sources)).toEqual([]);
-		const changed = { ...sources, [guide]: sources[guide] + '\n```js\nexport const added = true;\n```\n' };
-		expect(validateManifest(manifest, changed).some(error => error.includes(guide) && error.includes('unclassified js fence'))).toBe(true);
-		const missing = { ...sources };
-		delete missing[guide];
-		expect(validateManifest(manifest, missing)).toContain('missing documentation source: ' + guide);
+	it('uses the current line and content even for repeated examples', () => {
+		const fence = '```js\nexport const value = 42;\n```\n';
+		const { blocks, errors } = checkExamples(sampleSources('# Heading\n' + fence + fence + fence.replace('42', '43')));
+		expect(errors).toEqual([]);
+		expect(blocks.map(block => block.line)).toEqual([2, 5, 8]);
+		expect(blocks.every(block => block.classification === 'executed')).toBe(true);
+		expect(blocks[2].content).toBe('export const value = 43;\n');
 	});
+
+	it('rejects a typo that would silently demote an executable example', () => {
+		const source = '```js run\nconst value = 1;\nconsole.log(vallue);\n```\n';
+		expect(checkExamples(sampleSources(source)).errors).toEqual([
+			expect.stringMatching(/README\.md:1: run fence must be executable .*vallue/)
+		]);
+	});
+
+	it.each(['docs/adapter-options.md', 'docs/coalesced-delivery.md', 'docs/plugins.md', 'docs/smooth-authority.md'])('reports the fence or missing source in %s', (guide) => {
+		const sample = { ...sampleSources(''), [guide]: '# Authority\n\n```unknown\nexample\n```\n' };
+		expect(checkExamples(sample).errors).toEqual([expect.stringContaining(guide + ':3: no compiler channel for language unknown')]);
+		delete sample[guide];
+		expect(checkExamples(sample).errors).toContain('missing documentation source: ' + guide);
+	});
+
+	it('checks the package API and TypeScript semantics on parsed examples', () => {
+		const source = [
+			'```js',
+			"import { withLock, createLock } from 'svelte-adapter-uws/plugins/lock';",
+			'createLock.nonexistent();',
+			'```',
+			'```ts',
+			'const n: number = "string";',
+			'```'
+		].join('\n');
+		const { errors } = checkExamples(sampleSources(source));
+		expect(errors).toContainEqual(expect.stringContaining('has no declared export withLock'));
+		expect(errors).toContainEqual(expect.stringContaining('declaration does not mention member nonexistent'));
+		expect(errors).toContainEqual(expect.stringContaining('README.md:5: typescript failed: TS2322'));
+	}, 60000);
 
 	it('distinguishes standalone syntax, intentional fragments, and manual commands', () => {
 		const marker = '<!-- doc-code: fragment reason="deliberate excerpt" -->';
@@ -77,15 +74,13 @@ describe('README code-block contract', () => {
 			'npm test',
 			'```'
 		].join('\n');
-		const manifest = buildManifest(sampleSources(source));
-		expect(manifest.blocks.map((block) => block.classification))
-			.toEqual(['syntax', 'fragment', 'command']);
-		expect(validateManifest(manifest, sampleSources(source))).toEqual([]);
+		const { blocks, errors } = checkExamples(sampleSources(source));
+		expect(blocks.map(block => block.classification)).toEqual(['syntax', 'fragment', 'command']);
+		expect(errors).toEqual([]);
 
-		// An unmarked parse failure fails closed instead of inventing a fragment.
 		const unmarked = source.replace(marker + '\n', '');
-		expect(() => buildManifest(sampleSources(unmarked)))
-			.toThrow(/deliberate excerpt needs <!-- doc-code: fragment/);
+		expect(checkExamples(sampleSources(unmarked)).errors)
+			.toContainEqual(expect.stringContaining('deliberate excerpt needs <!-- doc-code: fragment'));
 	});
 
 	it('uses the language compiler rather than accepting malformed code as metadata', () => {

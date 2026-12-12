@@ -3,7 +3,7 @@
 //
 // The previous contract test only grepped .editorconfig for its own strings, so
 // it passed while the file declared two-space JSON against a tree whose
-// package.json, both `--write` generator outputs and three fixture manifests
+// package.json, generated documents and three fixture manifests
 // are tab-indented. A declaration nothing reads is decoration; these assertions
 // are about the checker being able to REFUSE.
 
@@ -46,13 +46,10 @@ describe('the tree conforms to its own formatting declaration', () => {
 });
 
 describe('the declaration matches the files it governs', () => {
-	// The exact contradiction that shipped: these are tab-indented in the tree
-	// and two of them are rewritten by `--write` generators that emit tabs.
 	for (const file of [
 		'package.json',
 		'scripts/uws-accepted.json',
-		'docs/documentation.v1.json',
-		'docs/code-blocks.v1.json'
+		'docs/documentation.v1.json'
 	]) {
 		it(`${file} is declared tab-indented, matching its bytes`, () => {
 			expect(propertiesFor(sections, file).indent_style).toBe('tab');

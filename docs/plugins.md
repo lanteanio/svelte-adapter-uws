@@ -26,7 +26,7 @@ Plugin action APIs are **authorization-free primitives**: they do not know roles
 
 Your message handler is the gate. Identity is established at connect time by the [`upgrade()` hook](../README.md#authentication) and stashed on the socket via `ws.getUserData()`. Your `message()` handler reads that identity, decides whether the action is allowed, and **only then** invokes the plugin:
 
-```js
+```js run
 // packed-example: plugin-authorization-lock
 // hooks.ws.js
 import { createLock } from "svelte-adapter-uws/plugins/lock";
@@ -88,7 +88,7 @@ Composable message processing pipeline. Chain functions that run on inbound mess
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/pipeline.js
 import { createMiddleware } from "svelte-adapter-uws/plugins/middleware";
 
@@ -172,7 +172,7 @@ The replay plugin solves this without touching the adapter core. It's opt-in - i
 
 Create a shared replay instance:
 
-```js
+```js run
 // src/lib/server/replay.js
 import { createReplay } from "svelte-adapter-uws/plugins/replay";
 
@@ -314,7 +314,7 @@ When the events already carry a sequence from your own source (a database change
 
 A library that publishes through a buffer from `createReplay` can check for this before relying on it: an older adapter ignores the fifth argument and numbers the topic from its counter. Read the frozen `features` record through a namespace import, which an older adapter leaves undefined instead of failing to link:
 
-```js
+```js run
 import * as replayModule from "svelte-adapter-uws/plugins/replay";
 
 const callerSeq = replayModule.features?.callerSeq === true;
@@ -405,7 +405,7 @@ The TTL is the deduplication window: an id is considered "fresh" for `ttl` ms af
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/dedup.js
 import { createDedup } from "svelte-adapter-uws/plugins/dedup";
 
@@ -468,7 +468,7 @@ Track who's connected to a topic in real time. Handles multi-tab dedup (same use
 
 Create a shared presence instance:
 
-```js
+```js run
 // src/lib/server/presence.js
 import { createPresence } from "svelte-adapter-uws/plugins/presence";
 
@@ -627,7 +627,7 @@ The Redis-backed variant in the [extensions](https://github.com/lanteanio/svelte
 
 #### Client API
 
-```js
+```js run
 import { presence } from "svelte-adapter-uws/plugins/presence/client";
 
 const users = presence("room");
@@ -724,7 +724,7 @@ Define message schemas per topic so event names and data shapes are validated at
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/channels.js
 import { createChannel } from "svelte-adapter-uws/plugins/channels";
 
@@ -815,7 +815,7 @@ Two modes:
 
 #### Setup
 
-```js
+```js run
 import { throttle, debounce } from "svelte-adapter-uws/plugins/throttle";
 
 const mouse = throttle(50); // at most once per 50ms per topic
@@ -909,7 +909,7 @@ Different from throttle - throttle shapes **outbound** publish rate, rate limiti
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/ratelimit.js
 import { createRateLimit } from "svelte-adapter-uws/plugins/ratelimit";
 
@@ -968,7 +968,7 @@ Rate limit options follow the [option rules](#option-rules); `blockDuration`, `k
 
 The handler module (the one exporting `upgrade`/`open`/`message`/`close`) may also export `attribution(user)`, where `user` is `ws.getUserData()` - the identity your `upgrade` hook established, never the wire. The adapter resolves it once per connection at open, before your `open` hook, validates each present field (`tenantId`, `principalId`, `entitlement`; each `[a-zA-Z0-9_-]`, at most 64 chars), freezes the result, and stores it for the connection's life; read it anywhere with `attribution(ws)` from `svelte-adapter-uws/connection`. A throwing or invalid resolver refuses the connection at open (close `1008`, one logged [`ADAPTER-ERR-ATTRIBUTION`](./errors.md#adapter-err-attribution) line) rather than silently admitting it unattributed; returning `null` means unattributed and is always fine.
 
-```js
+```js run
 // src/hooks.ws.js - runs once per connection at open, over the userData
 // your upgrade hook returned.
 export function attribution(user) {
@@ -995,7 +995,7 @@ Lightweight fire-and-forget broadcasting for transient state - mouse cursors, te
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/cursors.js
 import { createCursor } from "svelte-adapter-uws/plugins/cursor";
 
@@ -1141,7 +1141,7 @@ Where the app enables `allowSystemTopicSubscribe`, a client can also wire-subscr
 
 An app using both plugins exports one subscribe hook that routes each tap channel to its plugin and returns the plugin's answer. Mark the composed hook to keep the grant gate in charge of base topics. It can opt in to observer checks because it forwards the full context and lets the bundled hooks skip their side effects. An armed grant gate still requires confirmed base membership.
 
-```js
+```js run
 import { markSideEffectHooks } from 'svelte-adapter-uws/subscriptions';
 
 export function createSubscribe(presence, cursors) {
@@ -1493,7 +1493,7 @@ entry point when world generation, tests, prediction, and authority must replay
 the same draws. Reseed with the same command or simulation seed before
 consuming the stream.
 
-```js
+```js run
 import { createSharedRandom } from "svelte-adapter-uws/plugins/smooth/random";
 
 const rng = createSharedRandom(42);
@@ -1619,7 +1619,7 @@ Per-key async task queue with configurable concurrency and backpressure. With th
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/queue.js
 import { createQueue } from "svelte-adapter-uws/plugins/queue";
 
@@ -1737,7 +1737,7 @@ Backed by a per-key FIFO waiter queue: the holder runs `fn` until it settles, th
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/locks.js
 import { createLock } from "svelte-adapter-uws/plugins/lock";
 
@@ -1821,7 +1821,7 @@ Use this when your auth layer hands you a token (cookie, header, query param) an
 
 #### Setup
 
-```js
+```js run
 // src/lib/server/sessions.js
 import { createSession } from "svelte-adapter-uws/plugins/session";
 
@@ -1901,7 +1901,7 @@ Named groups with explicit membership, roles, metadata, and lifecycle hooks. Lik
 
 `onJoin` is synchronous. Return `false` for an ordinary policy rejection, return `'member'`, `'admin'`, or `'viewer'` to override the requested role, or return `undefined` to accept it unchanged. It runs before membership, the join broadcast, the native subscription, and the member-list response, so a rejection cannot disclose the roster or leave a hidden subscription behind.
 
-```js
+```js run
 // src/lib/server/lobby.js
 import { createGroup } from "svelte-adapter-uws/plugins/groups";
 

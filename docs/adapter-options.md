@@ -542,7 +542,7 @@ The scrape route above reads `platform.metrics.serialize()`, and in a clustered 
 
 `platform.metricsSnapshot()` is the whole picture. It asks the primary to collect every live worker's values and merges them under the aggregation law in the table above. Cross-runtime integrations use `createMetricProfile` from `svelte-adapter-uws/observability` to declare [measurement availability and drop coverage](./transport-availability.md#metric-sources); the native adapter retains its full inventory:
 
-```js
+```js run
 // src/routes/metrics/+server.js
 export const GET = async ({ platform }) => {
   const body = await platform.metricsSnapshot();
@@ -657,7 +657,7 @@ Each connection may be sent **4 MiB of control frames per 10-second window**, af
 
 To shed or throttle one topic, look up that topic rather than the worker total. `platform.pressure.publishRateFor(topic)` answers from the last completed sample window, counting the publish-family calls this worker originated and admitted (not frames relayed in from other workers or instances, not egress-refused publishes, not `sendTo`) with a frozen `{ messagesPerSec, bytesPerSec, deliveriesPerSec, exact }`. The window keeps exact figures for its 4096 busiest topics; a topic outside them reads exact zeros when no topic was left out, and otherwise the highest figures among the left-out topics with `exact: false` - an upper bound, never an under-estimate. It returns `null` before the first sample and on `createTestServer` and Vite dev, which run no sampler, and throws `TypeError` for a non-string topic. The lookup allocates nothing and the topic never reaches metrics or introspection.
 
-```js
+```js run
 function publishUnlessHot(platform, topic, event, data) {
   const rate = platform.pressure.publishRateFor(topic);
   if (rate !== null && rate.messagesPerSec > 100) return false; // shed this topic only
@@ -753,7 +753,7 @@ metadata corpus is in [`test/safe-url.test.js`](https://github.com/lanteanio/sve
 
 `verifyWebhookSignature` is the receiving half of the delivery signature, shipped as code rather than a prose snippet because the contract has four ways to get subtly wrong and every receiver that re-implements it from documentation gets to make those mistakes independently.
 
-```js
+```js run
 import { verifyWebhookSignature } from "svelte-adapter-uws/plugins/webhooks";
 
 export async function POST({ request }) {
