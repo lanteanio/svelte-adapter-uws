@@ -380,8 +380,11 @@ export function validateErrorReference(document, entries = ADAPTER_ERROR_REGISTR
 		// without one of the explanations the runtime registry supplies.
 		const explanations = ['cause', 'consequence', 'automaticRecovery', 'nextAction'];
 		const metadata = [code, entry.messagePrefix, entry.help, entry.sources, entry.link].filter(Boolean);
-		const fields = section.match(/^[-*] \*\*[^*\r\n]+\*\*[ \t]*\S.*$/gm) ?? [];
-		if (fields.length < metadata.length + explanations.length) errors.push(entry.id + ': incomplete operator guidance');
+		const fields = new Set();
+		for (const match of section.matchAll(/^[-*] \*\*([^*\r\n]+)\*\*[ \t]*\S/gm)) {
+			fields.add(match[1].toLowerCase().replace(/[:\s]+$/, ''));
+		}
+		if (fields.size < metadata.length + explanations.length) errors.push(entry.id + ': incomplete operator guidance');
 	}
 	for (const anchor of sections.keys()) errors.push('Unregistered help section: ' + anchor);
 

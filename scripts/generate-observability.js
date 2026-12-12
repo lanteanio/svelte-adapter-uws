@@ -147,9 +147,10 @@ export function validateQueries(document, rules) {
 	}
 	const records = new Map(parseYaml(rules).groups.flatMap(group => group.rules)
 		.filter(rule => rule.record).map(rule => [rule.record, rule.expr]));
+	// Consume each match. One expression cannot stand in for two different quantities.
 	for (const name of ['adapter:subscriber_ratio', 'adapter:fd_headroom_ratio',
 		'adapter:upgrade_reject_ratio:rate5m', 'adapter:pressure_sample_age_seconds']) {
-		if (!records.has(name) || !expressions.has(promql(records.get(name)))) {
+		if (!records.has(name) || !expressions.delete(promql(records.get(name)))) {
 			errors.push('Derived query differs from recording rule ' + name);
 		}
 	}

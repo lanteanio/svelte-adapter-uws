@@ -86,6 +86,12 @@ describe('shipped observability pack', () => {
 		drifted.groups.flatMap(group => group.rules).find(rule => rule.record === 'adapter:pressure_sample_age_seconds').expr = 'time()';
 		expect(validateQueries(queries, stringifyYaml(drifted)))
 			.toContain('Derived query differs from recording rule adapter:pressure_sample_age_seconds');
+
+		const repeated = structuredClone(RULE_DOCUMENT).groups.flatMap(group => group.rules);
+		repeated.find(rule => rule.record === 'adapter:subscriber_ratio').expr =
+			repeated.find(rule => rule.record === 'adapter:pressure_sample_age_seconds').expr;
+		expect(validateQueries(queries, stringifyYaml({ groups: [{ rules: repeated }] })))
+			.toContain('Derived query differs from recording rule adapter:pressure_sample_age_seconds');
 	});
 
 	it('every alert names a runbook section that exists', () => {

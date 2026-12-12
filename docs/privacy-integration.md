@@ -1,6 +1,7 @@
 # Privacy integration contract
 
-Contract: **privacy-data-flow-retention/v1** (revision 1).
+Contract: **privacy-data-flow-retention/v1**. Read the current revision from
+`contractVersion` in the [processing manifest](./privacy/v1/data-flow-retention.json).
 
 This guide is an engineering inventory, not legal advice. It tells a deployer where
 the three-package ecosystem can process or retain data, which defaults are unsafe
@@ -8,8 +9,6 @@ to treat as a retention deadline, and which deletion legs remain application-own
 Copy the [host worksheet](./privacy/v1/ropa-dpa-transfer-checklist.md), fill every
 placeholder, and have the result reviewed against the deployment and applicable law.
 
-The machine-readable source is
-[`docs/privacy/v1/data-flow-retention.json`](./privacy/v1/data-flow-retention.json).
 Run `npm run check:privacy` in the adapter repository to verify that the guide
 and host worksheet cover the activities in the manifest.
 

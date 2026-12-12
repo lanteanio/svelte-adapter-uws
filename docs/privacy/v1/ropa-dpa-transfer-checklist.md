@@ -1,6 +1,8 @@
 # Host privacy, RoPA, DPA, and transfer worksheet
 
-Based on **privacy-data-flow-retention/v1** revision 1. This is an engineering template, not legal advice.
+Based on **privacy-data-flow-retention/v1**. Record the `contractVersion` from
+the [processing manifest](./data-flow-retention.json) with the deployment.
+This is an engineering template, not legal advice.
 
 Copy this template into the deployment record,
 replace every `[HOST: ...]` field, add application-specific rows, record approvers,
@@ -10,6 +12,7 @@ or retention periods change.
 ## Deployment identity
 
 - Service/deployment: [HOST: name and environment]
+- Processing manifest revision: [HOST: contractVersion]
 - Controller: [HOST: legal entity and contact]
 - Processor (if applicable): [HOST: legal entity and instructions]
 - DPO/privacy contact: [HOST: contact]

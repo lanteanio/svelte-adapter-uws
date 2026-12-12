@@ -57,6 +57,9 @@ describe('operational error reference', () => {
 		expect(validateErrorReference(edited)).toEqual([]);
 		const incomplete = document.replace(/^- \*\*[^*]+\*\* [^\x60\r\n].+$/m, '');
 		expect(validateErrorReference(incomplete)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
+		const [first, second] = document.match(/^[-*] \*\*[^*\r\n]+\*\* [^\x60\r\n].*$/gm);
+		const duplicate = document.replace(second, first);
+		expect(validateErrorReference(duplicate)).toContain(ADAPTER_ERROR_REGISTRY[0].id + ': incomplete operator guidance');
 		const entry = ADAPTER_ERROR_REGISTRY[0];
 		expect(validateErrorReference(document.replace(entry.help, 'invalid')))
 			.toContain(entry.id + ': missing help value ' + entry.help);
