@@ -649,7 +649,7 @@ export function registerAdmissionMetrics(registry, admission) {
 			if (total !== lastTotal) {
 				const delta = total - lastTotal;
 				lastTotal = total;
-				recoveries?.inc(undefined, delta);
+				recoveries?.inc({}, delta);
 			}
 		});
 	};
