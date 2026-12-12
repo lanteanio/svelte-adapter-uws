@@ -98,13 +98,13 @@ describe('wire builders & delivery-authorization batch hoisting', () => {
 			['world:cell:10', 1],
 			['world:cell:11', 3],
 			['world:cell:12', 5]
-		], [7, 9], 'cellsnap.protocol:2'));
+		], [7, 9], 'cellsnap.protocol:1'));
 		expect(b1).toEqual({
 			type: 'wire-id-batch',
 			p: 'world:cell:1',
 			m: [['0', 1], ['1', 3], ['2', 5]],
 			r: [7, 9],
-			cap: 'cellsnap.protocol:2'
+			cap: 'cellsnap.protocol:1'
 		});
 
 		// Surrogate pair safety: shared high surrogate must not split a code point.
@@ -1342,8 +1342,7 @@ describe('PROTOCOL.md and protocol.schema.json registry completeness', () => {
 	it('registers all required capabilities and ingress kinds in PROTOCOL.md', () => {
 		for (const cap of [
 			'cellsnap.protocol:1',
-			'cellsnap.protocol:2',
-			'smooth.protocol:2',
+			'smooth.protocol:1',
 			'hello.ok:1',
 			'wire.id.batch:1',
 			'batch.hoist:1'

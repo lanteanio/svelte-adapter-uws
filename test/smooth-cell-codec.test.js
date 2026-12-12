@@ -59,6 +59,16 @@ describe('cell-snapshot codec encode/decode', () => {
 	it('decodeCell returns null on an unknown schema version', () => {
 		const payload = encodeCell('update', { key: 'e', data: { x: 1, y: 2 }, t: 1 });
 		expect(decodeCell(payload, CELL_SCHEMA_VERSION + 1)).toBeNull();
+		expect(decodeCell(payload, 0)).toBeNull();
+	});
+
+	it('unwraps the stamp using the receiver clock', () => {
+		const payload = encodeCell('update', { key: 'e1', data: { x: 1.5, y: -2.5 }, t: 1700000001234 });
+		expect(decodeCell(payload, CELL_SCHEMA_VERSION, { refEpochMs: 1700000001200 })).toEqual({
+			event: 'update',
+			data: { key: 'e1', data: { x: 1.5, y: -2.5 } },
+			t: 1700000001234
+		});
 	});
 
 	it('createCellWireCodec is a shared, stateless codec with the cell capability', () => {

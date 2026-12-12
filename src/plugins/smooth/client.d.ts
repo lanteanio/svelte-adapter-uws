@@ -231,6 +231,17 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 * `forEachRemote()`.
 	 */
 	mode?: SmoothRenderMode;
+	/**
+	 * Optional raw binary state decoder for `smooth.protocol:1` (`OP_STATE_BINARY`,
+	 * `ACK_SUB_BINARY`, `BATCH_SUB_BINARY`) and `cellsnap.protocol:1`
+	 * (`OP_CELL_BINARY`, `CELL_ENTRY_BINARY`) frames. Receives an owned `Uint8Array`
+	 * copy and returns the decoded state. When wire.state is set, return the
+	 * packed value expected by wire.state.unpack.
+	 */
+	decodeBinary?: (bytes: Uint8Array) => unknown;
+	/** Map numeric cell ids to the keys used by the sync roster. By default
+	 * the decimal id is the key. */
+	resolveEntityKey?: (entityId: number) => string | null | undefined;
 }
 
 export interface SmoothChannelEvent<Data = any> {
@@ -394,6 +405,9 @@ export interface SmoothChannelStats {
 export function createSmoothChannel<State = any, Command = any>(
 	options: SmoothChannelOptions<State, Command>
 ): SmoothChannel<State, Command>;
+
+/** Unwrap a 16-bit relative millisecond timestamp (`0..65535`) against `refEpochMs`. */
+export function unwrapT16(t16: number, refEpochMs: number): number;
 
 /** Ingress kind / capability for smooth command wire v2 (`'smooth.command:2'`). */
 export const SMOOTH_COMMAND_V2_CAP: 'smooth.command:2';

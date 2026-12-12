@@ -264,17 +264,31 @@ export function createSmoothAuthority<State = any, Command = any>(
 	options: SmoothAuthorityOptions<State, Command>
 ): SmoothAuthority<State, Command>;
 
+/** Options for {@link createSmoothWireCodec}. */
+export interface SmoothWireCodecOptions {
+	/** Set to `false` to disable binary frames (JSON for everyone). */
+	binary?: boolean;
+	/** Override the update-stamp clock (deterministic harnesses). */
+	timeSource?: () => number;
+	/**
+	 * Optional raw binary state encoder (`state -> Uint8Array | null`).
+	 * Returning a non-empty `Uint8Array` (<= 1 MiB) emits `OP_STATE_BINARY` /
+	 * `ACK_SUB_BINARY` / `BATCH_SUB_BINARY` with zero JSON serialization;
+	 * returning `null` or `undefined` falls back to `OP_XY` / `OP_STATE_DELTA` /
+	 * `OP_STATE`.
+	 */
+	encodeBinary?: ((state: unknown) => Uint8Array | null) | null;
+}
+
 /**
  * Build the smooth binary wire codec (`smooth.protocol:1`). Hand it to
- * `platform.publishWire` / `platform.sendWire`; connections that advertised
- * the capability get the dictionaried binary wire, everyone else gets the
- * JSON envelope. `binary: false` returns null (JSON for everyone);
- * `timeSource` overrides the update-stamp clock (deterministic harnesses).
+ * `platform.publishWire` /
+ * `platform.sendWire`; connections that advertised the capability get the
+ * dictionaried binary wire, everyone else gets the JSON envelope.
+ * `binary: false` returns null (JSON for everyone); `timeSource` overrides
+ * the update-stamp clock (deterministic harnesses).
  */
-export function createSmoothWireCodec(options?: {
-	binary?: boolean;
-	timeSource?: () => number;
-}): {
+export function createSmoothWireCodec(options?: SmoothWireCodecOptions): {
 	capability: string;
 	schemaVersion: number;
 	/**
@@ -288,6 +302,9 @@ export function createSmoothWireCodec(options?: {
 	state: { onAttach(ws: any): any; onDetach(ws: any, state: any): void };
 } | null;
 
+/** Alias for {@link createSmoothWireCodec}. */
+export const smoothWireCodec: typeof createSmoothWireCodec;
+
 /**
  * Pure O(1) predicate matching `encodeSmooth`: returns `false` only when
  * `encodeSmooth(event, data, state)` is guaranteed to return `null` for every
@@ -295,11 +312,39 @@ export function createSmoothWireCodec(options?: {
  */
 export function canEncodeSmooth(event: string, data: unknown): boolean;
 
-/** Negotiated capability token for the smooth binary wire. */
+/** Negotiated capability token for the smooth binary wire (`'smooth.protocol:1'`). */
 export const SMOOTH_CAPABILITY: string;
 
-/** 1-byte in-frame schema version for the smooth wire. */
+/** 1-byte in-frame schema version for the smooth wire (`1`). */
 export const SMOOTH_SCHEMA_VERSION: number;
+
+/** Maximum byte length for a raw binary state payload (`1_048_576`). */
+export const MAX_BINARY_STATE_BYTES: number;
+
+export const OP_STATE: 1;
+export const OP_XY: 2;
+export const OP_ACK: 3;
+export const OP_REMOVE: 4;
+export const OP_STATE_DELTA: 5;
+export const OP_STATE_DELTA_SAME: 6;
+export const OP_UPDATE_BATCH: 7;
+export const OP_STATE_BINARY: 8;
+
+export const BATCH_SUB_STATE: 1;
+export const BATCH_SUB_XY: 2;
+export const BATCH_SUB_REMOVE: 4;
+export const BATCH_SUB_DELTA: 5;
+export const BATCH_SUB_DELTA_SAME: 6;
+export const BATCH_SUB_BINARY: 8;
+
+export const ACK_SUB_XY: 0;
+export const ACK_SUB_JSON: 1;
+export const ACK_SUB_VALUE: 2;
+export const ACK_SUB_DELTA: 3;
+export const ACK_SUB_BINARY: 4;
+
+export const ACK_FLAG_ID_DELTA: 1;
+export const ACK_FLAG_T_DELTA: 2;
 
 /** The internal topic-name prefix smoothed entity topics ride on (`__smooth:`). */
 export const SMOOTH_TOPIC_PREFIX: string;
@@ -573,8 +618,12 @@ export function smoothCommandV2IngressCodec<Input = any, ActionData = any>(
 	options?: SmoothCommandV2IngressOptions<Input, ActionData>
 ): SmoothCommandV2IngressHandler<Input, ActionData>;
 
-/** Detect bind-time ingress policy, eviction-stats, and command-v2 support through a namespace import. */
-export const features: Readonly<{ ingressBind: true; evictionStats: true; commandV2: true }>;
+/** Detect bind-time ingress policy, eviction-stats and command-v2 support through a namespace import. */
+export const features: Readonly<{
+	ingressBind: true;
+	evictionStats: true;
+	commandV2: true;
+}>;
 
 /**
  * Register the server-side handler for a binary ingress `kind` (the core
@@ -610,22 +659,68 @@ export function registerIngress(
 	}
 ): void;
 
+/** Options for {@link createCellWireCodec}. */
+export interface CellWireCodecOptions {
+	/** Set to `false` to disable binary cell frames (JSON for everyone). */
+	binary?: boolean;
+	/** Optional raw binary state encoder (`state -> Uint8Array | null`). */
+	encodeBinary?: ((state: unknown) => Uint8Array | null) | null;
+	/** Optional shared-topic prefix override (defaults to `CELL_TOPIC_PREFIX`). */
+	sharedPrefix?: string;
+	/** Force full `varint` timestamps instead of 2-byte wrapping `t16`. */
+	fullTimestamp?: boolean;
+}
+
+/** Options for {@link decodeCell}. */
+export interface CellDecodeOptions {
+	/** Optional raw binary state decoder (`Uint8Array -> state`). */
+	decodeBinary?: ((bytes: Uint8Array) => unknown) | null;
+	/** Reference epoch-ms timestamp used to unwrap 16-bit relative `t16` stamps (defaults to `Date.now()`). */
+	refEpochMs?: number;
+	/** Optional resolver mapping numeric `entityId` back to its string entity key. */
+	resolveEntityKey?: ((entityId: number) => string | null | undefined) | null;
+}
+
+/** Room-wide bidirectional registry assigning monotonic numeric entity ids for `cellsnap.protocol:1`. */
+export interface CellEntityIdRegistry {
+	getOrAssign(key: string): number;
+	getId(key: string): number | undefined;
+	getKey(id: number): string | undefined;
+	release(key: string): boolean;
+	clear(): void;
+	readonly size: number;
+}
+
+/** Create a stateless room-wide monotonic numeric entity id registry for `cellsnap.protocol:1`. */
+export function createEntityIdRegistry(): CellEntityIdRegistry;
+
 /**
  * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth
  * codec used for spatial cell-topic interest. `shared: true` (no per-connection
  * state), so a cell topic fans out natively to its subscribers. Encodes an
- * interpolated entity snapshot with a full key string + absolute stamp so every
- * subscriber's frame is byte-identical. `binary: false` returns null.
+ * interpolated entity snapshots or batches
+ * so every subscriber's frame is byte-identical. `binary: false` returns null.
  */
-export function createCellWireCodec(options?: {
-	binary?: boolean;
-}): {
+export function createCellWireCodec(options?: CellWireCodecOptions): {
 	capability: string;
 	schemaVersion: number;
-	encode: (event: string, data: { key: string; data?: any; t?: number }) => Uint8Array | null;
+	encode: (event: string, data: any) => Uint8Array | null;
 	shared: true;
 	sharedPrefix: string;
 } | null;
+
+/** Encode a cell-snapshot payload. */
+export function encodeCell(
+	event: string,
+	data: any,
+	options?: { encodeBinary?: ((state: unknown) => Uint8Array | null) | null; fullTimestamp?: boolean }
+): Uint8Array | null;
+
+/**
+ * Unwrap a 16-bit relative millisecond timestamp (`0..65535`) against
+ * `refEpochMs`, exact within `[-32768, +32767]` ms across wraparound boundaries.
+ */
+export function unwrapT16(t16: number, refEpochMs: number): number;
 
 /**
  * Decode a cell-snapshot codec payload back into `{ event, data, t? }` - the same
@@ -635,14 +730,33 @@ export function createCellWireCodec(options?: {
  */
 export function decodeCell(
 	payload: Uint8Array,
-	schemaVersion?: number
+	schemaVersion?: number,
+	options?: CellDecodeOptions
 ): { event: string; data: any; t?: number } | null;
 
-/** Negotiated capability token for the stateless cell-snapshot wire. */
+/** Negotiated capability token for the stateless cell-snapshot wire (`'cellsnap.protocol:1'`). */
 export const CELL_CAPABILITY: string;
 
-/** 1-byte in-frame schema version for the cell-snapshot wire. */
+/** 1-byte in-frame schema version for the cell-snapshot wire (`1`). */
 export const CELL_SCHEMA_VERSION: number;
 
 /** The internal topic-name prefix cell-snapshot topics ride on (`__smoothcell:`). */
 export const CELL_TOPIC_PREFIX: string;
+
+export const OP_CELL_STATE: 1;
+export const OP_CELL_XY: 2;
+export const OP_CELL_REMOVE: 3;
+export const OP_CELL_BATCH: 4;
+export const OP_CELL_BINARY: 5;
+export const OP_CELL_VALUE: 6;
+
+export const CELL_BATCH_MAX: number;
+export const CELL_MAX_BINARY_BYTES: number;
+export const CELL_FLAG_NUMERIC_ID: 1;
+export const CELL_FLAG_FULL_T: 2;
+export const CELL_ENTRY_XY: 0;
+export const CELL_ENTRY_VALUE: 1;
+export const CELL_ENTRY_BINARY: 2;
+export const CELL_ENTRY_REMOVE: 3;
+export const CELL_ENTRY_JSON: 4;
+export const CELL_ENTRY_NUMERIC_ID: 128;

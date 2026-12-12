@@ -58,6 +58,8 @@ import { createSharedRandom } from './random.js';
 import {
 	SMOOTH_CAPABILITY,
 	SMOOTH_SCHEMA_VERSION,
+
+
 	SMOOTH_TOPIC_PREFIX,
 	SMOOTH_COMMAND_V2_CAP,
 	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
@@ -73,16 +75,72 @@ import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
-import { createCellWireCodec as _createCellWireCodec, decodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX } from './cell-codec.js';
+import {
+	createCellWireCodec as _createCellWireCodec,
+	createEntityIdRegistry,
+	encodeCell,
+	decodeCell,
+	unwrapT16,
+	CELL_CAPABILITY,
+
+	CELL_SCHEMA_VERSION,
+
+	CELL_TOPIC_PREFIX,
+	OP_CELL_STATE,
+	OP_CELL_XY,
+	OP_CELL_REMOVE,
+	OP_CELL_BATCH,
+	OP_CELL_BINARY,
+	OP_CELL_VALUE,
+	CELL_BATCH_MAX,
+	CELL_MAX_BINARY_BYTES,
+	CELL_FLAG_NUMERIC_ID,
+	CELL_FLAG_FULL_T,
+	CELL_ENTRY_XY,
+	CELL_ENTRY_VALUE,
+	CELL_ENTRY_BINARY,
+	CELL_ENTRY_REMOVE,
+	CELL_ENTRY_JSON,
+	CELL_ENTRY_NUMERIC_ID
+} from './cell-codec.js';
 
 const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
-const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource']);
+const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource', 'encodeBinary']);
 const COMMAND_V2_INGRESS_OPTION_KEYS = new Set(['bind', 'onBatch', 'onCenter', 'onCenterClear', 'onAction', 'authority', 'resolveKey', 'unpackCommand']);
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
 export { createSharedRandom } from './random.js';
-export { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, canEncodeSmooth } from './codec.js';
+export {
+	SMOOTH_CAPABILITY,
+	SMOOTH_SCHEMA_VERSION,
+
+
+	SMOOTH_TOPIC_PREFIX,
+	MAX_BINARY_STATE_BYTES,
+	OP_STATE,
+	OP_XY,
+	OP_ACK,
+	OP_REMOVE,
+	OP_STATE_DELTA,
+	OP_STATE_DELTA_SAME,
+	OP_UPDATE_BATCH,
+	OP_STATE_BINARY,
+	BATCH_SUB_STATE,
+	BATCH_SUB_XY,
+	BATCH_SUB_REMOVE,
+	BATCH_SUB_DELTA,
+	BATCH_SUB_DELTA_SAME,
+	BATCH_SUB_BINARY,
+	ACK_SUB_XY,
+	ACK_SUB_JSON,
+	ACK_SUB_VALUE,
+	ACK_SUB_DELTA,
+	ACK_SUB_BINARY,
+	ACK_FLAG_ID_DELTA,
+	ACK_FLAG_T_DELTA,
+	canEncodeSmooth
+} from './codec.js';
 // Binary ingress (client->server smooth commands): the decoder + kind/schema a
 // consumer (svelte-realtime) registers a route for, plus the core
 // `registerIngress` seam it registers through. Colocated here because realtime
@@ -119,24 +177,55 @@ export {
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
 /** Feature flags exposed through a namespace import. */
-export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true, commandV2: true });
+export const features = /* @__PURE__ */ Object.freeze({
+	ingressBind: true,
+	evictionStats: true,
+	commandV2: true
+});
 // Stateless cell-snapshot wire (spatial cell-topic interest). The stateless twin
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the
 // smooth client (decode). See ./cell-codec.js.
-export { decodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX };
+export {
+	createEntityIdRegistry,
+	encodeCell,
+	decodeCell,
+	unwrapT16,
+	CELL_CAPABILITY,
+
+	CELL_SCHEMA_VERSION,
+
+	CELL_TOPIC_PREFIX,
+	OP_CELL_STATE,
+	OP_CELL_XY,
+	OP_CELL_REMOVE,
+	OP_CELL_BATCH,
+	OP_CELL_BINARY,
+	OP_CELL_VALUE,
+	CELL_BATCH_MAX,
+	CELL_MAX_BINARY_BYTES,
+	CELL_FLAG_NUMERIC_ID,
+	CELL_FLAG_FULL_T,
+	CELL_ENTRY_XY,
+	CELL_ENTRY_VALUE,
+	CELL_ENTRY_BINARY,
+	CELL_ENTRY_REMOVE,
+	CELL_ENTRY_JSON,
+	CELL_ENTRY_NUMERIC_ID
+};
 
 /**
  * Build the stateless cell-snapshot wire codec with its canonical shared-topic
  * prefix (`CELL_TOPIC_PREFIX`) attached so `platform.registerWireCodec(codec)`
  * enrolls cell subscribers into binary cohorts immediately in O(1).
- * @param {{ binary?: boolean }} [options]
+ * @param {{ binary?: boolean, encodeBinary?: ((state: any) => Uint8Array | null) | null, sharedPrefix?: string, fullTimestamp?: boolean }} [options]
  */
 export function createCellWireCodec(options) {
 	const codec = _createCellWireCodec(options);
 	if (codec === null) return null;
-	return { ...codec, sharedPrefix: CELL_TOPIC_PREFIX };
+	return { ...codec, sharedPrefix: codec.sharedPrefix ?? CELL_TOPIC_PREFIX };
 }
+
 
 /**
  * A failed drain's committed output. Publish `partial` exactly as a successful
@@ -1032,16 +1121,17 @@ export function createSmoothAuthority(options) {
  * The per-connection dictionary state lives in the framework: publishWire /
  * sendWire run the per-subscriber encode against it and dispose it at close.
  *
- * Connections that advertised `smooth.protocol:1` get the dictionaried
+ * Connections that advertised the codec's capability (`smooth.protocol:1`) get the dictionaried
  * binary wire; everyone else gets the JSON envelope (`onAttach` returning
  * null means no binary form exists for that connection - the smooth wire is
  * dictionary-only by design, so there is no stateless shared-encode tier).
  *
- * @param {{ binary?: boolean, timeSource?: () => number }} [options]
+ * @param {{ binary?: boolean, timeSource?: () => number, encodeBinary?: ((state: any) => Uint8Array | null) | null }} [options]
  *   `binary: false` -> null (JSON for everyone). `timeSource` overrides the
  *   update-stamp clock (the deterministic harness injects here); defaults to
  *   the runtime's exact wall clock - NOT the 1s-cached `now()`, which would
- *   quantize every client's reconstructed time axis.
+ *   quantize every client's reconstructed time axis. Optional `encodeBinary`
+ *   supplies raw binary state payloads.
  */
 export function createSmoothWireCodec(options = {}) {
 	options = readPluginOptions(options ?? {}, {
@@ -1049,14 +1139,28 @@ export function createSmoothWireCodec(options = {}) {
 	});
 	assertBooleanOption('smooth: binary', options.binary);
 	if (options.timeSource !== undefined && typeof options.timeSource !== 'function') throw new Error('smooth: timeSource must be a function');
+	if (options.encodeBinary !== undefined && options.encodeBinary !== null && typeof options.encodeBinary !== 'function') {
+		throw new Error('smooth: encodeBinary must be a function');
+	}
 	if (options.binary === false) return null;
 	const timeSource = options.timeSource === undefined ? wallEpoch : options.timeSource;
+	const capability = SMOOTH_CAPABILITY;
+	const encodeBinary = options.encodeBinary ?? null;
+	// All smooth topics on a socket share one dictionary per capability.
+	// Bind the application's state encoder to each codec, so a topic cannot
+	// inherit the first publisher's callback through that shared dictionary.
+	/** @type {typeof encodeSmooth} */
+	const encode = encodeBinary === null ? encodeSmooth
+		: (event, data, state) => encodeSmoothInto(event, data, state, undefined, encodeBinary);
+	/** @type {typeof encodeSmoothInto} */
+	const write = encodeBinary === null ? encodeSmoothInto
+		: (event, data, state, scratch) => encodeSmoothInto(event, data, state, scratch, encodeBinary);
 	return {
-		capability: SMOOTH_CAPABILITY,
+		capability,
 		schemaVersion: SMOOTH_SCHEMA_VERSION,
 		canEncode: canEncodeSmooth,
-		[FRAME_ENCODER]: { encode: encodeSmooth, write: encodeSmoothInto },
-		encode: encodeSmooth,
+		[FRAME_ENCODER]: { encode, write },
+		encode,
 		state: {
 			onAttach(ws) {
 				let caps;
@@ -1065,7 +1169,7 @@ export function createSmoothWireCodec(options = {}) {
 				} catch {
 					return null;
 				}
-				if (!caps || !caps.has(SMOOTH_CAPABILITY)) return null;
+				if (!caps || !caps.has(capability)) return null;
 				return new SmoothEncodeDict(timeSource);
 			},
 			onDetach(ws, state) {
@@ -1078,10 +1182,14 @@ export function createSmoothWireCodec(options = {}) {
 				if (state.baseline) state.baseline.clear();
 				if (state.slots) state.slots.clear();
 				if (state.lastNum) state.lastNum.clear();
+				if (typeof state.resetAck === 'function') state.resetAck();
 			}
 		}
 	};
 }
+
+/** Alias for {@link createSmoothWireCodec}. */
+export const smoothWireCodec = createSmoothWireCodec;
 
 /**
  * Build a stateful `smooth.command:2` binary ingress handler suitable for

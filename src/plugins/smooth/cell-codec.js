@@ -11,16 +11,11 @@
  *
  * This codec is that identical-to-all form: STATELESS (no per-connection
  * dictionary), so every subscriber's `0x03` frame is byte-identical and eligible
- * for the `shared: true` cohort path. Keys are written as full length-prefixed
- * strings (not dictionary short-ids) and the server stamp is absolute (not
- * delta-coded), so a frame is self-contained - a new cell subscriber decodes it
- * with no prior state, and a dropped frame cannot desync a decoder.
- *
- * Payload is `[op:u8][op-specific...]`:
- *
- *   STATE  [op][t:varint][key:str][stateJson:str]   arbitrary entity state
- *   XY     [op][t:varint][key:str][x:f32][y:f32]     exactly-{x,y} state
- *   REMOVE [op][key:str]                             entity departure
+ * for the `shared: true` cohort path. Each frame carries string keys or numeric
+ * entity ids and a full timestamp or its low 16 bits. Compact timestamps
+ * need a reference clock within 32768 ms of the server stamp. A batch
+ * carries a single timestamp and any mix of XY, structured values, raw
+ * bytes and removals. Each frame can be decoded without previous frames.
  *
  * There is no ACK op: an acknowledgement is a per-owner single-target frame and
  * stays on the stateful self channel (./codec.js); a cell broadcast carries only
@@ -35,12 +30,134 @@
  */
 
 import { ByteWriter } from '../../runtime/wire.js';
+import { writeValue } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
-import { CELL_CAPABILITY, CELL_SCHEMA_VERSION, OP_STATE, OP_XY, OP_REMOVE } from './cell-decode.js';
+import {
+	CELL_CAPABILITY,
 
-export { CELL_CAPABILITY, CELL_TOPIC_PREFIX, CELL_SCHEMA_VERSION, decodeCell } from './cell-decode.js';
+	CELL_SCHEMA_VERSION,
 
-const WIRE_OPTION_KEYS = new Set(['binary']);
+	OP_STATE,
+	OP_XY,
+	OP_REMOVE,
+	OP_CELL_STATE,
+	OP_CELL_XY,
+	OP_CELL_REMOVE,
+	OP_CELL_BATCH,
+	OP_CELL_BINARY,
+	OP_CELL_VALUE,
+	CELL_BATCH_MAX,
+	CELL_MAX_BINARY_BYTES,
+	CELL_FLAG_NUMERIC_ID,
+	CELL_FLAG_FULL_T,
+	CELL_ENTRY_XY,
+	CELL_ENTRY_VALUE,
+	CELL_ENTRY_BINARY,
+	CELL_ENTRY_REMOVE,
+	CELL_ENTRY_JSON,
+	CELL_ENTRY_NUMERIC_ID
+} from './cell-decode.js';
+
+export {
+	CELL_CAPABILITY,
+
+	CELL_TOPIC_PREFIX,
+	CELL_SCHEMA_VERSION,
+
+	OP_STATE,
+	OP_XY,
+	OP_REMOVE,
+	OP_CELL_STATE,
+	OP_CELL_XY,
+	OP_CELL_REMOVE,
+	OP_CELL_BATCH,
+	OP_CELL_BINARY,
+	OP_CELL_VALUE,
+	CELL_BATCH_MAX,
+	CELL_MAX_BINARY_BYTES,
+	CELL_FLAG_NUMERIC_ID,
+	CELL_FLAG_FULL_T,
+	CELL_ENTRY_XY,
+	CELL_ENTRY_VALUE,
+	CELL_ENTRY_BINARY,
+	CELL_ENTRY_REMOVE,
+	CELL_ENTRY_JSON,
+	CELL_ENTRY_NUMERIC_ID,
+	unwrapT16,
+	decodeCell
+} from './cell-decode.js';
+
+const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['binary', 'encodeBinary', 'sharedPrefix', 'fullTimestamp']);
+
+/**
+ * Create a stateless room-wide registry mapping string entity keys to monotonic
+ * non-negative integer ids (and back) for `cellsnap.protocol:1` numeric
+ * `entityId` encoding. Released ids are not immediately reused so an in-flight
+ * cell frame for a departed entity can never alias a newly spawned entity.
+ */
+export function createEntityIdRegistry() {
+	/** @type {Record<string, number>} */
+	const keyToId = Object.create(null);
+	/** @type {Map<number, string>} */
+	const idToKey = new Map();
+	let nextId = 0;
+	return {
+		/**
+		 * Return the numeric id for `key`, assigning the next monotonic id if absent.
+		 * @param {string} key
+		 * @returns {number}
+		 */
+		getOrAssign(key) {
+			if (typeof key !== 'string') throw new TypeError('smooth cells: entity key must be a string');
+			const existing = keyToId[key];
+			if (existing !== undefined) return existing;
+			const id = nextId++;
+			keyToId[key] = id;
+			Map.prototype.set.call(idToKey, id, key);
+			return id;
+		},
+		/**
+		 * Look up the numeric id for `key`, or `undefined` if not registered.
+		 * @param {string} key
+		 * @returns {number | undefined}
+		 */
+		getId(key) {
+			return typeof key === 'string' ? keyToId[key] : undefined;
+		},
+		/**
+		 * Look up the string key for a numeric `id`, or `undefined` if absent/released.
+		 * @param {number} id
+		 * @returns {string | undefined}
+		 */
+		getKey(id) {
+			if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return undefined;
+			return idToKey.get(id);
+		},
+		/**
+		 * Release `key` from the registry. Returns `true` when it existed.
+		 * @param {string} key
+		 * @returns {boolean}
+		 */
+		release(key) {
+			if (typeof key !== 'string') return false;
+			const id = keyToId[key];
+			if (id === undefined) return false;
+			delete keyToId[key];
+			idToKey.delete(id);
+			return true;
+		},
+		/** Reset all assignments and the monotonic counter. */
+		clear() {
+			for (const k in keyToId) delete keyToId[k];
+			idToKey.clear();
+			nextId = 0;
+		},
+		/** Number of currently active entity id bindings. */
+		get size() {
+			return idToKey.size;
+		}
+	};
+}
 
 /**
  * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive the
@@ -60,55 +177,261 @@ function isXY(d) {
 }
 
 /**
+ * Resolve an entity identifier from `entry` for cell frames: prefers a valid
+ * non-negative safe integer `entityId` (or numeric `key`), falling back to a
+ * string `key`. Returns `null` when neither is valid.
+ * @param {any} entry
+ * @returns {{ numeric: boolean, id: number, key: string } | null}
+ */
+function resolveCellIdentity(entry) {
+	if (typeof entry === 'number') {
+		if (Number.isSafeInteger(entry) && entry >= 0) return { numeric: true, id: entry, key: '' };
+		return null;
+	}
+	if (typeof entry === 'string') {
+		return { numeric: false, id: 0, key: entry };
+	}
+	if (!entry || typeof entry !== 'object') return null;
+	if (typeof entry.entityId === 'number' && Number.isSafeInteger(entry.entityId) && entry.entityId >= 0) {
+		return { numeric: true, id: entry.entityId, key: '' };
+	}
+	if (typeof entry.key === 'number' && Number.isSafeInteger(entry.key) && entry.key >= 0) {
+		return { numeric: true, id: entry.key, key: '' };
+	}
+	if (typeof entry.key === 'string') {
+		return { numeric: false, id: 0, key: entry.key };
+	}
+	return null;
+}
+
+/**
+ * Write a cell timestamp: 2-byte big-endian `t16` by default (pure modulo so
+ * 13-digit epoch timestamps stay exact), or full `varint` when `fullT` is true.
+ * @param {ByteWriter} w
+ * @param {number} t
+ * @param {boolean} fullT
+ */
+function writeCellStamp(w, t, fullT) {
+	if (fullT) {
+		w.varint(t);
+		return;
+	}
+	const t16 = ((Math.trunc(t) % 65536) + 65536) % 65536;
+	w.u8((t16 >>> 8) & 0xff);
+	w.u8(t16 & 0xff);
+}
+
+/**
+ * Write a cell entity identifier (numeric `varint` or length-prefixed string).
+ * @param {ByteWriter} w
+ * @param {{ numeric: boolean, id: number, key: string }} ident
+ */
+function writeCellIdentity(w, ident) {
+	if (ident.numeric) w.varint(ident.id);
+	else w.str(ident.key);
+}
+
+/**
+ * Encode one cell frame (`cellsnap.protocol:1`).
+ *
+ * @param {string} event
+ * @param {any} data
+ * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean }} [options]
+ * @returns {Uint8Array | null}
+ */
+function encodeCellInternal(event, data, options) {
+	const encodeBinary = options?.encodeBinary ?? null;
+	const defaultFullT = options?.fullTimestamp === true;
+	switch (event) {
+		case 'update': {
+			const ident = resolveCellIdentity(data);
+			if (ident === null) return null;
+			if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
+			const t = Math.floor(data.t);
+			if (!Number.isSafeInteger(t)) return null;
+			// A short absolute varint costs at most two bytes and needs no clock anchor.
+			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
+			const flags = (ident.numeric ? CELL_FLAG_NUMERIC_ID : 0) | (fullT ? CELL_FLAG_FULL_T : 0);
+			const s = data.data;
+			if (s === undefined) return null;
+			if (typeof encodeBinary === 'function') {
+				const bin = encodeBinary(s);
+				if (bin instanceof Uint8Array) {
+					if (bin.byteLength > CELL_MAX_BINARY_BYTES) return null;
+					if (bin.byteLength > 0) {
+						const w = new ByteWriter(16 + ident.key.length + bin.byteLength);
+						w.u8(OP_CELL_BINARY);
+						w.u8(flags);
+						writeCellStamp(w, t, fullT);
+						writeCellIdentity(w, ident);
+						w.varint(bin.byteLength);
+						w.bytes(bin);
+						return w.take();
+					}
+				}
+			}
+			if (isXY(s)) {
+				const w = new ByteWriter(20 + ident.key.length);
+				w.u8(OP_CELL_XY);
+				w.u8(flags);
+				writeCellStamp(w, t, fullT);
+				writeCellIdentity(w, ident);
+				w.f32(s.x);
+				w.f32(s.y);
+				return w.take();
+			}
+			try {
+				const vw = new ByteWriter(32);
+				writeValue(vw, s);
+				const valBytes = vw.take();
+				const w = new ByteWriter(16 + ident.key.length + valBytes.byteLength);
+				w.u8(OP_CELL_VALUE);
+				w.u8(flags);
+				writeCellStamp(w, t, fullT);
+				writeCellIdentity(w, ident);
+				w.bytes(valBytes);
+				return w.take();
+			} catch {
+				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
+			}
+			const json = JSON.stringify(s);
+			if (typeof json !== 'string') return null;
+			const w = new ByteWriter(20 + ident.key.length + json.length);
+			w.u8(OP_CELL_STATE);
+			w.u8(flags);
+			writeCellStamp(w, t, fullT);
+			writeCellIdentity(w, ident);
+			w.str(json);
+			return w.take();
+		}
+		case 'remove': {
+			const ident = resolveCellIdentity(data);
+			if (ident === null) return null;
+			const flags = ident.numeric ? CELL_FLAG_NUMERIC_ID : 0;
+			const w = new ByteWriter(8 + ident.key.length);
+			w.u8(OP_CELL_REMOVE);
+			w.u8(flags);
+			writeCellIdentity(w, ident);
+			return w.take();
+		}
+		case 'cell-batch':
+		case 'batch':
+		case 'update-batch': {
+			if (!data || typeof data !== 'object') return null;
+			if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
+			const t = Math.floor(data.t);
+			if (!Number.isSafeInteger(t)) return null;
+			// A short absolute varint costs at most two bytes and needs no clock anchor.
+			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
+			const flags = fullT ? CELL_FLAG_FULL_T : 0;
+
+			// Accept either unified `entries` or split `updates` + `removes`.
+			const rawEntries = Array.isArray(data.entries) ? data.entries : null;
+			const rawUpdates = rawEntries === null && Array.isArray(data.updates) ? data.updates : null;
+			const rawRemoves = rawEntries === null && Array.isArray(data.removes) ? data.removes : null;
+			const totalCount = rawEntries !== null
+				? rawEntries.length
+				: (rawUpdates !== null ? rawUpdates.length : 0) + (rawRemoves !== null ? rawRemoves.length : 0);
+			if (totalCount === 0 || totalCount > CELL_BATCH_MAX) return null;
+
+			const w = new ByteWriter(16 + totalCount * 16);
+			w.u8(OP_CELL_BATCH);
+			w.u8(flags);
+			writeCellStamp(w, t, fullT);
+			w.varint(totalCount);
+
+			let valueNodes = 0;
+
+			/** @param {any} entry @param {boolean} forceRemove */
+			const writeEntry = (entry, forceRemove) => {
+				const ident = resolveCellIdentity(entry);
+				if (ident === null) return false;
+				const idBit = ident.numeric ? CELL_ENTRY_NUMERIC_ID : 0;
+				const isRemove = forceRemove || (typeof entry === 'object' && (entry.remove === true || entry.event === 'remove'));
+				if (isRemove) {
+					w.u8(CELL_ENTRY_REMOVE | idBit);
+					writeCellIdentity(w, ident);
+					return true;
+				}
+				const s = entry.data;
+				if (s === undefined) return false;
+				if (typeof encodeBinary === 'function') {
+					const bin = encodeBinary(s);
+					if (bin instanceof Uint8Array) {
+						if (bin.byteLength > CELL_MAX_BINARY_BYTES) return false;
+						if (bin.byteLength > 0) {
+							w.u8(CELL_ENTRY_BINARY | idBit);
+							writeCellIdentity(w, ident);
+							w.varint(bin.byteLength);
+							w.bytes(bin);
+							return true;
+						}
+					}
+				}
+				if (isXY(s)) {
+					w.u8(CELL_ENTRY_XY | idBit);
+					writeCellIdentity(w, ident);
+					w.f32(s.x);
+					w.f32(s.y);
+					return true;
+				}
+				try {
+					const vw = new ByteWriter(32);
+					vw.valueNodes = valueNodes;
+					writeValue(vw, s);
+					const valBytes = vw.take();
+					valueNodes = vw.valueNodes;
+					w.u8(CELL_ENTRY_VALUE | idBit);
+					writeCellIdentity(w, ident);
+					w.bytes(valBytes);
+					return true;
+				} catch {
+					// Exceeded wire-value limits: fall back to JSON entry.
+				}
+				const json = JSON.stringify(s);
+				if (typeof json !== 'string') return false;
+				w.u8(CELL_ENTRY_JSON | idBit);
+				writeCellIdentity(w, ident);
+				w.str(json);
+				return true;
+			};
+
+			if (rawEntries !== null) {
+				for (let i = 0; i < rawEntries.length; i++) {
+					if (!writeEntry(rawEntries[i], false)) return null;
+				}
+			} else {
+				if (rawUpdates !== null) {
+					for (let i = 0; i < rawUpdates.length; i++) {
+						if (!writeEntry(rawUpdates[i], false)) return null;
+					}
+				}
+				if (rawRemoves !== null) {
+					for (let i = 0; i < rawRemoves.length; i++) {
+						if (!writeEntry(rawRemoves[i], true)) return null;
+					}
+				}
+			}
+			return w.take();
+		}
+		default:
+			return null;
+	}
+}
+
+/**
  * Encode a cell-snapshot wire event into a codec payload. Stateless: no
  * per-connection dictionary, so the returned bytes are identical for every
  * subscriber of the cell (the requirement for native cohort fan-out).
  *
- * @param {string} event - 'update' | 'remove' (anything else declines to JSON)
- * @param {{ key: string, data?: any, t?: number }} data - `t` is the absolute
- *   server tick stamp (required on 'update'; the codec holds no clock).
+ * @param {string} event - `'update'` | `'remove'`, or `'cell-batch'` / `'batch'` / `'update-batch'`
+ * @param {any} data - `t` is the absolute server tick stamp (required on `'update'` and batch events).
+ * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean }} [options]
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
-export function encodeCell(event, data) {
+export function encodeCell(event, data, options) {
 	try {
-		switch (event) {
-			case 'update': {
-				if (!data || typeof data.key !== 'string') return null;
-				// The stamp must be a finite non-negative integer; a missing / bad
-				// stamp declines to JSON (where interpolation simply reads the field
-				// absent) rather than seeding a bogus time axis.
-				if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
-				const t = Math.floor(data.t);
-				const s = data.data;
-				if (isXY(s)) {
-					const w = new ByteWriter(24 + data.key.length);
-					w.u8(OP_XY);
-					w.varint(t);
-					w.str(data.key);
-					w.f32(s.x);
-					w.f32(s.y);
-					return w.take();
-				}
-				if (s === undefined) return null;
-				const json = JSON.stringify(s);
-				if (typeof json !== 'string') return null;
-				const w = new ByteWriter(24 + data.key.length + json.length);
-				w.u8(OP_STATE);
-				w.varint(t);
-				w.str(data.key);
-				w.str(json);
-				return w.take();
-			}
-			case 'remove': {
-				if (!data || typeof data.key !== 'string') return null;
-				const w = new ByteWriter(8 + data.key.length);
-				w.u8(OP_REMOVE);
-				w.str(data.key);
-				return w.take();
-			}
-			default:
-				return null;
-		}
+		return encodeCellInternal(event, data, options);
 	} catch {
 		// Any encode failure falls back to JSON for this frame rather than
 		// throwing into publish.
@@ -123,20 +446,38 @@ export function encodeCell(event, data) {
  * native cohort fan-out: because every subscriber's frame is byte-identical, one
  * `app.publish` to the binary cohort replaces the per-connection walk.
  *
- * @param {{ binary?: boolean }} [options] `binary: false` -> null (JSON for
- *   everyone), matching the smooth codec factory's escape hatch.
- * @returns {{ capability: string, schemaVersion: number, encode: typeof encodeCell, shared: true } | null}
+ * @param {{
+ *   binary?: boolean,
+ *   encodeBinary?: ((state: any) => Uint8Array | null) | null,
+ *   sharedPrefix?: string,
+ *   fullTimestamp?: boolean
+ * }} [options] `binary: false` -> null (JSON for everyone), matching the smooth
+ *   codec factory's escape hatch.
  */
 export function createCellWireCodec(options = {}) {
 	options = readPluginOptions(options ?? {}, {
 		factory: 'createCellWireCodec', types: 'createCellWireCodec options', known: WIRE_OPTION_KEYS
 	});
 	assertBooleanOption('smooth cells: binary', options.binary);
+	assertBooleanOption('smooth cells: fullTimestamp', options.fullTimestamp);
+	if (options.encodeBinary !== undefined && options.encodeBinary !== null && typeof options.encodeBinary !== 'function') {
+		throw new Error('smooth cells: encodeBinary must be a function');
+	}
+	if (options.sharedPrefix !== undefined && typeof options.sharedPrefix !== 'string') {
+		throw new Error('smooth cells: sharedPrefix must be a string');
+	}
 	if (options.binary === false) return null;
-	return {
+	const encodeOpts = {
+		encodeBinary: options.encodeBinary ?? null,
+		fullTimestamp: options.fullTimestamp === true
+	};
+	/** @type {{ capability: string, schemaVersion: number, encode: (event: string, data: any) => Uint8Array | null, shared: true, sharedPrefix?: string }} */
+	const codec = {
 		capability: CELL_CAPABILITY,
 		schemaVersion: CELL_SCHEMA_VERSION,
-		encode: encodeCell,
+		encode: (event, data) => encodeCell(event, data, encodeOpts),
 		shared: true
 	};
+	if (options.sharedPrefix !== undefined) codec.sharedPrefix = options.sharedPrefix;
+	return codec;
 }

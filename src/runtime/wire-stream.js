@@ -27,15 +27,44 @@
 
 import { f64ToWords, wordsToF64, clz64, ctz64 } from './wire-bits.js';
 
+const f32Words = /* @__PURE__ */ (() => {
+	const f32 = new Float32Array(1);
+	const u32 = new Uint32Array(f32.buffer);
+	return { f32, u32 };
+})();
+
+/** Reinterpret a float32 value as its IEEE-754 unsigned 32-bit pattern. */
+function f32ToU32(v) {
+	f32Words.f32[0] = v;
+	return f32Words.u32[0] >>> 0;
+}
+
+/** Reassemble a float32 from its IEEE-754 unsigned 32-bit pattern. */
+function u32ToF32(bits) {
+	f32Words.u32[0] = bits >>> 0;
+	return f32Words.f32[0];
+}
+
+/** Trailing zero bits of a non-zero 32-bit word (0..31). */
+function ctz32(x) {
+	return 31 - Math.clz32(x & -x);
+}
+
 /** Fresh per-series temporal state. Reset on reconnect / on the series ending. */
 export function createStreamSlot() {
 	return {
 		has: false, // a previous sample exists
 		prev: 0, // previous value
 		prevDelta: 0, // previous first-difference (the dod chain)
-		hasWindow: false, // a float XOR window is established
+		hasWindow: false, // a float64 XOR window is established
 		wLead: 0, // window leading-zero count
-		wLen: 64 // window meaningful-bit length
+		wLen: 64, // window meaningful-bit length
+		/** @type {'int' | 'f32' | 'f64' | null} */
+		mode: null, // v2 active lane
+		prevF32Bits: 0, // previous finite f32 bit pattern (u32)
+		hasF32Window: false, // an f32 XOR window is established
+		f32Lead: 0, // f32 window leading-zero count (0..31)
+		f32Trail: 0 // f32 window trailing-zero count (0..31)
 	};
 }
 
@@ -219,4 +248,399 @@ export function readStreamValue(br, slot) {
 	slot.prev = value;
 	slot.prevDelta = 0;
 	return value;
+}
+
+/** Write a non-zero signed delta-of-delta using the 7/9/12/32-bit buckets. */
+function writeDodNonZero(bw, dod) {
+	if (dod >= -64 && dod <= 63) {
+		bw.writeBit(0);
+		writeSigned(bw, dod, 7);
+	} else if (dod >= -256 && dod <= 255) {
+		bw.writeBits(0b10, 2);
+		writeSigned(bw, dod, 9);
+	} else if (dod >= -2048 && dod <= 2047) {
+		bw.writeBits(0b110, 3);
+		writeSigned(bw, dod, 12);
+	} else {
+		bw.writeBits(0b111, 3);
+		writeSigned(bw, dod, 32);
+	}
+}
+
+/** Read a non-zero signed delta-of-delta encoded by {@link writeDodNonZero}. */
+function readDodNonZero(br) {
+	if (br.readBit() === 0) return readSigned(br, 7);
+	if (br.readBit() === 0) return readSigned(br, 9);
+	if (br.readBit() === 0) return readSigned(br, 12);
+	return readSigned(br, 32);
+}
+
+/** Write a non-zero 32-bit Gorilla XOR payload, reusing the slot's f32 window when it fits. */
+function writeF32XorNonZero(bw, slot, xor) {
+	const lead = Math.clz32(xor);
+	const trail = ctz32(xor);
+	const len = 32 - lead - trail;
+	if (slot.hasF32Window && lead >= slot.f32Lead && trail >= slot.f32Trail) {
+		bw.writeBit(0);
+		const winLen = 32 - slot.f32Lead - slot.f32Trail;
+		bw.writeBits(xor >>> slot.f32Trail, winLen);
+	} else {
+		bw.writeBit(1);
+		bw.writeBits(lead, 5);
+		bw.writeBits(len - 1, 5);
+		bw.writeBits(xor >>> trail, len);
+		slot.hasF32Window = true;
+		slot.f32Lead = lead;
+		slot.f32Trail = trail;
+	}
+}
+
+/** Read a non-zero 32-bit Gorilla XOR payload and reconstruct the next finite float32. */
+function readF32XorNonZero(br, slot) {
+	let lead;
+	let trail;
+	let len;
+	let newWindow = false;
+	if (br.readBit() === 0) {
+		if (!slot.hasF32Window) throw new RangeError('wire-stream: missing f32 XOR window');
+		lead = slot.f32Lead;
+		trail = slot.f32Trail;
+		len = 32 - lead - trail;
+	} else {
+		lead = br.readBits(5);
+		len = br.readBits(5) + 1;
+		if (lead + len > 32) throw new RangeError('wire-stream: invalid f32 XOR window');
+		trail = 32 - lead - len;
+		newWindow = true;
+	}
+	const bits = br.readBits(len);
+	const xor = (bits << trail) >>> 0;
+	const curBits = (slot.prevF32Bits ^ xor) >>> 0;
+	const value = u32ToF32(curBits);
+	if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+	if (newWindow) {
+		slot.hasF32Window = true;
+		slot.f32Lead = lead;
+		slot.f32Trail = trail;
+	}
+	slot.prev = value;
+	slot.prevDelta = 0;
+	slot.prevF32Bits = curBits;
+	slot.mode = 'f32';
+	return value;
+}
+
+/** Write a non-zero 64-bit Gorilla XOR payload, reusing the slot's f64 window when it fits. */
+function writeF64XorNonZero(bw, slot, xhi, xlo) {
+	const lead = clz64(xhi, xlo);
+	const trail = ctz64(xhi, xlo);
+	const len = 64 - lead - trail;
+	if (slot.hasWindow && lead >= slot.wLead && lead + len <= slot.wLead + slot.wLen) {
+		bw.writeBit(0);
+		writeSpan(bw, xhi, xlo, slot.wLead, slot.wLen);
+	} else {
+		bw.writeBit(1);
+		bw.writeBits(lead, 6);
+		bw.writeBits(len - 1, 6);
+		writeSpan(bw, xhi, xlo, lead, len);
+		slot.hasWindow = true;
+		slot.wLead = lead;
+		slot.wLen = len;
+	}
+}
+
+/** Read a non-zero 64-bit Gorilla XOR payload and reconstruct the next finite float64. */
+function readF64XorNonZero(br, slot) {
+	const pv = f64ToWords(slot.prev);
+	let lead;
+	let len;
+	let newWindow = false;
+	if (br.readBit() === 0) {
+		if (!slot.hasWindow) throw new RangeError('wire-stream: missing f64 XOR window');
+		lead = slot.wLead;
+		len = slot.wLen;
+	} else {
+		lead = br.readBits(6);
+		len = br.readBits(6) + 1;
+		if (lead + len > 64) throw new RangeError('wire-stream: invalid f64 XOR window');
+		newWindow = true;
+	}
+	const x = readSpan(br, lead, len);
+	const value = wordsToF64((x.hi ^ pv.hi) >>> 0, (x.lo ^ pv.lo) >>> 0);
+	if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+	if (newWindow) {
+		slot.hasWindow = true;
+		slot.wLead = lead;
+		slot.wLen = len;
+	}
+	slot.prev = value;
+	slot.prevDelta = 0;
+	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
+	slot.mode = 'f64';
+	return value;
+}
+
+/** Apply a decoded integer delta-of-delta on v2 and advance the slot. */
+function applyIntDodV2(slot, dod) {
+	if (!Number.isSafeInteger(slot.prev)) {
+		throw new RangeError('wire-stream: int lane requires safe integer baseline');
+	}
+	const delta = slot.prevDelta + dod;
+	const value = slot.prev + delta;
+	if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) {
+		throw new RangeError('wire-stream: integer stream overflow');
+	}
+	slot.prev = value;
+	slot.prevDelta = delta;
+	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
+	slot.mode = 'int';
+	return value;
+}
+
+/** Read an integer delta-of-delta after a mode switch into `'int'`. */
+function readIntSwitchedV2(br, slot) {
+	const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
+	return applyIntDodV2(slot, dod);
+}
+
+/** Read an f32 value after a mode switch into `'f32'`. */
+function readF32SwitchedV2(br, slot) {
+	if (br.readBit() === 0) {
+		const value = u32ToF32(slot.prevF32Bits);
+		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+		slot.prev = value;
+		slot.prevDelta = 0;
+		slot.mode = 'f32';
+		return value;
+	}
+	return readF32XorNonZero(br, slot);
+}
+
+/** Read an f64 value after a mode switch into `'f64'`. */
+function readF64SwitchedV2(br, slot) {
+	if (br.readBit() === 0) {
+		const value = slot.prev;
+		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+		slot.prevDelta = 0;
+		slot.mode = 'f64';
+		return value;
+	}
+	return readF64XorNonZero(br, slot);
+}
+
+/**
+ * Write one finite number into the v2 temporal stream against its slot.
+ *
+ * Uses a 3-lane mode-sticky encoding that stays 100% lossless for every finite
+ * IEEE-754 JS number:
+ *   - `'int'`: exact safe-integer delta-of-delta (1 bit when dod === 0).
+ *   - `'f32'`: 32-bit Gorilla XOR for exact single-precision floats
+ *     (`Math.fround(value) === value`), costing 1 bit on identical repeats and
+ *     5+5-bit window headers on window changes.
+ *   - `'f64'`: 64-bit Gorilla XOR fallback for full-precision doubles.
+ *
+ * @param {import('./wire-bits.js').BitWriter} bw
+ * @param {ReturnType<typeof createStreamSlot>} slot
+ * @param {number} value - finite JS number
+ */
+export function writeSmoothValue(bw, slot, value) {
+	if (typeof value !== 'number' || !Number.isFinite(value)) {
+		throw new RangeError('wire-stream: value must be a finite number');
+	}
+	const isNegZero = Object.is(value, -0);
+	const exactF32 = Math.fround(value) === value;
+	if (!slot.has) {
+		if (exactF32) {
+			const bits = f32ToU32(value);
+			bw.writeBit(0);
+			bw.writeBits(bits, 32);
+			slot.has = true;
+			slot.prev = value;
+			slot.prevDelta = 0;
+			slot.prevF32Bits = bits;
+			slot.hasWindow = false;
+			slot.hasF32Window = false;
+			slot.mode = Number.isSafeInteger(value) && !isNegZero ? 'int' : 'f32';
+			return;
+		}
+		const w0 = f64ToWords(value);
+		bw.writeBit(1);
+		bw.writeBits(w0.hi, 32);
+		bw.writeBits(w0.lo, 32);
+		slot.has = true;
+		slot.prev = value;
+		slot.prevDelta = 0;
+		slot.prevF32Bits = Number.isFinite(Math.fround(value)) ? f32ToU32(value) : 0;
+		slot.hasWindow = false;
+		slot.hasF32Window = false;
+		slot.mode = Number.isSafeInteger(value) && !isNegZero ? 'int' : 'f64';
+		return;
+	}
+
+	const curMode = slot.mode;
+	// If currently in f32 and the value is bit-identical to prev, stay in f32
+	// for 1 bit rather than paying a 3-bit mode switch into int.
+	const stayF32Identical = curMode === 'f32' && exactF32 && Object.is(value, slot.prev);
+	let useInt = false;
+	let delta = 0;
+	let dod = 0;
+	if (!stayF32Identical && !isNegZero && Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev) && !Object.is(slot.prev, -0)) {
+		delta = value - slot.prev;
+		if (Number.isSafeInteger(delta)) {
+			dod = delta - slot.prevDelta;
+			if (Number.isSafeInteger(dod) && dod >= -DOD_MAX && dod < DOD_MAX) {
+				useInt = true;
+			}
+		}
+	}
+
+	if (useInt) {
+		if (curMode === 'int') {
+			if (dod === 0) {
+				bw.writeBit(0);
+			} else {
+				bw.writeBits(0b10, 2);
+				writeDodNonZero(bw, dod);
+			}
+		} else {
+			// From 'f32' or 'f64', prefix 110 selects 'int'.
+			bw.writeBits(0b110, 3);
+			if (dod === 0) {
+				bw.writeBit(0);
+			} else {
+				bw.writeBit(1);
+				writeDodNonZero(bw, dod);
+			}
+		}
+		slot.prev = value;
+		slot.prevDelta = delta;
+		if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
+		slot.mode = 'int';
+		return;
+	}
+
+	if (exactF32) {
+		const curBits = f32ToU32(value);
+		const xor = (curBits ^ slot.prevF32Bits) >>> 0;
+		if (curMode === 'f32') {
+			if (xor === 0) {
+				bw.writeBit(0);
+			} else {
+				bw.writeBits(0b10, 2);
+				writeF32XorNonZero(bw, slot, xor);
+			}
+		} else {
+			// From 'int': 110 selects 'f32'; from 'f64': 111 selects 'f32'.
+			bw.writeBits(curMode === 'int' ? 0b110 : 0b111, 3);
+			if (xor === 0) {
+				bw.writeBit(0);
+			} else {
+				bw.writeBit(1);
+				writeF32XorNonZero(bw, slot, xor);
+			}
+		}
+		slot.prev = value;
+		slot.prevDelta = 0;
+		slot.prevF32Bits = curBits;
+		slot.mode = 'f32';
+		return;
+	}
+
+	// Full-precision f64 fallback.
+	const cur = f64ToWords(value);
+	const pv = f64ToWords(slot.prev);
+	const xhi = (cur.hi ^ pv.hi) >>> 0;
+	const xlo = (cur.lo ^ pv.lo) >>> 0;
+	if (curMode === 'f64') {
+		if (xhi === 0 && xlo === 0) {
+			bw.writeBit(0);
+		} else {
+			bw.writeBits(0b10, 2);
+			writeF64XorNonZero(bw, slot, xhi, xlo);
+		}
+	} else {
+		// From 'int' or 'f32', prefix 111 selects 'f64'.
+		bw.writeBits(0b111, 3);
+		if (xhi === 0 && xlo === 0) {
+			bw.writeBit(0);
+		} else {
+			bw.writeBit(1);
+			writeF64XorNonZero(bw, slot, xhi, xlo);
+		}
+	}
+	slot.prev = value;
+	slot.prevDelta = 0;
+	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
+	slot.mode = 'f64';
+}
+
+/**
+ * Read one finite number written by {@link writeSmoothValue}, advancing the
+ * slot in lockstep. Rejects truncated streams, invalid XOR windows, and
+ * non-finite decoded floats with a `RangeError`.
+ *
+ * @param {import('./wire-bits.js').BitReader} br
+ * @param {ReturnType<typeof createStreamSlot>} slot
+ * @returns {number}
+ */
+export function readSmoothValue(br, slot) {
+	if (!slot.has) {
+		if (br.readBit() === 0) {
+			const bits = br.readBits(32) >>> 0;
+			const value = u32ToF32(bits);
+			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+			slot.has = true;
+			slot.prev = value;
+			slot.prevDelta = 0;
+			slot.prevF32Bits = bits;
+			slot.hasWindow = false;
+			slot.hasF32Window = false;
+			slot.mode = Number.isSafeInteger(value) && !Object.is(value, -0) ? 'int' : 'f32';
+			return value;
+		}
+		const hi = br.readBits(32);
+		const lo = br.readBits(32);
+		const value = wordsToF64(hi, lo);
+		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+		slot.has = true;
+		slot.prev = value;
+		slot.prevDelta = 0;
+		slot.prevF32Bits = Number.isFinite(Math.fround(value)) ? f32ToU32(value) : 0;
+		slot.hasWindow = false;
+		slot.hasF32Window = false;
+		slot.mode = Number.isSafeInteger(value) && !Object.is(value, -0) ? 'int' : 'f64';
+		return value;
+	}
+
+	const curMode = slot.mode;
+	if (curMode === 'int') {
+		if (br.readBit() === 0) return applyIntDodV2(slot, 0);
+		if (br.readBit() === 0) return applyIntDodV2(slot, readDodNonZero(br));
+		if (br.readBit() === 0) return readF32SwitchedV2(br, slot);
+		return readF64SwitchedV2(br, slot);
+	}
+	if (curMode === 'f32') {
+		if (br.readBit() === 0) {
+			const value = u32ToF32(slot.prevF32Bits);
+			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+			slot.prev = value;
+			slot.prevDelta = 0;
+			return value;
+		}
+		if (br.readBit() === 0) return readF32XorNonZero(br, slot);
+		if (br.readBit() === 0) return readIntSwitchedV2(br, slot);
+		return readF64SwitchedV2(br, slot);
+	}
+	if (curMode === 'f64') {
+		if (br.readBit() === 0) {
+			const value = slot.prev;
+			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+			slot.prevDelta = 0;
+			return value;
+		}
+		if (br.readBit() === 0) return readF64XorNonZero(br, slot);
+		if (br.readBit() === 0) return readIntSwitchedV2(br, slot);
+		return readF32SwitchedV2(br, slot);
+	}
+	throw new RangeError('wire-stream: invalid v2 slot mode');
 }

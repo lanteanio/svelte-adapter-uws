@@ -958,10 +958,8 @@ token here.
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
 | `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
-| `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
-| `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
-| `cellsnap.protocol:1` | yes | 1 | Binary spatial cell-snapshot state wire (server to client). |
-| `cellsnap.protocol:2` | yes | 2 | Binary spatial cell-snapshot state wire, revision 2 (server to client). |
+| `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
+| `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |

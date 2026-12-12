@@ -73,12 +73,17 @@ import {
 	encodeSmoothCenterClearV2,
 	encodeSmoothActionV2
 } from './codec.js';
-import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-decode.js';
+import {
+	CELL_CAPABILITY,
+	CELL_TOPIC_PREFIX,
+	decodeCell,
+	unwrapT16
+} from './cell-decode.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
 ]);
 const NULL_STATE_KEYS = new Set(['initial']);
 const WIRE_OPTION_KEYS = new Set(['state', 'command']);
@@ -86,8 +91,8 @@ const BUNDLER_OPTION_KEYS = new Set(['maxBatch', 'flushIntervalMs', 'redundantCo
 const BUNDLER_MAX_BATCH = 4096;
 const BUNDLER_MAX_REDUNDANT = 16;
 
-// Re-export smooth command v2 constants for callers binding a `smooth.command:2`
-// ingress channel alongside `createCommandBundler`.
+// Re-export smooth command v2 constants for callers binding
+// v2 channels without reaching into internal codec modules.
 export {
 	SMOOTH_COMMAND_V2_CAP,
 	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
@@ -97,6 +102,7 @@ export {
 	CMD_OP_ACTION,
 	CMD_FLAG_ABSOLUTE
 } from './codec.js';
+export { unwrapT16 } from './cell-decode.js';
 
 // The deterministic generator the predictor seeds per command, re-exported so
 // an app can draw the same reproducible randomness outside `apply` (world
@@ -115,15 +121,26 @@ export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness'
 // Indexed by the numeric FRESH_* the smoother writes into the sample scratch.
 const FRESHNESS_LABEL = ['live', 'coasting', 'stale'];
 
-// Opt this connection into binary smooth frames: registered at module load so
-// the first `hello` already carries the capability (a lazily-added capability
-// would not reach a server whose codec state had already attached - the
-// attach-once contract). Fully transparent: the decoder yields the identical
-// { event, data } envelopes the JSON path produces.
+// Commit connection-wide dictionary changes before calling application code.
+// A late frame for a detached channel or a failed application decoder must
+// not corrupt the next topic's key or timestamp baseline.
+class BinaryState {
+	constructor(bytes) { this.bytes = bytes; }
+}
+
+const binaryOptions = { decodeBinary: (bytes) => new BinaryState(bytes) };
+
+// Opt this connection into binary smooth frames: registered at
+// module load so the first `hello` already carries the capabilities (a
+// lazily-added capability would not reach a server whose codec state had
+// already attached - the attach-once contract). Fully transparent: the decoder
+// yields the identical { event, data } envelopes the JSON path produces.
 registerWireCodec(SMOOTH_TOPIC_PREFIX, {
 	capability: SMOOTH_CAPABILITY,
 	state: { onAttach: () => new SmoothDecodeDict() },
-	decode: decodeSmooth
+	decode(payload, state, schemaVersion) {
+		return decodeSmooth(payload, state, schemaVersion, binaryOptions);
+	}
 });
 
 // Spatial cell-topic interest (cells mode). A cells-mode topic delivers remote
@@ -132,9 +149,9 @@ registerWireCodec(SMOOTH_TOPIC_PREFIX, {
 // resolved topic) through one registration, so a channel never taps a cell topic
 // itself. The sink parses the topic's `<name>` and routes the decoded frame to the
 // channel registered for it, tagged with the cell key so a stale cross-cell remove
-// resolves correctly. Registered at module load so `hello` advertises the
-// capability (the attach-once contract). Stateless (no per-connection dictionary).
-/** @type {Map<string, (decoded: { event: string, data: any, t?: number }, cellKey: string) => void>} */
+// resolves correctly. Registered at module load so `hello` advertises both
+// capabilities (the attach-once contract). Stateless (no per-connection dict).
+/** @type {Map<string, { ingest: (decoded: { event: string, data: any, t?: number }, cellKey: string) => void, resolveEntityKey: ((id: number) => string | null | undefined) | null, getRefEpochMs: () => number }>} */
 const _cellChannels = new Map();
 
 /**
@@ -159,10 +176,11 @@ registerWireCodec(CELL_TOPIC_PREFIX, {
 	decode(payload, _state, schemaVersion, _seq, topic, parsedCell) {
 		const cell = parsedCell !== undefined ? parsedCell : parseCellTopic(topic);
 		if (!cell) return;
-		const sink = _cellChannels.get(cell.name);
-		if (!sink) return;
-		const decoded = decodeCell(payload, schemaVersion);
-		if (decoded) sink(decoded, cell.cellKey);
+		const entry = _cellChannels.get(cell.name);
+		if (!entry) return;
+		const decodeOpts = { decodeBinary: binaryOptions.decodeBinary, resolveEntityKey: entry.resolveEntityKey, refEpochMs: entry.getRefEpochMs() };
+		const decoded = decodeCell(payload, schemaVersion, decodeOpts);
+		if (decoded) entry.ingest(decoded, cell.cellKey);
 	}
 });
 
@@ -300,6 +318,14 @@ export function createSmoothChannel(options) {
 	if (options.mode !== undefined && options.mode !== 'push' && options.mode !== 'pull') {
 		throw new Error("smooth: mode must be 'push' or 'pull'");
 	}
+	if (options.decodeBinary !== undefined && typeof options.decodeBinary !== 'function') {
+		throw new Error('smooth: decodeBinary must be a function');
+	}
+	if (options.resolveEntityKey !== undefined && typeof options.resolveEntityKey !== 'function') {
+		throw new Error('smooth: resolveEntityKey must be a function');
+	}
+	const decodeBinary = options.decodeBinary ?? null;
+	const resolveEntityKey = options.resolveEntityKey ?? null;
 	const pullMode = options.mode === 'pull';
 
 	// Binary ingress: when the transport declares an ingress target (the RPC
@@ -454,9 +480,13 @@ export function createSmoothChannel(options) {
 	function ingestUpdate(ev, d, recvMono) {
 		if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
 		let s = d.data;
-		if (wireState !== null) {
+		if (s instanceof BinaryState || wireState !== null) {
 			try {
-				s = wireState.unpack(s);
+				if (s instanceof BinaryState) {
+					if (!decodeBinary) return;
+					s = decodeBinary(s.bytes);
+				}
+				if (wireState !== null) s = wireState.unpack(s);
 			} catch {
 				return; // malformed packed state: drop the frame
 			}
@@ -479,7 +509,7 @@ export function createSmoothChannel(options) {
 		// The smoother reads the envelope's data.data; hand it the unpacked
 		// state (a fresh envelope only when a codec is on - the raw path
 		// stays allocation-identical).
-		smoother.ingest(wireState === null ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
+		smoother.ingest(s === d.data ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
 		dirty = true;
 	}
 
@@ -490,9 +520,13 @@ export function createSmoothChannel(options) {
 			const d = ev.data;
 			if (d === null || typeof d !== 'object' || typeof d.id !== 'number') return;
 			let ackState = d.state;
-			if (wireState !== null) {
+			if (ackState instanceof BinaryState || wireState !== null) {
 				try {
-					ackState = wireState.unpack(ackState);
+					if (ackState instanceof BinaryState) {
+						if (!decodeBinary) return;
+						ackState = decodeBinary(ackState.bytes);
+					}
+					if (wireState !== null) ackState = wireState.unpack(ackState);
 				} catch {
 					return; // malformed packed state: drop the frame
 				}
@@ -531,6 +565,13 @@ export function createSmoothChannel(options) {
 			for (let i = 0; i < d.updates.length; i++) {
 				const u = d.updates[i];
 				if (u === null || typeof u !== 'object') continue;
+				if (u.remove === true && typeof u.key === 'string') {
+					lastFrameAt = recvMono;
+					merged.delete(u.key);
+					smoother.ingest({ event: 'remove', data: { key: u.key } }, recvMono);
+					dirty = true;
+					continue;
+				}
 				ingestUpdate({ event: 'update', data: u, t: ev.t }, u, recvMono);
 			}
 			return;
@@ -574,6 +615,21 @@ export function createSmoothChannel(options) {
 	// cellOf first). A self-key update still routes through `ingest` (rebase, no
 	// ghost twin), so the owner's own cell echo never double-renders.
 	function ingestCell(decoded, cellKey) {
+		if (destroyed) return;
+		if (decoded.event === 'cell-batch') {
+			const entries = decoded.data && Array.isArray(decoded.data.entries) ? decoded.data.entries : null;
+			if (!entries) return;
+			for (let i = 0; i < entries.length; i++) {
+				const entry = entries[i];
+				if (!entry || typeof entry.key !== 'string') continue;
+				if (entry.event === 'remove') {
+					ingestCell({ event: 'remove', data: { key: entry.key } }, cellKey);
+				} else {
+					ingestCell({ event: 'update', data: { key: entry.key, data: entry.data }, t: decoded.t }, cellKey);
+				}
+			}
+			return;
+		}
 		if (decoded.event === 'update') {
 			const d = decoded.data;
 			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
@@ -680,7 +736,14 @@ export function createSmoothChannel(options) {
 				// here. Idempotent across reconnects (name-keyed).
 				if ((reply.cells === 1 || reply.cells === true) && typeof reply.topic === 'string') {
 					smoothName = reply.topic;
-					_cellChannels.set(smoothName, ingestCell);
+					_cellChannels.set(smoothName, {
+						ingest: ingestCell,
+						resolveEntityKey,
+						getRefEpochMs: () => {
+							const est = smoother.clock.estServerNow(monotonicNow());
+							return est === null ? now() : est;
+						}
+					});
 				}
 				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
 				const states = Array.isArray(reply.states) ? reply.states : [];
@@ -1188,7 +1251,7 @@ export function createSmoothChannel(options) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
-			if (smoothName !== null && _cellChannels.get(smoothName) === ingestCell) _cellChannels.delete(smoothName);
+			if (smoothName !== null && _cellChannels.get(smoothName)?.ingest === ingestCell) _cellChannels.delete(smoothName);
 			cellOf.clear();
 			if (tapUnsub !== null) tapUnsub();
 			clockSyncUnsub();

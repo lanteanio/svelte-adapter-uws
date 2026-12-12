@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { ByteWriter, borrowFrameWriter } from '../src/runtime/wire.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
-import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.js';
+import { createStreamSlot, writeSmoothValue as writeStreamValue } from '../src/runtime/wire-stream.js';
 import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	encodeSmooth,
