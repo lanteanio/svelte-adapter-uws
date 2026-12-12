@@ -1,3 +1,4 @@
+import { connect } from 'node:net';
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import uws from '../src/vite.js';
@@ -93,6 +94,37 @@ it('Vite counts before middleware runs and releases on finish and disconnect', a
 		disconnect.abort();
 		httpServer.closeAllConnections();
 		await new Promise(resolve => httpServer.close(resolve));
+	}
+});
+
+it.each([false, true])('releases pipelined Vite requests on a shared disconnect (middleware mode %s)', async (middleware) => {
+	const plugin = uws({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
+	const pressure = globalThis.__uws_dev_platform.pressure;
+	let dispatch;
+	const server = createServer((req, res) => {
+		const run = () => res.write('still working');
+		if (middleware) dispatch(req, res, run);
+		else run();
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	let socket;
+	try {
+		await plugin.configureServer({
+			httpServer: middleware ? null : server, ws: { send() {} },
+			middlewares: { stack: [], use(fn) { dispatch = fn; } },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+			async ssrLoadModule() { return { default: {} }; }
+		});
+		if (middleware) expect(dispatch).toBeTypeOf('function');
+		socket = connect(server.address().port, '127.0.0.1');
+		socket.write('GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n'.repeat(3));
+		await expect.poll(() => pressure.inflightRequests).toBe(3);
+		socket.destroy();
+		await expect.poll(() => pressure.inflightRequests).toBe(0);
+	} finally {
+		socket?.destroy();
+		server.closeAllConnections();
+		await new Promise(resolve => server.close(resolve));
 	}
 });
 

@@ -1757,7 +1757,8 @@ while `reason` still describes a window that ran at `normal`.
 the response ends or the client disconnects. It includes the current request
 and open streams, excludes WebSocket upgrades and drops on disconnect even
 if the application keeps working. It is live before the first sample and
-in Vite and `createTestServer`. Reading it imposes no concurrency limit.
+in Vite and `createTestServer`. In middleware mode Vite counts requests
+that reach its middleware. Reading the count imposes no concurrency limit.
 
 ```js
 platform.pressure;

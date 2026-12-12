@@ -4698,8 +4698,40 @@ export default function uws(options = {}) {
 				pendingSnapshot?.revisions?.clear();
 			}
 			if (!pendingSnapshot?.revisions || !server.environments || !server.httpServer) releaseSnapshot();
+			// A pipelined HTTP/1 response may still be waiting for its socket.
+			// On disconnect only the active response gets a close event, so
+			// release the whole pipeline through one listener on that socket.
+			const pipelines = new WeakMap();
+			const countRequest = (req, res) => {
+				const socket = req.httpVersionMajor === 1 ? req.socket : null;
+				let pending = socket && pipelines.get(socket);
+				if (socket && !pending) {
+					pending = new Set();
+					pipelines.set(socket, pending);
+					socket.once('close', () => {
+						for (const complete of pending) complete();
+					});
+				}
+				inflightRequests++;
+				let finished = false;
+				const done = () => {
+					if (finished) return;
+					finished = true;
+					pending?.delete(done);
+					res.off('finish', done);
+					res.off('close', done);
+					inflightRequests--;
+				};
+				pending?.add(done);
+				res.once('finish', done);
+				res.once('close', done);
+			};
 			// In middleware mode Vite does not own the HTTP server, so WS upgrade cannot be attached.
 			if (!server.httpServer) {
+				server.middlewares?.use?.((req, res, next) => {
+					countRequest(req, res);
+					next();
+				});
 				platformEpoch.handlers = {};
 				server.config.logger.warn(
 					'[svelte-adapter-uws] WebSocket support requires Vite to own the HTTP server. ' +
@@ -4727,18 +4759,6 @@ export default function uws(options = {}) {
 			server.httpServer.on('connection', canonicalPeerAddress);
 			server.httpServer.on('secureConnection', canonicalPeerAddress);
 
-			// Count before Vite or an application middleware can answer. A normal
-			// response emits both finish and close, a disconnect only close.
-			const countRequest = (_req, res) => {
-				inflightRequests++;
-				const done = () => {
-					res.off('finish', done);
-					res.off('close', done);
-					inflightRequests--;
-				};
-				res.once('finish', done);
-				res.once('close', done);
-			};
 			const requestServer = server.httpServer;
 			requestServer.prependListener?.('request', countRequest);
 
