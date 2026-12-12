@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { parse } from 'acorn';
 import { describe, expect, it } from 'vitest';
 import { codeLineIndex, expectStatement, expectStatementBlockCount, expectStatementCount } from './helpers/source-pins.js';
 import {
@@ -194,39 +195,28 @@ describe('cluster sequence authority policy', () => {
 	});
 
 	it('guards every production sequence-stamping entry point before mutation', () => {
-		// LINE ENDINGS NORMALIZED ON READ. Every lane below is carved out with an
-		// anchor that spans a line break (`\n\t/**\n\t * ...`), and on a CRLF
-		// working tree not one of them matches: `indexOf` returns -1, `slice`
-		// reads that as "one before the end", and the `publish` slice grows from
-		// about 6k characters to the whole 134k file. The pins then answer about
-		// a body they do not name - `options.seq` goes from one occurrence to
-		// eight - so the case fails, or worse passes, for a reason unrelated to
-		// the rule it states. `.gitattributes` normalizes the tree, which is why
-		// this has never been seen; a single file flipped by a checkout is
-		// enough to reintroduce it.
 		const read = (relative) =>
 			readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 		const indexSource = read('../src/runtime/index.js');
 		const source = read('../src/runtime/handler/platform.js');
 		expect(indexSource).toContain('totalWorkers: num');
-		// Each carve-out asserts its own anchor was FOUND before it is used.
-		// Normalizing removes today's cause; this removes the failure MODE, so a
-		// renamed JSDoc heading or a reordered method is named here instead of
-		// silently widening a slice until the pins stop meaning anything.
-		// The closing anchor is searched FROM the opening one, which is what the
-		// per-lane offsets in the previous shape were doing by hand.
-		const carve = (label, from, to) => {
-			const start = source.indexOf(from);
-			expect(start, `${label}: opening anchor ${JSON.stringify(from)} not found`).toBeGreaterThan(-1);
-			const end = source.indexOf(to, start);
-			expect(end, `${label}: closing anchor ${JSON.stringify(to)} not found after it`).toBeGreaterThan(start);
-			return source.slice(start, end);
+		const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+		const platform = program.body
+			.filter(node => node.type === 'ExportNamedDeclaration' && node.declaration?.type === 'VariableDeclaration')
+			.flatMap(node => node.declaration.declarations)
+			.find(node => node.id.name === 'platform');
+		expect(platform?.init.type).toBe('ObjectExpression');
+		// Isolate each method even if its neighbours or their comments change.
+		const method = name => {
+			const matches = platform.init.properties.filter(p => p.method && !p.computed && p.key.name === name);
+			expect(matches, name).toHaveLength(1);
+			return source.slice(matches[0].start, matches[0].end);
 		};
-		const publish = carve('publish', '\tpublish(', '\n\t/**\n\t * Deliver a message received');
-		const wire = carve('publishWire', '\tpublishWire(', '\n\t/**\n\t * Multi-entry fan-out');
-		const wireBatch = carve('publishWireBatch', '\tpublishWireBatch(', '\n\t/**\n\t * Register a plugin');
-		const loopBatch = carve('batch', '\tbatch(messages, options)', '\n\t/**\n\t * Wire-batching implementation');
-		const batch = carve('publishBatched', '\tpublishBatched(', '\n\t/**');
+		const publish = method('publish');
+		const wire = method('publishWire');
+		const wireBatch = method('publishWireBatch');
+		const loopBatch = method('batch');
+		const batch = method('publishBatched');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
 		// check judges the locals - so a stateful accessor cannot answer the
@@ -247,30 +237,22 @@ describe('cluster sequence authority policy', () => {
 		expect(publish.indexOf('assertStampableSeq('), 'publish must refuse the value before it admits')
 			.toBeLessThan(publish.indexOf('admitPublishEgress('));
 		expectStatement(wire, 'if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);', 'publishWire vets cluster sequence authority origin-side');
-		// The one-read counts must cover exactly the publishWire body. The carve
-		// ends at the method's close, so no doc comment follows inside it and
-		// `indexOf` answers -1 - which as a slice bound silently drops the last
-		// character and keeps every assertion green, the failure this file's
-		// own carve helper exists to refuse. The cut is kept for a carve that
-		// does run on into the next member.
-		const wireBodyEnd = wire.indexOf('\n\t/**');
-		const wireBody = wireBodyEnd === -1 ? wire : wire.slice(0, wireBodyEnd);
 		for (const field of ['options.seq', 'options.relay', 'options.compress', 'options.excludeWs']) {
-			expect(wireBody.split(field).length, `publishWire reads ${field} exactly once`).toBe(2);
+			expect(wire.split(field).length, `publishWire reads ${field} exactly once`).toBe(2);
 		}
 		// The relay marker is NOT among them: it is an argument compared by
 		// identity, so the lane reads no relay key off the caller's object at
 		// all. A marker read as a property is satisfied by anything that
 		// answers every key, without naming the key.
-		expectStatement(wireBody, 'const isRelay = relayToken === RELAY_RECEIVE;', 'publishWire decides relay by identity');
-		expect(wireBody, 'the relay marker went back to being a key on the options object')
+		expectStatement(wire, 'const isRelay = relayToken === RELAY_RECEIVE;', 'publishWire decides relay by identity');
+		expect(wire, 'the relay marker went back to being a key on the options object')
 			.not.toMatch(/options\s*\[\s*RELAY/);
 		// Same ordering on the wire lane, and origin-side only: a relayed frame
 		// carries its number beside the token instead, already validated where
 		// it was published.
-		expectStatement(wireBody, 'if (!isRelay) assertStampableSeq(seqOption);', 'publishWire vets the seq value origin-side');
-		expect(wireBody.indexOf('assertStampableSeq('), 'publishWire must refuse the value before it admits')
-			.toBeLessThan(wireBody.indexOf('admitPublishEgress('));
+		expectStatement(wire, 'if (!isRelay) assertStampableSeq(seqOption);', 'publishWire vets the seq value origin-side');
+		expect(wire.indexOf('assertStampableSeq('), 'publishWire must refuse the value before it admits')
+			.toBeLessThan(wire.indexOf('admitPublishEgress('));
 		// The batch asserts on its OWN copy of the options, not on the caller's
 		// live object - a caller that mutated it after the check would otherwise
 		// stamp under an authority nobody validated. The guard runs before ANY
