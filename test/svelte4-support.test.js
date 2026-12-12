@@ -22,7 +22,7 @@ describe('locked Svelte 4 support profile', () => {
 	it('renders the setup commands and rejects a floating claimed corner', () => {
 		const profile = loadSvelte4Profile();
 		const rendered = renderSvelte4Support(profile);
-		expect(rendered).toContain('| Locked Svelte 4 | `4.2.20` | `2.70.4` |');
+		expect(rendered).toContain(profile.pkg.dependencies.svelte);
 		expect(rendered).toContain('npm ci --install-links');
 		const floating = {
 			...profile,
@@ -92,6 +92,15 @@ describe('locked Svelte 4 support profile', () => {
 		const check = rendered.indexOf('npm run check');
 		expect(preflight).toBeGreaterThan(install);
 		expect(check).toBeGreaterThan(preflight);
+	});
+
+	it('checks the actual commands without tying them to generated prose', () => {
+		const profile = loadSvelte4Profile();
+		const workflow = read('.github/workflows/test.yml');
+		const text = read('README.md').replace('| Locked Svelte 4 |', '| Compatibility fixture |');
+		expect(validateSvelte4Profile(profile, text, workflow)).toEqual([]);
+		expect(validateSvelte4Profile(profile, text.replaceAll('npm run smoke', ''), workflow))
+			.toContain('the published reproduce sequence is missing the step: npm run smoke');
 	});
 
 	it('rejects a CI job that drops the newcomer preflight', () => {
