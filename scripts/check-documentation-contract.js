@@ -64,6 +64,8 @@ export function validateReadme(readme, metadata = pkg) {
 			continue;
 		}
 		const local = target.startsWith('#');
+		// check-links resolves relative routes against the packaged files.
+		if (target.startsWith('./')) continue;
 		const owner = local ? 'README.md' : site;
 		if (text(cells.at(-1)).trim() !== owner) errors.push(target + ' must be owned by ' + owner);
 		if (local) {
