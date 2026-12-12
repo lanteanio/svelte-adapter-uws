@@ -11,31 +11,8 @@ export type { WebSocket } from 'uWebSockets.js';
 /**
  * ## Environment variables (runtime)
  *
- * These are set at runtime, not in the adapter config:
- *
- * | Variable | Default | Description |
- * |---|---|---|
- * | `HOST` | `0.0.0.0` | Bind address |
- * | `PORT` | `3000` | Listen port |
- * | `ORIGIN` | *(derived)* | Fixed origin (e.g. `https://example.com`) |
- * | `SSL_CERT` | - | Path to TLS certificate file (enables HTTPS/WSS natively) |
- * | `SSL_KEY` | - | Path to TLS private key file |
- * | `SSL_CIPHER_POLICY` | `aead` | Native TLS 1.2 AEAD policy; `compatibility` restores native cipher defaults; an empty or unknown value stops startup |
- * | `SSL_WATCH` | `1` | Hot-reload the cert on disk change (SNI swap, no restart); `0` disables |
- * | `SSL_RELOAD_DEBOUNCE_MS` | `500` | Debounce window (ms) for the cert-reload watcher |
- * | `SSL_SNI_HOSTS` | *(cert SAN)* | Comma-separated SNI host override for hot-reload |
- * | `PROTOCOL_HEADER` | - | Header for protocol detection (e.g. `x-forwarded-proto`) |
- * | `HOST_HEADER` | - | Header for host detection (e.g. `x-forwarded-host`) |
- * | `PORT_HEADER` | - | Header for port override (e.g. `x-forwarded-port`) |
- * | `ADDRESS_HEADER` | - | Header for client IP (e.g. `x-forwarded-for`) |
- * | `XFF_DEPTH` | `1` | Position from right in `X-Forwarded-For` |
- * | `BODY_SIZE_LIMIT` | `512K` | Max request body size (`K`, `M`, `G` suffixes) |
- * | `SHUTDOWN_TIMEOUT` | `30` | Seconds to wait during graceful shutdown |
- * | `RECONNECT_DISPERSAL_MS` | `5000` | Graceful-shutdown reconnect dispersal window (ms); `0` disables the advisory |
- * | `CLUSTER_WORKERS` | - | Number of worker threads (`'auto'` for CPU count) |
- * | `CLUSTER_MODE` | *(auto)* | `'reuseport'` (Linux default) or `'acceptor'` (other platforms) |
- *
- * All variables respect the `envPrefix` option (e.g. `MY_APP_PORT` if `envPrefix: 'MY_APP_'`).
+ * See [Environment variables](../README.md#environment-variables) in the
+ * package README for runtime settings, defaults and `envPrefix` behavior.
  *
  * ### Multi-core clustering
  *
