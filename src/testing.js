@@ -3883,6 +3883,7 @@ export async function createTestServer(options = {}) {
 		 * @param {boolean} value
 		 */
 		__setDraining(value) {
+			if (lifecycleT === 'closed') return;
 			lifecycleT = value === true ? 'draining' : 'ready';
 		},
 		/**

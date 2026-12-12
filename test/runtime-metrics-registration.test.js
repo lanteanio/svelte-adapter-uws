@@ -290,6 +290,10 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 			await booted.close();
 		}
 		expect(() => retained.setMetrics(makeLabelRegistry())).toThrow('Test server is closed');
+		for (const draining of [false, true]) {
+			retained.__setDraining(draining);
+			expect(() => retained.setMetrics(makeLabelRegistry())).toThrow('Test server is closed');
+		}
 		await expect(retained.metricsSnapshot()).resolves.toBeNull();
 	});
 
