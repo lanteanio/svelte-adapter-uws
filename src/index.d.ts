@@ -147,8 +147,8 @@ export interface DeliveryAuthorizationOptions {
  */
 export interface AdapterOptions {
 	/**
-	 * Relative directory below the project root. The build removes its previous
-	 * contents. Absolute paths, parent segments and symbolic links are refused.
+	 * Directory below the project root, given as a relative or absolute path.
+	 * The build removes its previous contents. Parent segments and links are refused.
 	 * @default 'build'
 	 */
 	out?: string;

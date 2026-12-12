@@ -190,8 +190,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The migration guide imports `WS_SUBSCRIPTIONS` from the public testing entry.
   Installation guidance explains peer ranges, and the testing guide identifies
   commands that need a repository checkout.
-- Builds require a dedicated relative `out` directory below the project root.
-  Absolute paths, parent segments and links are refused before clearing output.
+- Builds require a dedicated `out` directory below the project root.
+  Relative and absolute paths are accepted. Parent segments and links are refused before clearing output.
 - `precompress` requires a boolean. `websocket` accepts a boolean or options
   object. Strings such as `"false"` now fail validation instead of enabling
   compression or the built-in WebSocket endpoint.

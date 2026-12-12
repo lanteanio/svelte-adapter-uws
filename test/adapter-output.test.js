@@ -9,10 +9,11 @@ describe('build output directory', () => {
 	it('refuses invalid paths before receiving a builder', () => {
 		for (const out of [
 			'', ' ', '\t', '.', './', '././', 'nested/..', '../outside', 'foo/../../bar',
-			'../', '..\\outside', 'nested\\..', '/absolute', 'C:\\build', 'C:build',
+			'../', '..\\outside', 'nested\\..', 'C:build', 'C:\\build\\..\\dist',
+			...(process.platform === 'win32' ? ['/absolute'] : ['C:\\build']),
 			'\\\\host\\share\\build', 'bad\0path', 'nested/.. /build', null, false, 1, [], {}
 		]) {
-			expect(() => adapter({ out })).toThrow(/out must be a non-empty relative path.*below the project root/);
+			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*below the project root/);
 		}
 	});
 
@@ -23,7 +24,10 @@ describe('build output directory', () => {
 			const outside = path.join(root, 'elsewhere');
 			mkdirSync(project);
 			mkdirSync(outside);
-			const candidates = ['link/build', 'link', 'file'].map(out => adapter({ out }));
+			const candidates = [
+				'link/build', 'link', 'file', project, root, outside, path.join(root, 'project-other'),
+				path.join(project, 'link', 'build'), path.join(project, 'file')
+			].map(out => adapter({ out }));
 			for (const candidate of candidates) candidate.vite.plugins[0].configResolved({ root: project });
 			// A link created after configuration must still be rejected.
 			symlinkSync(outside, path.join(project, 'link'), 'junction');
@@ -34,10 +38,12 @@ describe('build output directory', () => {
 				rimraf: vi.fn(() => { throw new Error('removal reached'); })
 			};
 			for (const candidate of candidates) {
-				await expect(candidate.adapt(builder)).rejects.toThrow(/out must be a non-empty relative path/);
+				await expect(candidate.adapt(builder)).rejects.toThrow(/out must be a non-empty path/);
 			}
 			expect(builder.rimraf).not.toHaveBeenCalled();
-			for (const [out, directory] of [[undefined, 'build'], ['./dist/site/', 'dist/site']]) {
+			for (const [out, directory] of [
+				[undefined, 'build'], ['./dist/site/', 'dist/site'], [path.join(project, 'dist', 'app'), 'dist/app']
+			]) {
 				const valid = adapter({ out });
 				valid.vite.plugins[0].configResolved({ root: project });
 				await expect(valid.adapt(builder)).rejects.toThrow('removal reached');

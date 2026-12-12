@@ -612,15 +612,19 @@ export function serializeWsOptions(websocket, adminPath) {
 	};
 }
 
-const OUTPUT_HELP = "out must be a non-empty relative path to a directory below the project root (e.g. 'build'), without '..' segments or symbolic links.";
+const OUTPUT_HELP = "out must be a non-empty path to a directory below the project root (e.g. 'build'), without '..' segments or symbolic links.";
 
 /** @param {unknown} value */
 function outputDirectory(value) {
 	// Check both separator styles so the same config is safe across build hosts.
-	if (typeof value !== 'string' || path.win32.isAbsolute(value) || /[:\0]/.test(value)) {
+	if (typeof value !== 'string') throw new Error(OUTPUT_HELP);
+	const drive = process.platform === 'win32' && /^[a-zA-Z]:[\\/]/.test(value);
+	const local = drive ? value.slice(2) : value;
+	const ambiguousRoot = process.platform === 'win32' ? /^[\\/]/.test(value) : value.startsWith('\\');
+	if (/[:\0]/.test(local) || ambiguousRoot || value.startsWith('//')) {
 		throw new Error(OUTPUT_HELP);
 	}
-	const parts = value.split(/[\\/]+/).filter(part => part && part !== '.');
+	const parts = local.split(/[\\/]+/).filter(part => part && part !== '.');
 	if (!parts.length || parts.some(part => part === '..' || /[. ]$/.test(part) || !part.trim())) {
 		throw new Error(OUTPUT_HELP);
 	}
@@ -635,7 +639,12 @@ function outputDirectory(value) {
  */
 function resolveOutputDirectory(root, directory) {
 	let current = path.resolve(root);
-	for (const part of directory.split(path.sep)) {
+	// Absolute output can only be checked once Vite has supplied its root.
+	const relative = path.relative(current, path.resolve(current, directory));
+	if (!relative || path.isAbsolute(relative) || relative.split(path.sep, 1)[0] === '..') {
+		throw new Error(OUTPUT_HELP);
+	}
+	for (const part of relative.split(path.sep)) {
 		if (!part) continue;
 		current = path.join(current, part);
 		const entry = lstatSync(current, { throwIfNoEntry: false });

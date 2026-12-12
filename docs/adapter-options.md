@@ -24,7 +24,7 @@ adapter({
 });
 ```
 
-Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. Set `out` to a non-empty relative path below the project root (the Vite root when provided, otherwise the working directory). Absolute paths, the root itself, `..` segments, symbolic links and junctions are refused. For portability, avoid colons and segments ending in a space or period.
+Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. Set `out` to a relative path or a local absolute path below the project root (the Vite root when provided, otherwise the working directory). The adapter refuses empty paths, the root itself, paths outside it, `..` segments, symbolic links and junctions. For portability, avoid colons in directory names and segments ending in a space or period.
 
 Use booleans for `precompress` and `websocket`, or pass a WebSocket options object to enable a custom handler. The adapter rejects strings, including `"false"`. For an environment switch, use an explicit comparison such as `websocket: process.env.WEBSOCKET === 'true'`.
 
