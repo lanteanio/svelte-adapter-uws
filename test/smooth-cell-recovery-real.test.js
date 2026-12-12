@@ -65,12 +65,14 @@ suite('Smooth cell recovery over a live socket', () => {
 				await expect.poll(() => peers.length).toBe(i + 1);
 				await expect.poll(sample).toEqual({ recovered: 6 });
 				for (const topic of [first, second]) expect(await platform.subscribe(peers[i], topic)).toBeNull();
-				send(first, remove(7), update(8, 8));
+				// A numeric binding wins over an alias. An invalid binding
+				// leaves a valid numeric key available for resolution.
+				send(first, { ...remove(7), key: 'old-alias' }, { ...update(8, 8), key: 'new-alias' });
 				await expect.poll(sample).toEqual({ moving: 8 });
 				send(second, update(8, 9));
 				send(first, remove(8), update(7, 10));
 				await expect.poll(sample).toEqual({ moving: 9, recovered: 10 });
-				send(second, remove(8));
+				send(second, { ...remove(-1), key: 8 });
 				await expect.poll(sample).toEqual({ recovered: 10 });
 				expect(binary).toBe(lane === 'binary' ? (i + 1) * 4 : 0);
 				expect(json).toBe(lane === 'binary' ? 0 : (i + 1) * 4);

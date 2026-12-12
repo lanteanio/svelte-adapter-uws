@@ -147,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change object fields or shorten arrays.
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also
-  update the channel when the server skips binary encoding.
+  update the channel when the server skips binary encoding and prefer
+  a valid numeric entity id over a key, as binary updates do.
 - If backpressure drops a committed wire-id retirement, the server asks
   the client to reconnect with code 1013 so stale mappings cannot accumulate.
 - Stateful wire updates can defer JSON envelope assembly until a reader
