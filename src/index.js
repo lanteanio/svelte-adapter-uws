@@ -18,7 +18,6 @@ import {
 	KNOWN_EGRESS_CEILING_KEYS,
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
-import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { serverBundleResolver } from './build-resolve.js';
@@ -905,12 +904,8 @@ export default function (opts = {}) {
 			// Module options may name a file through the app's SvelteKit aliases.
 			const aliases = kitAliases(kitConfig, flatConfig, viteRoot ?? undefined);
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
-			// Verify the native addon is present before starting build work.
-			try {
-				await import('./internal/native.js');
-			} catch (cause) {
-				throw new Error(uwsLoadErrorMessage(readAdapterPackageJson(), cause), { cause });
-			}
+			// Load only when this adapter runs, before it touches the build output.
+			await import('./internal/native.js');
 
 			const tmp = builder.getBuildDirectory('adapter-uws');
 

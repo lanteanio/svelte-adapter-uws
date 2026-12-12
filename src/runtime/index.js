@@ -296,6 +296,10 @@ if (is_primary) {
 	let ssl_cipher_policy = cipherPolicyOrExit();
 	checkTlsFilesOrExit();
 
+	// Check the deployment host before running app code or spawning workers.
+	// In reuseport mode only workers listen, but all would fail on a missing addon.
+	const { default: uWS } = await import('svelte-adapter-uws/internal/native');
+
 	// primaryInit: run the app's optional primary-thread hook ONCE, before any
 	// worker spawns. Its return value is retained and replayed as the IDENTICAL
 	// `workerData.app` to every worker AND every respawn (a SharedArrayBuffer is
@@ -356,9 +360,8 @@ if (is_primary) {
 	const ssl_reload_debounce_ms = Number.isFinite(_ssl_debounce_raw) && _ssl_debounce_raw >= 0 ? _ssl_debounce_raw : 500;
 	const ssl_sni_hosts = env('SSL_SNI_HOSTS', '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
 
-	let uWS, acceptorApp;
+	let acceptorApp;
 	if (cluster_mode === 'acceptor') {
-		uWS = (await import('svelte-adapter-uws/internal/native')).default;
 		acceptorApp = is_tls
 			? uWS.SSLApp(tlsOptions(ssl_cert, ssl_key, ssl_cipher_policy))
 			: uWS.App();

@@ -4,15 +4,16 @@
 
 Generated servers import `svelte-adapter-uws/internal/native`. Keep the adapter
 and its dependencies in the production installation. The adapter declares
-the upstream GitHub release archive as an optional dependency. A server needs
-the native addon even if the package manager skips lifecycle scripts.
+the upstream GitHub release archive as an optional dependency. Installation
+runs no adapter scripts. The adapter checks the native addon when it builds
+the server, and the server checks it again at startup. Both fail with the
+original loader error if the addon is missing or incompatible.
 
 npm, Yarn 1, Yarn 4 and Bun can fetch the HTTPS archive directly.
 For a pnpm 11 or 12 project, set `blockExoticSubdeps: false` in the
 project's `pnpm-workspace.yaml`. This allows URL and Git dependencies
 throughout the project. Check the lockfile before accepting changes.
-Run `pnpm approve-builds` and select `svelte-adapter-uws` to allow its
-install check, then run `pnpm install` again.
+The adapter requires no build script approval.
 
 A direct uWebSockets.js dependency at the installation root takes precedence
 over a nested adapter default. For a hoisted workspace, set the override

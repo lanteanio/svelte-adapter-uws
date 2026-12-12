@@ -58,7 +58,6 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 const RELAY_RECEIVE_T = Symbol('adapter-uws.relay-receive');
 // The stateless publishWireBatch lane's prepared-entry token, as production.
 const BATCH_PREPARED_T = Symbol('adapter-uws.batch-prepared');
-import { uwsLoadErrorMessage, readAdapterPackageJson } from './uws-load-hint.js';
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './runtime/diagnostic.js';
@@ -927,17 +926,7 @@ export async function createTestServer(options = {}) {
 	// internal __app / __uws options so the same dispatch runs over the virtual
 	// clock. The default path constructs a real uWebSockets.js server exactly as
 	// before, so existing createTestServer callers are unaffected.
-	let uWS = options.__uws;
-	if (!uWS) {
-		try {
-			uWS = (await import('./internal/native.js')).default;
-		} catch (cause) {
-			throw new Error(
-				'createTestServer: ' + uwsLoadErrorMessage(readAdapterPackageJson(), cause),
-				{ cause }
-			);
-		}
-	}
+	const uWS = options.__uws || (await import('./internal/native.js')).default;
 
 	const app = options.__app || uWS.App();
 

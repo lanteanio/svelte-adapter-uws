@@ -292,8 +292,8 @@ searchable log prefix is:
 - **Code/event:** `install.native-load.failed`
 - **Message prefix:** `Could not load uWebSockets.js.`
 - **Cause:** The optional native addon is absent or has no binary for the active Node ABI, CPU, OS, or libc.
-- **Consequence:** The adapter cannot install or start, and there is no JavaScript transport fallback.
-- **Automatic recovery:** None. Package installation and process startup stop at this failure.
+- **Consequence:** The adapter cannot build or start the native server. There is no JavaScript transport fallback.
+- **Automatic recovery:** None. The adapter stops the build or server startup.
 - **Next action:** Install the upstream uWebSockets.js archive shown in the error. If GitHub is unavailable, use svelte-adapter-ws. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.
 - **Operator shortlink:** `https://svti.me/native-load`
 - **Runtime help:** `docs/errors.md#adapter-err-native-load`

@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-/**
- * Consumer prerequisite checkpoint. Unlike postinstall, this never honours
- * the client-only bypass: invoking the preflight explicitly asks whether this
- * process can build and boot the native server.
- */
+// Check whether this process can build and boot the native server.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 

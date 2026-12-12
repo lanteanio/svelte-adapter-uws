@@ -270,12 +270,15 @@ you pass options to `sveltekit(...)`.
 
 ### Adding the adapter
 
-Keep the adapter in production dependencies. Its install check loads the
-native addon so an incompatible binary reports the original loader error.
+Keep the adapter in production dependencies. Installation runs no adapter
+scripts. The adapter loads uWebSockets.js when SvelteKit calls `adapt()`,
+and the generated server loads it again at startup on the deployment host.
+Client-only projects and builds that select another adapter need no opt-out.
+
 With pnpm 11 or 12, set `blockExoticSubdeps: false` in the project's
 `pnpm-workspace.yaml` to allow Git and URL dependencies across the project.
-Review the lockfile and approve the adapter's install check with
-`pnpm approve-builds`. See [package managers](docs/native-security.md#package-managers).
+Review the lockfile. The adapter requires no build script approval.
+See [package managers](docs/native-security.md#package-managers).
 
 > **Docker:** Use `node:22-trixie-slim` or another glibc >= 2.38 image. Bookworm-based images and Alpine won't work. See [Deploying with Docker](#deploying-with-docker).
 
@@ -287,13 +290,7 @@ The supported set is exactly what the pinned addon ships prebuilt binaries for -
 | darwin   | x64, arm64 |                                                   |
 | win32    | x64        | no arm64 binary is published                      |
 
-The adapter runtime requires Node `>=22.0.0`. The pinned addon ships binaries for Node 22, 24 and 26. `engines` does not block a Node major outside that set, but there is no binary for one. The postinstall import reports that ABI, CPU, OS, or libc mismatch during installation. A clone of this repository pins 22.23.4 in `.nvmrc` for local development, the Windows suite and specialized CI jobs. The Linux suite tracks the latest patches of Node 22, 24 and 26; setup-node logs each leg's exact release for reproducing failures.
-
-For an intentional client-only installation, set
-`SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` to skip the postinstall import. A
-package manager configured with lifecycle scripts disabled also cannot run the
-check. Both paths skip the eager platform check. Server builds and production loads
-still require the native addon.
+The adapter runtime requires Node `>=22.0.0`. The pinned addon ships binaries for Node 22, 24 and 26. `engines` does not block a Node major outside that set, but there is no binary for one. A clone of this repository pins 22.23.4 in `.nvmrc` for local development, the Windows suite and specialized CI jobs. The Linux suite tracks the latest patches of Node 22, 24 and 26; setup-node logs each leg's exact release for reproducing failures.
 
 If you plan to use WebSockets during development, also install `ws`:
 
@@ -301,13 +298,10 @@ If you plan to use WebSockets during development, also install `ws`:
 npm install -D ws
 ```
 
-The 0.6 prerelease line includes an installed preflight binary and an automatic
-postinstall native-load check. Stable `0.5.12` contains neither. For the
-prerelease candidate, run preflight before editing configuration or spending
-a build on the app. It checks the running Node version, OS, CPU, Linux libc,
-and an actual load of the pinned native addon. A prerequisite failure exits
-non-zero here, with the native cause and recovery instruction, rather than inside
-a SvelteKit build:
+The 0.6 prerelease includes a preflight command. Stable `0.5.12` does not.
+Run it before building or deploying to check the running Node version, OS,
+CPU, Linux libc and an actual load of the selected native addon. If a
+prerequisite fails, the command exits non-zero and explains how to fix it.
 
 ```bash
 npm exec -- svelte-adapter-uws-preflight
@@ -3919,7 +3913,9 @@ ORIGIN=http://localhost:3000 node build
 
 Check that GitHub is reachable and optional dependencies are enabled.
 Reinstall the upstream release with your [package manager](docs/native-security.md#package-managers).
-The adapter's postinstall import preserves the native loader cause, so use that message to identify an unsupported Node ABI, CPU, OS, or libc.
+Build and startup errors include the Node version, ABI, OS, CPU and original
+native loader cause. If the build succeeded on a different host, run the
+preflight command on the deployment host to check its binary and libc.
 
 **On Windows:** The published native binary supports x64, not arm64. Changing
 compiler tooling cannot add a missing prebuilt target.
@@ -3933,10 +3929,6 @@ The HTTPS archive needs no Git client.
 ```dockerfile
 FROM node:22-trixie-slim
 ```
-
-For an intentional client-only installation, set
-`SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1`. Disabling lifecycle scripts skips the
-install-time probe. Run the preflight command on the target host before deploying.
 
 ### "I can't see what's happening with WebSocket messages"
 

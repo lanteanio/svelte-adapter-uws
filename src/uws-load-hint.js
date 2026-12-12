@@ -52,15 +52,15 @@ export function uwsLoadErrorMessage(pkg, cause) {
 	const detail = cause instanceof Error && cause.message
 		? '\nNative loader cause: ' + cause.message
 		: '';
-	return (
-		adapterErrorMessage(ADAPTER_ERROR_IDS.NATIVE_LOAD, ' Make sure it is installed:\n' +
+	return adapterErrorMessage(ADAPTER_ERROR_IDS.NATIVE_LOAD,
+		` Node ${process.version} (ABI ${process.versions.modules}) on ${process.platform} ${process.arch}.\n` +
+		'Check your chosen addon version or install the default in your application:\n' +
 		'  ' + recovery + '\n\n' +
 		'If GitHub is unavailable, use svelte-adapter-ws. ' +
-		'The prebuilt Linux addon requires glibc >= 2.38; musl-based distributions ' +
-		'are unsupported. The installed addon must also include a binary for this ' +
-		'Node ABI and CPU architecture. Check the install with svelte-adapter-uws-preflight ' +
-		'(npm exec, pnpm exec, yarn or bunx).' +
-		detail)
+		'The default Linux addon requires glibc >= 2.38. Use a glibc distribution instead of musl. ' +
+		'Choose a release with a binary for this Node ABI, OS and CPU. ' +
+		'Check the install with svelte-adapter-uws-preflight (npm exec, pnpm exec, yarn or bunx).' +
+		detail
 	);
 }
 

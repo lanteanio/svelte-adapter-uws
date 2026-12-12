@@ -331,7 +331,7 @@ the same rule over HTTP/1.1 and HTTP/2.
 
 | Failure | First owner | Required response |
 |---|---|---|
-| Unsupported native binary, Node ABI, OS, CPU, or libc | Adapter | Fail install/startup and select a supported native tuple |
+| Unsupported native binary, Node ABI, OS, CPU, or libc | Adapter | Stop the build or server startup and explain how to select a supported native binary |
 | Upgrade identity rejected | Application policy through adapter hook | Refuse before the socket becomes trusted |
 | Unauthorized topic or RPC | Application policy through adapter/realtime gate | Fail closed before subscription, handler work, or data disclosure |
 | Backpressure or closed socket | Adapter transport | Report/drop/close according to the documented delivery contract; application retries only idempotent work |

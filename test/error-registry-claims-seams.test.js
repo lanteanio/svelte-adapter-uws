@@ -19,7 +19,6 @@ import { createResourceGrowthAuditor, structuralResourceProbes } from '../src/ru
 import { GAP_CONFIRM_MS, recordOriginStream, takeConfirmedGaps } from '../src/runtime/handler/state.js';
 import { runMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../src/runtime/utils/hook-boundary.js';
 import { formatOperationalDiagnostic, viteHandlerFailureDiagnostic } from '../src/runtime/utils/operational-diagnostic.js';
-import { verifyNativeInstall } from '../scripts/check-native-install.js';
 import { uwsInstallSpec } from '../src/uws-load-hint.js';
 import { containMetricInstrument, mirrorRegistry, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
 import { createPosture } from '../src/runtime/utils/pressure.js';
@@ -778,19 +777,28 @@ describe('ADAPTER-ERR-VITE-LOAD', () => {
 });
 
 describe('ADAPTER-ERR-NATIVE-LOAD', () => {
-	// The entry is thrown, not logged: install and startup stop at it, and the
+	// The entry is thrown, not logged: build and startup stop at it, and the
 	// nextAction promises the exact supported archive plus the documented
 	// Linux libc floor. The message is built from the adapter's own package
 	// metadata, bound here against package.json directly.
 
-	it('a failing native import throws the composed message with the upstream install command', async () => {
+	it('defers native loading to adapt and stops a failed build before touching the output', async () => {
 		const boom = new Error('Cannot find module uws_linux_x64_127.node');
+		const loadNative = vi.fn(() => { throw boom; });
+		const getBuildDirectory = vi.fn();
+		vi.doMock('../src/internal/native-require.js', () => ({ loadNative }));
 		let caught = null;
 		try {
-			await verifyNativeInstall(() => Promise.reject(boom), {});
-		} catch (err) {
-			caught = err;
+			const { default: adapter } = await import('../src/index.js');
+			const selected = adapter();
+			expect(loadNative).not.toHaveBeenCalled();
+			caught = await selected.adapt({ config: { paths: { base: '' } }, getBuildDirectory })
+				.catch((error) => error);
+		} finally {
+			vi.doUnmock('../src/internal/native-require.js');
 		}
+		expect(loadNative).toHaveBeenCalledTimes(1);
+		expect(getBuildDirectory).not.toHaveBeenCalled();
 		expect(caught).toBeTruthy();
 		expect(caught.message.startsWith('Could not load uWebSockets.js.')).toBe(true);
 		expect(caught.message).toContain('[ADAPTER-ERR-NATIVE-LOAD]');
@@ -805,21 +813,6 @@ describe('ADAPTER-ERR-NATIVE-LOAD', () => {
 		expect(caught.message).toMatch(/glibc >= 2\.\d+/);
 		expect(caught.message).toContain('Native loader cause: ' + boom.message);
 		expect(caught.cause).toBe(boom);
-	});
-
-	it('a loadable addon passes without a throw', async () => {
-		await expect(verifyNativeInstall(() => Promise.resolve({}), {})).resolves.toEqual({ skipped: false });
-	});
-
-	it('only the explicit opt-out skips the check', async () => {
-		// automaticRecovery is None: nothing recovers on its own, and the
-		// bypass is a deliberate operator act, not a fallback - the importer
-		// is not even attempted under it.
-		const importer = vi.fn();
-		await expect(
-			verifyNativeInstall(importer, { SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK: '1' })
-		).resolves.toEqual({ skipped: true });
-		expect(importer).not.toHaveBeenCalled();
 	});
 });
 

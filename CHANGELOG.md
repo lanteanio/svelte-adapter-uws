@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Vite plugin builds tracing, waiting room and primary initialization
   modules with the server. Without the plugin, builds explain how to add
   it if esbuild is unavailable.
+- Installing the adapter no longer runs a native check or requires pnpm
+  build script approval. Client-only projects and builds that select another
+  adapter need no opt-out. The adapter and generated server report missing
+  or incompatible binaries at build time and startup with recovery steps.
 - The adapter now installs uWebSockets.js from GitHub (v20.72.0 by default).
   Applications can select their own compatible version. Unlike next.98 and
   next.99, a fresh server install needs GitHub access. Use svelte-adapter-ws

@@ -68,12 +68,10 @@ There is no second npm pin: each Node release bundles its package manager.
 
 `uWebSockets.js` is a native C++ addon acquired from an exact **GitHub HTTPS tag
 archive, not the npm registry**, and it is an **optional** dependency. npm can
-omit a failed optional dependency, so this package's postinstall check imports
-the addon immediately and turns a missing archive or incompatible native binary
-into a failed installation with the original loader cause. That check requires
-lifecycle scripts: an `ignore-scripts` package-manager setting or
-`SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` leaves a client-only installation
-explicitly unverified.
+omit a failed optional dependency. Installing this package runs no native
+check. The adapter loads the addon before writing build output and the server
+loads it again at startup. Both report the original loader cause and recovery
+steps if the addon is missing or incompatible.
 
 Check whether you actually have it, and everything else a run depends on:
 
@@ -114,8 +112,7 @@ If it will not load:
 
 Without the addon you can still work on the client, the plugins' pure logic,
 the simulator and anything in `src/runtime/utils/**` - the pure suites run
-normally. Set `SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` only for that intentional
-client-only case. You cannot verify a runtime behaviour claim.
+normally. You cannot verify a runtime behaviour claim without the addon.
 
 ## What each command runs
 

@@ -22,8 +22,22 @@ describe('uwsLoadErrorMessage', () => {
 		expect(lock.packages[''].optionalDependencies['uWebSockets.js']).toBe(spec);
 		expect(addon.resolved).toBe(spec);
 		expect(addon.integrity).toMatch(/^sha512-/);
-		expect(pkg.scripts.postinstall).toBe('node scripts/check-native-install.js');
-		expect(pkg.files).toContain('scripts/check-native-install.js');
+	});
+
+	it('requires no install script approval for the adapter', () => {
+		const pkg = readAdapterPackageJson();
+		for (const hook of ['preinstall', 'install', 'postinstall']) {
+			expect(pkg.scripts).not.toHaveProperty(hook);
+		}
+		for (const [file, entry] of [
+			['../package-lock.json', ''],
+			['fixture/package-lock.json', '../..'],
+			['fixtures/kit3/package-lock.json', 'node_modules/svelte-adapter-uws'],
+			['fixtures/svelte4/package-lock.json', 'node_modules/svelte-adapter-uws']
+		]) {
+			const lock = JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
+			expect(lock.packages[entry].hasInstallScript, file).not.toBe(true);
+		}
 	});
 
 	it('retains the native loader cause and the Linux libc floor', () => {
