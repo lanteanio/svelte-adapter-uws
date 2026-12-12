@@ -11,7 +11,8 @@ describe('external-source gap envelope', () => {
 	it('validates the reserved event while retaining ordinary application events', () => {
 		expect(validate({ topic: 'todos', event: '__realtime.gap', data: { source: 'database-notify' } })).toBe(true);
 		expect(validate({ topic: 'todos', event: '__realtime.gap', data: { source: 'database-notify', reason: 'reconnected', extra: true }, j: 60000 })).toBe(true);
-		expect(validate({ topic: 'todos', event: 'changed', data: null, seq: 1 })).toBe(true);
+		expect(validate({ topic: 'todos', event: 'changed', data: null, seq: 1 })).toBe(false);
+		expect(validate({ topic: 'todos', event: 'changed', data: null, seq: 1, epoch: 7 })).toBe(true);
 	});
 
 	it('rejects malformed notices and markers that claim an application offset', () => {
@@ -27,7 +28,7 @@ describe('external-source gap envelope', () => {
 	});
 
 	it('keeps sequenced game fan-out and control frames with the same name distinct from a notice', () => {
-		const game = { topic: 'room', event: '__realtime.gap', data: null, seq: 1, id: 'input' };
+		const game = { topic: 'room', event: '__realtime.gap', data: null, seq: 1, epoch: 7, id: 'input' };
 		expect(validate(game)).toBe(true);
 		expect(validateNotice(game)).toBe(false);
 		const appControl = { type: 'application', topic: 'room', event: '__realtime.gap', data: { source: 'database-notify' } };
@@ -65,10 +66,11 @@ itUWS('delivers the gap only on its topic without consuming an application seque
 		await expect.poll(() => frames.some(frame => frame.event === 'barrier')).toBe(true);
 		await expect.poll(() => otherFrames.some(frame => frame.event === 'barrier')).toBe(true);
 		const events = frames.filter(frame => frame.topic === 'todos' && frame.event);
+		const epoch = server.platform.topicEpoch('todos');
 		expect(events).toEqual([
-			{ topic: 'todos', event: 'changed', data: { revision: 1 }, seq: 1 },
+			{ topic: 'todos', event: 'changed', data: { revision: 1 }, seq: 1, epoch },
 			{ topic: 'todos', event: '__realtime.gap', data: { source: 'database-notify', reason: 'reconnected' }, j: 5000 },
-			{ topic: 'todos', event: 'changed', data: { revision: 2 }, seq: 2 }
+			{ topic: 'todos', event: 'changed', data: { revision: 2 }, seq: 2, epoch }
 		]);
 		expect(events.every(frame => validate(frame))).toBe(true);
 		expect(frames.filter(frame => frame.event === '__realtime.gap')).toHaveLength(1);

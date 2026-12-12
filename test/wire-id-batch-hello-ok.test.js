@@ -1156,8 +1156,7 @@ const { pathToFileURL } = require('node:url');
 				return;
 			}
 			if (req.cmd === 'stop') {
-				await handler.shutdown();
-				handler.forceCloseApp();
+				try { await handler.shutdown(); } finally { handler.forceCloseApp(); }
 				control.postMessage({ id: req.id, ok: true });
 				control.close();
 				return;
@@ -1173,25 +1172,28 @@ const { pathToFileURL } = require('node:url');
 `;
 
 	let worker = null;
-	let port = null;
+	let stopWorker = null;
 	const openSockets = [];
 
 	afterEach(async () => {
 		for (const s of openSockets.splice(0)) {
 			try { s.ws.terminate(); } catch { /* ignore */ }
 		}
-		if (worker) {
-			try { await worker.terminate(); } catch { /* ignore */ }
+		// An assertion can interrupt the test while the native listener is live.
+		// Its poll handle belongs to the worker and must close there first.
+		try {
+			if (stopWorker) await stopWorker();
+		} finally {
+			stopWorker = null;
+			if (worker) await worker.terminate();
 			worker = null;
 		}
-		port = null;
 	});
 
 	it('delivers hello-ok, wire-id-batch, wire-id-retire, unsubscribe-batch, and hoisted batches on real uWS', async () => {
 		expect(buildFixtureOnce(), 'fixture build must succeed').toBe(true);
 		const listenPort = await freePort();
 		const { port1, port2 } = new MessageChannel();
-		port = port1;
 		const cap = 'prod.wire.batch:1';
 
 		const ready = new Promise((resolve, reject) => {
@@ -1221,6 +1223,7 @@ const { pathToFileURL } = require('node:url');
 			port1.postMessage({ id, ...payload });
 		});
 
+		stopWorker = () => rpc({ cmd: 'stop' });
 		const wsUrl = `ws://127.0.0.1:${listenPort}/ws`;
 		const c1 = await connectRaw(wsUrl);
 		const c2 = await connectRaw(wsUrl);
@@ -1329,8 +1332,6 @@ const { pathToFileURL } = require('node:url');
 		expect(eb3.topic).toBeUndefined();
 		expect(eb3.events[0].topic).toBe('prod:mixed');
 		expect(eb3.events[0].epoch).toBe(eb1.events[0].epoch);
-
-		await rpc({ cmd: 'stop' });
 	}, REAL_TEST_BUDGET_MS);
 });
 

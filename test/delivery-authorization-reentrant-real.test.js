@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { Worker } from 'node:worker_threads';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -13,7 +14,7 @@ const runtime = await startRealRuntime({ variant: 'deliveryreentrant' });
 const lifecycle = await import(${JSON.stringify(lifecycleUrl)});
 parentPort.on('message', async (msg) => {
 	if (msg.type === 'relay-forward') {
-		for (const m of msg.messages) lifecycle.relayPublish(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation);
+		for (const m of msg.messages) lifecycle.relayPublish(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch);
 	}
 	if (msg.type === 'relay-forward-batch') lifecycle.relayPublishBatched(msg.events, msg.compress);
 	if (msg.type === 'runtime-stop') {
@@ -52,11 +53,9 @@ async function connect(url, id, topic, caps = []) {
 	client.records = [];
 	client.ws.on('message', (data, binary) => {
 		if (binary) {
-			// The two unsigned LEB128 fields precede the codec's JSON payload.
-			let offset = 2;
-			while (data[offset++] & 128) {}
-			while (data[offset++] & 128) {}
-			client.records.push({ ...JSON.parse(data.subarray(offset).toString()), transport: 'binary' });
+			const frame = parseBinaryFrame(data);
+			if (!frame) throw new Error('Expected a binary topic frame');
+			client.records.push({ ...JSON.parse(new TextDecoder().decode(frame.payload)), transport: 'binary' });
 		} else {
 			const frame = JSON.parse(data.toString());
 			if (frame.type === 'batch') client.records.push(...frame.events.map(event => ({ ...event, transport: 'text' })));

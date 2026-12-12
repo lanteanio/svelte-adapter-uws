@@ -397,7 +397,7 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 		// resumeBuffers captured all 5 frames with explicit seq and jitterMs (wire key "j")!
 		expect(result.resumeCaptured).toHaveLength(5);
 		expect(JSON.parse(result.resumeCaptured[0].envelope)).toEqual({
-			topic: 't1:fresh', event: 'sync', data: { i: 1 }, seq: 101, j: 250
+			topic: 't1:fresh', event: 'sync', data: { i: 1 }, seq: 101, epoch: expect.any(Number), j: 250
 		});
 
 		// Local egress still had its full 1-message allowance, then refused the 2nd local publish!
@@ -412,14 +412,15 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 		expect(firstBin).not.toBeNull();
 		expect(firstBin.schemaVersion).toBe(2);
 		expect(firstBin.seq).toBe(200);
+		expect(firstBin.epoch).toBe(JSON.parse(result.resumeCaptured[0].envelope).epoch);
 		expect(Array.from(firstBin.payload)).toEqual([4, 77]);
 
 		expect(result.jsonSent).toHaveLength(2);
 		expect(JSON.parse(result.jsonSent[0].payload)).toEqual({
-			topic: 't1:fresh', event: 'tick', data: { v: 77 }, seq: 200
+			topic: 't1:fresh', event: 'tick', data: { v: 77 }, seq: 200, epoch: firstBin.epoch
 		});
 		expect(JSON.parse(result.jsonSent[1].payload)).toEqual({
-			topic: 't1:fresh', event: 'after', data: { v: 88 }, seq: 201
+			topic: 't1:fresh', event: 'after', data: { v: 88 }, seq: 201, epoch: firstBin.epoch
 		});
 
 		// Deferred ordering preserved!
@@ -632,6 +633,7 @@ describe('platform.deliverReceived parity on Vite dev (in-memory Duplex WebSocke
 				event: 'remote',
 				data: { from: 'bus' },
 				seq: 55,
+				epoch: capturedPlatform.topicEpoch('v-ext'),
 				j: 120
 			});
 

@@ -697,8 +697,8 @@ itUWS('puts the caller seq on the wire and sends nothing for a refused publish',
 		server.platform.publish('feed', 'barrier', null, { seq: false });
 		await expect.poll(() => frames.some((f) => f.event === 'barrier')).toBe(true);
 		expect(frames.filter((f) => f.event === 'created')).toEqual([
-			{ topic: 'feed', event: 'created', data: { id: 1 }, seq: 41 },
-			{ topic: 'feed', event: 'created', data: { id: 4 }, seq: 57 }
+			{ topic: 'feed', event: 'created', data: { id: 1 }, seq: 41, epoch: server.platform.topicEpoch('feed') },
+			{ topic: 'feed', event: 'created', data: { id: 4 }, seq: 57, epoch: server.platform.topicEpoch('feed') }
 		]);
 		expect(replay.since('feed', 0).map((m) => m.data)).toEqual([{ id: 1 }, { id: 4 }]);
 	} finally {

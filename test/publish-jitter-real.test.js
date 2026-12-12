@@ -127,9 +127,9 @@ for (const [name, enabled, start] of surfaces) {
 			expect(await peer.waitFor(f => f?.event === 'drain', 3000)).toBeTruthy();
 			const otherEvents = other.frames.map(raw => JSON.parse(raw)).filter(f => f.topic === 'snap' && f.event && f.event !== 'drain');
 			expect(otherEvents).toEqual([
-				{ topic: 'snap', event: 'direct', data: 'direct-body', seq: 10, j: 5000 },
-				{ topic: 'snap', event: 'getter', data: 'getter-body', seq: 11, j: 2500 },
-				{ topic: 'snap', event: 'wire-snap', data: 'wire-body', seq: 12 }
+				{ topic: 'snap', event: 'direct', data: 'direct-body', seq: 10, epoch: server.platform.topicEpoch('snap'), j: 5000 },
+				{ topic: 'snap', event: 'getter', data: 'getter-body', seq: 11, epoch: server.platform.topicEpoch('snap'), j: 2500 },
+				{ topic: 'snap', event: 'wire-snap', data: 'wire-body', seq: 12, epoch: server.platform.topicEpoch('snap') }
 			]);
 
 			// peerWs was excluded by wireOpts.excludeWs before toJSON() cleared it.

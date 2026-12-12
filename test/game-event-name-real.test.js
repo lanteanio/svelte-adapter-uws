@@ -143,7 +143,9 @@ for (const [surface, available, boot] of SURFACES) {
 				// reached the room or took its seq.
 				sender.send({ type: 'game', event: 'move', data: { dx: 1 }, id: 9 });
 				await peer.until(() => peer.messages.some((m) => m?.event === 'move'), 'fan-out');
-				expect(peer.messages.filter((m) => m && !m.type && m.topic === topic)).toEqual([{ topic, event: 'move', data: { dx: 1 }, seq: 1, id: 9 }]);
+				const epoch = peer.messages.find(m => m.type === 'subscribed' && m.ref === 1).epoch;
+				expect(epoch).toEqual(expect.any(Number));
+				expect(peer.messages.filter((m) => m && !m.type && m.topic === topic)).toEqual([{ topic, event: 'move', data: { dx: 1 }, seq: 1, epoch, id: 9 }]);
 				expect(sender.closed()).toBe(null);
 			} finally {
 				sender.ws.terminate();

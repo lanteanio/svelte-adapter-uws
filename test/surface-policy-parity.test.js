@@ -601,6 +601,11 @@ function collectExactHasRoots(node, nodes, owner, out = new Set(), seen = new Se
 }
 
 function expressionUsesExactSubscriptionSize(node, nodes, owner, seen = new Set()) {
+	// Passing an object does not execute its methods. Decisions inside each
+	// method are checked independently under their own lexical owner.
+	if (node?.type === 'Property' && node.method && node.kind === 'init') {
+		return node.computed && expressionUsesExactSubscriptionSize(node.key, nodes, owner, seen);
+	}
 	if (node === null || node === undefined) return false;
 	if (node.type === 'MemberExpression' && propertyName(node) === 'size' &&
 		exactSubscriptionRoot(node.object, nodes, owner) !== null) return true;
@@ -1040,6 +1045,8 @@ describe('the oracle itself rejects padded call sites', () => {
 		expect(capCallContractOffenders(folded, imports)).toEqual([]);
 
 		const legitimate = nodesWithAncestors(`
+			const api = { size(ud) { return ud[WS_SUBSCRIPTIONS].size; } };
+			if (message(api).length > 0) report();
 			export function subscribe(ud, topic, queue) {
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (subs.size === 0) return null;

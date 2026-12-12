@@ -286,7 +286,7 @@ itUWS('reports a real platform serialization failure without storing or sending 
 		server.platform.publish('feed', 'barrier', null, { seq: false });
 		await expect.poll(() => frames.some((frame) => frame.event === 'barrier')).toBe(true);
 		expect(frames.filter((frame) => frame.event === 'created')).toEqual([
-			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1 }
+			{ topic: 'feed', event: 'created', data: { id: 2 }, seq: 1, epoch: server.platform.topicEpoch('feed') }
 		]);
 	} finally {
 		ws.terminate();

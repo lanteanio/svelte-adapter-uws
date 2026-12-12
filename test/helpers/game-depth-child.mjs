@@ -98,7 +98,9 @@ try {
 	sender.send({ type: 'game', event: 'move', data: { ok: true }, id: 12 });
 	await peer.until(() => peer.messages.some((m) => m?.topic === topic && m?.event === 'move'), 'valid follow-up move');
 	const delivered = peer.messages.filter((m) => m && !m.type && m.topic === topic);
-	assert.deepEqual(delivered, [{ topic, event: 'move', data: { ok: true }, seq: 1, id: 12 }]);
+	const epoch = peer.messages.find(m => m.type === 'subscribed' && m.ref === 1).epoch;
+	assert.ok(Number.isSafeInteger(epoch));
+	assert.deepEqual(delivered, [{ topic, event: 'move', data: { ok: true }, seq: 1, epoch, id: 12 }]);
 	console.log('GAME_DEPTH_OK', depth);
 } finally {
 	sender?.ws.terminate();

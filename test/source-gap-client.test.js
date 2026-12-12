@@ -211,11 +211,11 @@ const FRAMES = [
 			const gameTexts = () => jsonTexts.filter((text) => JSON.parse(text).event === GAP);
 			await waitFor(() => gameTexts().length === 2, 'JSON fan-out');
 			expect(gameTexts().map((text) => JSON.parse(text))).toEqual([
-				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: compact[0].seq, id: 'input-1' },
-				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: compact[1].seq }
+				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: compact[0].seq, epoch: compact[0].epoch, id: 'input-1' },
+				{ topic: 'todos', event: GAP, data: { source: 'database-notify' }, seq: compact[1].seq, epoch: compact[1].epoch }
 			]);
 			const json = await received(() => { for (const text of gameTexts()) clientSocket.send(text, false); });
-			expect(json).toEqual(compact.map(({ epoch: _epoch, ...rest }) => rest));
+			expect(json).toEqual(compact);
 		} finally {
 			sender.terminate();
 			jsonSubscriber.terminate();
