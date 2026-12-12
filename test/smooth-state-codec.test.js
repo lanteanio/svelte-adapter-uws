@@ -961,10 +961,15 @@ it('matches the published schema 1 acknowledgement and cell payload vectors', as
 	const decodeBinary = bytes => ({ pair: [...bytes] });
 	const enc = new SmoothEncodeDict(() => 65538, { encodeBinary });
 	const dec = new SmoothDecodeDict({ decodeBinary });
+	expect(vectors.smooth.map(({ event, data }) => [event, data.state])).toEqual([
+		['ack', { x: 1, y: 2, hp: 3 }],
+		['ack', { x: 1.5, y: 2, hp: 3 }],
+		['ack', { pair: [90, 149] }]
+	]);
 	for (const { event, data, hex } of vectors.smooth) {
 		const bytes = Buffer.from(hex, 'hex');
 		expect(Buffer.from(encodeSmooth(event, data, enc))).toEqual(bytes);
-		expect(decodeSmooth(bytes, dec, 1)).toMatchObject({ event, data });
+		expect(decodeSmooth(bytes, dec, 1)).toEqual({ event, data });
 	}
 	const decoded = [];
 	for (const { event, data, hex } of vectors.cellsnap) {

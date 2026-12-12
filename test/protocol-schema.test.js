@@ -1982,17 +1982,22 @@ describe('WebTransport reliable-stream carriage', () => {
 
 	it('lists the fields of the replay events consumed by the client', () => {
 		const rows = protocol.split('\n').map(line => line.split('|').map(cell => cell.trim()));
-		for (const [event, fields] of Object.entries({
-			msg: ['reqId?', 'seq', 'event', 'data'],
-			end: ['reqId?', 'truncated:true'],
-			truncated: ['null'],
-			denied: ['code', 'reqId?'],
-			rehydrate: ['reqId?', 'epoch'],
-			gap: ['lost']
+		for (const [event, shapes] of Object.entries({
+			msg: [['reqId?', 'seq', 'event', 'data']],
+			end: [['reqId?'], null, ['reqId?', 'truncated:true']],
+			truncated: [null],
+			denied: [['code', 'reqId?']],
+			rehydrate: [['reqId?', 'epoch']],
+			gap: [['lost']]
 		})) {
 			const row = rows.find(cells => cells[1] === '`' + event + '`');
 			expect(row, event).toBeDefined();
-			for (const field of fields) expect(row[2], event).toContain(field);
+			// Compare field sets, independent of order and surrounding text.
+			const payloads = [...row[2].matchAll(/`(null|\{[^{}]*\})`/g)].map(([, shape]) =>
+				shape === 'null' ? null : shape.slice(1, -1).split(',').map(field => field.trim().replace(/\s*:\s*/g, ':')).sort()
+			);
+			expect(payloads, event).toHaveLength(shapes.length);
+			for (const fields of shapes) expect(payloads, event).toContainEqual(fields === null ? null : fields.sort());
 		}
 	});
 
