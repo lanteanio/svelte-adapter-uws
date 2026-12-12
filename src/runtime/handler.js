@@ -879,6 +879,9 @@ if (WS_ENABLED) {
 		// guard directly rather than invoking an application-shadowed ws.end.
 		try {
 			endWithCloseGuard(ws, 1011, 'Connection setup failed');
+			// Keep this entry through the drain until close runs, even on a
+			// transport that reports the close after end() returns. Healthy
+			// sockets pay no membership lookup while this set is empty.
 			if (isClosePending(ws)) failedOpenPendingCloses.add(ws);
 		} catch {
 			clearPendingClose(ws);
@@ -2664,7 +2667,7 @@ if (WS_ENABLED) {
 
 		message: (ws, message, isBinary) => {
 			try {
-				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
+				if (isClosePending(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
 				// read happens regardless), so the hot path is unchanged.
@@ -3827,7 +3830,7 @@ if (WS_ENABLED) {
 		drain: (ws) => {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
-			if (flushPendingClose(ws) || failedOpenConnections.has(ws)) return;
+			if (flushPendingClose(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
 			// A frame the delivery policy refused while draining closes the
 			// connection; nothing more runs for it, as no drain follows a close.
 			if (!deliveryAuthorization.drain(ws)) return;
