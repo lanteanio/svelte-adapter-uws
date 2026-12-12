@@ -10,9 +10,30 @@ the server, and the server checks it again at startup. Both fail with the
 original loader error if the addon is missing or incompatible.
 
 npm, Yarn 1, Yarn 4 and Bun can fetch the HTTPS archive directly.
-For a pnpm 11 or 12 project, set `blockExoticSubdeps: false` in the
-project's `pnpm-workspace.yaml`. This allows URL and Git dependencies
-throughout the project. Check the lockfile before accepting changes.
+pnpm 11 and 12 reject transitive URL dependencies by default. To keep this
+policy, add the following override in the root `pnpm-workspace.yaml`. It
+removes just the adapter's optional copy of the addon.
+
+```yaml
+overrides:
+  "svelte-adapter-uws>uWebSockets.js": "-"
+```
+
+In the root `package.json`, add this production dependency alongside the
+adapter, then run `pnpm install`.
+
+```json
+{
+  "dependencies": {
+    "uWebSockets.js": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.72.0.tar.gz"
+  }
+}
+```
+
+Both steps matter. The direct dependency alone still leaves the blocked
+URL in the adapter's dependency tree. Review the pin when updating the
+adapter. Projects that already allow transitive URLs with
+`blockExoticSubdeps: false` can use the adapter's default copy instead.
 The adapter requires no build script approval.
 
 A direct uWebSockets.js dependency at the installation root takes precedence

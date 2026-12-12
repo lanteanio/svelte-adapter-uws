@@ -104,10 +104,9 @@ scripts. The adapter loads uWebSockets.js when SvelteKit calls `adapt()`,
 and the generated server loads it again at startup on the deployment host.
 Client-only projects and builds that select another adapter need no opt-out.
 
-With pnpm 11 or 12, set `blockExoticSubdeps: false` in the project's
-`pnpm-workspace.yaml` to allow Git and URL dependencies across the project.
-Review the lockfile. The adapter requires no build script approval.
-See [package managers](docs/native-security.md#package-managers).
+With pnpm 11 or 12, [pin the addon at the project root](docs/native-security.md#package-managers)
+before installing. This keeps pnpm's default restrictions on transitive URL
+dependencies. The adapter requires no build script approval.
 
 > **Docker:** Use `node:22-trixie-slim` or another glibc >= 2.38 image. Bookworm-based images and Alpine won't work. See [Deploying with Docker](#deploying-with-docker).
 
