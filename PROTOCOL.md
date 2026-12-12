@@ -2038,6 +2038,35 @@ remain on the reliable stream.
   `lease-ok`, `request-n`, `request`, `reply`, `error`, `reconnect`,
   `message-overloaded`, `liveness`, and section 15.4 close records) MUST remain
   on the section 15 reliable stream and MUST NOT be sent as datagrams.
+- **Redundant input.** For a bound `smooth.command:1` or `smooth.command:2`
+  ingress, the client MAY prepend up to 16 recently sent commands to new
+  input. Keep their original ids and values. The combined batch MUST contain
+  1 to 4096 commands in strictly increasing id order and fit the datagram.
+  Drop the oldest repeats first to fit. Each batch starts from zero, so its
+  first id is absolute. Version 1 uses the section 6.5 count and entries.
+  Version 2 uses `[0x01][0x01][count:varint]` followed by the same
+  `[idDelta:varint][cmd:wire-value]` entries. The second byte sets the
+  absolute-id flag. Never read or advance the reliable stream's delta
+  baseline for a datagram.
+
+  The authority keeps the greatest command id accepted for the binding
+  across both lanes. It discards ids at or below that watermark, accepts
+  gaps and processes the remaining inputs in order. A late missing input
+  therefore cannot undo a newer one. Only a fresh binding starts a new id
+  sequence. Discard the client's repeat history on rebind.
+- **Stateless acknowledgement.** The server MAY return an `OP_ACK` as a
+  self-contained smooth schema 1 payload on the bound egress topic. Use a
+  datagram with sequence zero or the reliable stream fallback below. Its
+  payload is `[0x03][id:varint][t:varint][sub:u8][state]` where `id` is
+  the last accepted command id and `t` is the authoritative sample time in
+  nonnegative integer milliseconds. Subtype 0 carries two big-endian
+  float32 coordinates, x then y. Subtype 1 carries a varint byte length
+  followed by a UTF-8 JSON snapshot. Neither form reads or updates a
+  dictionary. The client ignores stale acknowledgements and retires pending
+  commands through the acknowledged id. This confirms the state after that
+  input, without promising that every lower id arrived. A lost acknowledgement
+  leaves the client waiting for a later snapshot. It does not reset a stream,
+  require a retransmission or advance a resume cursor.
 - **MTU bound, fallback, and fault isolation.** Each QUIC datagram carries
   exactly one logical frame; this carriage defines no application-layer
   fragmentation. Applications SHOULD keep datagram-eligible payloads

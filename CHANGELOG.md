@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The provisional datagram specification defines redundant command batches
+  and self-contained acknowledgements. This is a specification change only.
+- Shared binary egress charges count the encoded topic id. When a stateless
+  publish skips JSON, topic rates use the binary frame charge once per
+  message. Ordinary JSON rates still use UTF-16 code units.
+- Smooth updates skip the removal scan when every visible field survives.
+  Compact strings and numeric streams use fewer intermediate allocations.
+- The Vite plugin builds tracing, waiting room and primary initialization
+  modules with the server. Without the plugin, builds explain how to add
+  it if esbuild is unavailable.
 - The adapter now installs uWebSockets.js from GitHub (v20.72.0 by default).
   Applications can select their own compatible version. Unlike next.98 and
   next.99, a fresh server install needs GitHub access. Use svelte-adapter-ws
@@ -23,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth clients wait for sync before sending input, including after a
+  reconnect or resync. They keep the newest 256 unsent commands in order.
+- Yarn Plug'n'Play builds resolve tracing providers in the generated server
+  and load the HTML parser from the adapter's own dependencies.
 - The root entry exports only the adapter factory at runtime. Internal build
   helpers have been removed from the public declarations.
 - Builds suppress the empty chunk warning for the built-in WebSocket handler
