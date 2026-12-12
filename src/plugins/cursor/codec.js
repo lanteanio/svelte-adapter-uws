@@ -98,6 +98,8 @@ import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runti
 import {
 	KeyEncodeDict,
 	KeyDecodeDict,
+	readStagedKey,
+	commitStagedKeys,
 	writeDeltaStamp,
 	readDeltaStamp,
 	DEFAULT_MAX_ENTRIES
@@ -343,10 +345,62 @@ function writeKeyRef(w, key, dict) {
 	else w.str(key);
 }
 
-/** @param {ByteReader} r @param {CursorDecodeDict | null} dict @returns {string | null} */
-function readKeyRef(r, dict) {
-	if (dict) return dict.readKey(r);
-	return r.str();
+// Stage only assignments and position streams touched by this frame. A
+// repeated reference must see the earlier entry, while a truncated tail
+// must leave every live binding, stamp and stream exactly where it was.
+class CursorDecodeFrame {
+	/** @param {CursorDecodeDict} dict */
+	constructor(dict) {
+		this.dict = dict;
+		this.lastT = dict.lastT;
+		this.byId = Object.create(null);
+		/** @type {Array<number | string>} */
+		this.list = [];
+		this.addedCount = 0;
+		this.slotCount = dict.slots?.size ?? 0;
+		/** @type {Map<string, ReturnType<typeof slotsFor> | null> | null} */
+		this.streams = null;
+	}
+
+	/** @param {string} key */
+	stageEviction(key) {
+		// All keyrefs precede the stream block. An evicted key may be
+		// assigned again in this frame, in which case it starts fresh.
+		if (!this.dict.slots?.has(key) || this.streams?.has(key)) return;
+		(this.streams ??= new Map()).set(key, null);
+		this.slotCount--;
+	}
+
+	/** @param {string} key */
+	stream(key) {
+		const streams = this.streams ??= new Map();
+		const staged = streams.get(key);
+		if (staged) return staged;
+		const prev = staged === null ? undefined : this.dict.slots.get(key);
+		if (!prev && this.slotCount++ >= (this.dict.maxEntries ?? DEFAULT_MAX_ENTRIES)) {
+			throw new RangeError('wire: cursor stream slots capacity exceeded');
+		}
+		const pair = prev
+			? { x: { ...prev.x }, y: { ...prev.y } }
+			: { x: createStreamSlot(), y: createStreamSlot() };
+		streams.set(key, pair);
+		return pair;
+	}
+
+	commit() {
+		commitStagedKeys(this.dict, this);
+		this.dict.lastT = this.lastT;
+		if (this.streams) {
+			for (const [key, pair] of this.streams) {
+				if (pair) this.dict.slots.set(key, pair);
+			}
+		}
+	}
+}
+
+/** @param {ByteReader} r @param {CursorDecodeFrame | null} frame @returns {string | null} */
+function readKeyRef(r, frame) {
+	return frame ? readStagedKey(r, frame.dict, frame) : r.str();
 }
 
 // The delta-coded stamp discipline (absolute first, non-negative deltas in
@@ -536,13 +590,13 @@ function readBoundedCount(r, minEntryBytes) {
  * Decode a cursor codec payload back into the `{ event, data }` shape the JSON
  * path would have dispatched. Returns null on an unknown opcode, an unknown
  * schema version, a dictionary desync, or a truncated / malformed frame (the
- * frame is then dropped; cursor is best-effort). A schemaVersion-3 position
+ * frame is then dropped; cursor is best-effort). A schemaVersion-3 or -4 position
  * frame additionally carries its server stamp as `t` on the returned object -
  * an additive field consumers that never smooth simply ignore.
  *
  * @param {Uint8Array} payload - codec bytes (frame header already stripped)
  * @param {CursorDecodeDict} [state] - per-connection dictionary, required for
- *   schemaVersion 2 and 3 and ignored for schemaVersion 1.
+ *   schemas 2 through 4 and ignored for schema 1.
  * @param {number} [schemaVersion] - the frame's 1-byte schema version. Defaults
  *   to the full-string wire so the shipped single-arg call site stays correct.
  * @returns {{ event: string, data: any, t?: number } | null}
@@ -565,94 +619,109 @@ export function decodeCursor(payload, state, schemaVersion = CURSOR_SCHEMA_VERSI
 	// instance would lack it) - drop rather than misread the bit block.
 	if (streamed && !(dict.slots instanceof Map)) return null;
 	try {
-		const r = new ByteReader(payload);
-		const op = r.u8();
-		switch (op) {
-			case OP_UPDATE: {
-				const t = stamped ? readStamp(r, dict) : undefined;
-				const key = readKeyRef(r, dict);
-				if (key === null) return null;
-				let x;
-				let y;
-				if (streamed) {
-					const s = slotsFor(dict, key);
-					const br = new BitReader(r.rest());
-					x = readStreamValue(br, s.x);
-					y = readStreamValue(br, s.y);
-				} else {
-					x = r.f32();
-					y = r.f32();
-				}
-				const out = { event: 'update', data: { key, data: { x, y } } };
-				if (t !== undefined) out.t = t;
-				return out;
+		const frame = dict ? new CursorDecodeFrame(dict) : null;
+		const result = readCursorFrame(new ByteReader(payload), frame, stamped, streamed);
+		if (frame && result) {
+			frame.commit();
+			if (streamed && result.event === 'remove') dict.slots.delete(result.data.key);
+		}
+		return result;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {ByteReader} r
+ * @param {CursorDecodeFrame | null} frame
+ * @param {boolean} stamped
+ * @param {boolean} streamed
+ * @returns {{ event: string, data: any, t?: number } | null}
+ */
+function readCursorFrame(r, frame, stamped, streamed) {
+	const op = r.u8();
+	switch (op) {
+		case OP_UPDATE: {
+			const t = stamped ? readStamp(r, frame) : undefined;
+			const key = readKeyRef(r, frame);
+			if (key === null) return null;
+			let x;
+			let y;
+			if (streamed) {
+				const s = frame.stream(key);
+				const br = new BitReader(r.rest());
+				x = readStreamValue(br, s.x);
+				y = readStreamValue(br, s.y);
+			} else {
+				x = r.f32();
+				y = r.f32();
 			}
-			case OP_BULK: {
-				const t = stamped ? readStamp(r, dict) : undefined;
-				// Minimum per-entry bytes: 1-byte keyref + 8 bytes (two f32s) on
-				// raw frames, or 1-byte keyref + 4 bits (two minimal stream codes)
-				// on streamed frames (1.5 bytes per entry across the trailing bits).
-				const count = readBoundedCount(r, streamed ? 1.5 : 9);
-				if (count === null) return null;
-				const arr = new Array(count);
-				if (streamed) {
-					for (let i = 0; i < count; i++) {
-						const key = readKeyRef(r, dict);
-						if (key === null) return null;
-						arr[i] = { key, data: null };
-					}
-					const br = new BitReader(r.rest());
-					for (let i = 0; i < count; i++) {
-						const s = slotsFor(dict, arr[i].key);
-						const x = readStreamValue(br, s.x);
-						const y = readStreamValue(br, s.y);
-						arr[i].data = { x, y };
-					}
-					const out = { event: 'bulk', data: arr };
-					if (t !== undefined) out.t = t;
-					return out;
-				}
+			const out = { event: 'update', data: { key, data: { x, y } } };
+			if (t !== undefined) out.t = t;
+			return out;
+		}
+		case OP_BULK: {
+			const t = stamped ? readStamp(r, frame) : undefined;
+			// Minimum per-entry bytes: 1-byte keyref + 8 bytes (two f32s) on
+			// raw frames, or 1-byte keyref + 4 bits (two minimal stream codes)
+			// on streamed frames (1.5 bytes per entry across the trailing bits).
+			const count = readBoundedCount(r, streamed ? 1.5 : 9);
+			if (count === null) return null;
+			const arr = new Array(count);
+			if (streamed) {
 				for (let i = 0; i < count; i++) {
-					const key = readKeyRef(r, dict);
+					const key = readKeyRef(r, frame);
 					if (key === null) return null;
-					const x = r.f32();
-					const y = r.f32();
-					arr[i] = { key, data: { x, y } };
+					arr[i] = { key, data: null };
+				}
+				const br = new BitReader(r.rest());
+				for (let i = 0; i < count; i++) {
+					const s = frame.stream(arr[i].key);
+					const x = readStreamValue(br, s.x);
+					const y = readStreamValue(br, s.y);
+					arr[i].data = { x, y };
 				}
 				const out = { event: 'bulk', data: arr };
 				if (t !== undefined) out.t = t;
 				return out;
 			}
-			case OP_REMOVE: {
-				const key = readKeyRef(r, dict);
+			for (let i = 0; i < count; i++) {
+				const key = readKeyRef(r, frame);
 				if (key === null) return null;
-				if (streamed) dict.slots.delete(key);
-				return { event: 'remove', data: { key } };
+				const x = r.f32();
+				const y = r.f32();
+				arr[i] = { key, data: { x, y } };
 			}
-			case OP_JOIN: {
-				const key = readKeyRef(r, dict);
+			const out = { event: 'bulk', data: arr };
+			if (t !== undefined) out.t = t;
+			return out;
+		}
+		case OP_REMOVE: {
+			const key = readKeyRef(r, frame);
+			if (key === null) return null;
+			return { event: 'remove', data: { key } };
+		}
+		case OP_JOIN: {
+			const key = readKeyRef(r, frame);
+			if (key === null) return null;
+			const user = JSON.parse(r.str());
+			return { event: 'join', data: { key, user } };
+		}
+		case OP_CATALOG: {
+			// Minimum per-entry bytes: 1-byte keyref + 1-byte string length
+			// varint + at least 1 byte of valid JSON text.
+			const count = readBoundedCount(r, 3);
+			if (count === null) return null;
+			const arr = new Array(count);
+			for (let i = 0; i < count; i++) {
+				const key = readKeyRef(r, frame);
 				if (key === null) return null;
 				const user = JSON.parse(r.str());
-				return { event: 'join', data: { key, user } };
+				arr[i] = { key, user };
 			}
-			case OP_CATALOG: {
-				// Minimum per-entry bytes: 1-byte keyref + 1-byte string length
-				// varint + at least 1 byte of valid JSON text.
-				const count = readBoundedCount(r, 3);
-				if (count === null) return null;
-				const arr = new Array(count);
-				for (let i = 0; i < count; i++) {
-					const key = readKeyRef(r, dict);
-					if (key === null) return null;
-					const user = JSON.parse(r.str());
-					arr[i] = { key, user };
-				}
-				return { event: 'catalog', data: arr };
-			}
-			default:
-				return null;
+			return { event: 'catalog', data: arr };
 		}
-	} catch {
-		return null;
+		default:
+			return null;
 	}
 }

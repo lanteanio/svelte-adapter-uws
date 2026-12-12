@@ -10,12 +10,14 @@ import {
 	encodeCursor,
 	decodeCursor,
 	CursorEncodeDict,
+	CursorTimeEncodeDict,
 	CursorStreamEncodeDict,
 	CursorDecodeDict,
 	CURSOR_CAPABILITY,
 	CURSOR_SCHEMA_VERSION,
 	CURSOR_CAPABILITY_DICT,
 	CURSOR_SCHEMA_VERSION_DICT,
+	CURSOR_SCHEMA_VERSION_TIME,
 	CURSOR_SCHEMA_VERSION_STREAM
 } from '../src/plugins/cursor/codec.js';
 import {
@@ -171,14 +173,71 @@ describe('cursor dictionary wire (schemaVersion 2)', () => {
 		expect(decodeCursor(good, new CursorDecodeDict(), 0)).toBeNull();
 	});
 
-	it('drops a truncated v2 frame without throwing, and the decoder keeps working after', () => {
-		const c = pair();
-		const good = encodeCursor('bulk', [{ key: 'a', data: { x: 1, y: 1 } }, { key: 'b', data: { x: 2, y: 2 } }], c.enc);
-		expect(decodeCursor(good.subarray(0, good.length - 3), c.dec, SV)).toBeNull();
-		// A fresh, complete frame on a fresh connection still decodes.
-		const c2 = pair();
-		expect(c2.rt('update', { key: 'z', data: { x: 9, y: 9 } }).out)
-			.toEqual({ event: 'update', data: { key: 'z', data: { x: 9, y: 9 } } });
+	it.each([
+		['bulk', [{ key: 'a', data: { x: 1, y: 1 } }, { key: 'b', data: { x: 2, y: 2 } }]],
+		['catalog', [{ key: 'a', user: 'Ada' }, { key: 'b', user: 'Bob' }]],
+		['join', { key: 'a', user: 'Ada' }]
+	])('keeps the existing key bindings after a truncated %s', (event, data) => {
+		const enc = new CursorEncodeDict(1);
+		const dec = new CursorDecodeDict(1);
+		const seed = encodeCursor('join', { key: 'old', user: 'Bob' }, enc);
+		decodeCursor(seed, dec, SV);
+		const good = encodeCursor(event, data, enc);
+		expect(decodeCursor(good.subarray(0, -1), dec, SV)).toBeNull();
+		expect([...dec.byId.values()]).toEqual(['old']);
+		expect(decodeCursor(good, dec, SV)).toEqual({ event, data });
+	});
+
+	it('preserves the previous stamp and bindings across a truncated timed update', () => {
+		const enc = new CursorTimeEncodeDict(() => 5000);
+		const dec = new CursorDecodeDict();
+		const data = { key: 'a', data: { x: 10, y: 20 } };
+		const good = encodeCursor('update', data, enc);
+		expect(decodeCursor(good.subarray(0, -1), dec, CURSOR_SCHEMA_VERSION_TIME)).toBeNull();
+		expect(dec.lastT).toBe(-1);
+		expect(dec.byId.size).toBe(0);
+		expect(decodeCursor(good, dec, CURSOR_SCHEMA_VERSION_TIME)).toEqual({ event: 'update', data, t: 5000 });
+	});
+
+	it('keeps both stream axes when only the first value of a timed update is readable', () => {
+		let stamp = 100;
+		const enc = new CursorStreamEncodeDict(() => stamp);
+		const dec = new CursorDecodeDict();
+		const data = { key: 'a', data: { x: 10, y: 20 } };
+		const seed = encodeCursor('update', data, enc);
+		expect(decodeCursor(seed, dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(data);
+		stamp += 16;
+		const next = { key: 'a', data: { x: 11, y: 1.25 } };
+		const good = encodeCursor('update', next, enc);
+		expect(decodeCursor(good.subarray(0, -1), dec, CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+		expect(dec.slots.get('a').x.prev).toBe(10);
+		expect(dec.slots.get('a').y.prev).toBe(20);
+		expect(decodeCursor(good, dec, CURSOR_SCHEMA_VERSION_STREAM)).toEqual({ event: 'update', data: next, t: stamp });
+	});
+
+	it('commits stream positions, repeated refs and evictions only after the full bit block', () => {
+		let stamp = 1000;
+		const enc = new CursorStreamEncodeDict(() => stamp, 2);
+		const dec = new CursorDecodeDict(2);
+		const point = (key, x) => ({ key, data: { x, y: x * 2 } });
+		for (const entry of [point('old', 1), point('keep', 2)]) {
+			const seed = encodeCursor('update', entry, enc);
+			expect(decodeCursor(seed, dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(entry);
+		}
+		const keys = new Map(dec.byId);
+		const slots = new Map(Array.from(dec.slots, ([key, pair]) => [key, { x: { ...pair.x }, y: { ...pair.y } }]));
+		expect(dec.slots).toEqual(slots);
+		stamp += 16;
+		const data = [point('keep', 8), point('keep', 10), point('new', 12)];
+		const good = encodeCursor('bulk', data, enc);
+		expect(decodeCursor(good.subarray(0, -1), dec, CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+		expect(dec.byId).toEqual(keys);
+		expect(dec.slots).toEqual(slots);
+		expect(dec.lastT).toBe(1000);
+		expect(decodeCursor(good, dec, CURSOR_SCHEMA_VERSION_STREAM)).toEqual({ event: 'bulk', data, t: stamp });
+		expect([...dec.slots.keys()].sort()).toEqual(['keep', 'new']);
+		const next = point('keep', 14);
+		expect(decodeCursor(encodeCursor('update', next, enc), dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(next);
 	});
 
 	it('a v2-unresolvable REF (decoder reset mid-stream) drops the frame rather than corrupting', () => {

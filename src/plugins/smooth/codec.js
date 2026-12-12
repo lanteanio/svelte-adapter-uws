@@ -84,6 +84,8 @@ import {
 import {
 	KeyEncodeDict,
 	KeyDecodeDict,
+	readStagedKey,
+	commitStagedKeys,
 	writeDeltaStamp,
 	readDeltaStamp,
 	DEFAULT_MAX_ENTRIES
@@ -1619,61 +1621,6 @@ function isBitReaderExactEnd(br) {
 	if (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;
 	if (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;
 	return true;
-}
-
-/**
- * Read a keyref against `keyDict` without mutating `keyDict.byId` yet; any
- * `KEY-ASSIGN` bindings are recorded in `staged` and committed only after the
- * surrounding frame finishes validating.
- * @param {import('../../runtime/wire.js').ByteReader} r
- * @param {KeyDecodeDict} keyDict
- * @param {{ byId: Record<number, string>, list: Array<number | string>, addedCount: number }} staged
- * @returns {string | null}
- */
-function readStagedKey(r, keyDict, staged) {
-	const v = r.varint();
-	if (!Number.isSafeInteger(v)) throw new RangeError('wire: keyref varint overflow');
-	if (v === 0) {
-		const id = r.varint();
-		if (!Number.isSafeInteger(id)) throw new RangeError('wire: key id varint overflow');
-		const maxEntries = keyDict.maxEntries ?? DEFAULT_MAX_ENTRIES;
-		if (!(id >= 0 && id < maxEntries)) throw new RangeError('wire: key id out of range');
-		const key = r.str();
-		const prevStaged = staged.byId[id];
-		const prevExisting = prevStaged !== undefined ? prevStaged : keyDict.byId.get(id);
-		if (prevExisting === undefined && !(keyDict.byId.size + staged.addedCount < maxEntries)) {
-			throw new RangeError('wire: key dictionary capacity exceeded');
-		}
-		if (prevExisting === undefined) staged.addedCount++;
-		staged.byId[id] = key;
-		staged.list.push(id, key);
-		return key;
-	}
-	if (v === 1) return r.str();
-	const refId = v - 2;
-	const stagedVal = staged.byId[refId];
-	if (stagedVal !== undefined) return stagedVal;
-	const key = keyDict.byId.get(refId);
-	return key === undefined ? null : key;
-}
-
-/**
- * Commit key-assign bindings staged by {@link readStagedKey} into `keyDict`,
- * firing `keyDict.onEvict` identically to `KeyDecodeDict.readKey`.
- * @param {KeyDecodeDict} keyDict
- * @param {{ list: Array<number | string> }} staged
- */
-function commitStagedKeys(keyDict, staged) {
-	const list = staged.list;
-	for (let i = 0; i < list.length; i += 2) {
-		const id = /** @type {number} */ (list[i]);
-		const key = /** @type {string} */ (list[i + 1]);
-		const prev = keyDict.byId.get(id);
-		Map.prototype.set.call(keyDict.byId, id, key);
-		if (prev !== undefined && prev !== key && keyDict.onEvict) {
-			keyDict.onEvict(prev, id);
-		}
-	}
 }
 
 /**
