@@ -113,6 +113,9 @@ export const features: Readonly<{ ingressBind: true }>;
  * Register the server-side handler for a binary ingress `kind` (the core
  * client->server `0x03` transport seam, re-exported here for consumers that
  * already load this plugin).
+ *
+ * The payload is valid only during `decode`. Copy any bytes the route
+ * needs to keep before returning from `decode`.
  */
 export function registerIngress(
 	kind: string,

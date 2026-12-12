@@ -48,9 +48,8 @@ function fakeSocket(ud = {}) {
 }
 
 /**
- * Simulate uWebSockets.js's single reusable native receive scratch buffer.
- * Each write copies into the same underlying ArrayBuffer, and `clobber()`
- * overwrites it immediately after the synchronous callback returns.
+ * Reuse a JS buffer to check that each hook owns its bytes. The built
+ * handler tests below model the native callback by detaching the buffer.
  */
 function createScratchBuffer(size = 256) {
 	const buffer = new ArrayBuffer(size);
@@ -172,7 +171,7 @@ describe('transient transport buffer isolation', () => {
 
 		scratch.writeBytes([1, 2, 3, 4]);
 		const p1 = runAdmittedMessageHook(admission, hook, fakeSocket(), { data: scratch.buffer, isBinary: true }, vi.fn());
-		// Simulate uWS overwriting its scratch buffer immediately after synchronous return.
+		// Mutate the caller's copy as soon as the callback returns.
 		scratch.clobber(0xaa);
 
 		scratch.writeBytes([5, 6, 7, 8]);
@@ -276,8 +275,8 @@ describe('transient transport buffer isolation', () => {
 			}
 		}, fakeSocket(), { code: 4001, message: closeScratch });
 
-		// Immediately clobber the native scratch buffer after synchronous close() return.
-		new Uint8Array(closeScratch).fill(0x58);
+		// The native close callback returns before the hook resumes.
+		closeScratch.transfer();
 
 		await done.promise;
 		expect(observed).toBe('going-away-4001');
@@ -461,7 +460,7 @@ describe('built production handler.js message/close buffer isolation and zero-co
 		expect(decodedBufferRef).toBe(ingressBuf);
 		expect(sliceSpy).not.toHaveBeenCalled();
 
-		// 2. All user app-message hook paths isolate transient scratch ArrayBuffers across await.
+		// 2. The native callback detaches its input before the hook resumes.
 		const received = [];
 		hookBoundaryMod.createOpenContext({
 			async message(_ws, ctx) {
@@ -478,28 +477,28 @@ describe('built production handler.js message/close buffer isolation and zero-co
 		const binScratch = new ArrayBuffer(4);
 		new Uint8Array(binScratch).set([0x01, 0xaa, 0xbb, 0xcc]);
 		const pBin = capturedBehavior.message(ws, binScratch, true);
-		new Uint8Array(binScratch).fill(0xff);
+		binScratch.transfer();
 
 		// 2b. Non-control text frame
 		const textBytes = encoder.encode('{"topic":"room","data":"alpha"}');
 		const textScratch = new ArrayBuffer(textBytes.byteLength);
 		new Uint8Array(textScratch).set(textBytes);
 		const pText = capturedBehavior.message(ws, textScratch, false);
-		new Uint8Array(textScratch).fill(0x58);
+		textScratch.transfer();
 
 		// 2c. Malformed control-shaped text frame
 		const malformedBytes = encoder.encode('{"type":bad-json');
 		const malformedScratch = new ArrayBuffer(malformedBytes.byteLength);
 		new Uint8Array(malformedScratch).set(malformedBytes);
 		const pMalformed = capturedBehavior.message(ws, malformedScratch, false);
-		new Uint8Array(malformedScratch).fill(0x59);
+		malformedScratch.transfer();
 
 		// 2d. Unclaimed control-shaped JSON frame
 		const customBytes = encoder.encode('{"type":"app-custom","n":9}');
 		const customScratch = new ArrayBuffer(customBytes.byteLength);
 		new Uint8Array(customScratch).set(customBytes);
 		const pCustom = capturedBehavior.message(ws, customScratch, false);
-		new Uint8Array(customScratch).fill(0x5a);
+		customScratch.transfer();
 
 		await Promise.all([pBin, pText, pMalformed, pCustom]);
 		expect(received).toEqual([
@@ -516,7 +515,7 @@ describe('built production handler.js message/close buffer isolation and zero-co
 		const closeScratch = new ArrayBuffer(closeReasonBytes.byteLength);
 		new Uint8Array(closeScratch).set(closeReasonBytes);
 		capturedBehavior.close(ws, 1000, closeScratch);
-		new Uint8Array(closeScratch).fill(0x5a);
+		closeScratch.transfer();
 		expect(sliceSpy).toHaveBeenCalledTimes(1);
 	}, 180_000);
 });
@@ -540,8 +539,8 @@ describeUWS('real uWebSockets.js concurrent async hooks', () => {
 				...(messageAdmission ? { messageAdmission } : {}),
 				handler: {
 					async message(_ws, { data, isBinary }) {
-						// Yield across a real timer so uWS processes subsequent frames from
-						// other connections into its reused native receive scratch buffer.
+						// Wait until uWebSockets.js has detached the callback buffer.
+						// Constructing a view of that buffer would now throw.
 						await delay(10);
 						if (isBinary) {
 							const bytes = new Uint8Array(data);

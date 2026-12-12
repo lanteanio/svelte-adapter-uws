@@ -147,10 +147,9 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
 }
 
 /**
- * Return an independent ArrayBuffer copy of a transient native transport
- * buffer so an async hook that yields before reading it cannot observe bytes
- * overwritten by a subsequent native callback. Zero-byte inputs allocate a
- * fresh empty ArrayBuffer without copying backing storage.
+ * uWebSockets.js detaches the native buffer when the callback returns.
+ * Give the hook its own buffer so it can still read the bytes after an
+ * await. Even an empty buffer must stay attached.
  *
  * @template T
  * @param {T} value

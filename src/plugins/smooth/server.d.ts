@@ -572,6 +572,9 @@ export const features: Readonly<{ ingressBind: true; evictionStats: true; comman
  * frame is then charged to the connection's control-egress window like every
  * other answer, on the production runtime, `createTestServer` and `vite dev`
  * alike. A raw send on the socket is an uncharged frame on every surface.
+ *
+ * The payload is valid only during `decode`. Copy any bytes the route
+ * needs to keep before returning from `decode`.
  */
 export function registerIngress(
 	kind: string,

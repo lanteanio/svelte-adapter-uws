@@ -487,9 +487,8 @@ async function runQueuedAdmittedHook(wait, hook, ws, queuedContext, onOverload) 
  * Run an application message hook through the gate.
  *
  * Copies a transient payload buffer synchronously once on admission
- * (disabled, immediate, or queued) before returning to the native socket host
- * so an async hook can `await` safely without observing overwritten scratch
- * memory. Rejected frames and unmounted hooks skip the copy.
+ * (disabled, immediate, or queued) before uWebSockets.js detaches it on
+ * callback return. Rejected frames and unmounted hooks skip the copy.
  *
  * @param {ReturnType<typeof createMessageAdmission>} admission
  * @param {unknown} hook
