@@ -460,3 +460,9 @@ describeUWS('cellsnap.protocol:1 shared: true native cohort fan-out', () => {
 		expect(json.frames.json[0].seq).toBe(parsed.seq);
 	});
 });
+
+it('declines nested BigInt in single and batched cell states instead of silently sending null', () => {
+	const entry = { key: 'p', data: { fields: [1, { value: 1n }] } };
+	expect(encodeCell('update', { ...entry, t: 10 })).toBeNull();
+	expect(encodeCell('cell-batch', { entries: [entry], t: 10 })).toBeNull();
+});

@@ -690,7 +690,8 @@ describeUWS('built-runtime prefix-registered sharedTopics cohort enrollment', ()
 		expect((await rpc('hasShared', { topics: [late] })).present).toEqual([false]);
 		const data = { key: 'p', data: { x: 4, y: 8 }, t: 100 };
 		const promoted = await rpc('publishCell', { topic: late, data });
-		expect(promoted.walks).toBe(1);
+		expect(promoted.walks).toBe(0);
+		expect(promoted.inSharedTopics).toBe(true);
 		await until(() => c1.frames.binary.length === 1 && c2.frames.binary.length === 1, 'both subscribers receive the first frame');
 		for (const c of [c1, c2]) {
 			const frame = parseBinaryFrame(c.frames.binary[0]);

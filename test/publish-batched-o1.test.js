@@ -458,10 +458,13 @@ describeUWS('built-runtime platform.publishBatched O(1) fast path', () => {
 				{ topic: 'prod:fast', event: 'tick', data: { n: 4 } }
 			]
 		});
-		expect(fallbackRes.walks).toBeGreaterThan(0);
+		// Fallback consults only the logical subscribers to this topic.
+		expect(fallbackRes.walks).toBe(0);
+		expect(fallbackRes.userDataReads).toBeGreaterThan(0);
 
 		await until(() => legacy.frames.messages.length === 2, 'legacy per-event fallback frames');
 		expect(legacy.frames.messages.every((m) => m.type !== 'batch')).toBe(true);
 		expect(legacy.frames.messages.map((m) => m.data.n)).toEqual([3, 4]);
+		expect(c3.frames.messages).toHaveLength(0);
 	}, REAL_TEST_BUDGET_MS);
 });

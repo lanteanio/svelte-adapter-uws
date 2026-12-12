@@ -110,10 +110,10 @@ for (const surface of ['production', 'testing']) {
 				await barrier(binPeer);
 				expect(binPeer.binaryFrames.length).toBe(1);
 
-				// Binary-only steady state: rich state runs inner encodeCell JSON.stringify once, 0 outer envelope stringifies.
+				// Binary-only steady state: the compact value codec needs no JSON serialization.
 				const rich = trackedUpdate('p1', { x: 12.5, y: 34.25, hp: 90, ammo: 18 }, 20);
 				platform.publishWire(topic, 'update', rich.payload, cellCodec);
-				expect(rich.counts()).toEqual({ outer: 0, inner: 1 });
+				expect(rich.counts()).toEqual({ outer: 0, inner: 0 });
 
 				// XY update and remove on binary-only shared topic pay 0 JSON.stringify calls total.
 				const xy = trackedUpdate('p1', { x: 13.5, y: 35.25 }, 30);
@@ -144,14 +144,14 @@ for (const surface of ['production', 'testing']) {
 				];
 				platform.publishWireBatch(topic, 'update', batchItems.map((b) => ({ data: b.payload })), cellCodec);
 				expect(batchItems[0].counts()).toEqual({ outer: 0, inner: 0 });
-				expect(batchItems[1].counts()).toEqual({ outer: 0, inner: 1 });
+				expect(batchItems[1].counts()).toEqual({ outer: 0, inner: 0 });
 
 				// When a JSON-only peer joins THIS topic, outer envelope serialization resumes immediately.
 				const jsonPeer = await connect([topic], []);
 				try {
 					const mixed = trackedUpdate('p2', { x: 5, y: 6, hp: 75 }, 50);
 					platform.publishWire(topic, 'update', mixed.payload, cellCodec);
-					expect(mixed.counts()).toEqual({ outer: 1, inner: 2 });
+					expect(mixed.counts()).toEqual({ outer: 1, inner: 1 });
 					await barrier(jsonPeer);
 					await barrier(binPeer);
 					const jsonFrames = jsonPeer.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } });
@@ -169,7 +169,7 @@ for (const surface of ['production', 'testing']) {
 				const seqBeforeAfterLeave = binPeer.binaryFrames[binPeer.binaryFrames.length - 1].seq;
 				const afterLeave = trackedUpdate('p3', { x: 7, y: 8, hp: 60 }, 60);
 				platform.publishWire(topic, 'update', afterLeave.payload, cellCodec);
-				expect(afterLeave.counts()).toEqual({ outer: 0, inner: 1 });
+				expect(afterLeave.counts()).toEqual({ outer: 0, inner: 0 });
 
 				// Declined unserializable payload throws TypeError before stamping seq (no seq gap).
 				await barrier(binPeer);

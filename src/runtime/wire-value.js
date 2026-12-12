@@ -142,15 +142,16 @@ const INT_LIMIT = 0x10000000000000; // 2^52
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
+ * @param {boolean} [rejectBigInt] Preserve JSON refusal for cell states.
  */
-export function writeValue(w, v) {
+export function writeValue(w, v, rejectBigInt = false) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, v, 0);
+	writeNode(w, v, 0, rejectBigInt);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth */
-function writeNode(w, v, depth) {
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} rejectBigInt */
+function writeNode(w, v, depth, rejectBigInt) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -203,7 +204,7 @@ function writeNode(w, v, depth) {
 			w.u8(TAG_ARRAY);
 			w.varint(v.length);
 		}
-		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1);
+		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1, rejectBigInt);
 		return;
 	}
 	if (t === 'object') {
@@ -227,10 +228,11 @@ function writeNode(w, v, depth) {
 			const vt = typeof val;
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
 			w.str(key);
-			writeNode(w, val, depth + 1);
+			writeNode(w, val, depth + 1, rejectBigInt);
 		}
 		return;
 	}
+	if (rejectBigInt && t === 'bigint') throw new TypeError('wire-value: bigint has no JSON representation');
 	// function / symbol / bigint at a value position: JSON would drop bigint by
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.

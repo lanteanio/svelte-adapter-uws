@@ -282,7 +282,7 @@ function encodeCellInternal(event, data, options) {
 			}
 			try {
 				const vw = new ByteWriter(32);
-				writeValue(vw, s);
+				writeValue(vw, s, true);
 				const valBytes = vw.take();
 				const w = new ByteWriter(16 + ident.key.length + valBytes.byteLength);
 				w.u8(OP_CELL_VALUE);
@@ -378,7 +378,7 @@ function encodeCellInternal(event, data, options) {
 				try {
 					const vw = new ByteWriter(32);
 					vw.valueNodes = valueNodes;
-					writeValue(vw, s);
+					writeValue(vw, s, true);
 					const valBytes = vw.take();
 					valueNodes = vw.valueNodes;
 					w.u8(CELL_ENTRY_VALUE | idBit);
