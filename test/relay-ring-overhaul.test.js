@@ -423,6 +423,26 @@ describe('forwarding validated relay frames', () => {
 		}
 	});
 
+	it('owns a burst of queued Buffer views after the sender reuses them', async () => {
+		const sab = createRelayRingBuffer(1024);
+		const writer = new RingWriter(sab);
+		const delivered = [];
+		const reader = new RingReader(sab, frame => delivered.push(decodeRelayFrame(frame).seq));
+		const expected = Array.from({ length: 300 }, (_, i) => i);
+		for (const i of expected) {
+			const scratch = Buffer.from(encodePublishFrame('room', 'x'.repeat(i === 5 ? 5000 : 150), false, i));
+			expect(writer.write(scratch)).toBe(true);
+			scratch.fill(0);
+		}
+		expect(writer.pendingBytes).toBeGreaterThan(16384);
+		reader.start();
+		await until(() => delivered.length === expected.length);
+		expect(delivered).toEqual(expected);
+		expect(writer.pendingBytes).toBe(0);
+		writer.close();
+		reader.close();
+	});
+
 	it('applies the pending byte ceiling per frame on a slow peer', () => {
 		const overflow = vi.fn();
 		const w = new RingWriter(createRelayRingBuffer(1024), { maxPendingBytes: 0, onOverflow: overflow });

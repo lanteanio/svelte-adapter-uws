@@ -200,7 +200,7 @@ export class RingWriter {
 				return this._overflow('bytes', bytes.length);
 			}
 			// Something is already queued: copy and append behind it (order, scratch-safe).
-			this.pending.push(bytes.slice());
+			this._queue(bytes);
 			this.pendingBytes += bytes.length;
 			this._armFlush();
 			return true;
@@ -208,7 +208,7 @@ export class RingWriter {
 		const n = this._push(bytes, 0);
 		if (n < bytes.length) {
 			// Copy only the unpushed tail so scratch buffers are never aliased in pending.
-			this.pending.push(bytes.slice(n));
+			this._queue(bytes.subarray(n));
 			this.pendingOffset = 0;
 			this.pendingBytes = bytes.length - n;
 			this.pendingSince = this._now();
@@ -216,6 +216,28 @@ export class RingWriter {
 			this._armFlush();
 		}
 		return true;
+	}
+
+	/**
+	 * Own every queued byte, including Buffer inputs whose slice() aliases
+	 * the source. Pack small writes into the last block so a burst needs
+	 * one allocation and one eventual ring copy per block, not per frame.
+	 * @param {Uint8Array} bytes
+	 */
+	_queue(bytes) {
+		const last = this.pending.length - 1;
+		const tail = this.pending[last];
+		if (tail && tail.byteLength + bytes.byteLength <= tail.buffer.byteLength) {
+			const extended = new Uint8Array(tail.buffer, 0, tail.byteLength + bytes.byteLength);
+			extended.set(bytes, tail.byteLength);
+			this.pending[last] = extended;
+		} else if (bytes.length >= 4096) {
+			this.pending.push(new Uint8Array(bytes));
+		} else {
+			const block = new Uint8Array(new ArrayBuffer(16384), 0, bytes.length);
+			block.set(bytes);
+			this.pending.push(block);
+		}
 	}
 
 	/**
