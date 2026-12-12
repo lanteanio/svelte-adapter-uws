@@ -1,3 +1,4 @@
+import { hoistedBatchParts } from '../wire.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
 
 /**
@@ -825,6 +826,51 @@ export function finishGameEnvelope(body, seq, idTail, epoch) {
  * @returns {string}
  */
 export function wrapBatchEnvelope(eventEnvelopes) {
-	if (eventEnvelopes.length === 0) return '{"type":"batch","events":[]}';
-	return '{"type":"batch","events":[' + eventEnvelopes.join(',') + ']}';
+	return BATCH_HEADER + eventEnvelopes.join(',') + ']}';
+}
+
+const BATCH_HEADER = '{"type":"batch","events":[';
+const MAX_BATCH_BYTES = 1_048_576;
+
+/**
+ * Split the final wire representation at event boundaries. A single event
+ * that cannot fit with a wrapper travels as its original envelope, subject
+ * to the same size limit as an ordinary publish.
+ *
+ * @param {string[]} envelopes
+ * @param {string | null} [topic] common topic to hoist
+ * @param {string | null} [event] common event to hoist
+ * @returns {string[]}
+ */
+export function wrapBatchEnvelopes(envelopes, topic = null, event = null) {
+	let header = BATCH_HEADER;
+	let items = envelopes;
+	if (topic !== null) ({ header, items } = hoistedBatchParts(envelopes, topic, event));
+
+	// UTF-8 needs at most three bytes per UTF-16 code unit. Avoid byte
+	// scans for small batches and never join an unbounded input first.
+	let units = header.length + 2 + items.length;
+	for (let i = 0; i < items.length && units * 3 <= MAX_BATCH_BYTES; i++) units += items[i].length;
+	if (units * 3 <= MAX_BATCH_BYTES) return [header + items.join(',') + ']}'];
+
+	const frames = [];
+	const overhead = Buffer.byteLength(header) + 2;
+	let bytes = overhead;
+	let start = 0;
+	for (let i = 0; i < items.length; i++) {
+		const size = Buffer.byteLength(items[i]);
+		if (i > start && bytes + 1 + size > MAX_BATCH_BYTES) {
+			frames.push(header + items.slice(start, i).join(',') + ']}');
+			start = i;
+			bytes = overhead;
+		}
+		if (overhead + size > MAX_BATCH_BYTES) {
+			frames.push(envelopes[i]);
+			start = i + 1;
+			continue;
+		}
+		bytes += size + (i > start ? 1 : 0);
+	}
+	if (start < items.length) frames.push(header + items.slice(start).join(',') + ']}');
+	return frames;
 }

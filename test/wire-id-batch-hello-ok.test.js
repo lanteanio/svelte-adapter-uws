@@ -79,6 +79,28 @@ function sharedCodec(cap = 'test.shared.batch:1', schemaVersion = 1) {
 	};
 }
 
+// Three 360 kB values cross the client byte ceiling in a single frame
+// while staying well under the same limit measured in UTF-16 code units.
+function largeBatch(topic) {
+	return [1, 2, 3].map((n) => ({
+		topic, event: 'large', data: n + '\u20ac'.repeat(120_000), options: { jitterMs: n * 100 }
+	}));
+}
+
+async function expectSplit(peer, hoist) {
+	const frames = () => peer.json.filter((f) => f.type === 'batch' && (f.event ?? f.events[0]?.event) === 'large');
+	await until(() => frames().some((f) => f.events.some((event) => event.data[0] === '3')));
+	const batches = frames();
+	expect(batches.map((f) => f.events.length)).toEqual([2, 1]);
+	for (const f of batches) {
+		expect(Buffer.byteLength(JSON.stringify(f))).toBeLessThanOrEqual(1_048_576);
+		expect(f.event).toBe(hoist ? 'large' : undefined);
+	}
+	const events = batches.flatMap((f) => f.events);
+	expect(events.map((e) => [e.data[0], e.j])).toEqual([['1', 100], ['2', 200], ['3', 300]]);
+	return events;
+}
+
 describe('wire builders & delivery-authorization batch hoisting', () => {
 	it('builds hello-ok, wire-id-batch, wire-id-retire, and hoisted batch frames', () => {
 		const h1 = JSON.parse(helloOkFrame({ t: 1700000000000, lease: { count: 64, ttlMs: 5000 }, ingress: true, liveness: true }));
@@ -656,6 +678,26 @@ describe('in-process testing.js surface: hello-ok, unsubscribe-batch, wire-id-ba
 		expect(peer.binary.map((frame) => parseBinaryFrame(frame).payload[0])).toEqual([1, 3]);
 	});
 
+	it.each([true, false])('splits large UTF-8 batches without repeating commits, mixed peers %s', async (mixed) => {
+		const topic = 'room:split';
+		server = await createTestServer({});
+		for (const hoist of mixed ? [true, false] : [false]) {
+			const peer = await connectRaw(server.wsUrl);
+			openSockets.push(peer);
+			peer.ws.send(JSON.stringify({ type: 'hello', caps: hoist ? ['batch', BATCH_HOIST_CAP] : ['batch'] }));
+			peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+			await until(() => peer.json.some((f) => f.type === 'subscribed'));
+		}
+		const committed = [];
+		server.platform.publishBatched(largeBatch(topic), { onCommit: ({ index, seq }) => committed.push([index, seq]) });
+		expect(committed.map(([i]) => i)).toEqual([0, 1, 2]);
+		for (const [i, peer] of openSockets.entries()) {
+			const events = await expectSplit(peer, mixed && i === 0);
+			expect(events.map((e) => e.seq)).toEqual(committed.map(([, seq]) => seq));
+			expect(events.every((e) => typeof e.epoch === 'number')).toBe(true);
+		}
+	});
+
 	it('hoists topic (and event) in publishBatched only for batch.hoist:1 peers', async () => {
 		server = await createTestServer({});
 		const hoisted = await connectRaw(server.wsUrl);
@@ -847,6 +889,10 @@ describe('Vite dev plugin surface (src/vite.js): hello-ok, unsubscribe-batch, ba
 		const lh = legacy.json.find((f) => f.type === 'batch');
 		expect(lh.topic).toBeUndefined();
 		expect(lh.events[0].topic).toBe('room:dev');
+		devPlatform.publishBatched(largeBatch('room:dev'));
+		await expectSplit(modern, true);
+		await expectSplit(legacy, false);
+
 
 		// unsubscribe-batch drops both topics and fires unsubscribe hooks.
 		modern.ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: ['room:dev', 'room:dev2'] }));
@@ -1295,6 +1341,10 @@ const { pathToFileURL } = require('node:url');
 		expect(b1.events[0].topic).toBeUndefined();
 		expect(b2.topic).toBeUndefined();
 		expect(b2.events[0].topic).toBe('prod:1');
+		await rpc({ cmd: 'publishBatched', messages: largeBatch('prod:1') });
+		await expectSplit(c1, true);
+		await expectSplit(c2, false);
+
 
 		// Shared wire-id promotion + wire-id-batch + unsubscribe-batch + eager pruning.
 		const promoted = await rpc({ cmd: 'publishWire', topics: ['prod:1', 'prod:2'] });

@@ -398,8 +398,8 @@ export function batchRelayCoalesced(topic, event, key, json, commit = false) {
 /**
  * Relay one wire-level batched publish (`platform.publishBatched`) to the
  * cluster: over the ring when enabled, else as the `publish-batched`
- * postMessage - the receiving worker dispatches it as one batch envelope
- * either way.
+ * postMessage. The receiving worker splits the batch into bounded WebSocket
+ * frames after it has determined local subscriber capabilities.
  *
  * The batch travels as ONE frame but carries N logical publishes, so each event
  * takes its own ordinal in ITS topic's stream: losing the frame is losing one

@@ -15,6 +15,7 @@ import {
 	nextTopicSeq,
 	completeEnvelope,
 	wrapBatchEnvelope,
+	wrapBatchEnvelopes,
 	collapseByCoalesceKey,
 	esc,
 	isValidWireTopic,
@@ -3528,6 +3529,30 @@ describe('createChaosState', () => {
 });
 
 // - wrapBatchEnvelope ------------------------------------------------------
+
+describe('wrapBatchEnvelopes', () => {
+	it.each([null, 'room:\u20ac'])('includes separators and UTF-8 header bytes at the exact limit for %s', (topic) => {
+		const encode = (size) => JSON.stringify({ topic: 'room:\u20ac', event: 'step', data: 'x'.repeat(size) });
+		const wrap = (values) => wrapBatchEnvelopes(values, topic, 'step');
+		const limit = 1_048_576;
+		const room = limit - Buffer.byteLength(wrap([encode(0), encode(0)])[0]);
+		const exact = wrap([encode(0), encode(room)]);
+		expect(exact).toHaveLength(1);
+		expect(Buffer.byteLength(exact[0])).toBe(limit);
+		const split = wrap([encode(0), encode(room + 1)]);
+		expect(split).toHaveLength(2);
+		expect(split.map((f) => JSON.parse(f).events[0].data.length)).toEqual([0, room + 1]);
+
+		// When only the wrapper overflows, send the complete standalone
+		// envelope between the preceding and following batches.
+		const full = encode(limit - Buffer.byteLength(encode(0)));
+		const frames = wrap([encode(1), full, encode(2)]);
+		expect(frames).toHaveLength(3);
+		expect(frames[1] === full).toBe(true);
+		expect(frames.every((f) => Buffer.byteLength(f) <= limit)).toBe(true);
+		expect([frames[0], frames[2]].map((f) => JSON.parse(f).events[0].data.length)).toEqual([1, 2]);
+	});
+});
 
 describe('wrapBatchEnvelope', () => {
 	it('produces a {type:"batch",events:[]} frame for an empty list', () => {

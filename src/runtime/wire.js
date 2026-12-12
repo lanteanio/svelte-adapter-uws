@@ -730,6 +730,12 @@ export function helloOkFrame(opts) {
  * @returns {string}
  */
 export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
+	const { header, items } = hoistedBatchParts(eventEnvelopes, topic, event);
+	return header + items.join(',') + ']}';
+}
+
+/** Keep the exact header and stripped items available for byte-bounded framing. */
+export function hoistedBatchParts(eventEnvelopes, topic, event = null) {
 	const topicJson = JSON.stringify(topic);
 	const eventJson = event !== null ? JSON.stringify(event) : null;
 	const stripPrefix = eventJson !== null
@@ -738,14 +744,13 @@ export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
 	const header = eventJson !== null
 		? '{"type":"batch","topic":' + topicJson + ',"event":' + eventJson + ',"events":['
 		: '{"type":"batch","topic":' + topicJson + ',"events":[';
-	if (eventEnvelopes.length === 0) return header + ']}';
 	const stripLen = stripPrefix.length;
 	const items = new Array(eventEnvelopes.length);
 	for (let i = 0; i < eventEnvelopes.length; i++) {
 		const env = eventEnvelopes[i];
 		items[i] = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
 	}
-	return header + items.join(',') + ']}';
+	return { header, items };
 }
 
 /**

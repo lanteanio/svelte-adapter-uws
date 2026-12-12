@@ -6,7 +6,7 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelope } from '../utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
@@ -932,9 +932,17 @@ export function relayPublishBatched(events, compress) {
 	const compressBatch = WS_COMPRESSION_ON && compress === true;
 	const slice = new Array(events.length);
 	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-	const sharedBatchEnv = wrapBatchEnvelope(slice);
-	const result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, compressBatch);
-	counters.publishOutcomeHook?.(result);
+	const frames = wrapBatchEnvelopes(slice);
+	const fanout = deliveryAuthorization.begin();
+	try {
+		let delivered = false;
+		for (const frame of frames) {
+			if (deliveryAuthorization.publish(app, wsConnections, fanoutTopic, frame, false, compressBatch)) delivered = true;
+		}
+		counters.publishOutcomeHook?.(delivered);
+	} finally {
+		deliveryAuthorization.finish(fanout);
+	}
 }
 
 /**

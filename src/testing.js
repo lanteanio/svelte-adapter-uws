@@ -12,11 +12,11 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds, wrapHoistedBatchEnvelope } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
@@ -3657,27 +3657,31 @@ export async function createTestServer(options = {}) {
 						let cache;
 						if (wantsHoist) {
 							if (hoistedEnv === null) {
-								hoistedEnv = wrapHoistedBatchEnvelope(targetSlice, firstTopic, hoistedEvent);
-								hoistedCache = deliveryAuthorization.cache();
+								hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent);
+								hoistedCache = hoistedEnv.map(deliveryAuthorization.cache);
 							}
 							frame = hoistedEnv;
 							cache = hoistedCache;
 						} else {
 							if (batchEnv === null) {
-								batchEnv = wrapBatchEnvelope(targetSlice);
-								batchCache = deliveryAuthorization.cache();
+								batchEnv = wrapBatchEnvelopes(targetSlice);
+								batchCache = batchEnv.map(deliveryAuthorization.cache);
 							}
 							frame = batchEnv;
 							cache = batchCache;
 						}
-						sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+						for (let i = 0; i < frame.length; i++) {
+							sendOutboundT(ws, frame[i], false, OUTBOUND_APPLICATION, cache[i]);
+						}
 					}
 				} else {
 					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
 					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
-						? wrapHoistedBatchEnvelope(targetSlice, firstTopic, hoistedEvent)
-						: wrapBatchEnvelope(targetSlice);
-					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
+						? wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent)
+						: wrapBatchEnvelopes(targetSlice);
+					for (const payload of sharedBatchEnv) {
+						deliveryAuthorization.publish(app, wsConnections, fanoutTopic, payload, false, false);
+					}
 				}
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
@@ -4020,28 +4024,32 @@ export async function createTestServer(options = {}) {
 							let cache;
 							if (wantsHoist) {
 								if (hoistedEnv === null) {
-									hoistedEnv = wrapHoistedBatchEnvelope(targetSlice, firstTopic, null);
-									hoistedCache = deliveryAuthorization.cache();
+									hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, null);
+									hoistedCache = hoistedEnv.map(deliveryAuthorization.cache);
 								}
 								frame = hoistedEnv;
 								cache = hoistedCache;
 							} else {
 								if (batchEnv === null) {
-									batchEnv = wrapBatchEnvelope(targetSlice);
-									batchCache = deliveryAuthorization.cache();
+									batchEnv = wrapBatchEnvelopes(targetSlice);
+									batchCache = batchEnv.map(deliveryAuthorization.cache);
 								}
 								frame = batchEnv;
 								cache = batchCache;
 							}
-							sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+							for (let i = 0; i < frame.length; i++) {
+								sendOutboundT(ws, frame[i], false, OUTBOUND_APPLICATION, cache[i]);
+							}
 						}
 						return;
 					}
 					const relaySlice = events.map((entry) => entry.env);
 					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
-						? wrapHoistedBatchEnvelope(relaySlice, firstTopic, null)
-						: wrapBatchEnvelope(relaySlice);
-					deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, false);
+						? wrapBatchEnvelopes(relaySlice, firstTopic, null)
+						: wrapBatchEnvelopes(relaySlice);
+					for (const payload of sharedBatchEnv) {
+						deliveryAuthorization.publish(app, wsConnections, fanoutTopic, payload, false, false);
+					}
 					return;
 				}
 				if (frame.kind === 'coalesced') {

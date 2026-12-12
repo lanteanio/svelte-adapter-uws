@@ -12,9 +12,9 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelopes } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
-import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame, wrapHoistedBatchEnvelope } from '../wire.js';
+import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame } from '../wire.js';
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -3274,10 +3274,10 @@ export const platform = {
 			const mixedHoist = allSameTopic && anyHoistPeer && !allHoistPeers;
 			const hoistedEvent = allSameEvent ? firstEvent : null;
 			if (mixedHoist) {
-				const regular = wrapBatchEnvelope(slice);
-				const hoisted = wrapHoistedBatchEnvelope(slice, firstTopic, hoistedEvent);
-				const regularCache = deliveryAuthorization.cache();
-				const hoistedCache = deliveryAuthorization.cache();
+				const regular = wrapBatchEnvelopes(slice);
+				const hoisted = wrapBatchEnvelopes(slice, firstTopic, hoistedEvent);
+				const regularCache = regular.map(deliveryAuthorization.cache);
+				const hoistedCache = hoisted.map(deliveryAuthorization.cache);
 				let warnedLarge = false;
 				// This path mirrors native app.publish and includes direct
 				// ws.subscribe calls outside the logical subscription registry.
@@ -3290,33 +3290,36 @@ export const platform = {
 					} catch { continue; }
 					const caps = ud[WS_CAPS];
 					const wantsHoist = caps?.has(BATCH_HOIST_CAP);
-					const frame = wantsHoist ? hoisted : regular;
-					const cache = wantsHoist ? hoistedCache : regularCache;
+					const frames = wantsHoist ? hoisted : regular;
+					const caches = wantsHoist ? hoistedCache : regularCache;
+					for (let i = 0; i < frames.length; i++) {
+						const frame = frames[i];
+						if (frame.length === 0) assert(false, 'envelope.batch-empty', { events: events.length });
+						if (!warnedLarge && frame.length > BATCH_FRAME_WARN_BYTES) {
+							warnedLarge = true;
+							warnLargeBatchFrame(frame.length);
+						}
+						try {
+							const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, caches[i]);
+							if (res !== 2) {
+								bumpOutUserData(ud, frame);
+								result = true;
+							}
+						} catch { counters.closedWsAborts++; }
+					}
+				}
+				counters.publishOutcomeHook?.(result);
+			} else {
+				const frames = wrapBatchEnvelopes(slice, allSameTopic && anyHoistPeer ? firstTopic : null, hoistedEvent);
+				let warnedLarge = false;
+				for (const frame of frames) {
 					if (frame.length === 0) assert(false, 'envelope.batch-empty', { events: events.length });
 					if (!warnedLarge && frame.length > BATCH_FRAME_WARN_BYTES) {
 						warnedLarge = true;
 						warnLargeBatchFrame(frame.length);
 					}
-					try {
-						const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, cache);
-						if (res !== 2) {
-							bumpOutUserData(ud, frame);
-							result = true;
-						}
-					} catch { counters.closedWsAborts++; }
+					if (deliveryAuthorization.publish(app, wsConnections, fanoutTopic, frame, false, compressBatch)) result = true;
 				}
-				counters.publishOutcomeHook?.(result);
-			} else {
-				const sharedBatchEnv = (allSameTopic && anyHoistPeer)
-					? wrapHoistedBatchEnvelope(slice, firstTopic, hoistedEvent)
-					: wrapBatchEnvelope(slice);
-				if (sharedBatchEnv.length === 0) {
-					assert(false, 'envelope.batch-empty', { events: events.length });
-				}
-				if (sharedBatchEnv.length > BATCH_FRAME_WARN_BYTES) {
-					warnLargeBatchFrame(sharedBatchEnv.length);
-				}
-				result = deliveryAuthorization.publish(app, wsConnections, fanoutTopic, sharedBatchEnv, false, compressBatch);
 				counters.publishOutcomeHook?.(result);
 			}
 

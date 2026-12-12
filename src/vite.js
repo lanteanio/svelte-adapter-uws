@@ -23,8 +23,8 @@ import { canonicalizeAddress } from './runtime/utils/address.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, wrapHoistedBatchEnvelope } from './runtime/wire.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1356,14 +1356,14 @@ export default function uws(options = {}) {
 			}
 			const slice = new Array(events.length);
 			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-			const sharedBatchEnv = wrapBatchEnvelope(slice);
-			/** @type {string | null} */
+			const sharedBatchEnv = wrapBatchEnvelopes(slice);
+			/** @type {string[] | null} */
 			let hoistedBatchEnv = null;
 			// One parse per envelope for the whole walk.
-			const batchCache = deliveryAuthorization.cache();
-			/** @type {ReturnType<typeof deliveryAuthorization.cache> | null} */
-			let hoistedBatchCache = null;
-			const eventCaches = batchCache === null ? null : events.map(() => deliveryAuthorization.cache());
+			const batchCache = sharedBatchEnv.map(deliveryAuthorization.cache);
+			/** @type {ReturnType<typeof deliveryAuthorization.cache>[]} */
+			let hoistedBatchCache = [];
+			const eventCaches = batchCache[0] === null ? null : events.map(() => deliveryAuthorization.cache());
 			for (const [ws, topics] of subscriptions) {
 				if (ws.readyState !== 1) continue;
 				let receives = false;
@@ -1380,12 +1380,16 @@ export default function uws(options = {}) {
 				if (caps && caps.has('batch')) {
 					if (allSameTopic && caps.has(BATCH_HOIST_CAP)) {
 						if (hoistedBatchEnv === null) {
-							hoistedBatchEnv = wrapHoistedBatchEnvelope(slice, firstTopic, allSameEvent ? firstEvent : null);
-							hoistedBatchCache = deliveryAuthorization.cache();
+							hoistedBatchEnv = wrapBatchEnvelopes(slice, firstTopic, allSameEvent ? firstEvent : null);
+							hoistedBatchCache = hoistedBatchEnv.map(deliveryAuthorization.cache);
 						}
-						sendAuthorizedV(wsWrappers.get(ws) || ws, hoistedBatchEnv, false, false, null, hoistedBatchCache);
+						for (let i = 0; i < hoistedBatchEnv.length; i++) {
+							sendAuthorizedV(wsWrappers.get(ws) || ws, hoistedBatchEnv[i], false, false, null, hoistedBatchCache[i]);
+						}
 					} else {
-						sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv, false, false, null, batchCache);
+						for (let i = 0; i < sharedBatchEnv.length; i++) {
+							sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv[i], false, false, null, batchCache[i]);
+						}
 					}
 				} else {
 					for (let i = 0; i < events.length; i++) {
