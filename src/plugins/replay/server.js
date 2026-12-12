@@ -59,6 +59,31 @@ let deliveryHead = 0;
 /** @type {Uint32Array | undefined} */
 let displaced;
 
+// A synchronous platform callback can start a replacement buffer before
+// returning. Reserve the proposed cursor across that callback without
+// committing it on refusal. Only nested fan-out needs a stack allocation.
+/** @typedef {Delivery & { topic: string, previous: Reservation | null, superseded: boolean }} Reservation */
+/** @type {Reservation | null} */
+let inFlight = null;
+/** @type {Reservation} */
+const outer = { topic: '', epoch: 0, seq: 0, previous: null, superseded: false };
+
+/** @param {string} topic @param {number} epoch @param {number} seq */
+function reserveDelivery(topic, epoch, seq) {
+	if (inFlight !== null) return inFlight = { topic, epoch, seq, previous: inFlight, superseded: false };
+	outer.topic = topic;
+	outer.epoch = epoch;
+	outer.seq = seq;
+	outer.superseded = false;
+	return inFlight = outer;
+}
+
+/** @param {Reservation} current */
+function releaseDelivery(current) {
+	inFlight = current.previous;
+	if (inFlight === null) outer.topic = '';
+}
+
 /** @param {string} topic @param {number} epoch @param {boolean} add */
 function displacedGeneration(topic, epoch, add) {
 	if (typeof topic !== 'string') return false;
@@ -120,6 +145,9 @@ function platformTopicEpoch(platform, topic) {
  * @param {number} firstSeq
  */
 function namesDeliveredSequence(topic, epoch, firstSeq) {
+	for (let pending = inFlight; pending !== null; pending = pending.previous) {
+		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq) return true;
+	}
 	const last = deliveredSeqs.get(topic);
 	if (last !== undefined && last.epoch === epoch && last.seq >= firstSeq) return true;
 	return displaced !== undefined && displacedGeneration(topic, epoch, false);
@@ -636,12 +664,12 @@ export function createReplay(options = {}) {
 	/** @type {import('../../index.js').Platform | null} */
 	let lastPlatform = null;
 
-	function syncPlatformEpoch(platform, topic, epoch, state = undefined) {
+	function syncPlatformEpoch(platform, topic, epoch, state = undefined, reservation = undefined) {
 		try {
 			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
 			// A provider getter can replace the topic or rotate its epoch.
 			const live = state ?? topics.get(topic);
-			if (live && (live.retired || live.epoch !== epoch)) return;
+			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return;
 			if (typeof sync === 'function') sync.call(platform, topic, epoch);
 		} catch { /* best effort */ }
 	}
@@ -847,7 +875,14 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
-	function notePublished(platform, state, seq) {
+	function notePublished(platform, state, seq, reservation) {
+		if (reservation.superseded) return;
+		for (let pending = reservation.previous; pending !== null; pending = pending.previous) {
+			if (pending.topic === state.topic && pending.epoch !== state.epoch) {
+				pending.superseded = true;
+				displacedGeneration(pending.topic, pending.epoch, true);
+			}
+		}
 		// A clear or eviction during fan-out already retired this generation.
 		// Do not reinstall its epoch over the one a nested publish delivered.
 		if (state.retired) return;
@@ -856,7 +891,7 @@ export function createReplay(options = {}) {
 		const last = state.delivery;
 		if (last === null || last.epoch !== state.epoch) state.delivery = noteDelivered(state.topic, state.epoch, seq);
 		else if (seq > last.seq) last.seq = seq;
-		syncPlatformEpoch(platform, state.topic, state.epoch, state);
+		syncPlatformEpoch(platform, state.topic, state.epoch, state, reservation);
 	}
 
 	/** @param {number} seq @param {boolean} broadcasted @returns {ReplayPublishOutcome} */
@@ -875,7 +910,7 @@ export function createReplay(options = {}) {
 	// A publish can throw after sending the frame. The next counter write can
 	// reuse its number, so it must have a different generation. Keep earlier
 	// rows and the counter. Caller-assigned ids already name stable events.
-	function invalidateUncertainCursor(platform, state, event, vacant) {
+	function invalidateUncertainCursor(platform, state, event, vacant, reservation) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
@@ -883,7 +918,7 @@ export function createReplay(options = {}) {
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
 		if (vacant) noteVacantObserved(state.topic, state.epoch);
-		syncPlatformEpoch(platform, state.topic, state.epoch, vacant ? undefined : state);
+		if (!reservation.superseded) syncPlatformEpoch(platform, state.topic, state.epoch, vacant ? undefined : state, reservation);
 	}
 
 	/**
@@ -906,9 +941,10 @@ export function createReplay(options = {}) {
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
+		const reservation = reserveDelivery(topic, state.epoch, seq);
 		try {
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
-			notePublished(platform, state, seq);
+			notePublished(platform, state, seq, reservation);
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -916,10 +952,11 @@ export function createReplay(options = {}) {
 				topics.delete(topic);
 				unlinkTopic(state);
 				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
-				invalidateUncertainCursor(platform, state, event, true);
+				invalidateUncertainCursor(platform, state, event, true, reservation);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
+			releaseDelivery(reservation);
 			if (outermost) firstPending = noPending;
 			else if (marked) nestedPending?.delete(topic);
 			evictOverflow(platform, topic);
@@ -1010,6 +1047,7 @@ export function createReplay(options = {}) {
 			overwritten.event = event;
 			overwritten.data = snapshot;
 		}
+		const reservation = reserveDelivery(topic, state.epoch, next);
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
 			// instead of letting platform.publish allocate an independent
@@ -1019,7 +1057,7 @@ export function createReplay(options = {}) {
 			// client gap-fills its live _lastSeq against the wrong offsets and
 			// duplicates or drops events.
 			const result = publishFn.call(platform, topic, event, data, { seq: next, epoch: state.epoch });
-			notePublished(platform, state, next);
+			notePublished(platform, state, next, reservation);
 			return committed(next, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
@@ -1034,9 +1072,11 @@ export function createReplay(options = {}) {
 				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
 				state.start = prevStart;
 				state.len = prevLen;
-				invalidateUncertainCursor(platform, state, event, false);
+				invalidateUncertainCursor(platform, state, event, false, reservation);
 			}
 			return fanoutError(next, stillCurrent && state.buf[slot]?.seq === next, err);
+		} finally {
+			releaseDelivery(reservation);
 		}
 	}
 

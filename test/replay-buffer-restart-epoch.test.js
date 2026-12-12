@@ -55,6 +55,67 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = null;
 	});
 
+	it.each([false, true])('fences a generation while another buffer takes over, existing topic %s', async (existing) => {
+		server = await createTestServer({});
+		const topic = topicName('handoff');
+		const first = createReplay();
+		const second = createReplay();
+		if (existing) publish(first, server.platform, topic, 1);
+		const wrapped = Object.create(server.platform);
+		wrapped.publish = (...args) => {
+			const result = server.platform.publish(...args);
+			publish(second, server.platform, topic, 1, 101);
+			return result;
+		};
+		const firstSeq = existing ? 2 : 1;
+		expect(first.publish(wrapped, topic, 'row', { i: firstSeq })).toMatchObject({ outcome: 'committed', seq: firstSeq });
+		const oldEpoch = first.currentEpoch(topic);
+		const newEpoch = second.currentEpoch(topic);
+		expect(newEpoch).not.toBe(oldEpoch);
+		expect(server.platform.topicEpoch(topic)).toBe(newEpoch);
+		publish(second, server.platform, topic, firstSeq, 102);
+		expect(second.read(topic, firstSeq, oldEpoch)).toMatchObject({ complete: false, events: [] });
+		expect(second.read(topic, firstSeq, newEpoch)).toMatchObject({ complete: true, seq: firstSeq + 1 });
+	});
+
+	it('protects another buffer that starts during platform serialization', async () => {
+		server = await createTestServer({});
+		const topic = topicName('handoff-serializer');
+		const first = createReplay();
+		const second = createReplay();
+		let reads = 0;
+		const data = {
+			get value() {
+				// First read snapshots the payload. The second runs during fan-out.
+				if (++reads === 2) publish(second, server.platform, topic, 1, 101);
+				return 'first';
+			}
+		};
+		expect(first.publish(server.platform, topic, 'row', data)).toMatchObject({ outcome: 'committed', seq: 1 });
+		expect(second.seq(topic)).toBe(1);
+		expect(second.read(topic, 1, first.currentEpoch(topic))).toMatchObject({ complete: false, events: [] });
+		expect(server.platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
+	});
+
+	it('keeps the nested replacement active when an outer fan-out then throws', async () => {
+		server = await createTestServer({});
+		const topic = topicName('handoff-throw');
+		const first = createReplay();
+		const second = createReplay();
+		const wrapped = Object.create(server.platform);
+		wrapped.publish = (...args) => {
+			server.platform.publish(...args);
+			publish(second, server.platform, topic, 1, 101);
+			throw new Error('fan-out failed');
+		};
+		const priorEpoch = server.platform.topicEpoch(topic);
+		expect(first.publish(wrapped, topic, 'row', { i: 1 })).toMatchObject({ outcome: 'indeterminate', persisted: false });
+		expect(second.currentEpoch(topic)).not.toBe(priorEpoch);
+		expect(server.platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
+		expect(second.read(topic, 1, priorEpoch)).toMatchObject({ complete: false, events: [] });
+		expect(first.read(topic, 0).seq).toBe(0);
+	});
+
 	it.each([4095, 4096, 8192])('rejects the old cursor after %i unrelated topics', async (count) => {
 		server = await createTestServer({});
 		const topic = topicName('churn');
