@@ -301,16 +301,16 @@ export function createSmoothAuthority(options) {
 		e._ack.ws = null;
 	}
 
-	// Reusable tick work arrays. Non-reentrant `drain()` calls overwrite slots by
-	// index and truncate once at the end so steady-state ticks never shrink V8's
-	// backing store to EmptyFixedArray; the result handed to the caller is
-	// always a fresh copy.
+	// Reusable tick work arrays. Only explicit reuse exposes these slots.
+	// Overwrite by index and truncate once at the end so steady-state
+	// ticks keep the arrays' backing stores.
 	/** @type {Array<{ key: string, state: any, ws: any, commanded: boolean }>} */
 	const scratchUpdates = [];
 	/** @type {Array<{ key: string, ws: any, id: number, state: any }>} */
 	const scratchAcks = [];
 	/** @type {Array<{ type: string, key: string, data: any, id: number, opts: any, ws: any, commanded: boolean }>} */
 	const scratchEvents = [];
+	const scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };
 	let draining = false;
 
 	/**
@@ -578,10 +578,12 @@ export function createSmoothAuthority(options) {
 		 * produces no acknowledgement, so the owner must receive the
 		 * broadcast or render a frozen entity everyone else sees gliding).
 		 *
-		 * The returned result object, its `updates`/`acks`/`events` arrays, and
-		 * the `updates`/`acks` entry objects are reused across non-reentrant
-		 * `drain()` calls; callers retaining them across ticks should copy them.
-		 * Re-entrant calls and `SmoothDrainError.partial` return detached copies.
+		 * Returns fresh results by default. With `reuse: true`, treat the result,
+		 * its arrays and their entries as read-only until the next drain. Copy
+		 * anything you need to keep past that call. Re-entrant calls and
+		 * `SmoothDrainError.partial` always return detached copies.
+		 *
+		 * @param {{ reuse?: boolean }} [options]
 		 *
 		 * @returns {{
 		 *   updates: Array<{ key: string, state: any, ws: any, commanded: boolean }>,
@@ -596,13 +598,30 @@ export function createSmoothAuthority(options) {
 		 * @throws {SmoothDrainError} Contains the original thrown value as `cause`
 		 *   and only committed updates, acknowledgements and events as `partial`.
 		 */
-		drain() {
+		drain(options) {
+			const reuse = options?.reuse === true;
 			const reentrant = draining;
+			// A nested drain must leave the outer tick's slots alone. Default
+			// drains write directly into fresh entries to avoid a second copy.
+			const detached = reentrant || !reuse;
+			if (!reentrant && !reuse && (scratchUpdates.length || scratchAcks.length || scratchEvents.length)) {
+				// A caller can switch back to retained snapshots after a borrowed
+				// tick. Drop stale payload and socket references on that transition.
+				for (const entry of scratchUpdates) { entry.state = undefined; entry.ws = null; }
+				for (const entry of scratchAcks) { entry.state = undefined; entry.ws = null; }
+				if (scratchUpdates.length) scratchUpdates.length = 0;
+				if (scratchAcks.length) scratchAcks.length = 0;
+				if (scratchEvents.length) scratchEvents.length = 0;
+			}
 			if (entities.size === 0) {
 				if (reentrant) return { updates: [], acks: [], events: [], idle: true };
 				if (scratchUpdates.length !== 0) scratchUpdates.length = 0;
 				if (scratchAcks.length !== 0) scratchAcks.length = 0;
 				if (scratchEvents.length !== 0) scratchEvents.length = 0;
+				if (reuse) {
+					scratchResult.idle = true;
+					return scratchResult;
+				}
 				return { updates: [], acks: [], events: [], idle: true };
 			}
 
@@ -619,11 +638,14 @@ export function createSmoothAuthority(options) {
 				prevCtxKey = ctx.key;
 				prevCurrentId = currentId;
 				prevEventOrdinal = eventOrdinal;
+			} else {
+				draining = true;
+			}
+			if (detached) {
 				updates = [];
 				acks = [];
 				events = [];
 			} else {
-				draining = true;
 				updates = scratchUpdates;
 				acks = scratchAcks;
 				events = scratchEvents;
@@ -639,7 +661,12 @@ export function createSmoothAuthority(options) {
 			try {
 				// Iterating `entities.values()` reads `e.key` directly without
 				// allocating a `[key, e]` entry tuple per entity on every tick.
+				const hadSlots = !detached && (updates.length !== 0 || acks.length !== 0);
 				for (const e of entities.values()) {
+					if (!e.active && e.queue.length === 0 && !e.serverQueue?.length) {
+						if (hadSlots) clearEntitySlots(e);
+						continue;
+					}
 					const key = e.key;
 					// Attribution for this entity's applications (client-commanded and
 					// server-injected alike): `apply` reads it as `ctx.key`.
@@ -688,7 +715,7 @@ export function createSmoothAuthority(options) {
 									if (spliced > 0) recordEviction(key, e, 'client', spliced);
 								}
 							}
-							if (!reentrant) clearEntitySlots(e);
+							if (!detached) clearEntitySlots(e);
 							(failures ??= []).push({ key, commandId: cmdId, cause: error });
 							continue;
 						}
@@ -716,7 +743,7 @@ export function createSmoothAuthority(options) {
 						try { s = onMissing(e.state, e.lastCommand); }
 						catch (error) {
 							if (eventSink.length !== 0) eventSink.length = 0;
-							if (!reentrant) clearEntitySlots(e);
+							if (!detached) clearEntitySlots(e);
 							(failures ??= []).push({ key, commandId: null, cause: error });
 							continue;
 						}
@@ -753,7 +780,7 @@ export function createSmoothAuthority(options) {
 							// The owner or onMissing phase already committed. Expose its
 							// result before stopping, without replaying it on the retry.
 							if (commanded) {
-								if (reentrant) {
+								if (detached) {
 									acks[ackCount++] = { key, ws: e.ws, id: e.lastAckedId, state: e.state };
 								} else {
 									const ack = e._ack;
@@ -762,12 +789,12 @@ export function createSmoothAuthority(options) {
 									ack.state = e.state;
 									acks[ackCount++] = ack;
 								}
-							} else if (!reentrant) {
+							} else if (!detached) {
 								e._ack.ws = null;
 								e._ack.state = undefined;
 							}
 							if (e.state !== before) {
-								if (reentrant) {
+								if (detached) {
 									updates[updateCount++] = { key, state: e.state, ws: e.ws, commanded };
 								} else {
 									const upd = e._update;
@@ -776,7 +803,7 @@ export function createSmoothAuthority(options) {
 									upd.commanded = commanded;
 									updates[updateCount++] = upd;
 								}
-							} else if (!reentrant) {
+							} else if (!detached) {
 								e._update.ws = null;
 								e._update.state = undefined;
 							}
@@ -801,7 +828,7 @@ export function createSmoothAuthority(options) {
 					// (owner-excluded) only when the owner commanded AND was not injected
 					// into - an injected, non-commanding victim is delivered its update.
 					if (commanded) {
-						if (reentrant) {
+						if (detached) {
 							acks[ackCount++] = { key, ws: e.ws, id: e.lastAckedId, state: e.state };
 						} else {
 							const ack = e._ack;
@@ -810,13 +837,13 @@ export function createSmoothAuthority(options) {
 							ack.state = e.state;
 							acks[ackCount++] = ack;
 						}
-					} else if (!reentrant) {
+					} else if (!detached) {
 						e._ack.ws = null;
 						e._ack.state = undefined;
 					}
 					if (e.state !== before) {
 						const updCommanded = commanded && !injected;
-						if (reentrant) {
+						if (detached) {
 							updates[updateCount++] = { key, state: e.state, ws: e.ws, commanded: updCommanded };
 						} else {
 							const upd = e._update;
@@ -825,16 +852,20 @@ export function createSmoothAuthority(options) {
 							upd.commanded = updCommanded;
 							updates[updateCount++] = upd;
 						}
-					} else if (!reentrant) {
+					} else if (!detached) {
 						e._update.ws = null;
 						e._update.state = undefined;
 					}
 					if (commanded || injected || e.active === true || e.queue.length > 0) idle = false;
 				}
-				if (failures !== undefined) {
-					if (reentrant) {
+				if (detached) {
+					completed = true;
+					if (failures !== undefined) {
 						throw new SmoothDrainError(failures[0].cause, { updates, acks, events, idle: false }, failures);
 					}
+					return { updates, acks, events, idle };
+				}
+				if (failures !== undefined) {
 					// Detach the committed snapshot from the reusable scratch arrays
 					// and entity slots so subsequent drains cannot mutate `err.partial`.
 					const partialUpdates = new Array(updateCount);
@@ -853,8 +884,7 @@ export function createSmoothAuthority(options) {
 					}
 					const partialEvents = new Array(eventCount);
 					for (let i = 0; i < eventCount; i++) partialEvents[i] = events[i];
-					updateCount = 0;
-					ackCount = 0;
+					completed = true;
 					scratchUpdates.length = 0;
 					scratchAcks.length = 0;
 					scratchEvents.length = 0;
@@ -864,33 +894,14 @@ export function createSmoothAuthority(options) {
 						failures
 					);
 				}
-				if (reentrant) return { updates, acks, events, idle };
-				// Hand out fresh objects: a caller may keep what drain() returned
-				// across ticks, so nothing returned may alias the scratch arrays or
-				// the per-entity slots the next drain overwrites.
-				const outUpdates = new Array(updateCount);
-				for (let i = 0; i < updateCount; i++) {
-					const u = updates[i];
-					outUpdates[i] = { key: u.key, state: u.state, ws: u.ws, commanded: u.commanded };
-					u.state = undefined;
-					u.ws = null;
-				}
-				const outAcks = new Array(ackCount);
-				for (let i = 0; i < ackCount; i++) {
-					const a = acks[i];
-					outAcks[i] = { key: a.key, ws: a.ws, id: a.id, state: a.state };
-					a.state = undefined;
-					a.ws = null;
-				}
-				const outEvents = new Array(eventCount);
-				for (let i = 0; i < eventCount; i++) outEvents[i] = events[i];
 				// Truncate once at the end rather than setting `.length = 0` at the
 				// top of `drain()`, so steady-state ticks keep V8's backing store.
 				if (updates.length !== updateCount) updates.length = updateCount;
 				if (acks.length !== ackCount) acks.length = ackCount;
 				if (events.length !== eventCount) events.length = eventCount;
+				scratchResult.idle = idle;
 				completed = true;
-				return { updates: outUpdates, acks: outAcks, events: outEvents, idle };
+				return scratchResult;
 			} finally {
 				if (reentrant) {
 					eventSink = /** @type {any[]} */ (prevEventSink);
@@ -899,15 +910,10 @@ export function createSmoothAuthority(options) {
 					eventOrdinal = /** @type {number} */ (prevEventOrdinal);
 				} else {
 					if (!completed) {
-						for (let i = 0; i < updateCount; i++) {
-							const u = updates[i];
-							u.state = undefined;
-							u.ws = null;
-						}
-						for (let i = 0; i < ackCount; i++) {
-							const a = acks[i];
-							a.state = undefined;
-							a.ws = null;
+						// An unexpected throw can leave both newly written slots and
+						// last tick's slots for entities the loop never reached.
+						if (!detached) {
+							for (const e of entities.values()) clearEntitySlots(e);
 						}
 						if (scratchUpdates.length !== 0) scratchUpdates.length = 0;
 						if (scratchAcks.length !== 0) scratchAcks.length = 0;

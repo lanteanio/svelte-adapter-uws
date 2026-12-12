@@ -184,6 +184,76 @@ describe('createSmoothAuthority - removeWs reverse index', () => {
 });
 
 describe('createSmoothAuthority - drain results and safety', () => {
+	it('reuses only explicitly borrowed results and keeps the ordinary result detached', () => {
+		const a = createSmoothAuthority({ apply: moveApply });
+		const ws = mockWs();
+		a.ensure('a', ws, { x: 0, y: 0 });
+		const tick = (id, opts) => {
+			a.enqueue('a', [{ id, cmd: { dx: 1, dy: 0 } }]);
+			return a.drain(opts);
+		};
+		const first = tick(1, { reuse: true });
+		const { updates, acks, events } = first;
+		const update = updates[0];
+		const ack = acks[0];
+		const second = tick(2, { reuse: true });
+		expect(second).toBe(first);
+		expect(second.updates).toBe(updates);
+		expect(second.acks).toBe(acks);
+		expect(second.events).toBe(events);
+		expect(second.updates[0]).toBe(update);
+		expect(second.acks[0]).toBe(ack);
+		expect(ack.id).toBe(2);
+		expect(update.state.x).toBe(2);
+
+		const saved = tick(3, { reuse: false });
+		expect(saved).not.toBe(second);
+		expect(saved.updates[0]).not.toBe(update);
+		expect(saved.acks[0]).not.toBe(ack);
+		expect(update.state).toBeUndefined();
+		expect(update.ws).toBeNull();
+		expect(ack.state).toBeUndefined();
+		expect(ack.ws).toBeNull();
+		const latest = tick(4, { reuse: true });
+		expect(latest).toBe(first);
+		const rebound = mockWs();
+		a.ensure('a', rebound, { x: 0, y: 0 });
+		expect(latest.updates[0].ws).toBe(ws);
+		expect(latest.acks[0].ws).toBe(ws);
+		const now = tick(1, { reuse: true });
+		expect(now.updates[0].ws).toBe(rebound);
+		expect(now.acks[0].ws).toBe(rebound);
+		expect(a.removeWs(rebound)).toEqual(['a']);
+		const empty = a.drain({ reuse: true });
+		expect(empty).toBe(first);
+		expect(empty).toEqual({ updates: [], acks: [], events: [], idle: true });
+		expect(saved.acks[0].id).toBe(3);
+		expect(saved.updates[0].state.x).toBe(3);
+	});
+
+	it('keeps failed tick output detached even when the caller opts into reuse', () => {
+		const a = createSmoothAuthority({
+			apply(s, cmd) {
+				if (cmd === 'fail') throw new Error('test failure');
+				return s + 1;
+			}
+		});
+		const ws = mockWs();
+		a.ensure('ok', ws, 0);
+		a.ensure('bad', ws, 0);
+		a.enqueue('ok', [{ id: 1, cmd: 'step' }]);
+		a.enqueue('bad', [{ id: 1, cmd: 'fail' }]);
+		let error;
+		try { a.drain({ reuse: true }); } catch (e) { error = e; }
+		expect(error).toBeInstanceOf(SmoothDrainError);
+		a.remove('bad');
+		a.enqueue('ok', [{ id: 2, cmd: 'step' }]);
+		const next = a.drain({ reuse: true });
+		expect(next.acks[0].id).toBe(2);
+		expect(error.partial.acks[0].id).toBe(1);
+		expect(error.partial.updates[0].state).toBe(1);
+	});
+
 	it('returns fresh result, array and entry objects that later ticks never change', () => {
 		const a = createSmoothAuthority({
 			apply(s, c, ctx) {
@@ -496,7 +566,7 @@ describe('createSmoothAuthority - drain results and safety', () => {
 		expect(partial.events[0].data).toBe('commit-ok');
 	});
 
-	it('isolates re-entrant drain() calls without corrupting outer scratch buffers or event attribution', () => {
+	it.each([false, true])('isolates re-entrant drain() calls and event attribution with reuse=%s', (reuse) => {
 		let innerResult;
 		let authority;
 		let triggered = false;
@@ -509,7 +579,7 @@ describe('createSmoothAuthority - drain results and safety', () => {
 					// Enqueue a fresh command on 'a' (which already committed in the outer drain)
 					// and drain re-entrantly mid-tick.
 					authority.enqueue('a', [{ id: 2, cmd: { dx: 50, tag: 'inner-a' } }]);
-					innerResult = authority.drain();
+					innerResult = authority.drain({ reuse });
 				}
 				ctx.emitEvent('after', { who: ctx.key, tag: c.tag });
 				return { x: s.x + c.dx, y: s.y };
@@ -523,7 +593,7 @@ describe('createSmoothAuthority - drain results and safety', () => {
 		authority.enqueue('a', [{ id: 1, cmd: { dx: 1, tag: 'outer-a' } }]);
 		authority.enqueue('b', [{ id: 10, cmd: { dx: 2, tag: 'outer-b', reenter: true } }]);
 
-		const outerResult = authority.drain();
+		const outerResult = authority.drain({ reuse });
 
 		// Inner and outer results must not share result objects, arrays, or slot entries.
 		expect(innerResult).toBeDefined();
@@ -664,7 +734,7 @@ describe('createSmoothAuthority - drain results and safety', () => {
 		expect(tick3).toEqual({ updates: [], acks: [], events: [], idle: true });
 	});
 
-	it('cleans up scratch arrays, eventSink, written entity slots, and draining flag on unexpected non-SmoothDrainError throws', () => {
+	it.each([false, true])('cleans up slots, eventSink and draining flag on unexpected throws with reuse=%s', (reuse) => {
 		const unexpected = new Error('unexpected mid-drain failure');
 		const a = createSmoothAuthority({
 			apply(s, c, ctx) {
@@ -681,6 +751,9 @@ describe('createSmoothAuthority - drain results and safety', () => {
 
 		// Warm up once; the result it returns must survive the failing drain untouched.
 		const warm = a.drain();
+		a.enqueue('c', [{ id: 1, cmd: { dx: 0, tag: 'c-warm' } }]);
+		const borrowed = a.drain({ reuse: true });
+		expect(borrowed.updates[0].ws).toBe(wsC);
 
 		// Entity 'a' commits (populating scratchUpdates[0], scratchAcks[0], scratchEvents[0]
 		// and eA._update / eA._ack). Entity 'b' emits into eventSink, then throws outside the
@@ -699,7 +772,7 @@ describe('createSmoothAuthority - drain results and safety', () => {
 
 		let caught;
 		try {
-			a.drain();
+			a.drain({ reuse });
 		} catch (err) {
 			caught = err;
 		}
@@ -712,6 +785,13 @@ describe('createSmoothAuthority - drain results and safety', () => {
 		expect(recA._ack.ws).toBeNull();
 		expect(recA._ack.state).toBeUndefined();
 		expect(warm).toEqual({ updates: [], acks: [], events: [], idle: true });
+		// The throw cut the tick short before 'c', whose previous slots
+		// must no longer hold a stale socket or state either.
+		const recC = a.get('c');
+		expect(recC._update.ws).toBeNull();
+		expect(recC._update.state).toBeUndefined();
+		expect(recC._ack.ws).toBeNull();
+		expect(recC._ack.state).toBeUndefined();
 
 		// Restore 'b' and verify subsequent drains succeed cleanly with no leaked events
 		// from eventSink and with scratch reuse active (draining reset to false).
@@ -721,11 +801,11 @@ describe('createSmoothAuthority - drain results and safety', () => {
 			writable: true,
 			value: wsB
 		});
-		a.enqueue('c', [{ id: 1, cmd: { dx: 11, tag: 'c-clean' } }]);
+		a.enqueue('c', [{ id: 2, cmd: { dx: 11, tag: 'c-clean' } }]);
 		const after1 = a.drain();
 		expect(after1).not.toBe(warm);
 		expect(after1.updates).toEqual([{ key: 'c', state: { x: 11, y: 0 }, ws: wsC, commanded: true }]);
-		expect(after1.acks).toEqual([{ key: 'c', ws: wsC, id: 1, state: { x: 11, y: 0 } }]);
+		expect(after1.acks).toEqual([{ key: 'c', ws: wsC, id: 2, state: { x: 11, y: 0 } }]);
 		expect(after1.events.map(e => [e.type, e.data, e.ws === wsC])).toEqual([['evt', 'c-clean', true]]);
 
 		const after2 = a.drain();

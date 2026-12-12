@@ -47,6 +47,14 @@ const authority = createSmoothAuthority<State, number>({
 	metrics: { counter: () => ({ inc: () => {} }) }
 });
 const result: SmoothDrainResult<State> = authority.drain();
+const borrowed = authority.drain({ reuse: true });
+const borrowedX: number = borrowed.updates[0].state.x;
+void borrowedX;
+// @ts-expect-error borrowed tick entries belong to the authority.
+borrowed.acks[0].id = 0;
+// @ts-expect-error borrowed arrays belong to the authority.
+borrowed.updates.length = 0;
+result.updates.length = 0;
 const error = new SmoothDrainError<State>(undefined, result);
 const x: number = error.partial.updates[0].state.x;
 const code: 'SMOOTH_DRAIN_FAILED' = error.code;

@@ -27,6 +27,13 @@ result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use
 `publishWire` with their owner-exclusion and `toAuthor` rules.
 
+By default `authority.drain()` returns fresh arrays and entries you can keep
+across ticks. For a synchronous publisher, `authority.drain({ reuse: true })`
+returns a read-only `SmoothDrainView` backed by the authority's work arrays.
+The next drain, including a default drain, invalidates the view. Copy the
+entries you need before queuing work or awaiting another operation. Re-entrant
+drains and `SmoothDrainError.partial` always have independent storage.
+
 ```js
 // Server: the authoritative command processor + the binary codec.
 import {
