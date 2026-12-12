@@ -307,27 +307,50 @@ describe('every surface hands its control sender to the shared routes', () => {
 		}
 	});
 
-	it('the test server charges its wire-id announces, on both the per-connection and the cohort path', () => {
-		// The harness mirrors the production announces in its own two sites;
-		// an announce sent through the plain outbound helper there is the
-		// ~1.8x under-charge the production sites no longer have.
-		const testing = read('../src/testing.js');
-		expectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id));', 'testing.js ensureWireIdT');
-		// The cohort path builds a single announce, or a wire-id-batch when it
-		// also retires ids, and sends whichever it built through the charged sender.
-		expectStatementBlock(testing, [
-			'const frame = wantsBatch && retireIds !== null && retireIds.length > 0',
-			'? wireIdBatchFrame([[topic, id]], retireIds)',
-			': wireIdAnnounce(topic, id);',
-			'if (sendControlT(ws, frame) === 2) {'
-		], 'testing.js joinCohortT');
-		expectStatementBlock(testing, [
-			'const frame = (pairs.length === 1 && retireIds.length === 0)',
-			'? wireIdAnnounce(pairs[0][0], pairs[0][1])',
-			': wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);',
-			'const res = sendControlT(ws, frame);'
-		], 'testing.js joinCohortsBatchT');
-		expect(testing).not.toMatch(/sendOutboundT\(ws, wireId(Announce|BatchFrame|RetireFrame)\(/);
+	it.runIf(hasUWS)('charges the actual control bytes for individual, shared and grouped wire ids and retirement', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { WS_CONTROL_BUDGET } = await import('../src/runtime/utils/ws-symbols.js');
+		const { connectRealClient } = await import('./helpers/real-runtime.js');
+		const charges = [];
+		const server = await createTestServer({
+			handler: {
+				message(ws) {
+					ws.getUserData()[WS_CONTROL_BUDGET] = (bytes) => { charges.push(bytes); return true; };
+				}
+			}
+		});
+		const clients = [];
+		try {
+			const capability = 'test.billing:1';
+			const codec = { capability, schemaVersion: 1, shared: true, encode: () => Uint8Array.of(7) };
+			const grouped = ['charge:1', 'charge:2'];
+			for (let i = 0; i < 2; i++) {
+				const client = await connectRealClient(server.wsUrl);
+				clients.push(client);
+				client.send({ type: 'hello', caps: [capability, 'wire.id.batch:1', 'hello.ok:1'] });
+				expect(await client.waitFor((f) => f?.type === 'hello-ok', 3000)).toBeTruthy();
+			}
+			const [keeper, peer] = clients;
+			keeper.send({ type: 'subscribe-batch', topics: grouped, ref: 1 });
+			await expect.poll(() => keeper.frames.filter((s) => s.includes('"subscribed"')).length).toBe(2);
+			for (const topic of grouped) server.platform.publishWire(topic, 'snap', {}, codec, { seq: false });
+
+			peer.frames.length = 0;
+			peer.send({ measure: true });
+			peer.send({ type: 'subscribe-batch', topics: [...grouped, 'single', 'shared'], ref: 2 });
+			await expect.poll(() => peer.frames.filter((s) => s.includes('"subscribed"')).length).toBe(4);
+			server.platform.publishWire('single', 'snap', {}, { ...codec, shared: false }, { seq: false });
+			server.platform.publishWire('shared', 'snap', {}, codec, { seq: false });
+			peer.send({ type: 'unsubscribe-batch', topics: ['shared'] });
+			expect(await peer.waitFor((f) => f?.type === 'wire-id-retire', 3000)).toBeTruthy();
+			const controls = peer.frames.filter((s) => s.startsWith('{'));
+			const ids = controls.map((s) => JSON.parse(s).type).filter((type) => type?.startsWith('wire-id'));
+			expect(ids).toEqual(['wire-id-batch', 'wire-id', 'wire-id', 'wire-id-retire']);
+			expect(charges).toEqual(controls.map((s) => controlFrameBytes(s)));
+		} finally {
+			for (const client of clients) client.close();
+			await server.close();
+		}
 	});
 
 	it('the dev plugin answers the JSON game lane through its budgeted sender', () => {

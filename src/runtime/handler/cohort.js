@@ -9,7 +9,7 @@
 // with a real topic, and the cohort subscriptions are deliberately kept out of
 // WS_SUBSCRIPTIONS - they are a transport detail, not logical membership.
 
-import { subscribeToCohort } from '../utils/subscription-topics.js';
+import { subscribeToCohort, sendWireRetirement } from '../utils/subscription-topics.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CAP, WIRE_ID_BATCH_CHUNK_SIZE, wireIdAnnounce, wireIdBatchFrame, wireIdRetireFrame } from '../wire.js';
@@ -191,7 +191,9 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 		const frame = wantsBatch && retireIds !== null && retireIds.length > 0
 			? wireIdBatchFrame([[topic, id]], retireIds)
 			: wireIdAnnounce(topic, id);
-		const sent = sendControl(ws, frame);
+		const sent = retireIds?.length
+			? sendWireRetirement(ws, frame, sendControl, true)
+			: sendControl(ws, frame);
 		if (sent !== CONTROL_DELIVERED) {
 			releaseSharedWireId(topic);
 			if (sent === CONTROL_REFUSED && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
@@ -213,7 +215,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 				if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 				if (!isClosePending(ws) && caps && caps.has(WIRE_ID_BATCH_CAP)) {
-					sendControl(ws, wireIdRetireFrame([retiredId]));
+					sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControl);
 				}
 			}
 			if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
@@ -313,7 +315,9 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 		const frame = (pairs.length === 1 && retireIds.length === 0)
 			? wireIdAnnounce(pairs[0][0], pairs[0][1])
 			: wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);
-		const sent = sendControl(ws, frame);
+		const sent = retireIds.length
+			? sendWireRetirement(ws, frame, sendControl, true)
+			: sendControl(ws, frame);
 		if (sent === CONTROL_DELIVERED) {
 			if (currentAnnounced !== undefined) {
 				for (let i = 0; i < evict.topics.length; i++) currentAnnounced.delete(evict.topics[i]);
@@ -368,7 +372,7 @@ export function leaveSharedCohort(ws, ud, topic, entry, deferRetire = false) {
 		if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 		const subs = ud[WS_SUBSCRIPTIONS];
 		if (!deferRetire && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs)) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-			sendControl(ws, wireIdRetireFrame([retiredId]));
+			sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControl);
 		}
 	}
 	return retiredId;

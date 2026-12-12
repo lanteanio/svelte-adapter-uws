@@ -50,7 +50,7 @@ import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, 
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketTopics } from './utils/subscription-topics.js';
+import { guardSocketTopics, sendWireRetirement } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
@@ -3114,7 +3114,7 @@ if (WS_ENABLED) {
 							else for (let i = 0; i < evicted.length; i++) retiredIds.push(evicted[i]);
 						}
 						if (retiredIds !== null && retiredIds.length > 0 && !isClosePending(ws) && !isSettledSubscriptionRegistry(udSubs) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-							sendControl(ws, wireIdRetireFrame(retiredIds));
+							sendWireRetirement(ws, wireIdRetireFrame(retiredIds), sendControl);
 						}
 						return;
 					}
@@ -3609,6 +3609,7 @@ if (WS_ENABLED) {
 								}
 							}
 						}
+						if (isClosePending(ws) || !wsConnections.has(ws)) return;
 						// Opt-in arm for internal flow control. Presence of the cap
 						// turns the connection window-managed; absence keeps the
 						// immediate send path byte-identical. Only the first hello

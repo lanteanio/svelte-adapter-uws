@@ -179,6 +179,51 @@ for (const surface of ['production', 'testing']) {
 			});
 		}
 
+		it.each(surface === 'production' ? ['client', 'platform', 'held'] : ['client', 'platform'])(
+			'reconnects after a refused wire-id retirement on the %s path', async (pathKind) => {
+				const topic = 'retire-' + ++serial;
+				const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+				const peer = await connect([topic], [codec.capability, 'wire.id.batch:1']);
+				let allow, auth;
+				try {
+					platform.publishWire(topic, 'update', {}, codec);
+					await barrier(peer);
+					expect(peer.binaryFrames).toHaveLength(1);
+					const original = peer.socket.send;
+					let refused = 0;
+					peer.socket.send = function (payload, binary, compress) {
+						if (!binary && typeof payload === 'string' && payload.includes('"wire-id-retire"')) {
+							refused++;
+							return 2;
+						}
+						return original.call(this, payload, binary, compress);
+					};
+					let code;
+					peer.client.ws.once('close', value => { code = value; });
+					if (pathKind === 'held') {
+						const built = fileURLToPath(new URL('./fixture/build/handler/', import.meta.url));
+						({ deliveryAuthorization: auth } = await import(pathToFileURL(path.join(built, 'delivery-authorization.js')).href));
+						const pending = new Promise(resolve => { allow = resolve; });
+						platform.authorizeDelivery(() => pending);
+						platform.send(peer.socket, 'probe', 'held', {});
+						expect(auth.holding).toBe(1);
+					}
+					if (pathKind === 'client') peer.client.send({ type: 'unsubscribe-batch', topics: [topic] });
+					else expect(platform.unsubscribe(peer.socket, topic)).toBe(true);
+					if (allow) {
+						expect(refused).toBe(0);
+						allow(true);
+					}
+					await expect.poll(() => code, { timeout: 3000 }).toBe(1013);
+					expect(refused).toBe(1);
+				} finally {
+					allow?.(true);
+					auth?.reset();
+					await closeAll(peer);
+				}
+			}
+		);
+
 		it('frames compact acknowledgements and a JSON fallback in sequence with and without epochs', async () => {
 			const topic = 'smooth-ack-' + ++serial;
 			const peer = await connect([topic], [SMOOTH_CAPABILITY]);

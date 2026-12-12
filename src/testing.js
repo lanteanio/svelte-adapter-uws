@@ -38,7 +38,7 @@ import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFra
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
+import { guardSocketTopics, subscribeToCohort, sendWireRetirement } from './runtime/utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
@@ -888,11 +888,12 @@ export async function createTestServer(options = {}) {
 	 * sends on a still-open socket.
 	 * @param {any} ws
 	 * @param {string} payload
+	 * @param {any} [receipt]
 	 * @returns {0 | 1 | 2}
 	 */
-	function sendControlStatusT(ws, payload) {
+	function sendControlStatusT(ws, payload, receipt = null) {
 		const abortsBefore = closedWsAbortsT;
-		const result = sendControlT(ws, payload);
+		const result = sendControlT(ws, payload, receipt);
 		if (result !== 2) return CONTROL_DELIVERED_T;
 		if (closedWsAbortsT !== abortsBefore || !wsConnections.has(ws) || isClosePending(ws)) return CONTROL_GONE_T;
 		try {
@@ -1634,7 +1635,10 @@ export async function createTestServer(options = {}) {
 			const frame = wantsBatch && retireIds !== null && retireIds.length > 0
 				? wireIdBatchFrame([[topic, id]], retireIds)
 				: wireIdAnnounce(topic, id);
-			if (sendControlT(ws, frame) === 2) {
+			const status = retireIds?.length
+				? sendWireRetirement(ws, frame, sendControlStatusT, true)
+				: sendControlStatusT(ws, frame);
+			if (status !== CONTROL_DELIVERED_T) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
 					try { if (subscribeToCohort(ws, json)) joinJsonCohortRefT(ud, topic); } catch { closedWsAbortsT++; }
@@ -1655,7 +1659,7 @@ export async function createTestServer(options = {}) {
 					const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 					if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 					if (!isClosePending(ws) && caps && caps.has(WIRE_ID_BATCH_CAP)) {
-						sendControlT(ws, wireIdRetireFrame([retiredId]));
+						sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControlStatusT);
 					}
 				}
 				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
@@ -1737,8 +1741,10 @@ export async function createTestServer(options = {}) {
 			const frame = (pairs.length === 1 && retireIds.length === 0)
 				? wireIdAnnounce(pairs[0][0], pairs[0][1])
 				: wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);
-			const res = sendControlT(ws, frame);
-			if (res !== 2) {
+			const status = retireIds.length
+				? sendWireRetirement(ws, frame, sendControlStatusT, true)
+				: sendControlStatusT(ws, frame);
+			if (status === CONTROL_DELIVERED_T) {
 				if (currentAnnounced !== undefined) {
 					for (let i = 0; i < evict.topics.length; i++) currentAnnounced.delete(evict.topics[i]);
 				}
@@ -1780,7 +1786,7 @@ export async function createTestServer(options = {}) {
 			if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (!deferRetire && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs)) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-				sendControlT(ws, wireIdRetireFrame([retiredId]));
+				sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControlStatusT);
 			}
 		}
 		return retiredId;
@@ -3411,7 +3417,7 @@ export async function createTestServer(options = {}) {
 			if (sharedEntry !== undefined) leaveCohortT(ws, ud, topic, sharedEntry);
 			const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
 			if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-				sendControlT(ws, wireIdRetireFrame(evictedTopicIds));
+				sendWireRetirement(ws, wireIdRetireFrame(evictedTopicIds), sendControlStatusT);
 			}
 			runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			return true;
@@ -4829,7 +4835,7 @@ export async function createTestServer(options = {}) {
 									else for (let i = 0; i < evictedTopicIds.length; i++) retiredIds.push(evictedTopicIds[i]);
 								}
 								if (retiredIds !== null && retiredIds.length > 0 && !isClosePending(ws) && !(wireSubs && isSettledSubscriptionRegistry(wireSubs)) && udWireUnsub[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-									sendControlT(ws, wireIdRetireFrame(retiredIds));
+									sendWireRetirement(ws, wireIdRetireFrame(retiredIds), sendControlStatusT);
 								}
 								return;
 							}
@@ -4861,6 +4867,7 @@ export async function createTestServer(options = {}) {
 										}
 									}
 								}
+								if (isClosePending(ws) || !wsConnections.has(ws)) return;
 								// Opt-in arm for internal flow control, mirroring the
 								// production handler. Only the first hello allocates
 								// the slot and emits the first window; absence of the

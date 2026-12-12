@@ -140,6 +140,34 @@ export function guardSocketTopics(ws) {
 	Object.defineProperty(ws, 'publish', PUBLISH);
 }
 
+/**
+ * An unannounced id can be rolled back, but once the server forgets an id
+ * the peer must also retire it. A dropped retirement leaves the peer with
+ * an entry that can never be reclaimed on this socket. Reconnect to clear
+ * both tables. Account for controls held behind asynchronous delivery.
+ *
+ * @param {any} ws
+ * @param {string} payload
+ * @param {(ws: any, payload: string, receipt: { onDrop: () => void }) => 0 | 1 | 2} sendControl
+ * @param {boolean} [canRollback] An inline retirement commits with its announcement.
+ */
+export function sendWireRetirement(ws, payload, sendControl, canRollback = false) {
+	let committed = false;
+	let dropped = false;
+	function onDrop() {
+		dropped = true;
+		if (!committed || isClosePending(ws)) return;
+		committed = false;
+		try { ws.end(1013, 'Wire id retirement refused'); }
+		catch { /* socket already closed */ }
+	}
+	const status = sendControl(ws, payload, { onDrop });
+	// Control sender status: delivered (including queued), refused, gone.
+	committed = status === 0 || (status === 1 && !canRollback);
+	if (status === 1 || dropped) onDrop();
+	return status;
+}
+
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
 export function subscribeToCohort(ws, topic) {
 	if (isClosePending(ws)) return false;

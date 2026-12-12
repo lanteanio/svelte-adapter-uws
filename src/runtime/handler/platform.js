@@ -7,6 +7,7 @@ import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
 import { isClosePending } from '../utils/close-frame.js';
+import { sendWireRetirement } from '../utils/subscription-topics.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
@@ -2976,9 +2977,9 @@ export const platform = {
 		if (sharedEntry !== undefined) leaveSharedCohort(ws, ud, topic, sharedEntry);
 		const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
 		if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-			sendControl(ws, wireIdRetireFrame(evictedTopicIds));
+			sendWireRetirement(ws, wireIdRetireFrame(evictedTopicIds), sendControl);
 		}
-		runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ws.getUserData()[WS_PLATFORM] });
+		runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 		return true;
 	},
 

@@ -425,6 +425,23 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		expect(state.sharedTopics.size).toBe(0);
 	});
 
+	it('keeps the previous id when an announcement with an inline retirement is refused', () => {
+		const cap = 'unit.inline:1';
+		const topic = 'inline:cell';
+		const previous = 9001;
+		const entry = registerSharedTopic(topic, cap);
+		const ws = makeFakeSocket([cap, WIRE_ID_BATCH_CAP], 2);
+		ws.end = vi.fn();
+		ws._ud[WS_ANNOUNCED_SHARED_IDS] = new Map([[topic, previous]]);
+		ws._ud[WS_SUBSCRIPTIONS].add(topic);
+		state.topicSubscriberCounts.set(topic, 1);
+		cohort.joinSharedCohortsBatch(ws, ws._ud, [{ topic, entry }]);
+		expect(ws.end).not.toHaveBeenCalled();
+		expect(ws._ud[WS_ANNOUNCED_SHARED_IDS].get(topic)).toBe(previous);
+		expect(ws._subs.has(entry.json)).toBe(true);
+		cohort.leaveSharedCohort(ws, ws._ud, topic, entry);
+	});
+
 	it('rolls back every topic in a dropped wire-id-batch chunk to its JSON cohort', () => {
 		const cap = 'unit.drop:1';
 		const t1 = 'drop:a';
