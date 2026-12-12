@@ -224,6 +224,19 @@ export function recoverIsRevoked({ held, wireAuthz, cancelled, topic }) {
 }
 
 /**
+ * Only an unheld programmatic join with no pending grants, no user hooks
+ * (including side-effect hooks) and no matching prefix gate can land now.
+ * An existing attempt may still need a tombstone or a grant recorded.
+ * @param {string} topic
+ * @param {any} hooks
+ * @param {boolean} held
+ * @param {number} pending
+ */
+export function canSubscribeImmediately(topic, hooks, held, pending) {
+	return !held && pending === 0 && !hooks.subscribe && !hooks.subscribeBatch && !hasMatchingPrefixSubscribeGate(topic);
+}
+
+/**
  * Whether a per-connection subscription cap refuses this frame.
  *
  * Scoped to a topic the socket does not already hold: the recover fall-through

@@ -6,7 +6,7 @@ import * as handler from './fixture/src/hooks.ws.platform-contract.js';
 import { platformContractHooks } from './fixture/src/platform-contract-hooks.js';
 
 for (const surface of ['built', 'testing', 'vite']) {
-	(hasUWS || surface === 'vite' ? describe : describe.skip)('closed send result on ' + surface, () => {
+	(hasUWS || surface === 'vite' ? describe : describe.skip)('programmatic sends on ' + surface, () => {
 		let server;
 		beforeAll(async () => {
 			if (surface === 'built') server = await startRealRuntime({ variant: 'platformcontract' });
@@ -23,6 +23,17 @@ for (const surface of ['built', 'testing', 'vite']) {
 		}, 400000);
 		afterAll(async () => { await server?.stop(); });
 
+		it('delivers an immediate publish on a new hookless membership', async () => {
+			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
+			try {
+				const topic = 'join.' + surface;
+				client.send({ type: 'join-and-send', topic });
+				const sent = await client.waitFor(frame => frame?.event === 'immediate' && frame.topic === topic);
+				expect(sent?.parsed.data).toBe(topic);
+				const result = await client.waitFor(frame => frame?.event === 'join-result');
+				expect(result?.parsed.data).toEqual({ removed: true, reason: null, held: 0 });
+			} finally { client.close(); }
+		});
 		it.each(['publish', 'sendTo', 'game', 'advisory'])('contains a socket closed while choosing %s recipients', async (lane) => {
 			const subject = await connectRealClient(server.wsUrl, { headers: server.headers });
 			const observer = await connectRealClient(server.wsUrl, { headers: server.headers });

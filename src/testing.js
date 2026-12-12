@@ -27,7 +27,7 @@ import { invalidRequestTarget, invalidHost } from './runtime/utils/request-targe
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
@@ -3248,8 +3248,9 @@ export async function createTestServer(options = {}) {
 				closedWsAbortsT++;
 				return null;
 			}
-			if (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;
-			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
+			const held = subs.has(topic);
+			if (held && !membershipUnconfirmed(ud, topic)) return null;
+			if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
 			// Track this subscribe across its authorization await. A revocation
 			// landing in that gap cannot remove a subscription that does not exist
 			// yet, so unsubscribe tombstones the in-flight attempt and the landing
@@ -3260,44 +3261,47 @@ export async function createTestServer(options = {}) {
 			// In-flight authorization is bounded before the hook await, the same
 			// bound production applies: pending attempts are live hook work the
 			// landed cap cannot see.
-			if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
-			const token = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateT(ws, topic, 'platform');
-			// A closed socket is a counted abort on the programmatic path.
-			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
-				settlePendingSubscribe(ud, topic, token);
-				closedWsAbortsT++;
-				return null;
-			}
-			if (denial !== null) {
-				// The hook denied, but it may have installed tracked membership
-				// (a plugin join) before deciding, and a revocation may have tombstoned
-				// this attempt mid-await. Settling blindly here left that membership
-				// standing: the held branch below defers to a sibling attempt still in
-				// flight, so when that sibling's hook denies too, every attempt leaves
-				// through this exit and nothing remains to judge the membership.
-				if (settleDeniedSubscribe(ud, topic, token, subs.has(topic)) === 'deny-unwind') {
-					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+			const pending = pendingSubscribeTotal(ud);
+			if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
+			if (!canSubscribeImmediately(topic, handler, held, pending)) {
+				const token = beginPendingSubscribe(ud, topic, held);
+				const denial = await runUserSubscribeGateT(ws, topic, 'platform');
+				// A closed socket is a counted abort on the programmatic path.
+				if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
+					settlePendingSubscribe(ud, topic, token);
+					closedWsAbortsT++;
+					return null;
 				}
-				return denial;
-			}
-			if (subs.has(topic)) {
-				// Held is not enough when this attempt was revoked mid-await and
-				// its own hook installed the membership (a plugin join): read the
-				// provenance, and unwind a grant no live authority backs.
-				const heldVerdict = settleHeldSubscribe(ud, topic, token);
-				if (heldVerdict === 'ack') return null;
-				if (heldVerdict === 'deny-unwind') {
-					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				if (denial !== null) {
+					// The hook denied, but it may have installed tracked membership
+					// (a plugin join) before deciding, and a revocation may have tombstoned
+					// this attempt mid-await. Settling blindly here left that membership
+					// standing: the held branch below defers to a sibling attempt still in
+					// flight, so when that sibling's hook denies too, every attempt leaves
+					// through this exit and nothing remains to judge the membership.
+					if (settleDeniedSubscribe(ud, topic, token, subs.has(topic)) === 'deny-unwind') {
+						unwindRevokedMembership(ws, topic);
+						runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
+					return denial;
 				}
-				return 'FORBIDDEN';
-			}
-			if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, token); return null; }
-			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, token); return 'RATE_LIMITED'; }
-			// Revoked while parked: discard the grant rather than installing it.
-			if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
+				if (subs.has(topic)) {
+					// Held is not enough when this attempt was revoked mid-await and
+					// its own hook installed the membership (a plugin join): read the
+					// provenance, and unwind a grant no live authority backs.
+					const heldVerdict = settleHeldSubscribe(ud, topic, token);
+					if (heldVerdict === 'ack') return null;
+					if (heldVerdict === 'deny-unwind') {
+						unwindRevokedMembership(ws, topic);
+						runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
+					return 'FORBIDDEN';
+				}
+				if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, token); return null; }
+				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, token); return 'RATE_LIMITED'; }
+				// Revoked while parked: discard the grant rather than installing it.
+				if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
+			} else if (isClosePending(ws)) return null;
 			try { ws.subscribe(topic); }
 			catch { closedWsAbortsT++; return null; }
 			addLogicalSubscription(subs, topic);

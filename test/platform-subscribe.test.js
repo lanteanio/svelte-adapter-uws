@@ -38,6 +38,23 @@ describeUWS('platform.subscribe / platform.unsubscribe', () => {
 		server = null;
 	});
 
+	it('lands a hookless join before returning its Promise and allows immediate removal', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { pendingSubscribeTotal } = await import('../src/runtime/utils/ws-symbols.js');
+		let capturedWs;
+		server = await createTestServer({ handler: { open(ws) { capturedWs = ws; } } });
+		const { ws } = await connectClient(server.wsUrl);
+		try {
+			const result = server.platform.subscribe(capturedWs, 'immediate');
+			expect(result).toBeInstanceOf(Promise);
+			expect(server.platform.subscribers('immediate')).toBe(1);
+			expect(pendingSubscribeTotal(capturedWs.getUserData())).toBe(0);
+			expect(server.platform.unsubscribe(capturedWs, 'immediate')).toBe(true);
+			expect(await result).toBeNull();
+			expect(server.platform.subscribers('immediate')).toBe(0);
+		} finally { ws.close(); }
+	});
+
 	it('platform.subscribe runs the user subscribe hook and gates the actual subscription', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		let capturedWs = null;

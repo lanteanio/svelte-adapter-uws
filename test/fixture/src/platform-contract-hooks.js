@@ -101,6 +101,14 @@ export function platformContractHooks(contract) {
 
 	async function message(ws, { data, platform }) {
 		const request = JSON.parse(Buffer.from(data).toString());
+		if (request.type === 'join-and-send') {
+			const granted = platform.subscribe(ws, request.topic);
+			platform.publish(request.topic, 'immediate', request.topic);
+			const removed = platform.unsubscribe(ws, request.topic);
+			const reason = await granted;
+			platform.send(ws, 'contract', 'join-result', { removed, reason, held: platform.subscribers(request.topic) });
+			return;
+		}
 		if (request.type === 'commit-batch') {
 			await platform.subscribe(ws, request.topic);
 			const committed = [];

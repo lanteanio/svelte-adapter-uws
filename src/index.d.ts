@@ -4400,7 +4400,9 @@ export interface Platform {
 	 *
 	 * Returns a `Promise` because the user's subscribe / subscribeBatch
 	 * hook may be async (the framework awaits the hook before inspecting
-	 * its return). Callers must `await` the result.
+	 * its return). A new membership can land synchronously when no subscribe
+	 * hook or matching prefix gate applies and no grant is pending. Callers
+	 * must still `await` the result.
 	 *
 	 * Closed-WS safe: if the socket closes during the awaited hook (or
 	 * before the call, e.g. caller `await`-ed something else first) the

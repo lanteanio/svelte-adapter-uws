@@ -11,7 +11,7 @@ import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
-import { exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
+import { canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelope } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame, wrapHoistedBatchEnvelope } from '../wire.js';
@@ -2504,58 +2504,61 @@ export const platform = {
 		// the wire lanes bound it: a server-side subscribe loop against a slow
 		// hook stacks the same concurrent work a hostile client would, and the
 		// landed cap above cannot see attempts that never land.
-		if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
-		// Track the in-flight subscribe so a revocation landing during the
-		// hook await can cancel it: platform.unsubscribe tombstones the topic
-		// in the pending set and the landing below discards the grant instead
-		// of subscribing (revocation TOCTOU).
-		const pendingToken = beginPendingSubscribe(ud, topic, held);
-		const denial = await runUserSubscribeGate(ws, topic, 'platform');
-		// A closed socket is a counted abort on the programmatic path.
-		if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
-			settlePendingSubscribe(ud, topic, pendingToken);
-			counters.closedWsAborts++;
-			return null;
-		}
-		if (denial !== null) {
-			// The hook denied, but it may have installed tracked membership
-			// (a plugin join) before deciding, and a revocation may have tombstoned
-			// this attempt mid-await. Settling blindly here left that membership
-			// standing: the held branch below defers to a sibling attempt still in
-			// flight, so when that sibling's hook denies too, every attempt leaves
-			// through this exit and nothing remains to judge the membership.
-			if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
-				unwindRevokedMembership(ws, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+		const pending = pendingSubscribeTotal(ud);
+		if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
+		if (!canSubscribeImmediately(topic, wsModule, held, pending)) {
+			// Track the in-flight subscribe so a revocation landing during the
+			// hook await can cancel it: platform.unsubscribe tombstones the topic
+			// in the pending set and the landing below discards the grant instead
+			// of subscribing (revocation TOCTOU).
+			const pendingToken = beginPendingSubscribe(ud, topic, held);
+			const denial = await runUserSubscribeGate(ws, topic, 'platform');
+			// A closed socket is a counted abort on the programmatic path.
+			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
+				settlePendingSubscribe(ud, topic, pendingToken);
+				counters.closedWsAborts++;
+				return null;
 			}
-			return denial;
-		}
-		// Re-check after the await: a concurrent subscribe (wire frame
-		// or another platform.subscribe call) may have raced through
-		// while we awaited the user hook. Idempotent ack and skip the
-		// counter bump in that case.
-		const heldAfter = subs.has(topic);
-		if (heldAfter) {
-			// A revocation may have tombstoned this attempt mid-await while its
-			// OWN hook installed the membership (a plugin join). Read the
-			// provenance rather than acking blindly: ack a surviving attempt or
-			// a fresh post-revoke grant, deny a revoked one - unwinding the
-			// hook-installed membership when no live authority backs it.
-			const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
-			if (heldVerdict === 'ack') return null;
-			if (heldVerdict === 'deny-unwind') {
-				unwindRevokedMembership(ws, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+			if (denial !== null) {
+				// The hook denied, but it may have installed tracked membership
+				// (a plugin join) before deciding, and a revocation may have tombstoned
+				// this attempt mid-await. Settling blindly here left that membership
+				// standing: the held branch below defers to a sibling attempt still in
+				// flight, so when that sibling's hook denies too, every attempt leaves
+				// through this exit and nothing remains to judge the membership.
+				if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
+					unwindRevokedMembership(ws, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return denial;
 			}
-			return 'FORBIDDEN';
-		}
-		if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, pendingToken); return null; }
-		if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, pendingToken); return 'RATE_LIMITED'; }
-		// Revocation tombstone: platform.unsubscribe ran while the hook
-		// awaited, so the grant was revoked before it materialized - discard
-		// it. No further await follows before ws.subscribe, so this single
-		// check covers the whole window.
-		if (!settlePendingSubscribe(ud, topic, pendingToken, true)) return 'FORBIDDEN';
+			// Re-check after the await: a concurrent subscribe (wire frame
+			// or another platform.subscribe call) may have raced through
+			// while we awaited the user hook. Idempotent ack and skip the
+			// counter bump in that case.
+			const heldAfter = subs.has(topic);
+			if (heldAfter) {
+				// A revocation may have tombstoned this attempt mid-await while its
+				// OWN hook installed the membership (a plugin join). Read the
+				// provenance rather than acking blindly: ack a surviving attempt or
+				// a fresh post-revoke grant, deny a revoked one - unwinding the
+				// hook-installed membership when no live authority backs it.
+				const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
+				if (heldVerdict === 'ack') return null;
+				if (heldVerdict === 'deny-unwind') {
+					unwindRevokedMembership(ws, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return 'FORBIDDEN';
+			}
+			if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, pendingToken); return null; }
+			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, pendingToken); return 'RATE_LIMITED'; }
+			// Revocation tombstone: platform.unsubscribe ran while the hook
+			// awaited, so the grant was revoked before it materialized - discard
+			// it. No further await follows before ws.subscribe, so this single
+			// check covers the whole window.
+			if (!settlePendingSubscribe(ud, topic, pendingToken, true)) return 'FORBIDDEN';
+		} else if (isClosePending(ws)) return null;
 		// `ws.subscribe()` throws if the socket closed during the await
 		// above. Under mass-connect / backpressure churn this is the
 		// dominant abort mode (10-15% of connections close mid-setup).
