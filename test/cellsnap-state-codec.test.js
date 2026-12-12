@@ -272,6 +272,70 @@ describe('cellsnap.protocol:1 OP_CELL_BATCH (mixed entries, zero JSON, OOM harde
 		}
 	});
 
+	it('keeps returned frames independent across nested and subsequent cell writes', () => {
+		const t = 1700000010000;
+		const entries = [
+			{ key: 'first', data: { label: 'ready' } },
+			{ key: 'second', data: { __bin: true, x: 1, y: 2, hp: 11 } }
+		];
+		let nested;
+		const frame = encodeCell('cell-batch', { t, entries }, {
+			encodeBinary(state) {
+				if (state.__bin) nested = encodeCell('remove', { key: 'nested' });
+				return encodeUnitBinary(state);
+			}
+		});
+		const later = encodeCell('remove', { key: 'x'.repeat(100) });
+		expect(frame.buffer.byteLength).toBe(frame.byteLength);
+		expect(frame.buffer).not.toBe(later.buffer);
+		expect(decodeCell(nested)).toEqual({ event: 'remove', data: { key: 'nested' } });
+		expect(decodeCell(frame, 1, { refEpochMs: t, decodeBinary: decodeUnitBinary }).data.entries)
+			.toEqual(entries.map(entry => ({ event: 'update', ...entry })));
+	});
+
+	it('rolls back only the partial value when a middle entry needs JSON', () => {
+		const t = 1700000010000;
+		let deep = 1;
+		for (let i = 0; i < 70; i++) deep = [deep];
+		const entries = [
+			{ key: 'a', data: { before: 1 } },
+			{ key: 'b', data: { prefix: 'z'.repeat(500), deep } },
+			{ key: 'c', data: { after: 2 } }
+		];
+		const frame = encodeCell('cell-batch', { t, entries });
+		expect(decodeCell(frame, 1, { refEpochMs: t }).data.entries)
+			.toEqual(entries.map(entry => ({ event: 'update', ...entry })));
+	});
+
+	it('matches the UTF-8 writer for short ASCII, wide lengths and mixed keys', () => {
+		for (const key of ['a'.repeat(127), 'a'.repeat(128), 'a'.repeat(126) + '\u00e9', '\ufeffkey', 'abc\ud83d\ude80']) {
+			const expected = new ByteWriter();
+			expected.u8(OP_CELL_REMOVE);
+			expected.u8(0);
+			expected.str(key);
+			const frame = encodeCell('remove', { key });
+			expect(frame).toEqual(expected.take());
+			expect(decodeCell(frame).data.key).toBe(key);
+		}
+	});
+
+	it('handles batches and binary states larger than the retained writer', () => {
+		const t = 123;
+		const entries = Array.from({ length: 6000 }, (_, i) => ({ entityId: i + 1, data: { x: i, y: -1 } }));
+		const batch = encodeCell('cell-batch', { t, entries });
+		const blob = new Uint8Array(CELL_MAX_BINARY_BYTES).fill(42);
+		const frame = encodeCell('update', { key: 'blob', t, data: {} }, { encodeBinary: () => blob });
+		blob.fill(0);
+		const small = encodeCell('remove', { key: 'end' });
+		expect(batch.length).toBeGreaterThan(65536);
+		const received = decodeCell(batch).data.entries;
+		expect(received).toHaveLength(entries.length);
+		expect(received.at(-1)).toMatchObject(entries.at(-1));
+		expect(decodeCell(frame, 1, { decodeBinary: bytes => [bytes.length, bytes[0], bytes.at(-1)] }).data.data)
+			.toEqual([CELL_MAX_BINARY_BYTES, 42, 42]);
+		expect(decodeCell(small).data.key).toBe('end');
+	});
+
 	it('also accepts split updates + removes arrays for OP_CELL_BATCH', () => {
 		const t = 1700000010000;
 		const payload = encodeCell('cell-batch', {

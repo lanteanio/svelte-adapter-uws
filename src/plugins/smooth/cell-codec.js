@@ -231,15 +231,35 @@ function writeCellIdentity(w, ident) {
 	else w.str(ident.key);
 }
 
+// Field and entity names often fit a single length byte. Write short ASCII
+// names directly, using the ordinary UTF-8 writer for every other string.
+class CellWriter extends ByteWriter {
+	str(s) {
+		if (s.length > 127) return super.str(s);
+		const start = this.len;
+		this._ensure(1 + s.length);
+		for (let i = 0; i < s.length; i++) {
+			const code = s.charCodeAt(i);
+			if (code > 127) return super.str(s);
+			this._buf[start + 1 + i] = code;
+		}
+		this._buf[start] = s.length;
+		this.len += 1 + s.length;
+	}
+}
+
+let spareWriter;
+
 /**
  * Encode one cell frame (`cellsnap.protocol:1`).
  *
  * @param {string} event
  * @param {any} data
- * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean }} [options]
+ * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean } | undefined} options
+ * @param {CellWriter} w
  * @returns {Uint8Array | null}
  */
-function encodeCellInternal(event, data, options) {
+function encodeCellInternal(event, data, options, w) {
 	const encodeBinary = options?.encodeBinary ?? null;
 	const defaultFullT = options?.fullTimestamp === true;
 	switch (event) {
@@ -259,7 +279,8 @@ function encodeCellInternal(event, data, options) {
 				if (bin instanceof Uint8Array) {
 					if (bin.byteLength > CELL_MAX_BINARY_BYTES) return null;
 					if (bin.byteLength > 0) {
-						const w = new ByteWriter(16 + ident.key.length + bin.byteLength);
+						const capacity = 24 + ident.key.length + bin.byteLength;
+						if (capacity > 65536) w = new CellWriter(capacity);
 						w.u8(OP_CELL_BINARY);
 						w.u8(flags);
 						writeCellStamp(w, t, fullT);
@@ -271,7 +292,6 @@ function encodeCellInternal(event, data, options) {
 				}
 			}
 			if (isXY(s)) {
-				const w = new ByteWriter(20 + ident.key.length);
 				w.u8(OP_CELL_XY);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
@@ -281,22 +301,19 @@ function encodeCellInternal(event, data, options) {
 				return w.take();
 			}
 			try {
-				const vw = new ByteWriter(32);
-				writeValue(vw, s, true);
-				const valBytes = vw.take();
-				const w = new ByteWriter(16 + ident.key.length + valBytes.byteLength);
 				w.u8(OP_CELL_VALUE);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				w.bytes(valBytes);
+				writeValue(w, s, true);
 				return w.take();
 			} catch {
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
+				w.len = 0;
+				w.valueNodes = 0;
 			}
 			const json = JSON.stringify(s);
 			if (typeof json !== 'string') return null;
-			const w = new ByteWriter(20 + ident.key.length + json.length);
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
 			writeCellStamp(w, t, fullT);
@@ -308,7 +325,6 @@ function encodeCellInternal(event, data, options) {
 			const ident = resolveCellIdentity(data);
 			if (ident === null) return null;
 			const flags = ident.numeric ? CELL_FLAG_NUMERIC_ID : 0;
-			const w = new ByteWriter(8 + ident.key.length);
 			w.u8(OP_CELL_REMOVE);
 			w.u8(flags);
 			writeCellIdentity(w, ident);
@@ -334,13 +350,14 @@ function encodeCellInternal(event, data, options) {
 				: (rawUpdates !== null ? rawUpdates.length : 0) + (rawRemoves !== null ? rawRemoves.length : 0);
 			if (totalCount === 0 || totalCount > CELL_BATCH_MAX) return null;
 
-			const w = new ByteWriter(16 + totalCount * 16);
+			// Pre-size large batches once without displacing the small reusable writer.
+			const capacity = 16 + totalCount * 16;
+			if (capacity > 65536) w = new CellWriter(capacity);
+			else w._ensure(capacity);
 			w.u8(OP_CELL_BATCH);
 			w.u8(flags);
 			writeCellStamp(w, t, fullT);
 			w.varint(totalCount);
-
-			let valueNodes = 0;
 
 			/** @param {any} entry @param {boolean} forceRemove */
 			const writeEntry = (entry, forceRemove) => {
@@ -375,18 +392,17 @@ function encodeCellInternal(event, data, options) {
 					w.f32(s.y);
 					return true;
 				}
+				const start = w.len;
+				const nodes = w.valueNodes;
 				try {
-					const vw = new ByteWriter(32);
-					vw.valueNodes = valueNodes;
-					writeValue(vw, s, true);
-					const valBytes = vw.take();
-					valueNodes = vw.valueNodes;
 					w.u8(CELL_ENTRY_VALUE | idBit);
 					writeCellIdentity(w, ident);
-					w.bytes(valBytes);
+					writeValue(w, s, true);
 					return true;
 				} catch {
-					// Exceeded wire-value limits: fall back to JSON entry.
+					// Discard this partial entry and its node charges only.
+					w.len = start;
+					w.valueNodes = nodes;
 				}
 				const json = JSON.stringify(s);
 				if (typeof json !== 'string') return false;
@@ -430,12 +446,22 @@ function encodeCellInternal(event, data, options) {
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
 export function encodeCell(event, data, options) {
+	// A getter or application codec can reenter. Only the current call owns
+	// this writer, and take() copies the exact result before we reuse it.
+	const w = spareWriter ?? new CellWriter(128);
+	spareWriter = undefined;
 	try {
-		return encodeCellInternal(event, data, options);
+		return encodeCellInternal(event, data, options, w);
 	} catch {
 		// Any encode failure falls back to JSON for this frame rather than
 		// throwing into publish.
 		return null;
+	} finally {
+		if (w._buf.length <= 65536) {
+			w.len = 0;
+			w.valueNodes = 0;
+			spareWriter = w;
+		}
 	}
 }
 

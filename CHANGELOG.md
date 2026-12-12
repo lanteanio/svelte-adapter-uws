@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CellSnap reuses a bounded scratch buffer and writes structured updates
+  directly into each frame. Encoded payloads still own their bytes.
 - `replay.publish()` returns a `ReplayPublishOutcome` directly. Replace
   boolean checks with `result.outcome`. A platform throw, including a payload
   serialization failure, returns the original `error` with an uncertain
