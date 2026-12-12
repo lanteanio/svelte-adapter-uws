@@ -2,6 +2,7 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
+import { checkRawPublish } from './helpers/raw-publish.js';
 import { variantOut } from './fixture/variants.js';
 
 const suite = hasUWS ? describe : describe.skip;
@@ -37,6 +38,25 @@ suite('delivery authorization in the production runtime', () => {
 		operator.send({ type: 'hold', id, ms });
 		expect(await operator.waitFor(f => f?.event === 'held' && f.data === id)).not.toBeNull();
 	}
+
+	it('refuses private cohort names on a raw publisher in the built handler', async () => {
+		const built = path.join(fileURLToPath(new URL('./fixture', import.meta.url)), variantOut('deliveryauth'));
+		const { platform } = await import(pathToFileURL(path.join(built, 'handler/platform.js')).href);
+		const { subscribeToCohort } = await import(pathToFileURL(path.join(built, 'utils/subscription-topics.js')).href);
+		const reader = await connect('cohort-reader', ['batch'], 'room');
+		const writer = await connect('cohort-writer');
+		try {
+			let source, target;
+			platform.forEachSubscriber('scan', (ws, ud) => { if (ud.id === 'cohort-writer') source = ws; });
+			platform.forEachSubscriber('room', (ws, ud) => { if (ud.id === 'cohort-reader') target = ws; });
+			checkRawPublish(source, target, subscribeToCohort);
+			expect(await reader.waitFor(has('raw-publication'), 2000)).not.toBeNull();
+			expect(reader.frames).not.toContain('forbidden-raw');
+		} finally {
+			reader.close();
+			writer.close();
+		}
+	});
 
 	it('delivers raw socket publishes to ordinary topics in a built handler', async () => {
 		const reader = await connect('raw-reader', ['batch'], 'raw-topic');

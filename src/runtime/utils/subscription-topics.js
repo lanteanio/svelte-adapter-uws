@@ -119,11 +119,10 @@ export function guardSocketSubscribe(ws) {
 }
 
 const transportPublish = new WeakMap();
-const guardedPublishSockets = new WeakSet();
 
 function guardedPublish(topic, message, isBinary, compress) {
 	assertPublishTopic(topic);
-	const publish = transportPublish.get(this) ?? transportPublish.get(Object.getPrototypeOf(this));
+	const publish = transportPublish.get(this);
 	return publish.call(this, topic, message, isBinary, compress);
 }
 
@@ -132,11 +131,13 @@ const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configura
 /** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
 export function guardSocketTopics(ws) {
 	guardSocketSubscribe(ws);
-	if (guardedPublishSockets.has(ws) || typeof ws?.publish !== 'function') return;
-	const owner = Object.hasOwn(ws, 'publish') ? ws : Object.getPrototypeOf(ws);
-	if (!transportPublish.has(owner)) transportPublish.set(owner, owner.publish);
+	if (transportPublish.has(ws)) return;
+	const publish = ws?.publish;
+	if (typeof publish !== 'function') return;
+	// Resolve an inherited transport method once per socket, outside the
+	// publish path. The captured function also marks this socket as guarded.
+	transportPublish.set(ws, publish);
 	Object.defineProperty(ws, 'publish', PUBLISH);
-	guardedPublishSockets.add(ws);
 }
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */

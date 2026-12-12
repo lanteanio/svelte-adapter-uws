@@ -4,6 +4,8 @@
 // and close exactly as the built runtime does.
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { checkRawPublish } from './helpers/raw-publish.js';
+import { subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import { createServer } from 'node:http';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
@@ -165,6 +167,19 @@ describeUWS('authorizeDelivery through createTestServer', () => {
 		server = null;
 		dispose?.();
 		dispose = null;
+	});
+
+	it('refuses private cohort names on a raw publisher in createTestServer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const app = application();
+		server = await createTestServer({ handler: app.handler });
+		const reader = await client(server.wsUrl, { 'x-id': 'reader' });
+		const writer = await client(server.wsUrl, { 'x-id': 'writer' });
+		await subscribed(reader, 'room', 1);
+		await subscribed(writer, 'scan', 2);
+		checkRawPublish(app.sockets.get('writer'), app.sockets.get('reader'), subscribeToCohort);
+		await until(() => reader.frames.includes('raw-publication'));
+		expect(reader.frames).not.toContain('forbidden-raw');
 	});
 
 	it('delivers raw socket publishes to ordinary topics in createTestServer', async () => {
@@ -496,6 +511,20 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		await new Promise((r) => setTimeout(r, 60));
 		return { plugin, server, url: 'ws://127.0.0.1:' + httpServer.address().port + '/ws' };
 	}
+
+	it('refuses private cohort names on a raw publisher in Vite dev', async () => {
+		const app = application();
+		const dev = await bootDev({ current: app.handler });
+		const reader = await client(dev.url, { 'x-id': 'reader' });
+		opened.push(reader);
+		const writer = await client(dev.url, { 'x-id': 'writer' });
+		opened.push(writer);
+		await subscribed(reader, 'room', 1);
+		await subscribed(writer, 'scan', 2);
+		checkRawPublish(app.sockets.get('writer'));
+		await until(() => reader.frames.includes('raw-publication'));
+		expect(reader.frames).not.toContain('forbidden-raw');
+	});
 
 	it('closes a revoked socket with 1013 and leaves a raw socket publish outside the policy', async () => {
 		const app = application();
