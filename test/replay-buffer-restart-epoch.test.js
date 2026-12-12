@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createTestServer } from '../src/testing.js';
+import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import { createReplay } from '../src/plugins/replay/server.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
@@ -76,6 +77,27 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(second, server.platform, topic, firstSeq, 102);
 		expect(second.read(topic, firstSeq, oldEpoch)).toMatchObject({ complete: false, events: [] });
 		expect(second.read(topic, firstSeq, newEpoch)).toMatchObject({ complete: true, seq: firstSeq + 1 });
+	});
+
+	it('fences the outer stamp when a nested failure rotates its ring and platform sync fails', () => {
+		const topic = topicName('handoff-rollback');
+		const first = createReplay();
+		const second = createReplay();
+		const platform = {
+			topicEpoch: () => 42,
+			[WS_SYNC_TOPIC_EPOCH]() { throw new Error('sync unavailable'); },
+			publish(name, event, data) {
+				if (data === 'nested') throw new Error('uncertain');
+				if (data === 'outer') {
+					first.publish(platform, name, event, 'nested');
+					second.publish(platform, name, event, 'replacement');
+				}
+				return true;
+			}
+		};
+		expect(first.publish(platform, topic, 'row', 'outer')).toMatchObject({ outcome: 'committed', seq: 1 });
+		expect(first.seq(topic)).toBe(1);
+		expect(second.read(topic, 1, 42)).toMatchObject({ complete: false, events: [], seq: 1 });
 	});
 
 	it('protects another buffer that starts during platform serialization', async () => {

@@ -66,23 +66,18 @@ let displaced;
 /** @typedef {Delivery & { topic: string, previous: Reservation | null, superseded: boolean }} Reservation */
 /** @type {Reservation | null} */
 let inFlight = null;
-/** @type {Reservation} */
-const outer = { topic: '', epoch: 0, seq: 0, previous: null, superseded: false };
-
-/** @param {string} topic @param {number} epoch @param {number} seq */
-function reserveDelivery(topic, epoch, seq) {
-	if (inFlight !== null) return inFlight = { topic, epoch, seq, previous: inFlight, superseded: false };
-	outer.topic = topic;
-	outer.epoch = epoch;
-	outer.seq = seq;
-	outer.superseded = false;
-	return inFlight = outer;
+/** @param {TopicState} state */
+function reserveDelivery(state) {
+	// The outer ring already holds the in-flight number. A nested call
+	// can revisit this same ring, so it needs an independent stack link.
+	if (inFlight === null) return inFlight = state;
+	return inFlight = { topic: state.topic, epoch: state.epoch, seq: state.seq, previous: inFlight, superseded: false };
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
 	inFlight = current.previous;
-	if (inFlight === null) outer.topic = '';
+	if (current.superseded) current.superseded = false;
 }
 
 /** @param {string} topic @param {number} epoch @param {boolean} add */
@@ -385,7 +380,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & { topic: string, retired: boolean, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -920,6 +915,10 @@ export function createReplay(options = {}) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
+		// A nested failure can rotate the outer ring while its first
+		// send is still on the stack. A provider whose sync failed can
+		// still advertise the old token, so fence it before rotating.
+		if (reservation.previous !== null) displacedGeneration(state.topic, previous, true);
 		state.epoch = vacant && previous === vacantEpoch
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
@@ -947,7 +946,7 @@ export function createReplay(options = {}) {
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
-		const reservation = reserveDelivery(topic, state.epoch, seq);
+		const reservation = reserveDelivery(state);
 		try {
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			notePublished(platform, state, seq, reservation);
@@ -1012,7 +1011,7 @@ export function createReplay(options = {}) {
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, retired: false, previous: null, superseded: false, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1053,7 +1052,8 @@ export function createReplay(options = {}) {
 			overwritten.event = event;
 			overwritten.data = snapshot;
 		}
-		const reservation = reserveDelivery(topic, state.epoch, next);
+		const reservation = reserveDelivery(state);
+		let result;
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
 			// instead of letting platform.publish allocate an independent
@@ -1062,9 +1062,8 @@ export function createReplay(options = {}) {
 			// instances once a shared backend is the authority), so a resuming
 			// client gap-fills its live _lastSeq against the wrong offsets and
 			// duplicates or drops events.
-			const result = publishFn.call(platform, topic, event, data, { seq: next, epoch: state.epoch });
+			result = publishFn.call(platform, topic, event, data, { seq: next, epoch: state.epoch });
 			notePublished(platform, state, next, reservation);
-			return committed(next, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
 			if (stillCurrent && state.seq === next) {
@@ -1084,6 +1083,7 @@ export function createReplay(options = {}) {
 		} finally {
 			releaseDelivery(reservation);
 		}
+		return committed(next, result);
 	}
 
 	/** @type {ReplayBuffer} */
