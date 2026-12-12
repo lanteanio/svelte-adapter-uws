@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TypeScript accepts async `open`, `message`, `drain` and `close` handlers
+  on both the server and `createTestServer`. Existing synchronous callbacks
+  keep their return types. Hook scheduling is unchanged.
+
 - Startup rejects values other than 0 or 1 for `PROXY_PROTOCOL`, `WS_DEBUG`,
   `RESTART_ON_STATE_DIVERGENCE` and `SSL_WATCH`. `RECONNECT_DISPERSAL_MS`
   requires a nonnegative safe decimal integer.
