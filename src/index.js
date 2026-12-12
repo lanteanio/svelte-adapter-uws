@@ -1008,7 +1008,8 @@ export default function (opts = {}) {
 				});
 			}
 
-			// Write the WebSocket handler module
+			// The bridge always imports this entry. Without a user module it is intentionally empty.
+			let emptyHandler = !websocket;
 			if (websocket) {
 				// If the Vite plugin was used, ws-handler.js is already in the
 				// writeServer output - built through the same Vite pipeline as
@@ -1055,6 +1056,7 @@ export default function (opts = {}) {
 						);
 					} else {
 						// No handler found - use built-in default (subscribe/unsubscribe only)
+						emptyHandler = true;
 						writeFileSync(`${tmp}/ws-handler.js`, DEFAULT_WS_HANDLER);
 						builder.log.minor('WebSocket enabled (built-in handler)');
 					}
@@ -1255,6 +1257,11 @@ export default function (opts = {}) {
 			// will get included in the bundled code.
 			const bundle = await rollup({
 				input,
+				onwarn(warning, warn) {
+					if (emptyHandler && warning.code === 'EMPTY_BUNDLE' &&
+						warning.names?.length === 1 && warning.names[0] === 'ws-handler') return;
+					warn(warning);
+				},
 				external: [
 					// dependencies could have deep exports, so we need a regex
 					...Object.keys(pkg.dependencies || {}).map((d) => new RegExp(`^${d}(\\/.*)?$`)),
