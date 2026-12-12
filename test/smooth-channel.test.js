@@ -373,21 +373,33 @@ describe('frame-arrival stall', () => {
 
 describe('interpolation playback between wire frames', () => {
 	it('remote motion renders on frames between packets, not only on arrival', async () => {
-		const t = makeTransport();
-		const ch = makeChannel(t);
-		await flush();
+		// Advance both clocks and the display together. A delayed host timer
+		// can otherwise skip the entire movement between two callbacks.
+		vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() } });
+		vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 16));
 		const xs = [];
-		ch.onFrame((_local, r) => {
-			const o = r.get('other');
-			if (o && typeof o.x === 'number') xs.push(o.x);
-		});
-		// Two stamped samples 80ms apart, then wire silence: everything the
-		// loop paints after the second arrival is pure interpolation playback.
-		const base = Date.now();
-		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 0, y: 0 } }, t: base });
-		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 100, y: 0 } }, t: base + 80 });
-		await flush(250);
-		ch.destroy();
+		let ch;
+		try {
+			const t = makeTransport();
+			ch = makeChannel(t);
+			await vi.advanceTimersByTimeAsync(15);
+			ch.onFrame((_local, r) => {
+				const o = r.get('other');
+				if (o && typeof o.x === 'number') xs.push(o.x);
+			});
+			// Two stamped samples 80ms apart, then wire silence: everything the
+			// loop paints after the second arrival is pure interpolation playback.
+			const base = Date.now();
+			MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 0, y: 0 } }, t: base });
+			MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 100, y: 0 } }, t: base + 80 });
+			await vi.advanceTimersByTimeAsync(250);
+		} finally {
+			ch?.destroy();
+			vi.unstubAllGlobals();
+			resetRuntimeEnv();
+			vi.useRealTimers();
+		}
 		// The two arrival-dirty renders alone can advance the position at most
 		// once; playback must sweep it forward across many display frames.
 		let advances = 0;
