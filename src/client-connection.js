@@ -452,7 +452,7 @@ function createFrameState(debug) {
 				if (msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
 				if (msg.lease && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number') {
 					frames.leaseActive = true;
-					frames.lease = { count: msg.lease.count, expiresAt: now() + msg.lease.ttlMs };
+					frames.lease = { count: msg.lease.count, expiresAt: monotonicNow() + msg.lease.ttlMs };
 				}
 				return true;
 			}
@@ -465,7 +465,7 @@ function createFrameState(debug) {
 			if (msg.type === 'lease' && typeof msg.count === 'number' && typeof msg.ttlMs === 'number') {
 				// A fresh window from the server, with an absolute deadline.
 				frames.leaseActive = true;
-				frames.lease = { count: msg.count, expiresAt: now() + msg.ttlMs };
+				frames.lease = { count: msg.count, expiresAt: monotonicNow() + msg.ttlMs };
 				return true;
 			}
 			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {

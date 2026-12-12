@@ -9,7 +9,7 @@
 // `withTopics` declaration at the bottom is what links it in.
 import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
-import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
+import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame, utf8ByteLength } from './client-connection.js';
 
@@ -223,7 +223,7 @@ function createTopicPlane(connection, link) {
 	let _onFlowDegraded = null;
 
 	function _flowFresh() {
-		return _flowAvail > 0 && now() < _flowExpiresAt;
+		return _flowAvail > 0 && monotonicNow() < _flowExpiresAt;
 	}
 	function _setFlowDegraded(d) {
 		if (d === _flowDegraded) return;

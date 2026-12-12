@@ -14,6 +14,7 @@
 //     re-grant drains the queue and flips it back to false.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 // - Mock WebSocket -----------------------------------------------------------
 
@@ -116,6 +117,32 @@ describe('adapter client send gate (production-wired)', () => {
 	afterEach(() => {
 		try { conn.close(); } catch { /* already closed */ }
 		MockWebSocket._last = null;
+	});
+
+	it.each(['hello-ok', 'lease'])('expires a %s grant by elapsed time across wall-clock steps', async (kind) => {
+		let wall = 50_000;
+		let mono = 100;
+		setRuntimeEnv({ clock: { now: () => wall, monotonic: () => mono } });
+		try {
+			const lease = { count: 100, ttlMs: 200 };
+			if (kind === 'hello-ok') sock._receive({ type: kind, lease });
+			else openWindow(sock, lease.count, lease.ttlMs);
+
+			wall += 3_600_000;
+			mono = 299;
+			await subscribeOne(conn, 'within');
+			expect(countSent(sock, 'subscribe')).toBe(1);
+
+			wall -= 7_200_000;
+			mono = 300;
+			await subscribeOne(conn, 'expired');
+			expect(countSent(sock, 'subscribe')).toBe(1);
+			expect(countSent(sock, 'request-n')).toBe(1);
+			sock._receive({ type: 'lease', ...lease });
+			expect(countSent(sock, 'subscribe')).toBe(2);
+		} finally {
+			resetRuntimeEnv();
+		}
 	});
 
 	it('runs the immediate send path until the server honours the cap', async () => {

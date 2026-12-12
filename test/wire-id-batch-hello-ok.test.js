@@ -630,6 +630,32 @@ describe('in-process testing.js surface: hello-ok, unsubscribe-batch, wire-id-ba
 		expect(retire.ids).toHaveLength(3);
 	});
 
+	it.each([{ caps: [] }, { caps: [WIRE_ID_BATCH_CAP] }])('moves a live subscription between shared cohorts on repeated hello ($caps)', async ({ caps }) => {
+		const codec = sharedCodec();
+		const topic = 'grid:cell:12';
+		server = await createTestServer({});
+		const peer = await connectRaw(server.wsUrl);
+		openSockets.push(peer);
+		const hello = async (enabled, count) => {
+			const next = [HELLO_OK_CAP, ...caps];
+			if (enabled) next.push(codec.capability);
+			peer.ws.send(JSON.stringify({ type: 'hello', caps: next }));
+			await until(() => peer.json.filter((f) => f.type === 'hello-ok').length === count);
+		};
+		await hello(true, 1);
+		peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+		await until(() => peer.json.some((f) => f.type === 'subscribed'));
+		const publish = (v) => server.platform.publishWire(topic, 'snap', { v }, codec, { seq: false });
+		publish(1);
+		await hello(false, 2);
+		publish(2);
+		await hello(true, 3);
+		publish(3);
+		await hello(true, 4);
+		expect(peer.json.filter((f) => f.event === 'snap').map((f) => f.data.v)).toEqual([2]);
+		expect(peer.binary.map((frame) => parseBinaryFrame(frame).payload[0])).toEqual([1, 3]);
+	});
+
 	it('hoists topic (and event) in publishBatched only for batch.hoist:1 peers', async () => {
 		server = await createTestServer({});
 		const hoisted = await connectRaw(server.wsUrl);

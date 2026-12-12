@@ -4845,7 +4845,7 @@ export async function createTestServer(options = {}) {
 								let leaseGrantT = null;
 								let leaseSlotT = null;
 								if (caps.has('lease') && !helloUd[WS_LEASE]) {
-									const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
+									const window = createLeaseState({ now: monotonicNow, requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 									window.grant();
 									const slot = { gate: window, saturation: 0, regrant: false };
 									helloUd[WS_LEASE] = slot;

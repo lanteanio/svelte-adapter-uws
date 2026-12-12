@@ -787,7 +787,7 @@ export function createCapCounts() {
 // (by advertising the matching capability token) is handed a window: a count
 // of permitted flow-controlled frames and an absolute deadline. The deadline
 // is fixed at the moment the window is granted (the clock reading taken then,
-// plus a duration), and is compared against the wall clock on every check - it
+// plus a duration), and is compared against a monotonic clock on every check - it
 // is never a decremented countdown, so a stalled event loop can never silently
 // extend a window. When the window is spent or expired, further requests queue
 // up to a bound; past the bound they are refused. A re-grant resets the window
@@ -815,7 +815,7 @@ export const MAX_QUEUED_REQUESTS = 256;
  * @param {{ requestCount: number, ttlMs: number, maxQueue?: number, now?: () => number }} opts
  *   `requestCount` / `ttlMs` size the window applied by `grant()`; `maxQueue`
  *   bounds the queue depth (default {@link MAX_QUEUED_REQUESTS}); `now` is an
- *   injectable clock reader (default `Date.now`) so tests drive time.
+ *   injectable monotonic clock reader (default `performance.now` when available).
  * @returns {{
  *   grant(count?: number, ttlMs?: number): void,
  *   live(): boolean,
@@ -830,7 +830,9 @@ export const MAX_QUEUED_REQUESTS = 256;
  * }}
  */
 export function createLeaseState(opts) {
-	const now = (opts && opts.now) || Date.now;
+	const now = opts?.now ?? (typeof globalThis.performance?.now === 'function'
+		? () => globalThis.performance.now()
+		: Date.now);
 	const maxQueue = opts && typeof opts.maxQueue === 'number' ? opts.maxQueue : MAX_QUEUED_REQUESTS;
 	const defaultCount = opts && typeof opts.requestCount === 'number' ? opts.requestCount : 0;
 	const defaultTtl = opts && typeof opts.ttlMs === 'number' ? opts.ttlMs : 0;

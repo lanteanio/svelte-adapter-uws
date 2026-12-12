@@ -12,7 +12,7 @@
 //      fully gated session never lets an internal accounting token reach a
 //      frame the app surface can read.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
 	createLeaseState,
 	leasePressureValue,
@@ -29,6 +29,24 @@ import {
 // ---------------------------------------------------------------------------
 
 describe('per-connection send gate state machine', () => {
+	it('uses elapsed time for lease deadlines by default', () => {
+		const wall = vi.spyOn(Date, 'now').mockReturnValue(50_000);
+		const mono = vi.spyOn(performance, 'now').mockReturnValue(100);
+		try {
+			const gate = createLeaseState({ requestCount: 3, ttlMs: 200 });
+			gate.grant();
+			wall.mockReturnValue(3_600_000);
+			mono.mockReturnValue(299);
+			expect(gate.live()).toBe(true);
+			wall.mockReturnValue(0);
+			mono.mockReturnValue(300);
+			expect(gate.live()).toBe(false);
+		} finally {
+			mono.mockRestore();
+			wall.mockRestore();
+		}
+	});
+
 	it('grants an absolute deadline from the grant instant, not a countdown', () => {
 		let clock = 1000;
 		const now = () => clock;

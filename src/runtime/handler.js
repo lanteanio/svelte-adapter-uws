@@ -3617,7 +3617,7 @@ if (WS_ENABLED) {
 							// The worker saturation scalar therefore comes from the
 							// client's reported backlog on request-n, not this mirror.
 							const g = grantSizeFor(ws);
-							const window = createLeaseState({ requestCount: g.count, ttlMs: g.ttlMs });
+							const window = createLeaseState({ now: monotonicNow, requestCount: g.count, ttlMs: g.ttlMs });
 							window.grant();
 							const slot = { gate: window, saturation: 0, saturationTick: -1, regrant: false };
 							ud[WS_LEASE] = slot;

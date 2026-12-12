@@ -6100,7 +6100,7 @@ export default function uws(options = {}) {
 										/** @type {{ count: number, ttlMs: number } | undefined} */
 										let leaseGrantV;
 										if (caps.has('lease') && !ud[WS_LEASE]) {
-											const gate = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
+											const gate = createLeaseState({ now: monotonicNow, requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 											gate.grant();
 											ud[WS_LEASE] = { gate, saturation: 0 };
 											leaseGrantV = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
