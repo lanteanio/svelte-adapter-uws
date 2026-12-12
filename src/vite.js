@@ -3334,9 +3334,18 @@ export default function uws(options = {}) {
 		const ownsNode = node => !state.closed && lifecycleState === state && state.server.config.server.hmr !== false && !!node?.id &&
 			(state.activeLoad?.generation === state.generation ||
 				(state.activeDepsGeneration === state.generation && state.activeDeps?.has(node.id)));
+		// The handler binding each invalidating fetch started under. A fetch
+		// that started before the handler bound its dependencies can settle
+		// as a racing re-evaluation; one that started after it is a newer
+		// evaluation someone imported on purpose, such as a plugin reloading
+		// its own virtual module.
+		const fetchBindings = new Map();
 		async function joinIdenticalLeafFetch(url, ...args) {
+			const binding = state.depsBinding;
 			const result = await fetchModule.call(this, url, ...args);
-			if (result?.invalidate !== true || !ownsNode(result)) return result;
+			if (result?.invalidate !== true) return result;
+			if (typeof result.id === 'string') fetchBindings.set(result.id, binding);
+			if (!ownsNode(result)) return result;
 			const graphNode = graph.getModuleById?.(result.id) ?? graph.urlToModuleMap?.get(result.url);
 			const leaf = !!graphNode && (graphNode.importedModules?.size ?? 0) === 0 && (graphNode.dynamicImportedModules?.size ?? 0) === 0;
 			const current = leaf && evaluated.getModuleById?.(result.id);
@@ -3344,13 +3353,18 @@ export default function uws(options = {}) {
 			if (!promise || current.meta?.code !== result.code) return result;
 			let fulfilled = false;
 			try { await promise; fulfilled = true; } catch { /* a rejected evaluation must run again */ }
-			if (fulfilled && ownsNode(current) && current.promise === promise && current.meta?.code === result.code) return { ...result, invalidate: false };
+			if (fulfilled && ownsNode(current) && current.promise === promise && current.meta?.code === result.code) {
+				fetchBindings.delete(result.id);
+				return { ...result, invalidate: false };
+			}
 			return result;
 		}
 		if (typeof fetchModule === 'function') environment.fetchModule = joinIdenticalLeafFetch;
 		const originalInvalidate = evaluated.invalidateModule;
 		function invalidateModule(node) {
 			const previousExports = node?.exports;
+			const fetchBinding = node?.id ? fetchBindings.get(node.id) : undefined;
+			if (node?.id) fetchBindings.delete(node.id);
 			const result = originalInvalidate.call(this, node);
 			if (state.closed || lifecycleState !== state || !node?.id) return result;
 			const activeLoad = state.activeLoad;
@@ -3360,7 +3374,7 @@ export default function uws(options = {}) {
 				return result;
 			}
 			if (previousExports !== undefined && state.activeDepsGeneration === state.generation &&
-				state.activeDeps?.get(node.id) === previousExports) {
+				state.activeDeps?.get(node.id) === previousExports && fetchBinding !== state.depsBinding) {
 				const generation = state.generation;
 				const splitKey = `${generation}:${node.id}`;
 				const reconciling = state.reconcilingSplits ??= new Set();
@@ -3578,6 +3592,7 @@ export default function uws(options = {}) {
 			}
 			state.activeDeps = deps;
 			state.activeDepsGeneration = generation;
+			state.depsBinding = (state.depsBinding ?? 0) + 1;
 			await enqueueLifecycle(state, async () => {
 				if (!isCurrent(state, generation)) return;
 				const handlers = extractHandlers(mod);
@@ -4035,6 +4050,17 @@ export default function uws(options = {}) {
 			const affected = (forwarded && affectsLegacyHandler(state.server, state, file)) || pending.some(entry =>
 				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
 			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
+			if (affected && state.active && !forwarded) {
+				// A reload of the loaded handler is in flight and the edit reaches
+				// its graph. Vite has invalidated the edited module and its
+				// importers, so a new reload re-evaluates only those; it imports
+				// once the fetches started so far settle, so it cannot join a
+				// stale one. Rebuilding the whole graph would give every other
+				// module, and the state it holds, a new instance.
+				const fetches = environment.runner?.concurrentModuleNodePromises;
+				void reloadHandlers(state, Promise.allSettled(fetches instanceof Map ? [...fetches.values()] : []));
+				return;
+			}
 			if (affected || initial) {
 				markSupersededFetches(state, environment.runner);
 				environment.moduleGraph.invalidateAll();

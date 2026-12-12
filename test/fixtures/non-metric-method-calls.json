@@ -11,7 +11,7 @@
 	"src/sim.js": ["actual.set","authRegistry.set","binaryPayloadMeta.set","byWorker.set","conn.textPayloadMeta.set","connections.set","minted.set","originators.set","payloadRefs.set","pendingResolvers.set","socketIds.set","sockets.set","tracker.closedSentCounts.set","tracker.connections.set","workers.set"],
 	"src/trace-context.js": ["carrier.set"],
 	"src/vite-handler-watch.js": ["native.set","parents.set","records.set","revisions.set"],
-	"src/vite.js": ["coalescedV.set","connectionClosers.set","counts.set","deps.set","devSnapshots.set","egressEvictWarnAtV.set","egressWarnAtV.set","environmentStates.set","invalidatedMidEvaluation.set","loadTimeExports.set","observations.set","originals.set","pending.set","pendingUpgradeHeaders.set","perTenant.set","perTopic.set","platformOwners.set","resumeBuffersV.set","selected.set","subscriptionOwners.set","subscriptions.set","wsWrappers.set"],
+	"src/vite.js": ["coalescedV.set","connectionClosers.set","counts.set","deps.set","devSnapshots.set","egressEvictWarnAtV.set","egressWarnAtV.set","environmentStates.set","fetchBindings.set","invalidatedMidEvaluation.set","loadTimeExports.set","observations.set","originals.set","pending.set","pendingUpgradeHeaders.set","perTenant.set","perTopic.set","platformOwners.set","resumeBuffersV.set","selected.set","subscriptionOwners.set","subscriptions.set","wsWrappers.set"],
 	"src/runtime/cookies.js": ["api.set","outgoing.set"],
 	"src/runtime/divergence-diagnostics.js": ["byThread.set","records.set","streams.set"],
 	"src/runtime/index.js": ["completedDivergenceDiagnostics.set","divergenceCollections.set","entry.reports.set","workers.set"],

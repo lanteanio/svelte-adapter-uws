@@ -654,6 +654,175 @@ export function authenticate() { return Response.json(state); }
 		}
 	});
 
+	// A live-module framework: the handler imports a generated registry for
+	// its side effects, and the registry loads each live module lazily. On a
+	// save the framework re-imports the registry and the edited module, keeps
+	// the previous module when the new one fails, and handles the update.
+	function liveRegistry(key) {
+		let vite;
+		return {
+			name: 'test-live-registry',
+			enforce: 'pre',
+			configureServer(server) { vite = server; },
+			resolveId(id) { if (id === '/@test-registry') return '\0test-registry'; },
+			load(id) {
+				if (id !== '\0test-registry') return;
+				return `const box = globalThis[${JSON.stringify(key)}];\nbox.loadLive = () => import('/live.js');\n`;
+			},
+			async hotUpdate({ file }) {
+				if (this.environment.name !== 'ssr' || path.basename(file) !== 'live.js') return;
+				const graph = vite.environments.ssr.moduleGraph;
+				for (const mod of graph.getModulesByFile(file) ?? []) graph.invalidateModule(mod);
+				const registry = graph.getModuleById('\0test-registry');
+				if (registry) graph.invalidateModule(registry);
+				const box = globalThis[key];
+				const previous = box.live;
+				try {
+					await vite.environments.ssr.runner.import('/@test-registry');
+					box.live = await vite.environments.ssr.runner.import('/live.js');
+				} catch {
+					box.live = previous;
+				}
+				box.saves++;
+				// Work the reload started gets a moment to begin before Vite continues.
+				await delay(50);
+				return [];
+			}
+		};
+	}
+	const liveSource = version => `import { state } from './shared.js';\nexport { state };\nexport const version = ${version};\n`;
+	const registryHandler = key => `
+import '/@test-registry';
+const box = globalThis[${JSON.stringify(key)}];
+box.handlerLoads++;
+await new Promise(resolve => setTimeout(resolve, 300));
+const current = async () => box.live ??= await box.loadLive();
+export async function open(ws) { const live = await current(); ws.send(JSON.stringify({ state: live.state, version: live.version })); }
+export async function message(ws, { data }) {
+	const live = await current();
+	if (Buffer.from(data).toString() === 'increment') live.state.count++;
+	ws.send(JSON.stringify({ state: live.state, version: live.version }));
+}
+`;
+	async function liveRegistryFixture() {
+		const key = 'uws-live-registry:' + crypto.randomUUID();
+		const box = globalThis[key] = { handlerLoads: 0, saves: 0 };
+		const fixture = await createFixture(true, registryHandler(key), undefined, [liveRegistry(key)]);
+		const writeLive = source => saveSource(path.join(fixture.server.config.root, 'live.js'), source);
+		await writeLive(liveSource(1));
+		return { fixture, box, writeLive, close: async () => { try { await fixture.close(); } finally { delete globalThis[key]; } } };
+	}
+	async function read(client, command = 'read') {
+		client.socket.send(command);
+		return client.next();
+	}
+
+	it('leaves a registry re-import of a good live-module save to the framework', async () => {
+		const { fixture, box, writeLive, close } = await liveRegistryFixture();
+		try {
+			const client = await fixture.connect();
+			assert.equal(client.initial.version, 1);
+			assert.equal((await read(client, 'increment')).state.count, 1);
+			const shared = client.initial.state.id;
+			assert.equal((await fixture.http()).state.id, shared);
+			const loads = box.handlerLoads;
+			await delay(100);
+			await writeLive(liveSource(2));
+			await waitFor(() => assert.ok(box.saves >= 1));
+			await waitFor(async () => assert.equal((await read(client)).version, 2));
+			// Anything the adapter would start for the save has begun by now.
+			await delay(500);
+			assert.equal(box.handlerLoads, loads, 'The save must not reload the handler');
+			assert.equal(client.socket.readyState, WebSocket.OPEN, 'The save must not close connections');
+			assert.deepEqual((await read(client)).state, { id: shared, count: 1 });
+			assert.deepEqual((await fixture.http()).state, { id: shared, count: 1 }, 'The shared module must keep its one evaluation');
+		} finally { await close(); }
+	});
+
+	it('keeps the previous live module and HTTP on one shared instance after a broken registry save', async () => {
+		const { fixture, box, writeLive, close } = await liveRegistryFixture();
+		try {
+			const client = await fixture.connect();
+			assert.equal((await read(client, 'increment')).state.count, 1);
+			const shared = client.initial.state.id;
+			await delay(100);
+			await writeLive(liveSource(2) + 'export const broken = (() => {;\n');
+			await waitFor(() => assert.ok(box.saves >= 1));
+			await delay(500);
+			const kept = await waitFor(async () => {
+				const fresh = await fixture.connect();
+				assert.equal(fresh.initial.version, 1);
+				return fresh;
+			});
+			assert.deepEqual(kept.initial.state, { id: shared, count: 1 });
+			assert.deepEqual((await fixture.http()).state, { id: shared, count: 1 }, 'HTTP must read the instance the kept module uses');
+			await delay(100);
+			await writeLive(liveSource(3));
+			await waitFor(async () => assert.equal((await read(kept)).version, 3));
+			assert.deepEqual((await read(kept)).state, { id: shared, count: 1 });
+			assert.deepEqual((await fixture.http()).state, { id: shared, count: 1 });
+		} finally { await close(); }
+	});
+
+	it('follows an edit during a pending handler reload without rebuilding the module graph', async () => {
+		const key = 'uws-pending-reload:' + crypto.randomUUID();
+		const box = globalThis[key] = { evaluations: 0 };
+		box.first = new Promise(resolve => { box.releaseFirst = resolve; });
+		box.rest = new Promise(resolve => { box.releaseRest = resolve; });
+		const handler = (version, held) => `
+${held ? "import { value } from './dependency.js';" : 'const value = 0;'}
+import { state } from './shared.js';
+${held ? `const box = globalThis[${JSON.stringify(key)}];
+const evaluation = ++box.evaluations;
+box.started = evaluation;
+await (evaluation === 1 ? box.first : box.rest);` : ''}
+export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, value })); }
+`;
+		const fixture = await createFixture(true, handler(1, false), undefined, [{
+			// The framework handles these updates; Vite sends the SSR runner none.
+			name: 'handled-ssr-updates',
+			hotUpdate({ file }) { if (this.environment.name === 'ssr' && path.basename(file) === 'dependency.js') return []; }
+		}]);
+		const root = fixture.server.config.root;
+		const graph = fixture.server.environments.ssr.moduleGraph;
+		const invalidateAll = graph.invalidateAll;
+		let rebuilds = 0;
+		graph.invalidateAll = function (...args) { rebuilds++; return invalidateAll.apply(this, args); };
+		try {
+			const first = await fixture.connect();
+			assert.equal(first.initial.handler, 1);
+			await saveSource(path.join(root, 'dependency.js'), 'export const value = 1;\n');
+			await delay(100);
+			// The runner re-imports the edited handler first. Invalidating it
+			// while that import is held makes the adapter's own import evaluate
+			// it again, and that one is held as well: a reload of a loaded
+			// handler is pending.
+			await fixture.writeHandlerSource(handler(2, true));
+			await waitFor(() => assert.equal(box.started, 1));
+			for (const mod of graph.getModulesByFile(path.join(root, 'handler.js').replaceAll('\\', '/')) ?? []) graph.invalidateModule(mod);
+			box.releaseFirst();
+			await waitFor(() => assert.equal(box.started, 2));
+			const shared = (await fixture.http()).state.id;
+			await saveSource(path.join(root, 'dependency.js'), 'export const value = 2;\n');
+			await delay(300);
+			box.releaseRest();
+			const current = await waitFor(async () => {
+				const client = await fixture.connect();
+				assert.equal(client.initial.handler, 2);
+				assert.equal(client.initial.value, 2);
+				return client;
+			}, 8000);
+			assert.equal(rebuilds, 0, 'The edit must not rebuild the whole module graph');
+			assert.equal(current.initial.state.id, shared);
+			assert.equal((await fixture.http()).state.id, shared);
+		} finally {
+			box.releaseFirst();
+			box.releaseRest();
+			graph.invalidateAll = invalidateAll;
+			try { await fixture.close(); } finally { delete globalThis[key]; }
+		}
+	});
+
 	it('follows a handler dependency edit when runner HMR is disabled', async () => {
 		const fixture = await createFixture(false, lifecycleHandler(1), undefined, [{
 			name: 'delayed-watch-change',
