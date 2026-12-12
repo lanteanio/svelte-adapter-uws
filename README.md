@@ -2047,6 +2047,33 @@ primitive.
 **In the adapter repository**, run `npm exec vitest -- run test/game-cluster-policy.test.js test/game-cluster-policy-real.test.js`;
 the second suite boots the refused multi-home and the allowed single-home topologies.
 
+### Clocks, ordering and randomness
+
+Use `platform.now()` for timestamps in Unix milliseconds. The production
+worker refreshes this value about once a second, so several events can share
+a timestamp.
+
+For elapsed time, take two `platform.monotonic()` readings on the same worker
+and subtract the first from the second. The difference is in milliseconds
+and stays independent of wall-clock adjustments. Each worker sets its own
+time origin when it loads.
+
+Call `platform.hlc()` when an event needs an ordering stamp. It returns
+`{ wall, logical, nodeId }`. The hybrid logical clock keeps `wall` in Unix
+milliseconds. If the clock stalls or moves backward, `wall` holds its previous
+value and `logical` increments. When `wall` advances, `logical` resets to zero.
+Order local events by `wall` then `logical`. When merging workers, use
+`nodeId` as a final tie-breaker. This short worker identifier is stable for
+the lifetime of the clock. The stamp alone cannot establish causality
+between workers.
+
+`platform.random` provides four methods. `float()` returns a number in
+`[0, 1)` and `u32()` returns an unsigned 32-bit integer. Both use
+`Math.random()` in production. `uuid()` returns a version 4 UUID string and
+`bytes(n)` returns a `Uint8Array` containing `n` random bytes. The production
+runtime uses Node's crypto module for these last two methods. A test harness
+can supply a controlled clock and seeded random source for reproducible runs.
+
 ### `platform.requestId`
 
 A correlation id you can thread through structured logs to follow a single request across server hooks, load functions, and downstream services.
