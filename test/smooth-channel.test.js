@@ -979,6 +979,15 @@ describe('teardown', () => {
 });
 
 describe('shoot (lag-compensated fire-and-forget)', () => {
+	// Check the stamp at the instant of the send. The host can deschedule
+	// this worker between recording the payload and reading it back.
+	beforeEach(() => {
+		setRuntimeEnv({ clock: { monotonic: () => 100 } });
+	});
+	afterEach(() => {
+		resetRuntimeEnv();
+	});
+
 	it('sends a shot through the transport, bypassing the prediction ring and the command batch', async () => {
 		const t = makeTransport({ lc: 1 });
 		const ch = makeChannel(t);
@@ -1002,7 +1011,7 @@ describe('shoot (lag-compensated fire-and-forget)', () => {
 		expect(typeof t.shots[0].rt).toBe('number');
 		expect(Number.isFinite(t.shots[0].rt)).toBe(true);
 		// The stamp is render-time: the synced clock minus the interpolation delay.
-		expect(t.shots[0].rt).toBeCloseTo(ch.now() - ch.delay, -2);
+		expect(t.shots[0].rt).toBe(ch.now() - ch.delay);
 	});
 
 	it('omits the renderTime when lag compensation was not advertised (byte-identical off)', async () => {
@@ -1064,7 +1073,7 @@ describe('shoot (lag-compensated fire-and-forget)', () => {
 		expect(t.shots).toHaveLength(4);
 		for (const shot of t.shots) {
 			expect(Number.isFinite(shot.rt)).toBe(true);
-			expect(shot.rt).toBeCloseTo(ch.now() - ch.delay, -2);
+			expect(shot.rt).toBe(ch.now() - ch.delay);
 		}
 	});
 
