@@ -26,6 +26,7 @@
  */
 
 import { workerData } from 'node:worker_threads';
+import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
 import { explicitSeqValue } from '../../runtime/utils/epoch.js';
 import {
@@ -792,7 +793,12 @@ export function createReplay(options = {}) {
 			throw new TypeError('replay: publish options must be a plain object such as { seq }, or omitted; received ' + describeKind(options));
 		}
 		const bag = /** @type {Record<PropertyKey, unknown>} */ (options);
-		const keys = Reflect.ownKeys(bag);
+		// Plain options normally have one string key. V8 can enumerate these
+		// directly, including non-enumerable properties. Keep Reflect's order
+		// for symbols and invoke a proxy's ownKeys trap exactly once.
+		const keys = isProxy(bag) || Object.getOwnPropertySymbols(bag).length > 0
+			? Reflect.ownKeys(bag)
+			: Object.getOwnPropertyNames(bag);
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
 			if (key === 'seq') continue;

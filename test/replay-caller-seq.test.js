@@ -210,6 +210,24 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.seq('feed')).toBe(0);
 	});
 
+	it('enumerates a proxy once and retains own-key order for hidden properties and symbols', () => {
+		const seen = [];
+		const options = new Proxy({ get seq() { seen.push('seq'); return 3; } }, {
+			ownKeys(target) { seen.push('keys'); return Reflect.ownKeys(target); }
+		});
+		expect(replay.publish(platform, 'feed', 'e', null, options)).toMatchObject({ seq: 3 });
+		expect(seen).toEqual(['keys', 'seq']);
+
+		const hidden = Object.create(null);
+		Object.defineProperties(hidden, { seq: { value: 4 }, relay: { value: false }, [Symbol()]: { value: true } });
+		expect(() => replay.publish(platform, 'feed', 'e', null, hidden)).toThrow('unknown option "relay"');
+		const reordered = new Proxy(hidden, { ownKeys: target => Reflect.ownKeys(target).reverse() });
+		const error = refusal(() => replay.publish(platform, 'feed', 'e', null, reordered));
+		expect(error?.message).toMatch(/unknown option$/);
+		const valid = Object.defineProperty({}, 'seq', { value: 4 });
+		expect(replay.publish(platform, 'feed', 'e', null, valid)).toMatchObject({ seq: 4 });
+	});
+
 	it('reads only an own seq, so a polluted prototype cannot switch the numbering', () => {
 		replay.publish(platform, 'feed', 'e', 1, Object.create(null));
 		/** @type {any} */ (Object.prototype).seq = 60;
