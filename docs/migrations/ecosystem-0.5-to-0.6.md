@@ -11,8 +11,8 @@ from the packages before it.
 ## Ordered package upgrade
 
 1. **svelte-adapter-uws** - follow the local [0.5.x to 0.6.x adapter guide](./0.5-to-0.6.md), pack the candidate, and verify its runtime/type export map.
-2. **svelte-adapter-uws-extensions** - install that exact adapter artifact, then follow the extensions [migration index](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/main/MIGRATION.md). Verify Redis and database integrations against the packed adapter rather than a registry fallback.
-3. **svelte-realtime** - install the exact packed adapter and extensions candidates, then follow the framework [migration index](https://github.com/lanteanio/svelte-realtime/blob/main/MIGRATION.md). Run its browser, component, database, and deployment fixtures against that pair.
+2. **svelte-adapter-uws-extensions** - install that exact adapter artifact, then follow the extensions [0.5.x to 0.6.x guide](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/dev/MIGRATION.md#05x-to-06x). Verify Redis and database integrations against the packed adapter rather than a registry fallback.
+3. **svelte-realtime** - install the exact packed adapter and extensions candidates, then follow the framework [0.5.x to 0.6.x guide](https://github.com/lanteanio/svelte-realtime/blob/dev/docs/0.6-upgrade.md). Run its browser, component, database, and deployment fixtures against that pair.
 
 Promote only after the cross-repository heads gate installs all three packed
 artifacts into disposable consumers and the recorded compatibility tuple agrees
