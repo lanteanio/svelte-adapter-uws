@@ -106,6 +106,27 @@ describe.each([
 	{ label: 'createTestServer', boot: bootTesting, enabled: hasUWS },
 	{ label: 'Vite', boot: bootVite, enabled: true }
 ])('resume capture cleanup on $label', ({ boot, enabled }) => {
+	it.runIf(enabled)('honors wire exclusions during concurrent resumes on single and batched sends', async () => {
+		const url = await boot();
+		const topic = 'capture:exclude';
+		const live = await client(url);
+		live.send({ type: 'subscribe', topic, ref: 1 });
+		await until(() => live.frames.some((f) => f.type === 'subscribed'), 'live subscribed');
+		await live.ask('hold-resume', 'held');
+		const peers = [await client(url), await client(url)];
+		for (const peer of peers) {
+			peer.send({ type: 'subscribe', topic, ref: 2, recover: { offset: 0 } });
+			await until(() => peer.frames.some((f) => f.event === 'resume-entered'), 'resume entered');
+		}
+		await live.ask('publish-excluded', 'published', { topic });
+		await live.ask('release-resume', 'released');
+		const markers = (peer) => peer.frames.filter((f) => f.topic === topic && f.event === 'update').map((f) => f.data.marker);
+		for (const peer of [live, ...peers]) await until(() => markers(peer).includes(20), 'last update');
+		expect(markers(live)).toEqual([1, 2, 3, 4, 5, 13, 14, 15, 20]);
+		expect(markers(peers[0])).toEqual([2, 4, 14, 20]);
+		expect(markers(peers[1])).toEqual([1, 3, 5, 13, 15, 20]);
+	}, 60000);
+
 	it.runIf(enabled).each(['single', 'batch'])('discards each %s capture when the backend throws after a concurrent subscribe', async (kind) => {
 		const url = await boot();
 		const resuming = await client(url);

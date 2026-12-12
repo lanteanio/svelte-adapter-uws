@@ -1142,7 +1142,7 @@ export default function uws(options = {}) {
 					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
 				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, null, excludeWs);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {

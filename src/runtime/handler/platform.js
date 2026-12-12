@@ -843,7 +843,7 @@ export const platform = {
 			// caps-less subscriber; it flushes on subscribe. One guarded size check.
 			if (resumeBuffers.size > 0) {
 				const resumeEnvelope = fallbackEnvelope();
-				if (resumeEnvelope !== null) captureResumeFrame(topic, seq, resumeEnvelope, compress, epoch);
+				if (resumeEnvelope !== null) captureResumeFrame(topic, seq, resumeEnvelope, compress, epoch, excludeWs);
 			}
 
 			const relayCap = relayed && !statefulDeclined && getWireCodec(wire.capability) ? wire.capability : undefined;
@@ -1616,7 +1616,7 @@ export const platform = {
 			// Resume cutover in flight: hold the per-entry JSON envelopes a caps-less
 			// resuming subscriber would receive from this stateful batch.
 			if (resumeBuffers.size > 0) {
-				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envs[i], compress, seqs[i] === 0 ? null : batchEpoch);
+				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envs[i], compress, seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
 			}
 			// One parse cache per entry, allocated lazily on first JSON delivery so
 			// binary-only batches allocate no caches and each JSON envelope parses once.

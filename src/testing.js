@@ -2320,7 +2320,7 @@ export async function createTestServer(options = {}) {
 				};
 				if (resumeBuffersT.size > 0) {
 					const resumeEnv = fallbackEnv();
-					if (resumeEnv !== null) captureResumeFrameT(topic, seq, resumeEnv, epoch);
+					if (resumeEnv !== null) captureResumeFrameT(topic, seq, resumeEnv, epoch, excludeWs);
 				}
 				// JSON fast path: no capable client, or a stateful codec declined this event up front.
 				if (excludeWs === null && (statefulDeclined || !capCountsT.has(wire.capability))) {
@@ -2815,7 +2815,7 @@ export async function createTestServer(options = {}) {
 				// recipient-specific) - as production.
 				chargeEgressT(topic, egressTenant, count, deliveries, batchWireBytes);
 				if (resumeBuffersT.size > 0) {
-					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envs[i], seqs[i] === 0 ? null : batchEpoch);
+					for (let i = 0; i < count; i++) captureResumeFrameT(topic, seqs[i] === 0 ? null : seqs[i], envs[i], seqs[i] === 0 ? null : batchEpoch, excludes?.[i]);
 				}
 				const jsonCachesT = deliveryAuthorization.armed ? new Array(count).fill(null) : null;
 				const cacheAtT = (index) => {
