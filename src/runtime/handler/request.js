@@ -1,3 +1,4 @@
+/* global STATIC_LAST_MODIFIED */
 import { counters, staticCache } from './state.js';
 import { METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequest, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
@@ -71,10 +72,8 @@ export function handleRequest(res, req) {
 	// built static lane: walking the header list - the only way to see an empty
 	// or repeated one - costs about 8% of that answer, where a lookup form
 	// costs at most a few percent and measured inside the control arm's own
-	// drift on the quietest host tried. Every asset request would pay the walk,
-	// forever. Doing the walk INSTEAD of the lane's own seven lookups, reading
-	// all nine values in one pass, costs the same - bench/41 put it at about
-	// 9.5% - so the lookups are not what makes the walk expensive.
+	// drift on the quietest host tried. With date validation enabled, bench/41
+	// measured about 9.5% overhead for a walk replacing the seven lookups.
 
 	const pathname = req.getUrl();
 	const query = req.getQuery();
@@ -94,13 +93,15 @@ export function handleRequest(res, req) {
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
 
 	// === STATIC FILE FAST PATH ===
-	// Minimum work: 1 Map lookup + 7 header reads (negotiation, the entity
-	// and date validators, range). No header collection, no query string
-	// handling, no remoteAddress decode.
+	// One map lookup and five header reads by default. Only files with a
+	// Last-Modified validator need the two additional date conditions.
 	const staticFile = staticCache.get(pathname);
 	// A literal percent in a filename can also spell an encoded character in
 	// a different route. Resolve those targets once on the decoded path below.
 	if (staticFile && !staticFile.hasPercentInName && (method === 'get' || method === 'head')) {
+		const checkDates = STATIC_LAST_MODIFIED && staticFile.lastModifiedMs !== undefined;
+		const ifUnmodifiedSince = checkDates ? req.getHeader('if-unmodified-since') : '';
+		const ifModifiedSince = checkDates ? req.getHeader('if-modified-since') : '';
 		if (!tracingEnabled) {
 			return serveStatic(
 				res, staticFile,
@@ -110,8 +111,8 @@ export function handleRequest(res, req) {
 				req.getHeader('range'),
 				req.getHeader('if-range'),
 				req.getHeader('if-match'),
-				req.getHeader('if-unmodified-since'),
-				req.getHeader('if-modified-since')
+				ifUnmodifiedSince,
+				ifModifiedSince
 			);
 		}
 		return traceOperation('adapter.http.static', {
@@ -126,8 +127,8 @@ export function handleRequest(res, req) {
 			req.getHeader('range'),
 			req.getHeader('if-range'),
 			req.getHeader('if-match'),
-			req.getHeader('if-unmodified-since'),
-			req.getHeader('if-modified-since')
+			ifUnmodifiedSince,
+			ifModifiedSince
 		));
 	}
 
@@ -228,8 +229,10 @@ export function handleRequest(res, req) {
 	}
 
 	// === PRERENDERED CHECK ===
-	// Lightweight: only 7 header reads, no full collection, no remoteAddress decode
 	if (METHOD === 'GET' || METHOD === 'HEAD') {
+		// Share the optional date reads with the encoded-file fallback.
+		const ifUnmodifiedSince = STATIC_LAST_MODIFIED ? req.getHeader('if-unmodified-since') : '';
+		const ifModifiedSince = STATIC_LAST_MODIFIED ? req.getHeader('if-modified-since') : '';
 		const served = tracingEnabled
 			? traceOperation('adapter.http.prerendered', {
 				kind: 'server',
@@ -238,11 +241,11 @@ export function handleRequest(res, req) {
 			}, () => tryPrerendered(res, pathname, query ? `?${query}` : '',
 				req.getHeader('accept-encoding'), req.getHeader('if-none-match'), METHOD === 'HEAD',
 				req.getHeader('range'), req.getHeader('if-range'),
-				req.getHeader('if-match'), req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since')))
+				req.getHeader('if-match'), ifUnmodifiedSince, ifModifiedSince))
 			: tryPrerendered(res, pathname, query ? `?${query}` : '',
 				req.getHeader('accept-encoding'), req.getHeader('if-none-match'), METHOD === 'HEAD',
 				req.getHeader('range'), req.getHeader('if-range'),
-				req.getHeader('if-match'), req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since'));
+				req.getHeader('if-match'), ifUnmodifiedSince, ifModifiedSince);
 		if (served) {
 			return;
 		}
@@ -261,8 +264,8 @@ export function handleRequest(res, req) {
 					req.getHeader('range'),
 					req.getHeader('if-range'),
 					req.getHeader('if-match'),
-					req.getHeader('if-unmodified-since'),
-					req.getHeader('if-modified-since')
+					ifUnmodifiedSince,
+					ifModifiedSince
 				);
 			}
 			return traceOperation('adapter.http.static', {
@@ -277,8 +280,8 @@ export function handleRequest(res, req) {
 				req.getHeader('range'),
 				req.getHeader('if-range'),
 				req.getHeader('if-match'),
-				req.getHeader('if-unmodified-since'),
-				req.getHeader('if-modified-since')
+				ifUnmodifiedSince,
+				ifModifiedSince
 			));
 		}
 	}

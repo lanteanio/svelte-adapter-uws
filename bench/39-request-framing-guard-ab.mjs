@@ -14,7 +14,7 @@
 //
 // Arms, one route each, all serving through the BUILT `serveStatic` so the
 // floor is the real lane and not a bare 200 (measuring against a bare 200
-// overstates the guard, since the real lane does seven header reads of its own
+// overstates the guard, since the default lane does five header reads of its own
 // before it answers):
 //
 //   real       the built lane, no guard - the floor
@@ -98,8 +98,7 @@ if (!entry) {
 function serveReal(res, req) {
 	mod.serveStatic(
 		res, entry, req.getHeader('accept-encoding'), req.getHeader('if-none-match'), false,
-		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'),
-		req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since')
+		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'), '', ''
 	);
 }
 

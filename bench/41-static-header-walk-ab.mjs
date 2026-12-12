@@ -1,25 +1,20 @@
 // A/B one header walk against the lookups the built static lane makes today.
 //
-// The static and prerendered lanes read seven request headers by lookup
-// (accept-encoding, if-none-match, range, if-range, if-match,
-// if-unmodified-since, if-modified-since) and the route wrapper one more
-// (transfer-encoding). A lookup cannot see a framing header sent empty or sent
-// twice, and bench/39 priced a walk ADDED to the lookups at about 8%. This
-// prices the walk INSTEAD of them: one pass that collects the same seven values
-// and both framing headers, noticing an empty or repeated one on the way.
+// By default the static lane reads accept-encoding, if-none-match, range,
+// if-range and if-match. The route wrapper reads transfer-encoding. One walk
+// can collect the same values and detect empty or repeated framing headers.
+// File-date conditions are disabled in this fixture.
 //
 // Arms, one route each, all serving through the BUILT `serveStatic`:
 //
-//   lookups   the shipped shape: the framing lookup, then the seven lookups
-//   walk      one req.forEach collecting all nine, refusing an ambiguous
+//   lookups   the shipped shape: the framing lookup, then the five lookups
+//   walk      one req.forEach collecting all seven, refusing an ambiguous
 //             framing header, then serveStatic with the collected values
 //   control   `lookups` a second time, which gives the run its noise band
 //
-// What it has answered, on this host: 8 rounds of 5s with the control inside
-// +0.15% of the arm it duplicates, the walk -9.49%; an earlier run on a busier
-// host, control -5.97%, put it at -8.02%. Replacing the lookups saves nothing
-// the walk does not spend again: the walk alone costs what bench/39 priced it
-// at on top of them. The lane keeps its lookups.
+// Earlier runs with file-date conditions enabled saw the walk 9.49% below
+// the lookup arm with 0.15% control drift. Those runs included two extra
+// lookups, so they do not measure the current default.
 //
 // Usage:
 //   node bench/41-static-header-walk-ab.mjs [rounds] [duration]
@@ -75,8 +70,7 @@ function lookups(res, req) {
 	if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) return refuse(res);
 	mod.serveStatic(
 		res, entry, req.getHeader('accept-encoding'), req.getHeader('if-none-match'), false,
-		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'),
-		req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since')
+		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'), '', ''
 	);
 }
 
@@ -87,8 +81,6 @@ function walk(res, req) {
 	let range = '';
 	let ifRange = '';
 	let ifMatch = '';
-	let ifUnmodifiedSince = '';
-	let ifModifiedSince = '';
 	let te;
 	let cl;
 	let repeated = false;
@@ -99,14 +91,12 @@ function walk(res, req) {
 			case 'range': range = value; break;
 			case 'if-range': ifRange = value; break;
 			case 'if-match': ifMatch = value; break;
-			case 'if-unmodified-since': ifUnmodifiedSince = value; break;
-			case 'if-modified-since': ifModifiedSince = value; break;
 			case 'transfer-encoding': if (te !== undefined) repeated = true; te = value; break;
 			case 'content-length': if (cl !== undefined) repeated = true; cl = value; break;
 		}
 	});
 	if (repeated || framingRefusal(te, cl) !== null) return refuse(res);
-	mod.serveStatic(res, entry, acceptEncoding, ifNoneMatch, false, range, ifRange, ifMatch, ifUnmodifiedSince, ifModifiedSince);
+	mod.serveStatic(res, entry, acceptEncoding, ifNoneMatch, false, range, ifRange, ifMatch, '', '');
 }
 
 const app = uWS.App()

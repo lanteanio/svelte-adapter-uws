@@ -140,8 +140,7 @@ if (fs.existsSync(builtStatic)) {
 		if (built && built.brBuffer && built.gzBuffer) {
 			shippedServe = (res, req) => mod.serveStatic(
 				res, built, req.getHeader('accept-encoding'), req.getHeader('if-none-match'), false,
-				req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'),
-				req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since')
+				req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'), '', ''
 			);
 		}
 	} catch (error) {

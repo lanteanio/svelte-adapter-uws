@@ -67,8 +67,7 @@ if (!entry) {
 function serveReal(res, req) {
 	mod.serveStatic(
 		res, entry, req.getHeader('accept-encoding'), req.getHeader('if-none-match'), false,
-		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'),
-		req.getHeader('if-unmodified-since'), req.getHeader('if-modified-since')
+		req.getHeader('range'), req.getHeader('if-range'), req.getHeader('if-match'), '', ''
 	);
 }
 
