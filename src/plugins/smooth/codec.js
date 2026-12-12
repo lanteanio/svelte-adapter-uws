@@ -1567,18 +1567,19 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					}
 				} else {
 					// Non-object state (array / primitive / null): compact wire-value (zero JSON).
+					const w = scratch ?? new ByteWriter(40);
+					const start = w.len;
+					const nodes = w.valueNodes;
 					try {
-						const vw = new ByteWriter(24);
-						writeValue(vw, s === undefined ? null : s);
-						const valBytes = vw.take();
-						const w = new ByteWriter(16 + valBytes.byteLength);
 						writeAckHeader(w, ACK_SUB_VALUE, data.id, t, idDelta, tDelta, dict);
-						w.bytes(valBytes);
+						writeValue(w, s === undefined ? null : s);
 						dict.lastAckId = data.id;
 						dict.lastAckT = t;
 						return w.take();
 					} catch {
-						// Exceeded wire-value limits: fall back to ACK_SUB_JSON below.
+						// Rewind before writing the JSON form into the same borrowed buffer.
+						w.len = start;
+						w.valueNodes = nodes;
 					}
 				}
 				const json = JSON.stringify(s === undefined ? null : s);

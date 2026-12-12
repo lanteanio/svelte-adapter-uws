@@ -136,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event during resume. Per-entry exclusions override the batch default.
 - Smooth command frames keep the configured `maxBatch` limit even when
   a send callback queues more commands.
+- Smooth acknowledgements for arrays, primitives and null now use the
+  native frame buffer, including when a large value needs JSON encoding.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression
