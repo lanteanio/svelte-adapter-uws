@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Metric label tests follow instrument registrations. Frame-copy tests check
   data flow and prototype writes without requiring source hashes.
 
+### Fixed
+
+- Builds require a dedicated relative `out` directory below the project root.
+  Absolute paths, parent segments and links are refused before clearing output.
+- `precompress` requires a boolean. `websocket` accepts a boolean or options
+  object. Strings such as `"false"` now fail validation instead of enabling
+  compression or the built-in WebSocket endpoint.
+- The upgrade response brand is private in TypeScript. Client types reject
+  simultaneous `url` and `resolveUrl` and require a provider to enable
+  `refreshOnUnauthorized`. Use an intersection type to extend the
+  `ConnectOptions` union.
+- The installed capacity command now validates profiles and writes failed
+  results through package manager links. Both commands support `--help`.
+
 ## [0.6.0-next.99] - 2026-12-12
 
 <!-- consumer-release-summary:start -->

@@ -5,6 +5,11 @@ Deployments that admit WebSocket upgrades with single-use URL credentials
 static `url` across reconnects: the first handshake consumes the credential, so
 every subsequent reconnect needs a fresh URL.
 
+In TypeScript, `ConnectOptions` is a union. To add application fields, use
+`type AppOptions = ConnectOptions & { label: string }`. For options stored in
+a variable, use `const options = { url, refreshOnUnauthorized: false } satisfies ConnectOptions`
+to retain the literal `false` type. Enabling refresh requires a URL provider.
+
 Pass `resolveUrl` to `connect()` to mint a fresh `ws:` or `wss:` URL on every
 connect and reconnect attempt.
 
