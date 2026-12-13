@@ -199,13 +199,36 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 		const html = '<html><body>' + 'hello dynamic ssr compression '.repeat(120) + '</body></html>';
 
 		it.each([
-			['set-cookie', 'session=value'],
-			['cache-control', 'public, No-Transform, max-age=60']
-		])('preserves the original bytes and validator for %s', async (name, value) => {
+			[1023, 'br', undefined],
+			[1024, 'br', 'br'],
+			[1024, 'br;q=0, gzip', 'gzip'],
+			[1024 * 1024, 'gzip', 'gzip'],
+			[1024 * 1024 + 1, 'gzip', undefined]
+		])('negotiates a response with Set-Cookie at %i bytes for %s', async (size, accepted, expected) => {
 			const rec = createRecorder();
-			const res = singleChunkResponse(html, { 'content-type': 'text/html', etag: '"original"', [name]: value });
+			const body = Buffer.alloc(size, 0x61);
+			const res = singleChunkResponse(body, {
+				'content-type': 'text/html', etag: '"original"', 'set-cookie': 'locale=en'
+			});
+			await writeResponse(rec.res, res, { aborted: false }, accepted);
+			expect(headerOf(rec, 'set-cookie')).toBe('locale=en');
+			expect(headerOf(rec, 'content-encoding')).toBe(expected);
+			expect(headerOf(rec, 'etag')).toBe(expected ? 'W/"original"' : '"original"');
+			const plain = expected === 'br' ? brotliDecompressSync(rec.body)
+				: expected === 'gzip' ? gunzipSync(rec.body) : rec.body;
+			expect(plain.equals(body)).toBe(true);
+		});
+
+		it.each([
+			['public, No-Transform, max-age=60', {}],
+			['no-transform', { 'set-cookie': 'locale=en' }],
+			['extra="unterminated', { 'set-cookie': 'locale=en' }]
+		])('preserves the original bytes and validator for Cache-Control %s', async (value, extra) => {
+			const rec = createRecorder();
+			const res = singleChunkResponse(html, { 'content-type': 'text/html', etag: '"original"', 'cache-control': value, ...extra });
 			await writeResponse(rec.res, res, { aborted: false }, 'br, gzip');
-			expect(headerOf(rec, name)).toBe(value);
+			expect(headerOf(rec, 'cache-control')).toBe(value);
+			expect(headerOf(rec, 'set-cookie')).toBe(extra['set-cookie']);
 			expect(headerOf(rec, 'content-encoding')).toBeUndefined();
 			expect(headerOf(rec, 'etag')).toBe('"original"');
 			expect(Buffer.from(rec.body).toString()).toBe(html);

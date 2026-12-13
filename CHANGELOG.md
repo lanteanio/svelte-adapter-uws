@@ -206,7 +206,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression
-  skips responses with cookies or a `no-transform` directive.
+  respects `Cache-Control: no-transform`. A `Set-Cookie` response header
+  still allows compression under the usual size and request limits.
 - A replacement replay buffer rejects cursors from an earlier history even
   after thousands of unrelated topics have been published. A bounded record
   of older generations can conservatively request a fresh snapshot.

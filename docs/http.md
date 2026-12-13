@@ -13,7 +13,11 @@ full representation (200) even for a range request. See [static file behavior](.
 
 The adapter can compress SSR HTML and API JSON responses up to 1 MiB
 with Brotli or gzip. It weakens a strong `ETag` on compressed responses.
-A `Set-Cookie` or `Cache-Control: no-transform` header disables dynamic compression.
+A response that sets a cookie still qualifies for compression from 1 KiB
+through 1 MiB. `Set-Cookie` prevents sharing a render between callers.
+Requests carrying `Cookie` or `Authorization` skip compression by default.
+Set `Cache-Control: no-transform` on a response to disable compression
+even for a request without credentials.
 
 **vite.config.ts**
 

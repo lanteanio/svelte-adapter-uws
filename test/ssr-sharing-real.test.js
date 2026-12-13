@@ -136,6 +136,31 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect((await stats()).renders - before.renders).toBe(1);
 	});
 
+	it.each([
+		['br', 'private', 'br'],
+		['br;q=0, gzip', 'private', 'gzip'],
+		['identity', 'private', undefined],
+		['br, gzip', 'private, no-transform', undefined]
+	])('negotiates %s for %s responses that set a cookie', async (accepted, cacheControl, encoding) => {
+		const path = fresh('full=1&delay=0');
+		const headers = { 'accept-encoding': accepted, 'x-cc': cacheControl };
+		const plain = await get(path, headers, undefined, true);
+		const tagged = await get(path, { ...headers, 'x-cookie': '1' }, undefined, true);
+
+		expect(plain.status).toBe(200);
+		expect(tagged.status).toBe(200);
+		expect(plain.headers['set-cookie']).toBeUndefined();
+		expect(tagged.headers['set-cookie']).toEqual(['seen=1; Path=/']);
+		expect(tagged.headers['cache-control']).toBe(cacheControl);
+		expect(plain.headers['content-encoding']).toBe(encoding);
+		expect(tagged.headers['content-encoding']).toBe(encoding);
+		expect(tagged.headers['content-length']).toBe(String(plain.body.length));
+		expect(tagged.body.equals(plain.body)).toBe(true);
+		const decoded = encoding === 'br' ? brotliDecompressSync(tagged.body)
+			: encoding === 'gzip' ? gunzipSync(tagged.body) : tagged.body;
+		expect(decoded.equals(Buffer.from('context=- accept=-'.padEnd(512 * 1024, '.')))).toBe(true);
+	});
+
 	it('makes nobody wait on a target no render has answered publicly yet', async () => {
 		const r = await pair(fresh('cc=public'), A, B);
 		expect(r.b.body).toBe('context=b accept=-');
