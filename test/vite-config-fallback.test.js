@@ -33,10 +33,32 @@ describe('SvelteKit platform emulation', () => {
 		}
 	});
 
+	it('diagnoses a missing plugin only for a freshly started Kit dev server', async () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const app = adapter({ websocket: true });
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		const dev = app.emulate();
+		const details = { config: {}, prerender: false };
+		const platform = await dev.platform(details);
+		expect(() => platform?.requestId).toThrow('WebSocket platform not available in dev. Add the Vite plugin.');
+		expect(() => dev.platform({ ...details, prerender: true }).publish).toThrow('uws()');
+		// A later preview can still see the old global in this process.
+		vi.stubGlobal('__uws_dev_platform', { publish: vi.fn() });
+		expect(app.emulate().platform(details)).toBeUndefined();
+		expect(adapter({ websocket: true }).emulate().platform(details)).toBeUndefined();
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		expect(() => app.emulate().platform(details).publish).toThrow('uws()');
+	});
+
 	it('keeps the dev platform and gives each request its own id', () => {
 		const dev = { publish: vi.fn() };
 		vi.stubGlobal('__uws_dev_platform', dev);
-		const emulator = adapter({ websocket: true }).emulate();
+		const app = adapter({ websocket: true });
+		// The plugin factory runs in preview too.
+		expect(app.emulate().platform({ config: {}, prerender: false })).toBeUndefined();
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		const emulator = app.emulate();
 		const a = emulator.platform({ config: {}, prerender: false });
 		const b = emulator.platform({ config: {}, prerender: false });
 		expect(a.publish).toBe(dev.publish);

@@ -771,6 +771,12 @@ export default function (opts = {}) {
 	// adapter instance serves one app, so the root its build resolved is the one
 	// its adapt() reads.
 	let viteRoot = null;
+
+	// Kit 2 and 3 install a fresh feature tracker in dev() before calling
+	// emulate(). Neither preview nor prerender installs one. Compare by
+	// identity because preview can follow a dev server in the same process.
+	let previousDevTracker = globalThis.__SVELTEKIT_TRACK__;
+
 	const serverModules = {
 		'tracing-provider': tracingPath,
 		'waiting-room-renderer': waitingRoomRenderer,
@@ -1363,12 +1369,26 @@ export default function (opts = {}) {
 		},
 
 		emulate() {
+			const tracker = globalThis.__SVELTEKIT_TRACK__;
+			const dev = typeof tracker === 'function' && tracker !== previousDevTracker;
+			previousDevTracker = tracker;
 			return {
 				platform() {
-					// Kit also calls this while prerendering and in preview. An
-					// absent platform lets hooks use event.platform?.requestId
-					// in all three modes without requiring a live dev server.
-					if (!globalThis.__uws_dev_platform) return undefined;
+					// Kit reports the route's prerender option in every mode.
+					// Only diagnose a missing plugin on a known dev server.
+					// Calling uws() installs a global even when evaluating a
+					// preview config. It does not imply a live WebSocket server.
+					if (!dev) return undefined;
+					if (!globalThis.__uws_dev_platform) {
+						if (!websocket) return undefined;
+						const msg = 'WebSocket platform not available in dev. Add the Vite plugin.\n' + VITE_WS_CONFIG_HINT;
+						return new Proxy(/** @type {any} */ ({}), {
+							get(_, prop) {
+								if (typeof prop === 'symbol' || prop === 'then') return undefined;
+								throw new Error(msg);
+							}
+						});
+					}
 
 					// Kit does not pass request headers here, so only the built
 					// server can honour X-Request-ID on HTTP requests.

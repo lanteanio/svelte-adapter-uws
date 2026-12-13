@@ -6,7 +6,7 @@
 
 Use the Vite plugin for WebSocket support in development and to share modules in production (see [Step 2](./websocket.md#step-2-add-the-vite-plugin-required)). It spins up a `ws` WebSocket server alongside Vite's dev server, so the client protocol and `event.platform` API are available during development.
 
-SvelteKit runs server hooks during prerendering and preview too. In those modes, or in dev without the plugin, `event.platform` is undefined. Read optional fields with `event.platform?.requestId`. For operations that need a live platform, run the app with `vite dev` and the plugin or test the built server with `node build`.
+SvelteKit runs server hooks during prerendering and preview too. In those modes `event.platform` is undefined even with the plugin. In development, reading the platform without the plugin when WebSockets are configured raises a setup error. Read optional fields with `event.platform?.requestId`. For operations that need a live platform, run the app with `vite dev` and the plugin or test the built server with `node build`.
 
 It is a behavioural implementation of those contracts, not the production handler: it runs on `ws` and does not exercise the built uWS artifact, worker/cluster lifecycle, TLS, upgrade admission, or build-time option substitution. Security-sensitive runtime tests should also boot the built fixture; a passing dev-server test alone is not production evidence.
 

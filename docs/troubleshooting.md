@@ -36,7 +36,7 @@ The event carries `source`, `severity`, `level`, `event`, `component`, and `attr
 
 ## "WebSocket works in production but not in dev"
 
-You need the Vite plugin. Without it, `event.platform` is undefined and no WebSocket server runs during `npm run dev`. During prerendering and preview the platform is unavailable even with the plugin. Use `event.platform?.requestId` for optional access in shared hooks.
+You need the Vite plugin. Without it, no WebSocket server runs during `npm run dev` and reading the configured WebSocket platform raises a setup error. During prerendering and preview the platform is unavailable even with the plugin. Use `event.platform?.requestId` for optional access in shared hooks.
 
 **vite.config.ts**
 

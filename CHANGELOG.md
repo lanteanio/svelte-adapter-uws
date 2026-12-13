@@ -170,6 +170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server warns once and keeps the response body and headers private.
 - Hooks can read `event.platform?.requestId` during prerendering and preview.
   Without a running Vite plugin, the emulated platform is undefined.
+  The dev server still explains how to add a missing WebSocket plugin.
 
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
