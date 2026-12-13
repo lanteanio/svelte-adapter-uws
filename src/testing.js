@@ -1149,11 +1149,12 @@ export async function createTestServer(input = {}) {
 	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null, binary = false) {
 		if (chaos.shouldDropOutbound()) {
 			if (!receipt) return 0;
-			receipt.onDrop();
+			receipt.onDrop?.();
 			return 2;
 		}
 		const delay = chaos.getDelayMs();
 		if (delay > 0) {
+			if (receipt?.immediate) return 2;
 			setTimer(() => {
 				let result;
 				try { result = gateSendT(ws, payload, kind, cache, receipt, binary); }
@@ -1655,7 +1656,7 @@ export async function createTestServer(input = {}) {
 			}
 			const status = wantsBatch
 				? sendWireRetirement(ws, retireIds, sendControlStatusT, [[topic, id]])
-				: sendControlStatusT(ws, wireIdAnnounce(topic, id));
+				: sendControlStatusT(ws, wireIdAnnounce(topic, id), { immediate: true });
 			if (status !== CONTROL_DELIVERED_T) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {

@@ -459,8 +459,10 @@ an unsubscribed entry from its per-connection announced-id cache (bounded at
 unsubscribes so re-entry skips re-announcing). When a control write is
 refused, the server carries up to 512 outstanding retirements on the next
 retirement or batch announcement. Beyond that limit it closes the connection
-with code 1013. Connections that did not
-advertise `wire.id.batch:1` receive individual `wire-id` frames only.
+with code 1013. Connections that did not advertise `wire.id.batch:1` receive
+individual `wire-id` frames only. When an earlier delivery decision would
+hold a shared topic's announcement, the joining reader receives JSON for
+that topic. A delayed refusal cannot leave binary updates without an id.
 
 ### 3.5 Resume
 

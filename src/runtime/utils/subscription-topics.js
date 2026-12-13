@@ -161,7 +161,7 @@ function rememberRetirements(ws, ids) {
 /**
  * @param {any} ws
  * @param {number[] | null} ids
- * @param {(ws: any, payload: string, receipt?: { onDrop: () => void }) => 0 | 1 | 2} sendControl
+ * @param {(ws: any, payload: string, receipt?: { immediate?: boolean, onDrop?: () => void }) => 0 | 1 | 2} sendControl
  * @param {Array<[string, number]>} [pairs]
  */
 export function sendWireRetirement(ws, ids, sendControl, pairs) {
@@ -170,7 +170,7 @@ export function sendWireRetirement(ws, ids, sendControl, pairs) {
 	if (!retiring?.length && pairs) {
 		return sendControl(ws, pairs.length === 1
 			? wireIdAnnounce(pairs[0][0], pairs[0][1])
-			: wireIdBatchFrame(pairs));
+			: wireIdBatchFrame(pairs), { immediate: true });
 	}
 	if (!retiring?.length) return 0;
 	const payload = pairs ? wireIdBatchFrame(pairs, retiring) : wireIdRetireFrame(retiring);
@@ -182,7 +182,7 @@ export function sendWireRetirement(ws, ids, sendControl, pairs) {
 		dropped = true;
 		if (accepted) rememberRetirements(ws, retiring);
 	}
-	const status = sendControl(ws, payload, { onDrop });
+	const status = sendControl(ws, payload, { onDrop, immediate: !!pairs });
 	accepted = status === 0;
 	if (status === 1) rememberRetirements(ws, pairs ? pending : retiring);
 	else if (accepted && dropped) rememberRetirements(ws, retiring);

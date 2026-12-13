@@ -190,7 +190,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 		}
 		const sent = wantsBatch
 			? sendWireRetirement(ws, retireIds, sendControl, [[topic, id]])
-			: sendControl(ws, wireIdAnnounce(topic, id));
+			: sendControl(ws, wireIdAnnounce(topic, id), { immediate: true });
 		if (sent !== CONTROL_DELIVERED) {
 			releaseSharedWireId(topic);
 			if (sent === CONTROL_REFUSED && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {

@@ -809,6 +809,50 @@ for (const surface of ['production', 'testing']) {
 				await expect.poll(() => connections.size).toBe(0);
 			}
 		});
+
+		it('keeps new shared readers on JSON if an announcement would wait behind another delivery', async () => {
+			const first = 'held-' + ++serial;
+			const next = first + '-next';
+			const last = first + '-last';
+			const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			const peer = await connect([first, next, last], [codec.capability, 'wire.id.batch:1']);
+			let release, auth;
+			const pending = new Promise(resolve => { release = resolve; });
+			const original = peer.socket.send;
+			try {
+				platform.publishWire(first, 'update', { n: 1 }, codec);
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(1);
+				const id = peer.binaryFrames[0].topicId;
+				peer.socket.send = function (payload, binary, compress) {
+					if (!binary && typeof payload === 'string' && payload.includes('"wire-id-')) return 2;
+					return original.call(this, payload, binary, compress);
+				};
+				expect(platform.unsubscribe(peer.socket, first)).toBe(true);
+				if (surface === 'production') {
+					const built = fileURLToPath(new URL('./fixture/build/handler/', import.meta.url));
+					({ deliveryAuthorization: auth } = await import(pathToFileURL(path.join(built, 'delivery-authorization.js')).href));
+				}
+				platform.authorizeDelivery((_, delivery) => delivery.event === 'wait' ? pending : true);
+				platform.send(peer.socket, 'probe', 'wait', {});
+				platform.publishWire(next, 'update', { n: 2 }, codec);
+				release(true);
+				await barrier(peer);
+				expect(dataFrames(peer.client, next).map(f => f.data)).toEqual([{ n: 2 }]);
+				expect(peer.binaryFrames).toHaveLength(1);
+				peer.socket.send = original;
+				platform.publishWire(last, 'update', { n: 3 }, codec);
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(2);
+				const retried = jsonFrames(peer.client).find(f => f.type === 'wire-id-batch' && f.r?.includes(id));
+				expect(retried?.m[0][1]).toBe(peer.binaryFrames[1].topicId);
+			} finally {
+				release(true);
+				peer.socket.send = original;
+				auth?.reset();
+				await closeAll(peer);
+			}
+		});
 	});
 }
 

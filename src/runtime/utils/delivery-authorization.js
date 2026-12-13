@@ -844,6 +844,11 @@ export function createDeliveryAuthorization(surface = {}) {
 			if (authorize === null) return ws.send(payload, binary, compress);
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
+			// A shared reader can only join binary fan-out after the socket
+			// accepts its id. A held announcement might later be refused,
+			// leaving queued binary frames with no mapping. Use JSON for
+			// this join instead. Retirements alone can still wait in order.
+			if (receipt?.immediate && (inPolicy > 0 || backlogs.has(ws))) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
 				if (receipt !== null) receipt.held = true;
 				defer(() => {

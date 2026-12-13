@@ -331,7 +331,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This keeps work per edit independent of the number of roots.
 - WebSocket connections retry up to 512 outstanding wire id retirements
   before asking a slow client to reconnect. Releasing a subscription through
-  a plugin now trims unused topic ids too.
+  a plugin now trims unused topic ids too. When a pending delivery policy
+  would hold a new shared topic id, the reader joins its JSON channel so
+  the first update remains readable.
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
 
