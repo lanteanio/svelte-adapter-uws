@@ -251,8 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The migration guide imports `WS_SUBSCRIPTIONS` from the public testing entry.
   Installation guidance explains peer ranges, and the testing guide identifies
   commands that need a repository checkout.
-- Builds require a dedicated `out` directory below the project root.
-  Relative and absolute paths are accepted. Parent segments and links are refused before clearing output.
+- Builds refuse an empty `out` path, the project and working directories and their parents
+  before clearing output. Relative paths still resolve from the working directory.
 - Non-empty strings such as `"false"` now fail validation for `precompress`
   and `websocket`. Conditional values `null`, `''` and `0` still turn them off.
 - The upgrade response brand is private in TypeScript. Client types reject

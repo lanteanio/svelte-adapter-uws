@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUuid } from './runtime/runtime.js';
@@ -502,45 +502,47 @@ export function serializeWsOptions(websocket, adminPath) {
 	};
 }
 
-const OUTPUT_HELP = "out must be a non-empty path to a directory below the project root (e.g. 'build'), without '..' segments or symbolic links.";
+const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root and its parents.";
+
+/** @param {string} directory @param {string} root */
+function assertSeparateOutput(directory, root) {
+	const relative = path.relative(directory, root);
+	if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+		throw new Error(OUTPUT_HELP);
+	}
+}
 
 /** @param {unknown} value */
 function outputDirectory(value) {
-	// Check both separator styles so the same config is safe across build hosts.
-	if (typeof value !== 'string') throw new Error(OUTPUT_HELP);
-	const drive = process.platform === 'win32' && /^[a-zA-Z]:[\\/]/.test(value);
-	const local = drive ? value.slice(2) : value;
-	const ambiguousRoot = process.platform === 'win32' ? /^[\\/]/.test(value) : value.startsWith('\\');
-	if (/[:\0]/.test(local) || ambiguousRoot || value.startsWith('//')) {
-		throw new Error(OUTPUT_HELP);
+	if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(OUTPUT_HELP);
+	if (process.platform === 'win32') {
+		const local = value.replace(/^[a-zA-Z]:(?=[\\/])/, '');
+		if (local.includes(':') || local.split(/[\\/]/).some(part => part !== '.' && part !== '..' && /[. ]$/.test(part))) {
+			throw new Error(OUTPUT_HELP);
+		}
 	}
-	const parts = local.split(/[\\/]+/).filter(part => part && part !== '.');
-	if (!parts.length || parts.some(part => part === '..' || /[. ]$/.test(part) || !part.trim())) {
-		throw new Error(OUTPUT_HELP);
-	}
-	return path.normalize(value);
+	assertSeparateOutput(path.resolve(value), process.cwd());
+	return value;
 }
 
 /**
- * Check every existing component immediately before deleting the old output.
- * A junction in a parent could otherwise direct rimraf outside the project.
+ * Relative output follows the process working directory, even if Vite was
+ * started from a workspace root. Check both spellings before removing an
+ * existing directory, including a project reached through a junction.
  * @param {string} root
  * @param {string} directory
  */
 function resolveOutputDirectory(root, directory) {
-	let current = path.resolve(root);
-	// Absolute output can only be checked once Vite has supplied its root.
-	const relative = path.relative(current, path.resolve(current, directory));
-	if (!relative || path.isAbsolute(relative) || relative.split(path.sep, 1)[0] === '..') {
-		throw new Error(OUTPUT_HELP);
+	const out = path.resolve(directory);
+	assertSeparateOutput(out, root);
+	const entry = lstatSync(out, { throwIfNoEntry: false });
+	if (entry) {
+		if (!entry.isDirectory() && !entry.isSymbolicLink()) throw new Error(OUTPUT_HELP);
+		const target = realpathSync(out);
+		assertSeparateOutput(target, realpathSync(process.cwd()));
+		assertSeparateOutput(target, realpathSync(root));
 	}
-	for (const part of relative.split(path.sep)) {
-		if (!part) continue;
-		current = path.join(current, part);
-		const entry = lstatSync(current, { throwIfNoEntry: false });
-		if (entry && !entry.isDirectory()) throw new Error(OUTPUT_HELP);
-	}
-	return current;
+	return out;
 }
 
 /** @type {import('./index.js').default} */

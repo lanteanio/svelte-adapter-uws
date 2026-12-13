@@ -23,46 +23,47 @@ describe('build output directory', () => {
 
 	it('refuses invalid paths before receiving a builder', () => {
 		for (const out of [
-			'', ' ', '\t', '.', './', '././', 'nested/..', '../outside', 'foo/../../bar',
-			'../', '..\\outside', 'nested\\..', 'C:build', 'C:\\build\\..\\dist',
-			...(process.platform === 'win32' ? ['/absolute'] : ['C:\\build']),
-			'\\\\host\\share\\build', 'bad\0path', 'nested/.. /build', null, false, 1, [], {}
+			'', ' ', '\t', '.', './', '././', 'nested/..', '../', process.cwd(), path.parse(process.cwd()).root,
+			...(process.platform === 'win32' ? ['C:build', 'nested\\..', 'nested/.. /build'] : []),
+			'bad\0path', null, false, 1, [], {}
 		]) {
-			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*below the project root/);
+			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*project root/);
 		}
 	});
 
-	it.runIf(hasUWS)('checks the actual build root for links and files before the first removal', async () => {
+	it.runIf(hasUWS)('protects the real project and accepts workspace output before the first removal', async () => {
 		const root = mkdtempSync(path.join(tmpdir(), 'uws-output-'));
 		try {
 			const project = path.join(root, 'project');
 			const outside = path.join(root, 'elsewhere');
+			const alias = path.join(root, 'web');
 			mkdirSync(project);
 			mkdirSync(outside);
-			const candidates = [
-				'link/build', 'link', 'file', project, root, outside, path.join(root, 'project-other'),
-				path.join(project, 'link', 'build'), path.join(project, 'file')
-			].map(out => adapter({ out }));
-			for (const candidate of candidates) candidate.vite.plugins[0].configResolved({ root: project });
-			// A link created after configuration must still be rejected.
+			symlinkSync(project, alias, 'junction');
 			symlinkSync(outside, path.join(project, 'link'), 'junction');
+			symlinkSync(root, path.join(project, 'parent'), 'junction');
 			writeFileSync(path.join(project, 'file'), 'keep');
 			const builder = {
 				config: { paths: { base: '' } },
 				getBuildDirectory: () => path.join(project, '.svelte-kit'),
 				rimraf: vi.fn(() => { throw new Error('removal reached'); })
 			};
-			for (const candidate of candidates) {
-				await expect(candidate.adapt(builder)).rejects.toThrow(/out must be a non-empty path/);
+			function build(out) {
+				const candidate = adapter({ out });
+				candidate.vite.plugins[0].configResolved({ root: alias });
+				return candidate.adapt(builder);
+			}
+			for (const out of [alias, project, root, path.join(project, 'parent'), path.join(project, 'file')]) {
+				await expect(build(out)).rejects.toThrow(/out must be a non-empty path/);
 			}
 			expect(builder.rimraf).not.toHaveBeenCalled();
-			for (const [out, directory] of [
-				[undefined, 'build'], ['./dist/site/', 'dist/site'], [path.join(project, 'dist', 'app'), 'dist/app']
+			for (const out of [
+				undefined, './dist/site/', 'build/../site', '../dist/web', outside, path.join(project, 'dist'),
+				path.join(project, 'link'), path.join(project, 'link', 'build'), path.join(alias, 'dist'),
+				...(process.platform === 'win32' ? [] : ['build:site'])
 			]) {
-				const valid = adapter({ out });
-				valid.vite.plugins[0].configResolved({ root: project });
-				await expect(valid.adapt(builder)).rejects.toThrow('removal reached');
-				expect(builder.rimraf).toHaveBeenLastCalledWith(path.join(project, directory));
+				await expect(build(out)).rejects.toThrow('removal reached');
+				expect(builder.rimraf).toHaveBeenLastCalledWith(path.resolve(out ?? 'build'));
 			}
 		} finally {
 			rmSync(root, { recursive: true, force: true });
