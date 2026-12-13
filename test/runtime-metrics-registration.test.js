@@ -270,6 +270,26 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		}
 	});
 
+	it('joins a pending shutdown and keeps a closed server closed on repeated close', async () => {
+		const app = createInMemoryApp({ scheduler: createScheduler(), faultEngine: createFaultEngine({ rng: createSeededRng(5) }) });
+		const gate = Promise.withResolvers();
+		let calls = 0;
+		const booted = await createTestServer({
+			__app: app, __uws: createInMemoryUwsHelpers(app),
+			handler: { shutdown() { calls++; return gate.promise; } }
+		});
+		const first = booted.close();
+		const concurrent = booted.close();
+		gate.resolve();
+		await Promise.all([first, concurrent]);
+		const repeated = booted.close();
+		expect(() => booted.platform.setMetrics(makeLabelRegistry())).toThrow('Test server is closed');
+		await repeated;
+		expect(calls).toBe(1);
+		expect(concurrent).toBe(first);
+		expect(repeated).toBe(first);
+	});
+
 	it.each([false, true])('cannot attach metrics through a retained platform after close (failed init: %s)', async (failedInit) => {
 		const app = createInMemoryApp({ scheduler: createScheduler(), faultEngine: createFaultEngine({ rng: createSeededRng(5) }) });
 		const options = { __app: app, __uws: createInMemoryUwsHelpers(app) };

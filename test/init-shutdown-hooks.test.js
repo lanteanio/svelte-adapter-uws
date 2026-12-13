@@ -319,6 +319,7 @@ describeUWS('init / shutdown lifecycle ordering', () => {
 			}
 		});
 
+		await Promise.all([server.close(), server.close()]);
 		await server.close();
 		server = null;
 

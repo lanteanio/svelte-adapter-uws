@@ -5853,159 +5853,172 @@ export async function createTestServer(input = {}) {
 			// same answer it would get from a real instance.
 			lifecycleT = 'ready';
 
+			async function shutdown() {
+				// A closed server never reports again: cancel the relay codec
+				// and unsent JSON fallback summaries still pending.
+				reportRelayCodecFailureOnceT.dispose();
+				reportUnsentJsonFallbackT.dispose();
+				// Enter the draining state at the start of graceful shutdown,
+				// mirroring production's `beginDrain()` - the readiness route now
+				// reports 503 `draining` while we drain.
+				lifecycleT = 'draining';
+				// Failed opens never joined wsConnections. Cancel their deferred close
+				// and terminate them explicitly when no earlier attempt is inside its
+				// retry deadline. Their weak marker suppresses every application hook,
+				// while strong retry state expires independently of callback arrival.
+				const failedOpenAttempts = new WeakSet();
+				closeFailedOpenConnections(failedOpenAttempts);
+				// Fire `shutdown` hook before kicking connections so the
+				// hook sees a healthy platform. Throws are logged-and-
+				// ignored (best-effort, mirrors production).
+				//
+				// THE HOOK GETS PRODUCTION'S CONTEXT AND PRODUCTION'S BUDGET.
+				// Handing it `{ platform }` alone and awaiting it forever made
+				// this server disagree with the deployment it stands in for on
+				// both halves of the contract an app writes its hook against: the
+				// hook could not read `reason` / `signal` / `deadline`, so a flush
+				// that gives up cleanly when the budget is spent had no way to be
+				// exercised, and a hook that never settles passed here while
+				// production cut it off at SHUTDOWN_TIMEOUT and logged that its
+				// work did NOT finish. Same env knob, same default, same 0-means-
+				// unbounded spelling, read at close() so a test can set it per
+				// case. The one difference from production: ENV_PREFIX is not
+				// applied here, the harness reads the bare name.
+				const budgetMs = shutdownBudgetMs();
+				const expiry = new AbortController();
+				const budgetTimer = budgetMs > 0 ? setTimer(() => expiry.abort(), budgetMs) : null;
+				// Null with no budget, which is how a hook reads "nothing will cut
+				// me off" rather than having to guess from a far-future number.
+				const signal = budgetMs > 0 ? expiry.signal : null;
+				const deadline = budgetMs > 0 ? wallEpoch() + budgetMs : null;
+				if (typeof handler.shutdown === 'function') {
+					const started = monotonicNow();
+					try {
+						// The rejection handler is attached BEFORE the race: once
+						// the race is lost nothing awaits the hook any more, and a
+						// late rejection would surface as an unhandled rejection in
+						// the middle of teardown.
+						const hook = Promise.resolve(
+							handler.shutdown({ platform, reason: 'shutdown', signal, deadline })
+						).then(() => true, (err) => { reportShutdownHookError(err); return true; });
+						// The hook keeps running after the budget expires - user
+						// code cannot be interrupted - but it no longer holds the
+						// close path.
+						const settled = await Promise.race([hook, whenAbortedT(signal).then(() => false)]);
+						if (!settled) {
+							console.error(adapterConsoleLine(
+								ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
+								`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
+								'closing anyway - whatever the hook was flushing did NOT finish.'
+							));
+						}
+					} catch (err) {
+						// A hook that threw synchronously, before it ever returned a
+						// promise. Log-and-continue: shutdown is best-effort.
+						reportShutdownHookError(err);
+					} finally {
+						if (budgetTimer !== null) clearTimer(budgetTimer);
+					}
+				} else if (budgetTimer !== null) {
+					clearTimer(budgetTimer);
+				}
+				// Advise clients to reconnect on a jittered schedule before closing
+				// (opt-in via createTestServer({ reconnectDispersalMs }); 0 = no-op),
+				// mirroring production shutdown() so the dispersal path is testable.
+				if (options.reconnectDispersalMs > 0) {
+					platform.adviseReconnect({ windowMs: options.reconnectDispersalMs, close: false });
+				}
+				// Terminate and JOIN every tracked client socket first: a
+				// client dial or close handshake still in flight when the
+				// next test binds is exactly the cross-test contention that
+				// makes parallel suites flaky. Joining is bounded - a socket
+				// that never reports terminal cannot wedge teardown.
+				await Promise.allSettled([...trackedClients].map((sock) => new Promise((resolve) => {
+					if (sock.readyState === 3 /* CLOSED */) return resolve(undefined);
+					let guard = null;
+					const done = () => {
+						if (guard !== null) { clearTimer(guard); guard = null; }
+						resolve(undefined);
+					};
+					guard = setTimer(done, 1000);
+					try {
+						sock.once('close', done);
+						sock.once('error', done);
+					} catch { return done(); }
+					try {
+						if (typeof sock.terminate === 'function') sock.terminate();
+						else sock.close();
+					} catch { done(); }
+				})));
+				trackedClients.clear();
+				// Mirror production graceful shutdown: end() (graceful) flushes
+				// buffered frames + sends a clean 1001 close frame; close() drops
+				// them and sends no code. Snapshot first - end() fires the close
+				// handler, which mutates wsConnections mid-iteration. Some tests
+				// inject a lightweight fake ws implementing only close(), so fall
+				// back to it when end() is absent.
+				for (const ws of [...wsConnections]) {
+					if (typeof ws.end === 'function') deliveryAuthorization.end(ws, 1001, 'Test server closing');
+					else ws.close(1001, 'Test server closing');
+				}
+				// As production shutdown: a connection whose delivery policy still
+				// holds frames ends once they are out, each within timeoutMs, and
+				// never past the shutdown budget.
+				const heldEnds = deliveryAuthorization.ended();
+				if (heldEnds !== null) {
+					let budgetLeft = null;
+					const spent = deadline === null ? null : new Promise((resolve) => {
+						budgetLeft = setTimer(resolve, Math.max(0, deadline - wallEpoch()));
+					});
+					await (spent === null ? heldEnds : Promise.race([heldEnds, spent]));
+					if (budgetLeft !== null) clearTimer(budgetLeft);
+					// The budget is spent: a connection still waiting for held frames
+					// is closed outright, as production force-closes its app.
+					for (const ws of [...wsConnections]) {
+						if (typeof ws.end === 'function') { try { ws.close(); } catch { /* already gone */ } }
+					}
+				}
+				// Join the close callbacks those kicks fire, so a resolved
+				// close() means the sockets are gone, not merely told to go.
+				// Bounded: injected fake sockets without a close handler
+				// never empty the set and must not hang teardown.
+				const kickDeadline = monotonicNow() + 1000;
+				while (wsConnections.size > 0 && monotonicNow() < kickDeadline) {
+					await new Promise((r) => setTimer(r, 5));
+				}
+				for (const ws of [...wsConnections]) {
+					clearPendingClose(ws);
+					try { ws.close(); } catch { /* already closed */ }
+				}
+				wsConnections.clear();
+				gameFanoutSocketsT.clear();
+				closeFailedOpenConnections(failedOpenAttempts);
+				uWS.us_listen_socket_close(listenSocket);
+				// Accepting stops HERE, not when readiness flipped: the window
+				// between the two is what the drain delay exists for, and
+				// production moves the same state at the same point.
+				lifecycleT = 'closed';
+				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+			}
+
+			// Publish the shared result before shutdown can synchronously re-enter
+			// close(). Draining alone is not a guard: tests can toggle it directly.
+			let closing;
+			function close() {
+				if (closing) return closing;
+				const { promise, resolve, reject } = Promise.withResolvers();
+				closing = promise;
+				shutdown().then(resolve, reject);
+				return promise;
+			}
+
 			resolve({
 				url: `http://${address}:${boundPort}`,
 				wsUrl: `ws://${address}:${boundPort}${wsPath}`,
 				port: boundPort,
 				platform,
 				wsConnections,
-				async close() {
-					// A closed server never reports again: cancel the relay codec
-					// and unsent JSON fallback summaries still pending.
-					reportRelayCodecFailureOnceT.dispose();
-					reportUnsentJsonFallbackT.dispose();
-					// Enter the draining state at the start of graceful shutdown,
-					// mirroring production's `beginDrain()` - the readiness route now
-					// reports 503 `draining` while we drain.
-					lifecycleT = 'draining';
-					// Failed opens never joined wsConnections. Cancel their deferred close
-					// and terminate them explicitly when no earlier attempt is inside its
-					// retry deadline. Their weak marker suppresses every application hook,
-					// while strong retry state expires independently of callback arrival.
-					const failedOpenAttempts = new WeakSet();
-					closeFailedOpenConnections(failedOpenAttempts);
-					// Fire `shutdown` hook before kicking connections so the
-					// hook sees a healthy platform. Throws are logged-and-
-					// ignored (best-effort, mirrors production).
-					//
-					// THE HOOK GETS PRODUCTION'S CONTEXT AND PRODUCTION'S BUDGET.
-					// Handing it `{ platform }` alone and awaiting it forever made
-					// this server disagree with the deployment it stands in for on
-					// both halves of the contract an app writes its hook against: the
-					// hook could not read `reason` / `signal` / `deadline`, so a flush
-					// that gives up cleanly when the budget is spent had no way to be
-					// exercised, and a hook that never settles passed here while
-					// production cut it off at SHUTDOWN_TIMEOUT and logged that its
-					// work did NOT finish. Same env knob, same default, same 0-means-
-					// unbounded spelling, read at close() so a test can set it per
-					// case. The one difference from production: ENV_PREFIX is not
-					// applied here, the harness reads the bare name.
-					const budgetMs = shutdownBudgetMs();
-					const expiry = new AbortController();
-					const budgetTimer = budgetMs > 0 ? setTimer(() => expiry.abort(), budgetMs) : null;
-					// Null with no budget, which is how a hook reads "nothing will cut
-					// me off" rather than having to guess from a far-future number.
-					const signal = budgetMs > 0 ? expiry.signal : null;
-					const deadline = budgetMs > 0 ? wallEpoch() + budgetMs : null;
-					if (typeof handler.shutdown === 'function') {
-						const started = monotonicNow();
-						try {
-							// The rejection handler is attached BEFORE the race: once
-							// the race is lost nothing awaits the hook any more, and a
-							// late rejection would surface as an unhandled rejection in
-							// the middle of teardown.
-							const hook = Promise.resolve(
-								handler.shutdown({ platform, reason: 'shutdown', signal, deadline })
-							).then(() => true, (err) => { reportShutdownHookError(err); return true; });
-							// The hook keeps running after the budget expires - user
-							// code cannot be interrupted - but it no longer holds the
-							// close path.
-							const settled = await Promise.race([hook, whenAbortedT(signal).then(() => false)]);
-							if (!settled) {
-								console.error(adapterConsoleLine(
-									ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
-									`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
-									'closing anyway - whatever the hook was flushing did NOT finish.'
-								));
-							}
-						} catch (err) {
-							// A hook that threw synchronously, before it ever returned a
-							// promise. Log-and-continue: shutdown is best-effort.
-							reportShutdownHookError(err);
-						} finally {
-							if (budgetTimer !== null) clearTimer(budgetTimer);
-						}
-					} else if (budgetTimer !== null) {
-						clearTimer(budgetTimer);
-					}
-					// Advise clients to reconnect on a jittered schedule before closing
-					// (opt-in via createTestServer({ reconnectDispersalMs }); 0 = no-op),
-					// mirroring production shutdown() so the dispersal path is testable.
-					if (options.reconnectDispersalMs > 0) {
-						platform.adviseReconnect({ windowMs: options.reconnectDispersalMs, close: false });
-					}
-					// Terminate and JOIN every tracked client socket first: a
-					// client dial or close handshake still in flight when the
-					// next test binds is exactly the cross-test contention that
-					// makes parallel suites flaky. Joining is bounded - a socket
-					// that never reports terminal cannot wedge teardown.
-					await Promise.allSettled([...trackedClients].map((sock) => new Promise((resolve) => {
-						if (sock.readyState === 3 /* CLOSED */) return resolve(undefined);
-						let guard = null;
-						const done = () => {
-							if (guard !== null) { clearTimer(guard); guard = null; }
-							resolve(undefined);
-						};
-						guard = setTimer(done, 1000);
-						try {
-							sock.once('close', done);
-							sock.once('error', done);
-						} catch { return done(); }
-						try {
-							if (typeof sock.terminate === 'function') sock.terminate();
-							else sock.close();
-						} catch { done(); }
-					})));
-					trackedClients.clear();
-					// Mirror production graceful shutdown: end() (graceful) flushes
-					// buffered frames + sends a clean 1001 close frame; close() drops
-					// them and sends no code. Snapshot first - end() fires the close
-					// handler, which mutates wsConnections mid-iteration. Some tests
-					// inject a lightweight fake ws implementing only close(), so fall
-					// back to it when end() is absent.
-					for (const ws of [...wsConnections]) {
-						if (typeof ws.end === 'function') deliveryAuthorization.end(ws, 1001, 'Test server closing');
-						else ws.close(1001, 'Test server closing');
-					}
-					// As production shutdown: a connection whose delivery policy still
-					// holds frames ends once they are out, each within timeoutMs, and
-					// never past the shutdown budget.
-					const heldEnds = deliveryAuthorization.ended();
-					if (heldEnds !== null) {
-						let budgetLeft = null;
-						const spent = deadline === null ? null : new Promise((resolve) => {
-							budgetLeft = setTimer(resolve, Math.max(0, deadline - wallEpoch()));
-						});
-						await (spent === null ? heldEnds : Promise.race([heldEnds, spent]));
-						if (budgetLeft !== null) clearTimer(budgetLeft);
-						// The budget is spent: a connection still waiting for held frames
-						// is closed outright, as production force-closes its app.
-						for (const ws of [...wsConnections]) {
-							if (typeof ws.end === 'function') { try { ws.close(); } catch { /* already gone */ } }
-						}
-					}
-					// Join the close callbacks those kicks fire, so a resolved
-					// close() means the sockets are gone, not merely told to go.
-					// Bounded: injected fake sockets without a close handler
-					// never empty the set and must not hang teardown.
-					const kickDeadline = monotonicNow() + 1000;
-					while (wsConnections.size > 0 && monotonicNow() < kickDeadline) {
-						await new Promise((r) => setTimer(r, 5));
-					}
-					for (const ws of [...wsConnections]) {
-						clearPendingClose(ws);
-						try { ws.close(); } catch { /* already closed */ }
-					}
-					wsConnections.clear();
-					gameFanoutSocketsT.clear();
-					closeFailedOpenConnections(failedOpenAttempts);
-					uWS.us_listen_socket_close(listenSocket);
-					// Accepting stops HERE, not when readiness flipped: the window
-					// between the two is what the drain delay exists for, and
-					// production moves the same state at the same point.
-					lifecycleT = 'closed';
-					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
-				},
+				close,
 				/**
 				 * Register a client socket (any `ws`-shaped object) this server
 				 * owns for teardown: close() will terminate it and await its
