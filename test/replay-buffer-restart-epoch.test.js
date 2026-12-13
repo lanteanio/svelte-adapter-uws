@@ -324,6 +324,32 @@ describe('a replacement replay buffer on createTestServer', () => {
 		await until(() => rows(client).length > 0, 'the first frame');
 		expect(rows(client)[0]).toMatchObject({ seq: 1, epoch: client.ack.epoch });
 	});
+
+	it.each([false, true])('preserves a load cursor at zero when first bound to a platform, replay before publish %s', async (early) => {
+		server = await createTestServer({});
+		const topic = topicName('ssr');
+		const { platform } = server;
+		const replay = createReplay();
+		const initial = platform.topicEpoch(topic);
+		const cursor = replay.read(topic, 0);
+		const frames = [];
+		const provider = Object.create(platform);
+		provider.send = (_ws, _topic, event, data) => frames.push({ event, data });
+		if (early) {
+			replay.replay({}, topic, 0, provider, undefined, cursor.epoch);
+			expect(frames.splice(0)).toEqual([{ event: 'end', data: null }]);
+		}
+		publish(replay, platform, topic, 2);
+		expect(replay.currentEpoch(topic)).toBe(initial);
+		expect(replay.read(topic, 0, cursor.epoch)).toMatchObject({ seq: 2, complete: true, epoch: initial });
+		expect(replay.since(topic, 0, cursor.epoch).map(e => e.seq)).toEqual([1, 2]);
+		replay.replay({}, topic, 0, provider, undefined, cursor.epoch);
+		expect(frames.map(f => f.event)).toEqual(['msg', 'msg', 'end']);
+		expect(replay.read(topic, 1, cursor.epoch).complete).toBe(false);
+		replay.clearTopic(topic);
+		publish(replay, platform, topic, 2);
+		expect(replay.read(topic, 0, cursor.epoch).complete).toBe(false);
+	});
 });
 
 (hasUWS ? describe : describe.skip)('a replacement replay buffer on the built runtime', () => {

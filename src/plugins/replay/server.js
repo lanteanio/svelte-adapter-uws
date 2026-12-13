@@ -383,7 +383,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & Reservation & { retired: boolean, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, emptyEpoch?: number, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -571,10 +571,9 @@ export function createReplay(options = {}) {
 	 */
 	const topics = new Map();
 
-	// Generation tokens. A topic without state uses its observed platform epoch or
-	// falls back to `vacantEpoch`. The first publish inherits that choice,
-	// so a cursor read while the topic was empty (seq 0) still matches
-	// once the first message lands. Every
+	// A load can read an empty topic before this buffer has a platform.
+	// Bind the first live frame to the subscriber's platform epoch and keep
+	// the local token as an alias for that load's seq-0 cursor only. Every
 	// time a topic's state is dropped its sequence restarts, so the vacant
 	// token advances: the dropped topic, now vacant, no longer matches any
 	// cursor taken from it. The advance also moves every other vacant topic,
@@ -608,20 +607,27 @@ export function createReplay(options = {}) {
 	let vacantEpoch = token(restarts);
 	/** @type {number | undefined} Displacement count when this token was first shared. */
 	let vacantSharedAt;
-	/** @type {Map<string, number | null>} A platform epoch or null for the buffer's own vacant token. */
+	/** @type {Map<string, { epoch: number | null, emptyEpoch?: number }>} */
 	const observedVacantTopics = new Map();
 
-	function noteVacantObserved(topic, epoch) {
-		observedVacantTopics.set(topic, epoch);
+	function noteVacantObserved(topic, epoch, emptyEpoch = undefined) {
+		observedVacantTopics.set(topic, { epoch, emptyEpoch });
 		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.keys().next().value);
+	}
+
+	// The alias never authorizes an offset in a numbered history.
+	function staleCursor(topic, state, since, epoch, current) {
+		if (epoch == null || epoch === current) return false;
+		return since !== 0 || epoch !== (state ? state.emptyEpoch : observedVacantTopics.get(topic)?.emptyEpoch);
 	}
 
 	// A provider may publish through this same buffer while looking up an
 	// epoch. A nested first write uses our vacant token without calling back.
 	const resolvingEpochs = new Set();
 	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true) {
-		let epoch = observedVacantTopics.get(topic);
-		if (epoch === undefined && platform != null && !resolvingEpochs.has(topic)) {
+		let observed = observedVacantTopics.get(topic);
+		let epoch = observed?.epoch;
+		if (epoch == null && platform != null && !resolvingEpochs.has(topic)) {
 			resolvingEpochs.add(topic);
 			try {
 				epoch = platformTopicEpoch(platform, topic);
@@ -630,7 +636,8 @@ export function createReplay(options = {}) {
 			}
 			const nested = topics.get(topic);
 			if (nested) return nested.epoch;
-			if (observedVacantTopics.has(topic)) epoch = observedVacantTopics.get(topic);
+			observed = observedVacantTopics.get(topic);
+			epoch = observed?.epoch ?? epoch;
 		}
 		epoch ??= null;
 		// Replay and reset can advertise our own token on the platform.
@@ -646,7 +653,7 @@ export function createReplay(options = {}) {
 			}
 			epoch = null;
 		}
-		if (remember) noteVacantObserved(topic, epoch);
+		if (remember) noteVacantObserved(topic, epoch, epoch === null ? vacantEpoch : observed?.emptyEpoch);
 		return epoch ?? vacantEpoch;
 	}
 
@@ -945,6 +952,7 @@ export function createReplay(options = {}) {
 		// provider cannot sync the rotation it still advertises this
 		// token to other buffers, so fence it before rotating.
 		displacedGeneration(state.topic, previous, true);
+		state.emptyEpoch = undefined;
 		state.epoch = vacant && previous === vacantEpoch
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
@@ -982,7 +990,7 @@ export function createReplay(options = {}) {
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
+				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch, state.emptyEpoch);
 				invalidateUncertainCursor(platform, state, event, true, reservation);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
@@ -1037,17 +1045,18 @@ export function createReplay(options = {}) {
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, previous: null, superseded: false, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				const observed = observedVacantTopics.get(topic);
+				state = { topic, retired: false, previous: null, superseded: false, delivery: null, emptyEpoch: observed?.emptyEpoch, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
 				} catch (error) {
 					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 				}
-				const wasObservedVacant = observedVacantTopics.delete(topic);
+				if (observed) observedVacantTopics.delete(topic);
 				lastPlatform = platform;
 				appendTopic(state);
-				return publishNew(platform, publishFn, topic, event, data, state, firstSeq, wasObservedVacant);
+				return publishNew(platform, publishFn, topic, event, data, state, firstSeq, !!observed);
 			}
 		}
 		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
@@ -1153,7 +1162,7 @@ export function createReplay(options = {}) {
 			// asked for that generation, and a stale one costs a reload, never a
 			// wrong run.
 			const current = state ? state.epoch : vacantTopicEpoch(topic);
-			if (epoch !== undefined && epoch !== null && epoch !== current) return null;
+			if (staleCursor(topic, state, since, epoch, current)) return null;
 			if (!state) return [];
 			return readSince(state, since);
 		},
@@ -1174,7 +1183,7 @@ export function createReplay(options = {}) {
 			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
 				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
 			}
-			if (epoch !== undefined && epoch !== null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
+			if (staleCursor(topic, state, sinceSeq, epoch, current)) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
 			// A cursor without a generation cannot prove which sequence it was
 			// read in, so its run is never complete. With one, the run is
@@ -1196,7 +1205,7 @@ export function createReplay(options = {}) {
 			const state = topics.get(topic);
 			const effectiveEpoch = state ? state.epoch : vacantTopicEpoch(topic, platform);
 			syncPlatformEpoch(platform, topic, effectiveEpoch, state);
-			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {
+			if (staleCursor(topic, state, sinceSeq, epoch, effectiveEpoch)) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
 				// splice a foreign history onto its view, so report the gap.

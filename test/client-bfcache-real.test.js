@@ -49,6 +49,14 @@ async function waitFor(predicate, label, ms = 5000) {
 		return probes.at(-1).data;
 	}
 
+	async function waitForSubscribers(topic, count) {
+		const deadline = Date.now() + 5000;
+		while ((await ask('cache-state', { topic })).subscribers !== count) {
+			if (Date.now() > deadline) throw new Error('waiting for ' + count + ' subscribers on ' + topic);
+			await pause(10);
+		}
+	}
+
 	it('closes normally on pagehide and replays what was missed once the page is restored', async () => {
 		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
 		globalThis.window = win;
@@ -83,5 +91,53 @@ async function waitFor(predicate, label, ms = 5000) {
 		await ask('cache-publish', { data: 'after' });
 		await waitFor(() => live.includes('after'), 'live after');
 		expect(live).toEqual(['before', 'after']);
+	}, 30000);
+
+	it('recovers topics read while empty on either side of subscribe and rehydrates a reset', async () => {
+		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
+		globalThis.window = win;
+		globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+		connection = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+		const topics = [];
+		for (const method of ['since', 'read', 'currentEpoch', 'cachedEpoch']) {
+			for (const before of [true, false]) {
+				const topic = method + (before ? '-before' : '-after');
+				const read = () => ask('cache-read', { topic, method });
+				const live = [], replay = [];
+				let cursor;
+				if (before) cursor = await read();
+				connection.on(topic).subscribe((e) => { if (e) live.push(e); });
+				connection.on('__replay:' + topic).subscribe((e) => { if (e) replay.push(e); });
+				await waitForSubscribers(topic, 1);
+				if (!before) cursor = await read();
+				expect(cursor.seq).toBe(0);
+				for (const data of ['first', 'second']) await ask('cache-publish', { topic, data });
+				await waitFor(() => live.length === 2, 'two live frames on ' + topic);
+				expect(live.map(e => [e.seq, e.epoch]), topic).toEqual([[1, cursor.epoch], [2, cursor.epoch]]);
+				topics.push({ topic, live, replay });
+			}
+		}
+
+		win.dispatchEvent(new Event('pagehide'));
+		await waitForSubscribers(topics[0].topic, 0);
+		for (const { topic } of topics) {
+			for (const data of ['third', 'fourth']) await ask('cache-publish', { topic, data });
+		}
+		win.dispatchEvent(new Event('pageshow'));
+		for (const { topic, replay } of topics) {
+			await waitFor(() => replay.some(e => e.event === 'end'), 'resume on ' + topic);
+			expect(replay.map(e => e.event)).toEqual(['msg', 'msg', 'end']);
+			expect(replay.slice(0, 2).map(e => e.data.data)).toEqual(['third', 'fourth']);
+		}
+
+		const { topic, live, replay } = topics[0];
+		await ask('cache-publish', { topic, data: 'fifth' });
+		await waitFor(() => live.some(e => e.data === 'fifth'), 'live frame after recovery');
+		win.dispatchEvent(new Event('pagehide'));
+		await waitForSubscribers(topic, 0);
+		const reset = await ask('cache-clear', { topic });
+		win.dispatchEvent(new Event('pageshow'));
+		await waitFor(() => replay.some(e => e.event === 'rehydrate'), 'outdated cursor');
+		expect(replay.at(-1)).toMatchObject({ event: 'rehydrate', data: reset });
 	}, 30000);
 });

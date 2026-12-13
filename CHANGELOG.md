@@ -216,6 +216,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric fields use literals while all stream slots are occupied.
 - Smooth applies large cell groups delivered as JSON when they exceed
   the binary limit of 65,536 entries.
+- Reading an empty replay topic before its first publish now preserves
+  reconnect recovery for subscribers, including those already connected.
+
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
 - `createTestServer` warns about misspelled options and hook names. It also
