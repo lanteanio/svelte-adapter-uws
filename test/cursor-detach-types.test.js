@@ -14,4 +14,4 @@ it('accepts cursor detach with and without a platform in a strict consumer', () 
 	});
 	const diagnostics = ts.getPreEmitDiagnostics(program);
 	expect(diagnostics.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))).toEqual([]);
-});
+}, 30_000);

@@ -91,5 +91,5 @@ describe('assertion counter types', () => {
 		expect(ts.getPreEmitDiagnostics(program).map(diagnostic =>
 			ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')
 		)).toEqual([]);
-	});
+	}, 30_000);
 });

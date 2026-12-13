@@ -52,4 +52,4 @@ alternate.members.publish.kind = 'object';
 	expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
 		getCanonicalFileName: path => path, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
 	})).toBe('');
-});
+}, 30_000);

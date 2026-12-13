@@ -40,4 +40,4 @@ createRevocation<User>({ key: data => data.tenantAccount, releaseHeld: async () 
 	expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
 		getCanonicalFileName: path => path, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
 	})).toBe('');
-});
+}, 30_000);

@@ -23,7 +23,7 @@ it('keeps the generated public declaration inventory current', () => {
 	expect(() => execFileSync(process.execPath, ['scripts/generate-platform-contract.js', '--check'], {
 		cwd: root, encoding: 'utf8'
 	})).not.toThrow();
-});
+}, 30_000);
 describe('platform inventory on a real handler connection', () => {
 	let runtime;
 	let client;

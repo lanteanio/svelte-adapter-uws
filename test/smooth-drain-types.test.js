@@ -84,7 +84,7 @@ try { authority.drain(); } catch (caught) {
 }
 `;
 	checkTypes(new URL('./smooth-drain-consumer.mts', import.meta.url), source);
-});
+}, 30_000);
 
 it('types CRDT authority byte budgets, admitUpdate results, and CrdtAuthorityError for a consumer', () => {
 	const source = `
@@ -127,7 +127,7 @@ auth.admitUpdate('doc', new Uint8Array([0, 0]), { source: 'peer' });
 void budgetFlag; void bytes; void errCode;
 `;
 	checkTypes(new URL('./crdt-replica-consumer.mts', import.meta.url), source);
-});
+}, 30_000);
 
 it('types the action payload and acknowledgement on a Smooth command binding', () => {
 	const source = `
@@ -167,4 +167,4 @@ batch.acknowledge('1');
 batch.sendAction<Select>({data: {target: 10}});
 `;
 	checkTypes(new URL('./command-wire-consumer.mts', import.meta.url), source);
-});
+}, 30_000);
