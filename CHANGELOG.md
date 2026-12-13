@@ -258,7 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The upgrade response brand is private in TypeScript. Client types reject
   simultaneous `url` and `resolveUrl` and require a provider to enable
   `refreshOnUnauthorized`. Use an intersection type to extend the
-  `ConnectOptions` union.
+  `ConnectOptions` union. The [migration examples](docs/connection-url-provider.md#migrating-typescript-wrappers)
+  cover classes, option builders and wrappers with `Omit` or `Pick`.
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
 

@@ -176,3 +176,48 @@ import * as adapterClient from "svelte-adapter-uws/client";
 
 const supportsResolveUrl = adapterClient.features?.resolveUrl === true;
 ```
+
+## Migrating TypeScript wrappers
+
+`ConnectOptions` distinguishes a static URL from a URL provider. Use
+`type AppOptions = ConnectOptions & { label: string }` to add fields.
+An interface cannot extend the whole union. A class can implement one
+branch, as `Settings` does below.
+
+Apply `Omit` or `Pick` to each branch individually. Applying either directly
+to the union loses the relationship between `url` and `resolveUrl`.
+For a partially assembled object, keep shared fields separate until you
+know which endpoint to use. `configure` also handles two optional arguments
+and avoids assigning a provider to an object already inferred as static.
+
+```ts
+import { connect, type ConnectOptions, type ResolveUrlProvider } from 'svelte-adapter-uws/client';
+
+type WithoutAuth<T> = T extends unknown ? Omit<T, 'auth'> : never;
+function openWithAuth(options: WithoutAuth<ConnectOptions>) {
+	return connect({ ...options, auth: true });
+}
+
+type EndpointOf<T extends ConnectOptions> =
+	T extends unknown ? Pick<T, 'url' | 'resolveUrl'> : never;
+function openEndpoint(endpoint: EndpointOf<ConnectOptions>) {
+	return connect(endpoint);
+}
+
+type StaticOptions = Extract<ConnectOptions, { resolveUrl?: undefined }>;
+class Settings implements StaticOptions {
+	url = 'wss://example.test/ws';
+}
+
+function configure(url?: string, resolveUrl?: ResolveUrlProvider): ConnectOptions {
+	if (resolveUrl && url !== undefined) throw new TypeError('Choose a single endpoint');
+	return resolveUrl ? { resolveUrl } : { url };
+}
+```
+
+Use `Partial<StaticOptions>` when only the static branch is in play.
+For dynamic options, supply the provider when creating the final object,
+for example `{ ...defaults, resolveUrl } satisfies ConnectOptions`. A variable
+typed as `Partial<ConnectOptions>` alone cannot promise that a refresh has
+a provider. Keep a static `refreshOnUnauthorized` flag literal with
+`satisfies ConnectOptions` or omit it.

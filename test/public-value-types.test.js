@@ -18,7 +18,7 @@ onShutdown(async () => 1);
 import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 // @ts-expect-error The brand is private to the helper.
 import { upgradeResponseBrand } from 'svelte-adapter-uws/upgrade-response';
-import { connect, type ConnectOptions } from 'svelte-adapter-uws/client';
+import { connect, type ConnectOptions, type ResolveUrlProvider } from 'svelte-adapter-uws/client';
 import { connectCore } from 'svelte-adapter-uws/client/core';
 import { connectWebTransport } from 'svelte-adapter-uws/client/webtransport';
 
@@ -58,6 +58,43 @@ const provider: ConnectOptions = {
 	refreshOnUnauthorized: true
 };
 connectCore(provider);
+type WithoutAuth<T> = T extends unknown ? Omit<T, 'auth'> : never;
+function openWithAuth(options: WithoutAuth<ConnectOptions>) {
+	return connect({ ...options, auth: true });
+}
+
+type EndpointOf<T extends ConnectOptions> =
+	T extends unknown ? Pick<T, 'url' | 'resolveUrl'> : never;
+function openEndpoint(endpoint: EndpointOf<ConnectOptions>) {
+	return connect(endpoint);
+}
+
+type StaticOptions = Extract<ConnectOptions, { resolveUrl?: undefined }>;
+class Settings implements StaticOptions {
+	url = 'wss://example.test/ws';
+}
+
+function configure(url?: string, resolveUrl?: ResolveUrlProvider): ConnectOptions {
+	if (resolveUrl && url !== undefined) throw new TypeError('Choose a single endpoint');
+	return resolveUrl ? { resolveUrl } : { url };
+}
+openWithAuth({ url });
+openWithAuth({ resolveUrl, refreshOnUnauthorized: true });
+openEndpoint({ url });
+openEndpoint({ resolveUrl });
+connect(configure(undefined, resolveUrl));
+connect(new Settings());
+const defaults: Partial<StaticOptions> = { path: '/ws' };
+connect(defaults);
+// @ts-expect-error A wrapper must still choose a single endpoint.
+openEndpoint({ url, resolveUrl });
+// @ts-expect-error A static wrapper cannot refresh credentials.
+openWithAuth({ url, refreshOnUnauthorized: true });
+// @ts-expect-error Classes must implement a single branch.
+class InvalidSettings implements ConnectOptions { url = 'wss://example.test'; }
+const staged: ConnectOptions = {};
+// @ts-expect-error This object was initialized as static.
+staged.resolveUrl = resolveUrl;
 const both = { url, resolveUrl };
 // @ts-expect-error Static and per-attempt endpoints are mutually exclusive.
 connect(both);
