@@ -15,7 +15,7 @@ class Socket {
 	welcome(wireRevision) { this.deliver({ type: 'welcome', sessionId: 's1', wireRevision }); }
 }
 
-function start() {
+function start(options = {}) {
 	vi.useFakeTimers();
 	setRuntimeEnv({ rng: { float: () => 0.5 } });
 	vi.stubGlobal('WebSocket', Socket);
@@ -25,7 +25,7 @@ function start() {
 		getItem: key => storage.get(key),
 		setItem: (key, value) => storage.set(key, value)
 	});
-	connection = connect({ url: 'ws://localhost/ws', reconnectInterval: 100 });
+	connection = connect({ url: 'ws://localhost/ws', reconnectInterval: 100, ...options });
 	const statuses = [], failures = [], received = [];
 	connection.status.subscribe(v => statuses.push(v));
 	connection.failure.subscribe(v => failures.push(v));
@@ -82,6 +82,22 @@ it('keeps subscriptions and sends off an old replica and retries with backoff', 
 	expect(current.sent).toContainEqual(expect.objectContaining({ type: 'subscribe-batch', topics: ['news'] }));
 	current.deliver(frame);
 	expect(received).toEqual([42]);
+});
+
+it('retains the revision on the final state when retries are disabled', () => {
+	const { statuses, failures } = start({ maxReconnectAttempts: 0 });
+	sockets[0].welcome(undefined);
+	expect(statuses.at(-1)).toBe('failed');
+	expect(failures.at(-1)).toMatchObject({
+		class: 'EXHAUSTED', wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: null }
+	});
+});
+
+it('sends the version before any application open callback can send', () => {
+	start();
+	connection.status.subscribe(status => { if (status === 'open') connection.send({ type: 'example' }); });
+	sockets[0].welcome(WIRE_REVISION);
+	expect(sockets[0].sent.slice(0, 2).map(f => f.type)).toEqual(['hello', 'example']);
 });
 
 it('reloads a stale tab only once across alternating newer replicas', async () => {

@@ -852,6 +852,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const failureStore = writable(null);
 	let lastCloseCode = 0;
 	let lastCloseReason = '';
+	/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
+	let lastWireMismatch;
 
 	// Single onRequest handler. Server-initiated push-with-reply lands
 	// here: server sends { type: 'request', ref, event, data }, this
@@ -1090,16 +1092,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			resetBackoff();
 			lastCloseCode = 0;
 			lastCloseReason = '';
+			lastWireMismatch = undefined;
 			// A fresh connection supersedes any pending drain advisory from the old
 			// socket - clear it so a stale advisory cannot disperse a future reconnect.
 			reconnectAdvisory = null;
 			lastServerMessage = now();
-			failureStore.set(null);
-			if (ws !== sock) return;
-			setStatusOpen();
-			if (ws !== sock) return;
-			if (debug) console.log('[ws] connected');
-
 			// Advertise client capabilities. Server stores these on the
 			// connection's userData and uses them to gate opt-in wire features:
 			// 'batch' for publishBatched frames, plus any registered binary wire
@@ -1108,6 +1105,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// call. Old servers ignore the unknown frame type.
 			resendHello();
 			if (ws !== sock) return;
+
+			failureStore.set(null);
+			if (ws !== sock) return;
+			setStatusOpen();
+			if (ws !== sock) return;
+			if (debug) console.log('[ws] connected');
 
 			// Resubscribe every tracked topic, with recovery for the window
 			// the disconnect missed, ahead of anything queued below.
@@ -1358,6 +1361,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (debug) console.log('[ws] disconnected');
 			const code = lastCloseCode = event?.code || 0;
 			const reason = lastCloseReason = event?.reason || '';
+			lastWireMismatch = wireMismatch;
 			if (intentionallyClosed) {
 				// User-initiated termination is not a failure cause; clear
 				// any prior failure so the (status='failed', failure=null)
@@ -1460,6 +1464,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				kind: 'ws-close',
 				class: 'EXHAUSTED',
 				code: lastCloseCode,
+				...(lastWireMismatch && { wireMismatch: lastWireMismatch }),
 				...failureDiagnosticText(lastCloseReason || 'max reconnect attempts exhausted')
 			});
 			statusStore.set('failed');

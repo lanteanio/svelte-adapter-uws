@@ -209,7 +209,7 @@ describe('reversible connection pause', () => {
 		let pause = true;
 		connection.status.subscribe(status => { if (status === 'open' && pause) { pause = false; connection.simulateOffline(); } });
 		const old = latest(); old.open();
-		expect(old.sent).toHaveLength(0);
+		expect(old.frames().map(msg => msg.type)).toEqual(['hello']);
 		connection.resumeOnline(); latest().open();
 		expect(latest().frames().filter(frame => frame.command === 'saved')).toHaveLength(1);
 	});

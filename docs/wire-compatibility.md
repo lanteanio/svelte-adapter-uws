@@ -40,6 +40,10 @@ const unsubscribe = failure.subscribe((cause) => {
 // Call unsubscribe() when the view is destroyed.
 ```
 
+A dedicated cursor socket exposes the same revision pair through the
+`wireMismatch` store on the cursor handle. It clears on a matching welcome
+or when the handle is destroyed.
+
 ## Upgrading from 0.6.0-next.99
 
 That client predates the reload guard. The server recognizes its
@@ -47,5 +51,12 @@ unversioned `hello` and closes with code 1008 before negotiating codecs.
 The old tab can briefly show `open`, then reports `failed` with a terminal
 close. Refresh the page to load the new client. Reconnecting with the same
 bundle cannot upgrade it.
+
+Plain WebSocket clients still work without a library handshake. Until
+next.99 sends its first hello, the server cannot distinguish it from such
+a client. A server open hook can send an initial event and an old tab's open
+callback can send before the refusal. Do not rely on the refusal to suppress
+that traffic. Keep those initial messages compatible during this upgrade.
+The current bundled client sends its version before notifying open listeners.
 
 For custom clients, see [connection setup](../PROTOCOL.md).
