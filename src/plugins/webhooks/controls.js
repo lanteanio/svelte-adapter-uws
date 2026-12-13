@@ -2,6 +2,7 @@
 import { monotonicNow } from '../../runtime/runtime.js';
 
 import { readPluginOptions } from '../_shared/options.js';
+import { brandedInstance } from '../_shared/error-brand.js';
 
 /**
  * In-process delivery controls for the outbound-webhook plugin: a first-attempt
@@ -184,6 +185,8 @@ function createTokenBuckets(label, options, defaults) {
 	};
 }
 
+const CIRCUIT_OPEN_BRAND = Symbol.for('lantean.error.webhook-circuit-open.v1');
+
 /**
  * Thrown by {@link createWebhookBreaker}'s `guard` when an endpoint's circuit is
  * open. `deliverWebhook` catches it and returns a terminal `attempts:0` outcome,
@@ -195,6 +198,12 @@ export class WebhookCircuitOpenError extends Error {
 		this.name = 'WebhookCircuitOpenError';
 		/** @type {'WEBHOOK_CIRCUIT_OPEN'} */
 		this.code = 'WEBHOOK_CIRCUIT_OPEN';
+		Object.defineProperty(this, CIRCUIT_OPEN_BRAND, { value: true });
+	}
+
+	/** @param {unknown} value */
+	static [Symbol.hasInstance](value) {
+		return brandedInstance(this, WebhookCircuitOpenError, CIRCUIT_OPEN_BRAND, value);
 	}
 }
 

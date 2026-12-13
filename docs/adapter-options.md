@@ -933,6 +933,10 @@ Three controls, three different questions, and the scoping differs on purpose:
 | `hooks.budget`    | each RETRY, before its backoff       | `hooks.key`                                                                                          | terminal, carrying the last delivery error                                                 |
 | `hooks.breaker`   | every attempt to an ejected endpoint | `hooks.key`                                                                                          | terminal `attempts: 0`, `WebhookCircuitOpenError` (`code: 'WEBHOOK_CIRCUIT_OPEN'`)         |
 
+Use `err.code === 'WEBHOOK_CIRCUIT_OPEN'` to handle an open circuit across
+package versions. Separate copies of the breaker that share the error brand
+also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
+
 The admission gate ignores both `hooks.key` and the URL because a scheduler typically holds one registration (and one key) per subscription, and several registrations routinely point at the same endpoint. Keying the first-attempt ceiling on the caller's key would give each of them a full allowance, so the configured ceiling would come out multiplied by the number of registrations. Keying on the URL or its origin only narrows that, because the caller picks the hostname too - `127.0.0.1:8080`, `localhost:8080`, `localhost.:8080` and any number of wildcard-DNS names are distinct URLs reaching one listener. A pinned address is the one part the caller cannot rename, so registrations, aliases, path rewrites and per-event `url` callbacks that land on one address draw on one bucket.
 
 The gate charges every address in the pin, not one chosen member of it: which member the socket ends up on is decided by the connect logic, and the caller orders its own DNS answer, so a single-member rule would name a bucket a padded answer can point away from. Charging the set settles it - whichever address the request goes to has paid for it.

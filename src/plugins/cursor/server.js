@@ -52,7 +52,7 @@
 
 import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { ROSTER_INTERVAL } from './roster.js';
-import { types as utilTypes } from 'node:util';
+import { brandedInstance } from '../_shared/error-brand.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
 import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
@@ -102,23 +102,6 @@ registerDerivedTopicPrefix(TOPIC_PREFIX);
 // stable string to branch on either way.
 const WS_CLOSED_BRAND = Symbol.for('lantean.error.ws-closed.v1');
 const SUBSCRIBE_DENIED_BRAND = Symbol.for('lantean.error.subscribe-denied.v1');
-
-/**
- * Brand check for a class's own `instanceof`; a subclass keeps the ordinary
- * prototype check.
- * @param {Function} self
- * @param {Function} base
- * @param {symbol} brand
- * @param {unknown} value
- */
-function brandedInstance(self, base, brand, value) {
-	if (self !== base) return Function.prototype[Symbol.hasInstance].call(self, value);
-	if (value === null || typeof value !== 'object' || /** @type {any} */ (value)[brand] !== true) return false;
-	// Only an actual error carries the brand meaningfully. Both checks read
-	// the engine's own error marker: they hold across realms and cannot be
-	// spoofed through Symbol.toStringTag or a prototype.
-	return typeof Error.isError === 'function' ? Error.isError(value) : utilTypes.isNativeError(value);
-}
 
 /**
  * Thrown by `attach()` when the websocket closed before the tap subscription

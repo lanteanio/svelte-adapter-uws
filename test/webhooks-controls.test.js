@@ -5,6 +5,7 @@
 // deterministically with no real waiting.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { runInNewContext } from 'node:vm';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import {
 	createWebhookAdmission,
@@ -21,6 +22,31 @@ beforeEach(() => {
 });
 afterEach(() => {
 	resetRuntimeEnv();
+});
+
+describe('WebhookCircuitOpenError', () => {
+	it('matches across independently loaded modules without changing the public fields', async () => {
+		const { WebhookCircuitOpenError: Other } = await import('../src/plugins/webhooks/controls.js?second');
+		expect(Other).not.toBe(WebhookCircuitOpenError);
+		const local = new WebhookCircuitOpenError();
+		expect(local).toBeInstanceOf(Other);
+		expect(new Other()).toBeInstanceOf(WebhookCircuitOpenError);
+		expect({ ...local }).toEqual({ name: 'WebhookCircuitOpenError', code: 'WEBHOOK_CIRCUIT_OPEN' });
+	});
+
+	it('matches another realm by brand and keeps subclass checks local', () => {
+		const brand = Symbol.for('lantean.error.webhook-circuit-open.v1');
+		const foreign = runInNewContext('const e = new Error(); e[brand] = true; e', { brand });
+		expect(foreign).toBeInstanceOf(WebhookCircuitOpenError);
+		expect(new WebhookCircuitOpenError()[brand]).toBe(true);
+		expect(Object.assign(new Error(), { code: 'WEBHOOK_CIRCUIT_OPEN' })).not.toBeInstanceOf(WebhookCircuitOpenError);
+		expect({ [brand]: true }).not.toBeInstanceOf(WebhookCircuitOpenError);
+		expect(new WebhookAdmissionDeniedError('queue')).not.toBeInstanceOf(WebhookCircuitOpenError);
+		class SpecificError extends WebhookCircuitOpenError {}
+		expect(new SpecificError()).toBeInstanceOf(WebhookCircuitOpenError);
+		expect(new SpecificError()).toBeInstanceOf(SpecificError);
+		expect(new WebhookCircuitOpenError()).not.toBeInstanceOf(SpecificError);
+	});
 });
 
 describe('createRetryBudget', () => {
