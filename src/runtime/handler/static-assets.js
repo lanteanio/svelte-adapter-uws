@@ -241,8 +241,10 @@ function walk(rootDir, fn) {
  * This is the validator half only: what makes the offsets themselves right is
  * serveStatic cutting the range out of the representation it negotiated.
  *
- * The input is always the weak quoted form built in cacheDir, so the coding goes
- * inside the closing quote. Immutable assets carry no validator at all.
+ * The identity tag is a digest of the bytes served, which makes it strong. A
+ * coded tag names the same digest with the coding inside the closing quote and
+ * stays weak: the next build's encoder may produce other bytes for it.
+ * Immutable assets carry no validator at all.
  *
  * @param {string} baseEtag - the identity ETag, '' for immutable assets
  * @param {'br' | 'gzip'} encoding
@@ -250,7 +252,7 @@ function walk(rootDir, fn) {
  */
 function representationEtag(baseEtag, encoding) {
 	if (!baseEtag) return '';
-	return `${baseEtag.slice(0, -1)}-${encoding}"`;
+	return `W/${baseEtag.slice(0, -1)}-${encoding}"`;
 }
 
 /**
@@ -356,9 +358,8 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
-			// Hash the indexed bytes once. Encoders can produce different bytes
-			// for equivalent content, so each coding keeps its own weak tag.
-			etag = 'W/"' + createHash('sha256').update(buffer).digest('base64url') + '"';
+			// Hash the indexed bytes once.
+			etag = '"' + createHash('sha256').update(buffer).digest('base64url') + '"';
 			// A future or pre-1900 file time cannot supply an HTTP date. Keep
 			// the ETag, but omit Last-Modified and ignore date preconditions.
 			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
@@ -463,10 +464,12 @@ export const _t_static = monotonicNow();
 
 /**
  * Whether an ETag list header names `tag`, by OPAQUE EQUALITY. `*` matches any
- * existing representation. This lane issues weak validators. Strict strong
+ * existing representation. The coded validators are weak, and strict strong
  * comparison would answer 412 to a client echoing the exact validator the
- * server handed it. The list splits on commas, which no issued validator
- * can contain.
+ * server handed it. The weak spelling of a strong tag is accepted too: earlier
+ * releases issued it for the same bytes, and a proxy that compresses a response
+ * weakens the tag it passes on. The list splits on commas, which no issued
+ * validator can contain.
  *
  * @param {string} header
  * @param {string} tag - a validator this lane issued, or empty for immutable assets
@@ -479,7 +482,8 @@ function etagListHas(header, tag) {
 	while (start < header.length) {
 		let comma = header.indexOf(',', start);
 		if (comma === -1) comma = header.length;
-		if (header.slice(start, comma).trim() === tag) return true;
+		const held = header.slice(start, comma).trim();
+		if (held === tag || (tag[0] === '"' && held === 'W/' + tag)) return true;
 		start = comma + 1;
 	}
 	return false;
@@ -528,9 +532,9 @@ function weakEtagListHas(header, tag) {
  * unusable here: splicing across a weak match produces a corrupt body under a
  * 206 that says it is fine.
  *
- * Every validator this lane issues is weak (spelled W/"..."). An `If-Range`
- * carrying one falls through to the full representation, as a malformed
- * or multi-range header does.
+ * The identity validator is strong and resumes. A coded one is weak, and an
+ * `If-Range` carrying it falls through to the full representation, as a
+ * malformed or multi-range header does.
  * A plain `Range` with no `If-Range` is unaffected: it makes no consistency
  * claim to break, and it is what a resuming download manager actually sends.
  *
@@ -713,18 +717,20 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		}
 	}
 
-	// Ranges are only offered for representations that carry a validator
-	// (mutable assets); immutable versioned assets (_app/immutable/*) never need
-	// them, and without a validator a client cannot tell a resume apart from a
-	// changed file. Multi-range (bytes=0-499,600-700) is not supported - RFC 9110
+	// An immutable asset (_app/immutable/*) has no validator and needs none: its
+	// URL names its content, so every range of it belongs to the same file. Media
+	// imported through Vite lives there, and a player can only seek when its
+	// ranges are honoured. An If-Range has nothing to compare with there and gets
+	// the whole file, as does a range the file cannot satisfy. Multi-range (bytes=0-499,600-700) is not supported - RFC 9110
 	// lets a server ignore multiple ranges and respond with the full content. A
 	// Range header that cannot be honoured (malformed, multi-range, stale
 	// If-Range) falls through to a normal negotiated 200 rather than costing the
 	// client its compression.
 	/** @type {{ start: number, end: number } | null | false} */
 	let range = false;
-	if (rangeHeader && repEtag && (!ifRangeHeader || strongMatch(ifRangeHeader, repEtag)) && !rangeHeader.includes(',')) {
+	if (rangeHeader && (!ifRangeHeader || strongMatch(ifRangeHeader, repEtag)) && !rangeHeader.includes(',')) {
 		range = parseRange(rangeHeader, body.byteLength);
+		if (range === null && !repEtag) range = false;
 	}
 
 	if (range === null) {

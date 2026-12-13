@@ -73,6 +73,32 @@ test.describe('SSR and static files (production)', () => {
 		expect(await res.text()).toContain('static file content');
 	});
 
+	test('plays and seeks a video imported by a component', async ({ page }) => {
+		const media = page.waitForResponse((res) => /_app\/immutable\/assets\/clip\..+\.webm$/.test(res.url()));
+		await page.goto('/media');
+		const res = await media;
+		expect(res.request().headers()['range']).toMatch(/^bytes=0-/);
+		expect(res.status()).toBe(206);
+		expect(res.headers()['content-range']).toMatch(/^bytes 0-\d+\/\d+$/);
+
+		const reached = await page.getByTestId('clip').evaluate(async (video) => {
+			const once = (name) => new Promise((resolve) => video.addEventListener(name, resolve, { once: true }));
+			if (video.readyState < 1) await once('loadedmetadata');
+			const seeked = once('seeked');
+			video.currentTime = 15;
+			await seeked;
+			const at = video.currentTime;
+			const moved = once('timeupdate');
+			await video.play();
+			await moved;
+			return { at, after: video.currentTime, error: video.error, duration: video.duration };
+		});
+		expect(reached.error).toBeNull();
+		expect(reached.at).toBeCloseTo(15, 0);
+		expect(reached.after).toBeGreaterThanOrEqual(reached.at);
+		expect(reached.duration).toBeCloseTo(20, 0);
+	});
+
 	test('returns 404 for missing routes', async ({ request }) => {
 		const res = await request.get('/does-not-exist-at-all');
 		expect(res.status()).toBe(404);

@@ -7,3 +7,4 @@
 # The eol attribute overrides core.autocrlf, so a clean clone behaves the
 # same with or without that global setting.
 * text=auto eol=lf
+*.webm binary

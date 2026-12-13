@@ -196,6 +196,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Byte ranges now work for hashed files under `/_app/immutable/`, so audio
+  and video imported in a component seeks without downloading everything
+  before it. Multiple, malformed and unsatisfiable ranges still get the full
+  file there.
+- A download of a static file resumes with the `ETag` it was served with. The
+  uncompressed file now has a strong `ETag` instead of a weak one. Browsers
+  that cached the earlier tag still revalidate with `304`.
 - Hooks can read `event.platform?.requestId` during prerendering and preview.
   Without a running Vite plugin, the emulated platform is undefined.
   The dev server still explains how to add a missing WebSocket plugin.

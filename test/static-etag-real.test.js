@@ -22,7 +22,7 @@ function request(port, method, coding, headers = {}, target = '/weak-etag/doc.tx
 	});
 }
 
-describeUWS('weak static entity tags on the wire', () => {
+describeUWS('static entity tags on the wire', () => {
 	let server;
 	let dir;
 	let immutable;
@@ -87,7 +87,7 @@ describeUWS('weak static entity tags on the wire', () => {
 		for (const coding of ['identity', 'br', 'gzip']) {
 			variants[coding] = await request(server.port, 'GET', coding);
 			expect(variants[coding].status).toBe(200);
-			expect(variants[coding].headers.etag).toMatch(/^W\/".+"$/);
+			expect(variants[coding].headers.etag).toMatch(coding === 'identity' ? /^".+"$/ : /^W\/".+"$/);
 			const decode = coding === 'br' ? zlib.brotliDecompressSync : coding === 'gzip' ? zlib.gunzipSync : (body) => body;
 			expect(decode(variants[coding].body)).toEqual(CONTENT);
 		}
@@ -115,8 +115,8 @@ describeUWS('weak static entity tags on the wire', () => {
 		for (const coding of ['identity', 'br', 'gzip']) {
 			it(method + ' weakly compares its selected ' + coding + ' validator, alone and in lists', async () => {
 				const tag = variants[coding].headers.etag;
-				const opaque = tag.slice(2);
-				for (const value of [tag, opaque, '"foreign,tag", ' + opaque, ', W/"other",\t' + opaque + ', ', '*']) {
+				const opaque = tag.replace('W/', '');
+				for (const value of [tag, 'W/' + opaque, opaque, '"foreign,tag", ' + opaque, ', W/"other",\t' + opaque + ', ', '*']) {
 					const res = await request(server.port, method, coding, { 'If-None-Match': value, Range: 'bytes=0-9' });
 					expect(res.status, value).toBe(304);
 					expect(res.body.length).toBe(0);
@@ -129,7 +129,7 @@ describeUWS('weak static entity tags on the wire', () => {
 			it(method + ' keeps ' + coding + ' revalidation separate from other representations and dates', async () => {
 				const own = variants[coding];
 				const other = variants[coding === 'identity' ? 'br' : 'identity'].headers.etag;
-				for (const value of [other, other.slice(2), '"unrelated"', own.headers.etag.slice(2).toUpperCase()]) {
+				for (const value of [other, other.replace('W/', ''), '"unrelated"', own.headers.etag.replace('W/', '').toUpperCase()]) {
 					const res = await request(server.port, method, coding, { 'If-None-Match': value, 'If-Modified-Since': 'Fri, 01 Jan 2100 00:00:00 GMT' });
 					expect(res.status, value).toBe(200);
 					expect(res.headers.etag).toBe(own.headers.etag);
@@ -137,7 +137,7 @@ describeUWS('weak static entity tags on the wire', () => {
 				}
 			});
 			it(method + ' rejects malformed weak syntax for ' + coding, async () => {
-				const opaque = variants[coding].headers.etag.slice(2);
+				const opaque = variants[coding].headers.etag.replace('W/', '');
 				for (const value of ['w/' + opaque, 'W/ ' + opaque, 'W/W/' + opaque, opaque.slice(1, -1), '"prefix,' + opaque + ',suffix"']) {
 					const res = await request(server.port, method, coding, { 'If-None-Match': value });
 					expect(res.status, value).toBe(200);
@@ -147,23 +147,24 @@ describeUWS('weak static entity tags on the wire', () => {
 			it(method + ' preserves independent If-Match and If-Range policies for ' + coding, async () => {
 				const own = variants[coding].headers.etag;
 				const other = variants[coding === 'identity' ? 'br' : 'identity'].headers.etag;
-				for (const tag of [own, other, '*']) {
+				// Earlier releases issued the identity tag with the weak prefix.
+				for (const tag of [own, other, 'W/' + variants.identity.headers.etag, '*']) {
 					const res = await request(server.port, method, coding, { 'If-Match': tag });
 					expect(res.status).toBe(200);
 					expect(res.body).toEqual(method === 'HEAD' ? Buffer.alloc(0) : variants[coding].body);
 				}
-				for (const tag of [own.slice(2), other.slice(2), 'W/"unknown"']) {
+				for (const tag of [variants.br.headers.etag.slice(2), 'W/' + variants.gzip.headers.etag, 'W/"unknown"']) {
 					const res = await request(server.port, method, coding, { 'If-Match': tag, 'If-None-Match': own });
 					expect(res.status).toBe(412);
 					expect(res.body.length).toBe(0);
 				}
 				const range = await request(server.port, method, coding, { 'If-Range': own, Range: 'bytes=0-9' });
-				expect(range.status).toBe(200);
-				expect(range.headers['content-range']).toBeUndefined();
+				expect(range.status).toBe(coding === 'identity' ? 206 : 200);
+				expect(range.headers['content-range']).toBe(coding === 'identity' ? `bytes 0-9/${CONTENT.length}` : undefined);
 			});
 		}
 		it(method + ' retains immutable wildcard and missing-validator behavior', async () => {
-			for (const [value, status] of [['*', 304], [variants.identity.headers.etag, 200], [variants.identity.headers.etag.slice(2), 200]]) {
+			for (const [value, status] of [['*', 304], [variants.identity.headers.etag, 200], ['W/' + variants.identity.headers.etag, 200]]) {
 				const res = await request(server.port, method, 'identity', { 'If-None-Match': value }, immutable);
 				expect(res.status).toBe(status);
 				expect(res.headers.etag).toBeUndefined();

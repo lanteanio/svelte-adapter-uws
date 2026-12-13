@@ -173,7 +173,7 @@ describeMaybe('static assets: per-encoding representations', () => {
 		expect(entry, 'the probe asset must be in the static cache').toBeTruthy();
 		expect(entry.brBuffer, 'brotli sibling must be smaller than identity to be kept').toBeTruthy();
 		expect(entry.gzBuffer, 'gzip sibling must be smaller than identity to be kept').toBeTruthy();
-		expect(entry.etag).toMatch(/^W\/"[^"]+"$/);
+		expect(entry.etag).toMatch(/^"[^"]+"$/);
 	});
 
 	it('gives each content-coding its own validator', () => {
@@ -192,8 +192,8 @@ describeMaybe('static assets: per-encoding representations', () => {
 		expect(header(br, 'etag')).not.toBe(header(gz, 'etag'));
 		// The coding goes inside the closing quote so the tag stays a valid
 		// weak entity-tag.
-		expect(header(br, 'etag')).toBe(`${identityEtag.slice(0, -1)}-br"`);
-		expect(header(gz, 'etag')).toBe(`${identityEtag.slice(0, -1)}-gzip"`);
+		expect(header(br, 'etag')).toBe(`W/${identityEtag.slice(0, -1)}-br"`);
+		expect(header(gz, 'etag')).toBe(`W/${identityEtag.slice(0, -1)}-gzip"`);
 	});
 
 	it('serves the bytes the negotiated coding names', () => {
@@ -243,19 +243,20 @@ describeMaybe('static assets: per-encoding representations', () => {
 		expect(zlib.gunzipSync(joined).toString()).toBe(IDENTITY);
 	});
 
-	it('refuses a range whose If-Range carries a weak validator', () => {
-		// RFC 9110 s13.1.5 evaluates If-Range with the STRONG comparison, and a
-		// weak validator never strong-matches. This lane issues nothing BUT weak
-		// validators, so an If-Range here can never authorise a
-		// splice - and authorising one anyway is how a client joins a slice onto
-		// a prefix of different octets that happened to share a tag, ending up
-		// with a corrupt body under a 206 that says it is fine.
-		expect(entry.etag.startsWith('W/'), 'this lane is supposed to issue weak validators').toBe(true);
+	it('resumes the identity file on the validator it was served with', () => {
+		// The tag is a digest of the bytes, so equal tags mean equal octets and
+		// If-Range's strong comparison (RFC 9110 13.1.5) can authorise the splice.
+		expect(entry.etag).toMatch(/^"[\w-]{43}"$/);
+		const resumed = serve(entry, { range: 'bytes=10-', ifRange: entry.etag });
+		expect(resumed.status).toBe('206 Partial Content');
+		expect(IDENTITY.slice(0, 10) + resumed.body.toString()).toBe(IDENTITY);
 
-		const refused = serve(entry, { range: 'bytes=10-19', ifRange: entry.etag });
-		expect(refused.status).toBe('200 OK');
-		expect(header(refused, 'content-range')).toBeUndefined();
-		expect(refused.body.toString()).toBe(IDENTITY);
+		for (const ifRange of ['W/' + entry.etag, '"other"', 'Fri, 02 Jan 2026 03:04:05 GMT']) {
+			const refused = serve(entry, { range: 'bytes=10-19', ifRange });
+			expect(refused.status, ifRange).toBe('200 OK');
+			expect(header(refused, 'content-range')).toBeUndefined();
+			expect(refused.body.toString()).toBe(IDENTITY);
+		}
 	});
 
 	it('still resumes on a plain Range, which is what a download manager sends', () => {
@@ -287,10 +288,9 @@ describeMaybe('static assets: per-encoding representations', () => {
 		expect(header(brotliTagAgainstIdentity, 'content-encoding')).toBeUndefined();
 		expect(brotliTagAgainstIdentity.body.equals(Buffer.from(IDENTITY))).toBe(true);
 
-		// Even the MATCHING tag does not resume, because matching is not enough:
-		// the comparison is strong, and both sides are weak. Selecting the right
-		// representation and being allowed to splice it are separate questions,
-		// and this case now pins both answers.
+		// Even the MATCHING tag does not resume a coded copy: the next build's
+		// encoder may write other bytes for the same content, so that tag is weak
+		// and the comparison is strong.
 		const matched = serve(entry, { acceptEncoding: 'br', range: 'bytes=10-19', ifRange: brEtag });
 		expect(matched.status).toBe('200 OK');
 		expect(header(matched, 'content-encoding')).toBe('br');
@@ -501,13 +501,33 @@ describeMaybe('static assets: per-encoding representations', () => {
 		expect(header(br, 'content-encoding')).toBe('br');
 		expect(header(br, 'cache-control')).toBe('public, max-age=31536000, immutable');
 
-		// No validator means no conditional request and no range: without one a
-		// client cannot tell a resume of the same bytes apart from a file that
-		// changed underneath it, so a versioned asset is fetched whole or not at
-		// all - on the coded representation too.
 		expect(serve(immutableEntry, { ifNoneMatch: 'W/"anything"' }).status).toBe('200 OK');
-		expect(serve(immutableEntry, { range: 'bytes=0-9' }).status).toBe('200 OK');
-		expect(serve(immutableEntry, { acceptEncoding: 'br', range: 'bytes=0-9' }).status).toBe('200 OK');
+	});
+
+	it('serves one satisfiable range of an immutable asset', () => {
+		const whole = serve(immutableEntry).body;
+		for (const [range, start, end] of [['bytes=0-1', 0, 1], ['bytes=0-', 0, whole.length - 1], ['bytes=-5', whole.length - 5, whole.length - 1]]) {
+			for (const headOnly of [false, true]) {
+				const part = serve(immutableEntry, { range, headOnly });
+				expect(part.status, range).toBe('206 Partial Content');
+				expect(header(part, 'content-range')).toBe(`bytes ${start}-${end}/${whole.length}`);
+				expect(header(part, 'cache-control')).toBe('public, max-age=31536000, immutable');
+				if (!headOnly) expect(part.body.equals(whole.subarray(start, end + 1))).toBe(true);
+			}
+		}
+		const coded = serve(immutableEntry, { acceptEncoding: 'br', range: 'bytes=0-9' });
+		expect(coded.status).toBe('206 Partial Content');
+		expect(header(coded, 'content-encoding')).toBe('br');
+		expect(coded.body.equals(immutableEntry.brBuffer.subarray(0, 10))).toBe(true);
+
+		for (const request of [
+			{ range: 'bytes=0-1,4-5' }, { range: 'bytes=x-1' }, { range: 'items=0-1' }, { range: 'bytes=5-1' },
+			{ range: `bytes=${whole.length}-` }, { range: 'bytes=-0' }, { range: 'bytes=0-1', ifRange: entry.etag }
+		]) {
+			const full = serve(immutableEntry, request);
+			expect(full.status, request.range).toBe('200 OK');
+			expect(full.body.equals(whole)).toBe(true);
+		}
 	});
 });
 
