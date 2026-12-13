@@ -457,9 +457,11 @@ server reclaims a dead shared topic id (whose last subscriber left) or evicts
 an unsubscribed entry from its per-connection announced-id cache (bounded at
 512 entries per connection; still-live shared ids are retained across temporary
 unsubscribes so re-entry skips re-announcing). When a control write is
-refused, the server carries up to 512 outstanding retirements on the next
-retirement or batch announcement. Beyond that limit it closes the connection
-with code 1013. Connections that did not advertise `wire.id.batch:1` receive
+refused, the server keeps the retirements and sends them once the connection
+drains, or with the next retirement or batch announcement. A refused
+retirement never closes the connection. While 512 or more are outstanding, a
+new id is announced only together with them, and topics joined in the meantime
+are delivered as JSON. Connections that did not advertise `wire.id.batch:1` receive
 individual `wire-id` frames only. When an earlier delivery decision would
 hold a shared topic's announcement, the joining reader receives JSON for
 that topic. A delayed refusal cannot leave binary updates without an id.

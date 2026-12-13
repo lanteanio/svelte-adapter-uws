@@ -41,7 +41,7 @@ import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFra
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { guardSocketTopics, subscribeToCohort, sendWireRetirement } from './runtime/utils/subscription-topics.js';
+import { guardSocketTopics, subscribeToCohort, flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
@@ -327,7 +327,10 @@ export async function createTestServer(input = {}) {
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: maxBackpressure,
 		closeOnOverflow: closeOnBackpressureLimit,
-		onIdle: (ws) => flushCoalescedForT(ws)
+		onIdle: (ws) => {
+			flushWireRetirements(ws, sendControlStatusT);
+			flushCoalescedForT(ws);
+		}
 	});
 	const closeGuardConfigT = Object.freeze({
 		maxBackpressure,
@@ -1305,6 +1308,11 @@ export async function createTestServer(input = {}) {
 	function ensureWireIdT(ws, ud, topic) {
 		const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
 		if (isNew) {
+			flushWireRetirements(ws, sendControlStatusT);
+			if (retirementsFull(ws)) {
+				retireWireId(ud, WS_TOPIC_IDS, topic, id);
+				return -1;
+			}
 			// The announce is a control frame the client's subscribe or first
 			// binary publish bought, so it is charged to the connection's control
 			// budget like every other one - and a connection the budget cut is a
@@ -5441,6 +5449,7 @@ export async function createTestServer(input = {}) {
 				lease.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
 				sendLeaseGrantT(ws, lease);
 			}
+			flushWireRetirements(ws, sendControlStatusT);
 			flushCoalescedForT(ws);
 			if (handler.drain) runDrainHook(handler, ws, { platform: ws.getUserData()[WS_PLATFORM] });
 		},

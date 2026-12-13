@@ -3,6 +3,7 @@ import { gameAnnouncementReceipt } from './game-ingress.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
+import { flushWireRetirements, retirementsFull } from '../utils/subscription-topics.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
 const poisonedCapCounts = new Map();
@@ -30,7 +31,8 @@ export function hasPoisonedWireCap(capability) {
  * The announce is a control frame the client's subscribe bought, so it goes
  * out through the budgeted control sender like every other one.
  *
- * Returns -1 when the announce did not reach the socket - refused past the
+ * Returns -1 when the connection still waits on a full list of retirements, or
+ * when the announce did not reach the socket - refused past the
  * backpressure limit, or the connection gone or just cut: the client never
  * learns the mapping. Retiring it lets another capability announce a fresh id
  * before sending binary on the same topic. Callers
@@ -44,7 +46,9 @@ export function hasPoisonedWireCap(capability) {
  */
 export function ensureWireId(ws, ud, topic) {
 	const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
-	if (isNew && sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
+	if (!isNew) return id;
+	flushWireRetirements(ws, sendControl);
+	if (retirementsFull(ws) || sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
 		retireWireId(ud, WS_TOPIC_IDS, topic, id);
 		return -1;
 	}

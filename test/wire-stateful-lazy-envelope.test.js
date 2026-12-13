@@ -14,7 +14,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from '../src/subscriptions.js';
 import { WS_TOPIC_IDS } from '../src/runtime/utils/ws-symbols.js';
-import { sendWireRetirement } from '../src/runtime/utils/subscription-topics.js';
+import { flushWireRetirements, retirementsFull, sendWireRetirement } from '../src/runtime/utils/subscription-topics.js';
 import { parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
@@ -219,7 +219,7 @@ for (const surface of ['production', 'testing']) {
 						expect(refused).toBe(0);
 						allow(true);
 					}
-					await expect.poll(() => refused, { timeout: 3000 }).toBe(1);
+					await expect.poll(() => refused, { timeout: 3000 }).toBeGreaterThan(0);
 					peer.socket.send = original;
 					auth?.reset();
 					await barrier(peer);
@@ -238,6 +238,49 @@ for (const surface of ['production', 'testing']) {
 				}
 			}
 		);
+
+		it('keeps a client that stopped reading connected while it leaves topics, then retires its ids', async () => {
+			const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			const prefix = 'slow-' + ++serial + '-';
+			const count = MAX_ANNOUNCED_WIRE_IDS + 88;
+			const reader = await connect([prefix + 'late'], [codec.capability, 'wire.id.batch:1']);
+			const peer = await connect([], [codec.capability, 'wire.id.batch:1']);
+			let code;
+			peer.client.ws.once('close', value => { code = value; });
+			try {
+				platform.publishWire(prefix + 'late', 'update', {}, codec);
+				await barrier(reader);
+				await barrier(peer);
+				for (let i = 0; i < count; i++) {
+					expect(await platform.subscribe(peer.socket, prefix + i)).toBeNull();
+					platform.publishWire(prefix + i, 'update', {}, codec);
+					if ((i & 63) === 63) await barrier(peer);
+				}
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(count);
+				peer.client.ws._socket.pause();
+				const filler = 'x'.repeat(65536);
+				let status = 0;
+				for (let i = 0; i < 4096 && status !== 2; i++) status = platform.send(peer.socket, 'filler', 'fill', filler);
+				expect(status).toBe(2);
+				for (let i = 0; i < count; i++) expect(platform.unsubscribe(peer.socket, prefix + i)).toBe(true);
+				// A topic joined while the socket is full is read as JSON.
+				expect(await platform.subscribe(peer.socket, prefix + 'late')).toBeNull();
+				peer.client.ws._socket.resume();
+				await expect.poll(() => peer.socket.getBufferedAmount(), { timeout: 10000 }).toBe(0);
+				platform.publishWire(prefix + 'late', 'late', { x: 1 }, codec);
+				expect(await peer.client.waitFor(f => f?.event === 'late', 5000)).not.toBeNull();
+				const announced = new Set(peer.binaryFrames.map(f => f.topicId));
+				for (const f of jsonFrames(peer.client)) {
+					const ids = f.type === 'wire-id-retire' ? f.ids : f.type === 'wire-id-batch' ? f.r ?? [] : [];
+					for (const id of ids) announced.delete(id);
+				}
+				expect(announced.size).toBe(0);
+				expect(code).toBeUndefined();
+			} finally {
+				await closeAll(peer, reader);
+			}
+		}, 60000);
 
 		it.each(['trackedUnsubscribe', 'releaseSubscription', 'cursor.detach'])(
 			'trims and retires unused ids through %s', async method => {
@@ -974,8 +1017,9 @@ suite('stateful envelope under resume, relay and egress ceilings (testing)', () 
 	});
 });
 
-it('retains a bounded retry list and excludes rolled-back batch retirements', () => {
-	const ws = { end: vi.fn() };
+it('retains refused retirements without closing and excludes rolled-back batch retirements', () => {
+	let buffered = 0;
+	const ws = { end: vi.fn(), getBufferedAmount: () => buffered };
 	const refuse = () => 1;
 	sendWireRetirement(ws, [2], refuse);
 	sendWireRetirement(ws, [4], refuse, [['room', 6]]);
@@ -983,7 +1027,18 @@ it('retains a bounded retry list and excludes rolled-back batch retirements', ()
 	sendWireRetirement(ws, [8], (_, frame) => { payloads.push(JSON.parse(frame)); return 0; });
 	expect(payloads).toEqual([{ type: 'wire-id-retire', ids: [2, 8] }]);
 	sendWireRetirement(ws, Array.from({ length: MAX_ANNOUNCED_WIRE_IDS }, (_, i) => 2 * i + 10), refuse);
-	expect(ws.end).not.toHaveBeenCalled();
+	buffered = 100;
 	sendWireRetirement(ws, [2048], refuse);
-	expect(ws.end).toHaveBeenCalledWith(1013, expect.any(String));
+	expect(retirementsFull(ws)).toBe(true);
+	// The socket is as full as when it refused, so nothing more is attempted.
+	const attempt = vi.fn(() => 1);
+	sendWireRetirement(ws, [2050], attempt);
+	expect(sendWireRetirement(ws, null, attempt, [['room', 2052]])).toBe(1);
+	flushWireRetirements(ws, attempt);
+	expect(attempt).not.toHaveBeenCalled();
+	buffered = 99;
+	flushWireRetirements(ws, (_, frame) => { payloads.push(JSON.parse(frame)); return 0; });
+	expect(payloads[1].ids).toEqual([...Array.from({ length: MAX_ANNOUNCED_WIRE_IDS }, (_, i) => 2 * i + 10), 2048, 2050]);
+	expect(retirementsFull(ws)).toBe(false);
+	expect(ws.end).not.toHaveBeenCalled();
 });

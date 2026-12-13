@@ -352,8 +352,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include stable IDs in the [error reference](docs/errors.md).
 - CRDT updates compare root objects directly when resolving list edits.
   This keeps work per edit independent of the number of roots.
-- WebSocket connections retry up to 512 outstanding wire id retirements
-  before asking a slow client to reconnect. Releasing a subscription through
+- A slow client that leaves a topic stays connected when its wire id
+  retirement is refused. The retirement goes out once the client catches
+  up. Releasing a subscription through
   a plugin now trims unused topic ids too. When a pending delivery policy
   would hold a new shared topic id, the reader joins its JSON channel so
   the first update remains readable.

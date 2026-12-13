@@ -50,7 +50,7 @@ import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, 
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketTopics, sendWireRetirement } from './utils/subscription-topics.js';
+import { guardSocketTopics, flushWireRetirements, sendWireRetirement } from './utils/subscription-topics.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
@@ -678,7 +678,10 @@ function sendLeaseGrant(ws, slot, grant) {
 if (WS_ENABLED) {
 	// A connection whose delivery policy held frames resumes its sendCoalesced
 	// keys once they have all reached the transport.
-	deliveryAuthorization.setIdleHandler(flushCoalescedFor);
+	deliveryAuthorization.setIdleHandler((ws) => {
+		flushWireRetirements(ws, sendControl);
+		flushCoalescedFor(ws);
+	});
 	// Register the client-relay (`game` lane) binary twin so a `wire.ingress:1`
 	// client can bind an id to kind `game:1` and publish game frames as `0x03`
 	// (the compact counterpart of the JSON `game` demux guard below).
@@ -3878,6 +3881,7 @@ if (WS_ENABLED) {
 				lease.gate.requestN(g.count, g.ttlMs);
 				sendLeaseGrant(ws, lease, g);
 			}
+			flushWireRetirements(ws, sendControl);
 			// Resume any sendCoalesced traffic held back by backpressure
 			// before delegating to the user's drain hook.
 			flushCoalescedFor(ws);
