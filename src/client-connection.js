@@ -7,7 +7,7 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame, WIRE_REVISION } from './runtime/wire.js';
+import { parseBinaryFrame, parseWireWelcome, WIRE_REVISION } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -1429,14 +1429,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		const receive = sock.onmessage;
 		sock.onmessage = (event) => {
 			if (ws !== opening) return;
-			let welcome;
-			try {
-				const data = event.data;
-				if (typeof data === 'string' && data.length <= 1048576 &&
-					(data.length * 3 <= 1048576 || utf8ByteLength(data) <= 1048576)) welcome = JSON.parse(data);
-			} catch { /* Missing or malformed welcome cannot establish compatibility. */ }
-			const revision = welcome?.type === 'welcome' && !welcome.topic && typeof welcome.sessionId === 'string'
-				? welcome.wireRevision : null;
+			const welcome = parseWireWelcome(event.data);
+			const revision = welcome?.wireRevision;
 			if (revision !== WIRE_REVISION) {
 				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
