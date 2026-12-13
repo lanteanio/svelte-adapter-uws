@@ -493,7 +493,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // src/hooks.ws.js
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * // Authorizes each replay request (waiting for any in-flight subscribe on the
  * // same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
@@ -503,7 +503,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // +page.server.js
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * export async function load({ platform }) {
  *   const messages = await db.getRecentMessages();
@@ -514,7 +514,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // +page.server.js (form action that publishes)
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * export const actions = {
  *   send: async ({ request, platform }) => {

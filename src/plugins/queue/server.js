@@ -271,7 +271,7 @@ function overloadError(code, key, bound, limit) {
  * @example
  * ```js
  * // src/hooks.ws.js
- * import { queue } from '$lib/server/queue';
+ * import { queue } from '#lib/server/queue.js';
  *
  * export async function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());

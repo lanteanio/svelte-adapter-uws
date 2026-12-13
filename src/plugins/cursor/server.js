@@ -311,7 +311,7 @@ function defaultCursorSelect(obj) {
  * @example
  * ```js
  * // src/hooks.ws.js - using hooks helper
- * import { cursors } from '$lib/server/cursors';
+ * import { cursors } from '#lib/server/cursors.js';
  *
  * export function message(ws, ctx) {
  *   if (cursors.hooks.message(ws, ctx)) return;

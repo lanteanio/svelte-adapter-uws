@@ -68,7 +68,7 @@
  * @example
  * ```js
  * // src/hooks.ws.js
- * import { pipeline } from '$lib/server/pipeline';
+ * import { pipeline } from '#lib/server/pipeline.js';
  *
  * export async function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());

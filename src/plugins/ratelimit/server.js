@@ -257,7 +257,7 @@ function assertTenantId(source, tenantId) {
  * @example
  * ```js
  * // src/hooks.ws.js
- * import { limiter } from '$lib/server/ratelimit';
+ * import { limiter } from '#lib/server/ratelimit.js';
  *
  * export function message(ws, { data, platform }) {
  *   const { allowed } = limiter.consume(ws);

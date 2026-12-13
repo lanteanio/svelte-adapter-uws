@@ -357,7 +357,7 @@ function makeDefaultPresenceSelect(keyField) {
  * @example
  * ```js
  * // src/hooks.ws.js - zero-config (just spread hooks)
- * import { presence } from '$lib/server/presence';
+ * import { presence } from '#lib/server/presence.js';
  *
  * export const { subscribe, unsubscribe, close } = presence.hooks;
  * ```
@@ -365,7 +365,7 @@ function makeDefaultPresenceSelect(keyField) {
  * @example
  * ```js
  * // src/hooks.ws.js - with custom logic
- * import { presence } from '$lib/server/presence';
+ * import { presence } from '#lib/server/presence.js';
  *
  * export function subscribe(ws, topic, ctx) {
  *   if (topic === 'vip' && !ws.getUserData().isVip) return false;
@@ -378,7 +378,7 @@ function makeDefaultPresenceSelect(keyField) {
  * @example
  * ```js
  * // +page.server.js - server-side presence for SSR
- * import { presence } from '$lib/server/presence';
+ * import { presence } from '#lib/server/presence.js';
  *
  * export async function load() {
  *   return { users: presence.list('room'), online: presence.count('room') };

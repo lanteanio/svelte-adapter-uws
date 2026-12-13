@@ -56,7 +56,7 @@
  * @example
  * ```js
  * // In a form action or API route
- * import { todos } from '$lib/server/channels';
+ * import { todos } from '#lib/server/channels.js';
  *
  * export async function POST({ request, platform }) {
  *   const data = await request.json();

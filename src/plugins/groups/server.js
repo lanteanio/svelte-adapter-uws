@@ -120,7 +120,7 @@ registerPluginOwnedPrefix(TOPIC_PREFIX);
  * @example
  * ```js
  * // src/hooks.ws.js - ready-made admission + membership wiring
- * import { lobby } from '$lib/server/lobby';
+ * import { lobby } from '#lib/server/lobby.js';
  *
  * export const { subscribe, unsubscribe, close } = lobby.hooks;
  * ```

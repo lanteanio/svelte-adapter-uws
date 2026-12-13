@@ -67,7 +67,7 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries']);
  * @example
  * ```js
  * // src/hooks.ws.js - load on upgrade, refresh on every message.
- * import { sessions } from '$lib/server/sessions';
+ * import { sessions } from '#lib/server/sessions.js';
  *
  * export function upgrade({ cookies }) {
  *   const token = cookies.session_id;

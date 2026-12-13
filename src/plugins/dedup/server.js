@@ -94,7 +94,7 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'maxIdLength']);
  * @example
  * ```js
  * // src/hooks.ws.js - skip side effects on retry of a known id.
- * import { messages } from '$lib/server/dedup';
+ * import { messages } from '#lib/server/dedup.js';
  *
  * export function message(ws, { data }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());

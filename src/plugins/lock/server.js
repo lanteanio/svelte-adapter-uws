@@ -88,7 +88,7 @@ const OPTION_KEYS = new Set(['maxKeys', 'maxKeyLength', 'maxWaitersPerKey']);
  * @example
  * ```js
  * // src/routes/account/+page.server.js
- * import { locks } from '$lib/server/locks';
+ * import { locks } from '#lib/server/locks.js';
  *
  * export const actions = {
  *   topUp: async ({ request, locals }) => {
