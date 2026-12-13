@@ -21,6 +21,7 @@ import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
+import { versionByte } from './runtime/utils/codec-version.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
@@ -1893,8 +1894,10 @@ export default function uws(options = {}) {
 			// server (testing.js). Sender exclusion behaves identically in dev
 			// because these lanes hand it to the delivery seam themselves - it is a
 			// wire-lane option, and `platform.publish` does not read it here any
-			// more than production's does.
-			publishWire(topic, event, data, _wire, options) {
+			// more than production's does. The codec's version is checked here as
+			// well, so one that production would shorten shows up in development.
+			publishWire(topic, event, data, wire, options) {
+				versionByte(wire?.schemaVersion);
 				const onCommit = readCommitHook(options, 'publishWire');
 				const wireOpts = options == null
 					? options
@@ -1902,13 +1905,14 @@ export default function uws(options = {}) {
 				const excludeWs = (options != null && options.excludeWs) || null;
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
-			sendWire(ws, topic, event, data, _wire, options) {
+			sendWire(ws, topic, event, data, wire, options) {
+				versionByte(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					const seq = resolveSendSeq(options?.seq);
 					const epochOpt = resolveSendEpoch(options?.epoch);
 					const captured = { seq: seq === null ? false : seq, epoch: seq !== null ? (epochOpt ?? readPublishEpoch(this, topic, topicEpochValue)) : null, compress: options?.compress };
 					rememberPreparedBody(captured, '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, _wire, captured));
+					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 					return 0;
 				}
 				return send.call(this, ws, topic, event, data, options);
@@ -1917,7 +1921,8 @@ export default function uws(options = {}) {
 			// same degradation the production walk applies to a JSON-only
 			// connection, so dev observes byte-identical envelopes. Per-entry
 			// sender exclusion flows through publishWire's options.
-			publishWireBatch(topic, event, entries, _wire, options) {
+			publishWireBatch(topic, event, entries, wire, options) {
+				versionByte(wire?.schemaVersion);
 				// Same refusal as production and the harness, checked before the
 				// entries: dev routes every entry through the delivery seam with one
 				// shared options object, so a numeric seq would stamp them all
@@ -1947,7 +1952,7 @@ export default function uws(options = {}) {
 					});
 					captureDeferredBodies(capturedEntries, (entry) => envelopeData(entry.data));
 					const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
-					deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, capturedEntries, _wire, deferredOpts));
+					deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, capturedEntries, wire, deferredOpts));
 					return countEgressRecipientsV(topic, opts?.excludeWs) > 0;
 				}
 				const wireJson = deferredBodies(entries);
@@ -2048,12 +2053,13 @@ export default function uws(options = {}) {
 				}
 				return ok;
 			},
-			sendWireBatch(ws, topic, event, entries, _wire) {
+			sendWireBatch(ws, topic, event, entries, wire) {
+				versionByte(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					if (!Array.isArray(entries) || entries.length === 0) return 1;
 					const captured = entries.map((entry) => ({ data: entry.data }));
 					captureDeferredBodies(captured, ({ data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-					deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, _wire));
+					deliveryAuthorization.deferOperation(() => platform.sendWireBatch(ws, topic, event, captured, wire));
 					return 0;
 				}
 				const bodies = deferredBodies(entries);

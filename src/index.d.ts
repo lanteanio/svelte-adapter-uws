@@ -3320,7 +3320,7 @@ export interface Platform {
 	 * @param event - Event name (the codec maps it to an opcode)
 	 * @param data - Payload (passed to `wire.encode`, or JSON-serialized on fallback)
 	 * @param wire - The plugin's wire codec: a negotiated `capability` token, a
-	 *   1-byte `schemaVersion`, an `encode(event, data, state?)` returning the
+	 *   `schemaVersion` from 0 through 127, an `encode(event, data, state?)` returning the
 	 *   payload bytes or `null` to fall back to JSON for this frame, and an
 	 *   optional `state` factory (`onAttach(ws)` / `onDetach(ws, state)`) for a
 	 *   stateful codec - the framework creates one state object per connection,

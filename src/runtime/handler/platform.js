@@ -16,7 +16,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelopes } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
-import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
+import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -54,6 +54,7 @@ import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWi
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
+import { versionByte } from '../utils/codec-version.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { resolveTraceContext, trace } from '../tracing.js';
 import { emitOperationalEvent } from '../diagnostic.js';
@@ -996,8 +997,8 @@ export const platform = {
 						let frame = sharedFrameById.get(key);
 						if (!frame) {
 							frame = epoch !== null
-								? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, sharedPayload)
-								: buildBinaryFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, sharedPayload);
+								? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, sharedPayload)
+								: buildBinaryFrame(versionByte(wire.schemaVersion, noSeq), id, seqOnWire, sharedPayload);
 							sharedFrameById.set(key, frame);
 						}
 						const abortsBefore = counters.closedWsAborts;
@@ -1020,7 +1021,7 @@ export const platform = {
 							}
 							if (payload == null) { sendJsonFallback(ws); continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+							const sv = versionByte(typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion);
 							const id = ensureWireId(ws, ud, topic);
 							if (id === -1) {
 								poisonWireState(ws, ud, wire.capability);
@@ -1033,7 +1034,7 @@ export const platform = {
 							const io = scratch && !deliveryAuthorization.armed ? scratch : undefined;
 							const frame = epoch !== null
 								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload, io)
-								: buildBinaryFrame(noSeq ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload, io);
+								: buildBinaryFrame(versionByte(sv, noSeq), id, seqOnWire, payload, io);
 							let result;
 							try {
 								result = io
@@ -1134,7 +1135,7 @@ export const platform = {
 				// Every member of a binary cohort gets the same bytes, so a zero seq
 				// is omitted only when every connection negotiated wire.noseq:1.
 				const cohortNoSeq = seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
-				const cohortSchemaVersion = cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion;
+				const cohortSchemaVersion = versionByte(wire.schemaVersion, cohortNoSeq);
 				const id = getSharedWireId(topic);
 				if (!isRelay) {
 					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch);
@@ -1147,7 +1148,7 @@ export const platform = {
 				let binaryResult = false;
 				if (id !== undefined) {
 					const binFrame = epoch !== null
-						? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, payload)
+						? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, payload)
 						: buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload);
 					binaryResult = deliveryAuthorization.publish(app, wsConnections, bin, binFrame, true, compress, topic);
 					counters.publishOutcomeHook?.(binaryResult);
@@ -1854,8 +1855,8 @@ export const platform = {
 				return result;
 			}
 			const frame = epoch !== null && seq !== null
-				? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
-				: buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, seq === null ? 0 : seq, payload);
+				? buildBinaryGenerationFrame(versionByte(schemaVersion), id, seq, epoch, payload)
+				: buildBinaryFrame(versionByte(schemaVersion, caps.has(WIRE_NO_SEQ_CAP)), id, seq === null ? 0 : seq, payload);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
 			if (result !== 2) bumpOutUserData(ud, frame);
@@ -1946,8 +1947,7 @@ export const platform = {
 			// handed to the codec directly rather than copied into a second one.
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-			const codecVersion = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
-			const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? codecVersion | WIRE_FLAG_NO_SEQ : codecVersion;
+			const schemaVersion = versionByte(typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion, caps.has(WIRE_NO_SEQ_CAP));
 			const payload = wire.encode(event + '-batch', { updates: datas }, state);
 			if (payload == null) {
 				// The codec declined the batch (older codec, unrepresentable entry):

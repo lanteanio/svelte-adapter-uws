@@ -219,6 +219,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A download of a static file resumes with the `ETag` it was served with. The
   uncompressed file now has a strong `ETag` instead of a weak one. Browsers
   that cached the earlier tag still revalidate with `304`.
+- A custom codec with a `schemaVersion` above 127 no longer drops the zero
+  sequence from frames to clients that expect one. The client still receives
+  the low seven bits, and the adapter now [reports](./docs/errors.md#adapter-err-wire-schema-version)
+  such a version once. Use 0 through 127.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`
   results even inside nested state. The serializer sees the same property
   name in single updates, groups and JSON messages.

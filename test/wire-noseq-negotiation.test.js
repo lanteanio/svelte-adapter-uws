@@ -8,6 +8,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createTestServer } from '../src/testing.js';
+import { parseBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
+import { withIngress } from '../src/client-ingress.js';
+import { customWire } from './fixture/src/custom-wire.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
@@ -32,7 +35,7 @@ async function connect(url, caps, topics = []) {
 		else { try { json.push(JSON.parse(data.toString())); } catch { /* not JSON */ } }
 	});
 	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-	ws.send(JSON.stringify({ type: 'hello', caps }));
+	ws.send(JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps }));
 	let ref = 0;
 	for (const topic of topics) ws.send(JSON.stringify({ type: 'subscribe', topic, ref: ++ref }));
 	await until(() => json.filter((f) => f.type === 'subscribed').length === topics.length, 'the subscribe acks');
@@ -55,6 +58,70 @@ const stateful = (capability) => ({ capability, schemaVersion: 3, state: { onAtt
 const statefulWithoutState = (capability) => ({ capability, schemaVersion: 4, state: { onAttach: () => null, onDetach() {} }, encode: () => Uint8Array.of(0xee) });
 const shared = (capability) => ({ capability, schemaVersion: 1, shared: true, encode: () => Uint8Array.of(0xdd) });
 
+const customHandler = {
+	message(ws, { data, platform }) {
+		const msg = JSON.parse(Buffer.from(data).toString());
+		if (msg.type === 'custom-wire') customWire(ws, platform, msg.topic);
+	}
+};
+
+async function checkVersions(url, short, jsonOnly = false) {
+	const topic = short ? 'short' : 'full';
+	const caps = ['custom:1', 'custom.state:1'];
+	if (short) caps.push(NO_SEQ);
+	const peer = await connect(url, caps, [topic, topic + '-shared']);
+	try {
+		peer.ws.send(JSON.stringify({ type: 'custom-wire', topic }));
+		await until(() => peer.json.some(m => m.event === 'finished'), 'custom wire deliveries');
+		const binary = peer.binary.slice();
+		const json = peer.json.filter(m => m.event && m.event !== 'finished');
+		for (const version of [undefined, 0, 1, 127, 128, 255]) {
+			for (const seq of [0, 1]) {
+				const events = ['single', 'walk', 'batch', 'selected', 'selected-walk', 'selected-batch'];
+				if (!seq) events.push('target-batch');
+				events.push('shared');
+				for (const event of events) {
+					if (jsonOnly) {
+						const message = json.shift();
+						expect(message).toMatchObject({ event, data: 42 });
+						// Vite fan-out has no sequence authority. Its direct sends
+						// still carry explicit history stamped by the application.
+						const stamped = seq && (event === 'single' || event === 'selected');
+						expect(message.seq).toBe(stamped ? 1 : undefined);
+						expect(message.epoch).toBe(stamped ? 9 : undefined);
+						continue;
+					}
+					// A frame carries seven bits, whatever the codec asks for.
+					const expected = (version ?? (event.startsWith('selected') || event === 'target-batch' ? 1 : 0)) & 127;
+					const frame = binary.shift();
+					expect(frame[1], event).toBe(expected | (short && !seq ? 0x80 : 0));
+					const parsed = parseBinaryFrame(frame);
+					expect(parsed).toMatchObject({ schemaVersion: expected, seq, payload: Uint8Array.of(0x42) });
+					expect(parsed.epoch).toBe(seq ? 9 : undefined);
+				}
+			}
+		}
+		expect(binary).toEqual([]);
+		expect(json).toEqual([]);
+	} finally { peer.close(); }
+}
+
+it.each([false, true])('sends every ingress version without touching the negotiated layout (%s)', short => {
+	const sent = [];
+	const ws = { readyState: 1, send: frame => sent.push(frame) };
+	const plane = withIngress({ _ingress: create => create(() => ws, false, false, () => short) });
+	const binding = plane.bind('custom:1', 'feed');
+	plane.available();
+	plane.settle(1, true);
+	sent.length = 0;
+	for (const version of [undefined, 0, 1, 127, 128, 255, 256, -1]) {
+		expect(binding.send(version, Uint8Array.of(0x42))).toBe(true);
+		const frame = sent.shift();
+		expect(frame[1]).toBe((version & 127) | (short ? 0x80 : 0));
+		expect(parseBinaryFrame(frame)).toMatchObject({ schemaVersion: version & 127, seq: 0, payload: Uint8Array.of(0x42) });
+	}
+});
+
 describe('createTestServer negotiates the zero-seq layout per peer', () => {
 	let server;
 	const clients = [];
@@ -62,6 +129,11 @@ describe('createTestServer negotiates the zero-seq layout per peer', () => {
 		for (const c of clients.splice(0)) c.close();
 		await server?.close();
 		server = null;
+	});
+
+	it.each([true, false])('keeps codec and state versions distinct from the short flag (%s)', async short => {
+		server = await createTestServer({ handler: customHandler });
+		await checkVersions(server.wsUrl, short);
 	});
 
 	it('answers wire.noseq:1 in hello-ok and stays silent without it', async () => {
@@ -133,7 +205,7 @@ describe('vite dev answers wire.noseq:1 in hello-ok', () => {
 	});
 
 	it('only to the connection that advertised it', async () => {
-		dev = await bootViteDev({ pluginOptions: { allowedOrigins: '*' } });
+		dev = await bootViteDev({ pluginOptions: { allowedOrigins: '*' }, handler: customHandler });
 		const url = `ws://127.0.0.1:${dev.port}/ws`;
 		const modern = await connect(url, ['hello.ok:1', 'wire.ingress:1', NO_SEQ]);
 		const old = await connect(url, ['hello.ok:1', 'wire.ingress:1']);
@@ -141,6 +213,8 @@ describe('vite dev answers wire.noseq:1 in hello-ok', () => {
 		await until(() => modern.json.some((f) => f.type === 'hello-ok') && old.json.some((f) => f.type === 'hello-ok'), 'both hello-ok frames');
 		expect(modern.json.find((f) => f.type === 'hello-ok')).toMatchObject({ ingress: true, noSeq: true });
 		expect(old.json.find((f) => f.type === 'hello-ok')).not.toHaveProperty('noSeq');
+		await checkVersions(url, true, true);
+		await checkVersions(url, false, true);
 	});
 });
 
@@ -151,6 +225,10 @@ describe('vite dev answers wire.noseq:1 in hello-ok', () => {
 	afterAll(async () => {
 		for (const c of clients) c.close();
 		await runtime?.stop();
+	});
+
+	it.each([true, false])('keeps codec and state versions distinct from the short flag (%s)', async short => {
+		await checkVersions(runtime.wsUrl, short);
 	});
 
 	it('answers wire.noseq:1 in hello-ok and keeps a shared cohort readable for every member', async () => {

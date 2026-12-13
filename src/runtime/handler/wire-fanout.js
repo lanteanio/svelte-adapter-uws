@@ -1,7 +1,8 @@
 import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
-import { FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
+import { FRAME_ENCODER, borrowFrameWriter, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
+import { versionByte } from '../utils/codec-version.js';
 import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
 
 const SEND_THROWN = 3;
@@ -135,8 +136,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		let frame = frames.get(key);
 		if (!frame) {
 			frame = epoch !== null
-				? buildGenFrame(wire.schemaVersion, id, io.seq, epoch, payload)
-				: buildFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, io.seq, payload);
+				? buildGenFrame(versionByte(wire.schemaVersion), id, io.seq, epoch, payload)
+				: buildFrame(versionByte(wire.schemaVersion, noSeq), id, io.seq, payload);
 			frames.set(key, frame);
 		}
 		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
@@ -179,10 +180,8 @@ export function deliverStatefulWireBatch(io) {
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null ? io.epoch : null;
 	const caps = io.ud?.[WS_CAPS];
-	const schemaVersion = typeof io.state.schemaVersion === 'number'
-		? io.state.schemaVersion
-		: io.wire.schemaVersion;
-	const frameVersion = caps?.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion;
+	const schemaVersion = versionByte(typeof io.state.schemaVersion === 'number' ? io.state.schemaVersion : io.wire.schemaVersion);
+	const frameVersion = versionByte(schemaVersion, caps?.has(WIRE_NO_SEQ_CAP));
 	// Payloads arrive already read out of the caller's entries. When this
 	// subscriber is not excluded from any entry, pass the snapshotted array
 	// directly with zero per-subscriber cloning; only when entries are skipped

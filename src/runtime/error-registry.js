@@ -118,6 +118,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WORKER_EXIT_SIGKILL: 'ADAPTER-ERR-WORKER-EXIT-SIGKILL',
 	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
 	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
+	WIRE_SCHEMA_VERSION: 'ADAPTER-ERR-WIRE-SCHEMA-VERSION',
 	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN'
 });
 
@@ -1773,6 +1774,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
 		anchor: 'adapter-err-wire-fallback-unserializable',
 		help: 'docs/errors.md#adapter-err-wire-fallback-unserializable'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.WIRE_SCHEMA_VERSION,
+		code: null,
+		event: 'wire.schema-version.truncated',
+		component: 'runtime.wire',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.',
+		messagePrefix: direct('runtime.wire', 'wire.schema-version.truncated', 'warn', 'A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.'),
+		cause: 'A codec passed to publishWire, publishWireBatch, sendWire or sendWireBatch, or the state it keeps for a connection, has a `schemaVersion` that is not an integer from 0 through 127. A binary frame has seven bits for it. The eighth bit marks a frame without a sequence number.',
+		consequence: 'The frame is delivered and the client decoder receives the remaining seven bits as its version: 128 arrives as 0, 200 as 72 and 255 as 127. A decoder that ignores the version reads the payload as before. One that compares it can refuse the frame or read it with another schema.',
+		automaticRecovery: 'None. Delivery continues, and the event is emitted once per thread.',
+		nextAction: 'Give the codec and the state from `onAttach` a version from 0 through 127, and use the same number in the client decoder. Use a new capability name once the numbers run out.',
+		sources: Object.freeze(['src/runtime/utils/codec-version.js']),
+		anchor: 'adapter-err-wire-schema-version',
+		help: 'docs/errors.md#adapter-err-wire-schema-version'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,

@@ -1059,7 +1059,8 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   `4294967295` (uint32).
 - `schemaVersion` - one unsigned byte. Bits 0-6 (`0x7f`) carry the 7-bit plugin
   codec schema version (`0..127`), the fine gate within a capability token
-  (section 5). Bit 7 (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
+  (section 5). A wider codec version MUST NOT reach bit 7. That bit
+  (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
   when set, the `seq` varint is omitted from the wire header and decodes as
   `seq == 0`; when clear, the `seq` varint is present, including an explicit
   `0x00`. A receiver that negotiated `wire.noseq:1` accepts both forms. The

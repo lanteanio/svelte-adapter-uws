@@ -1,4 +1,5 @@
 import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
+import { customWire } from './custom-wire.js';
 import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
@@ -155,6 +156,7 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'custom-wire') return customWire(ws, platform, msg.topic);
 	if (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);
 	if (msg?.type === 'game-serialization-check') {
 		checkGameSerialization(ws, platform, msg.topic);
