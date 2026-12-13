@@ -176,10 +176,10 @@ export function bitWriterFor(scratch) {
  * {@link BitWriter}. A read past the end throws a RangeError (a dropped frame).
  */
 export class BitReader {
-	/** @param {Uint8Array} buf */
-	constructor(buf) {
+	/** @param {Uint8Array} buf @param {number} [offset] */
+	constructor(buf, offset = 0) {
 		this._buf = buf;
-		this._byte = 0;
+		this._byte = offset;
 		this._bit = 0; // 0..7, MSB first
 	}
 
@@ -199,8 +199,22 @@ export class BitReader {
 	 * @param {number} count @returns {number}
 	 */
 	readBits(count) {
-		let v = 0;
-		for (let i = 0; i < count; i++) v = v * 2 + this.readBit();
-		return v;
+		if (!count) return 0;
+		const buf = this._buf;
+		let at = this._byte;
+		const first = 8 - this._bit;
+		const end = this._bit + count;
+		if (end > (buf.length - at) * 8) throw new RangeError('wire-bits: read past end');
+		this._byte = at + (end >>> 3);
+		this._bit = end & 7;
+		if (count <= first) return (buf[at] >>> (first - count)) & ((1 << count) - 1);
+		let value = buf[at++] & ((1 << first) - 1);
+		count -= first;
+		while (count >= 8) {
+			value = (value << 8) | buf[at++];
+			count -= 8;
+		}
+		if (count) value = (value << count) | (buf[at] >>> (8 - count));
+		return value >>> 0;
 	}
 }

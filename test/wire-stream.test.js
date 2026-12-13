@@ -56,6 +56,14 @@ describe('wire-bits', () => {
 			}
 			const expected = Uint8Array.from(bits.match(/.{1,8}/g), byte => parseInt(byte.padEnd(8, '0'), 2));
 			const bytes = writer.finish();
+			const reader = new BitReader(expected);
+			expect(reader.readBits(offset)).toBe(0);
+			let pos = offset;
+			for (let width = 0; width <= 32; width++) {
+				expect(reader.readBits(width)).toBe(width ? parseInt(bits.slice(pos, pos + width), 2) : 0);
+				pos += width;
+			}
+			expect(() => reader.readBits(8)).toThrow(RangeError);
 			writer.reset();
 			writer.writeBits(0xffffffff, 32);
 			expect(bytes).toEqual(expected);

@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Smooth reuses numeric field order across grouped updates, reads packed
+  numbers a word at a time and sends short integer stops in the existing
+  stream when that saves bytes. An incomplete group still rolls back.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
   Without a sink the runtime keeps its existing console output.

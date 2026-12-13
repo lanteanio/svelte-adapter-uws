@@ -35,6 +35,43 @@ import {
 import { WS_CAPS } from '../src/runtime/utils.js';
 import { mockWs } from './_helpers.js';
 
+it('keeps a short integer stop on the moving set, then drops a resting field', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const payloads = [[1, 2], [2, 4], [3, 4], [4, 4], [5, 6]].map(([x, y]) => {
+		const data = { key: 'p', data: { x, y, name: 'cat' } };
+		const bytes = encodeSmooth('update', data, enc);
+		expect(decodeSmooth(bytes, dec).data).toEqual(data);
+		return bytes;
+	});
+	expect(payloads[2][0]).toBe(OP_STATE_DELTA_SAME);
+	expect(payloads[3][0]).toBe(OP_STATE_DELTA);
+});
+
+it('restores every stream when a numeric group ends early or has trailing data', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (let tick = 0; tick < 8; tick++) {
+		const updates = Array.from({ length: 10 }, (_, n) => ({
+			key: 'p' + n,
+			data: { a: n + tick, b: Math.fround((tick + n) / 3), c: 1 / (tick + n + 1), d: tick < 3 ? n : n + tick }
+		}));
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		if (tick >= 2) {
+			const snapshot = () => Array.from(dec.slots, ([name, fields]) => [
+				name,
+				Array.from(fields, ([field, slot]) => [field, { ...slot }])
+			]);
+			const slots = snapshot();
+			for (const bad of [bytes.slice(0, -1), Uint8Array.of(...bytes, 1)]) {
+				expect(decodeSmooth(bad, dec)).toBeNull();
+				expect(snapshot()).toEqual(slots);
+			}
+		}
+		expect(decodeSmooth(bytes, dec)?.data.updates).toEqual(updates);
+	}
+});
+
 it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the validated XY coordinates once for %s', (event) => {
 	let reads = 0;
 	const state = { get x() { return ++reads === 1 ? 10 : undefined; }, y: 1 };

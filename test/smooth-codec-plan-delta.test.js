@@ -31,9 +31,7 @@ function assertScratchClean(dict) {
 		expect(slot.json).toBeNull();
 	}
 	for (const slot of [dict._singlePlan, ...dict._planPool]) {
-		expect(slot.keys).toHaveLength(0);
-		expect(slot.values).toHaveLength(0);
-		expect(slot.numbers).toHaveLength(0);
+		expect(slot.buffer).toBeNull();
 		expect(slot.reads).toBeUndefined();
 	}
 }
