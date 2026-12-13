@@ -156,8 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numbered live messages carry their replay generation in JSON and binary
   without a separate handshake. Upgrade clients and servers together.
 
-- A full envelope prefix cache serves misses without replacing entries
-  until the next maintenance sweep. Raw socket
+- The envelope prefix cache holds up to 8,192 topic and event pairs.
+  At capacity a busy new room can enter before the next sweep. Raw socket
   publishes reuse the original publish function captured on the connection.
 
 - A stateful codec that declines a publish can use native JSON fan-out.

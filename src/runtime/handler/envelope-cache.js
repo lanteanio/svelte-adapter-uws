@@ -5,12 +5,26 @@ import { envelopePrefixCache } from './state.js';
 // Keying outer-by-event, inner-by-topic avoids allocating a combined
 // `topic + '\0' + event` string on every cache hit. Total cached (event, topic)
 // pairs across all inner maps are bounded by ENVELOPE_CACHE_MAX.
-export const ENVELOPE_CACHE_MAX = 4096;
+export const ENVELOPE_CACHE_MAX = 8192;
 
 let totalSize = 0;
 let lastOuterSize = 0;
+let fullMisses = 0;
+let candidateLife = 0;
+let candidateTopic = '';
+let candidateEvent = '';
+let lastEvent;
+let eventTail;
+
+function resetAdmission() {
+	fullMisses = candidateLife = 0;
+	candidateTopic = candidateEvent = '';
+	lastEvent = eventTail = undefined;
+}
+
 function syncTotalSize() {
 	totalSize = 0;
+	resetAdmission();
 	for (const topics of envelopePrefixCache.values()) totalSize += topics.size;
 	lastOuterSize = envelopePrefixCache.size;
 }
@@ -18,6 +32,7 @@ function syncTotalSize() {
 /** The 60-second maintenance sweep frees half the pairs only at capacity. */
 export function trimEnvelopePrefixCache() {
 	if (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;
+	resetAdmission();
 	for (const [event, topics] of envelopePrefixCache) {
 		for (const topic of topics.keys()) {
 			topics.delete(topic);
@@ -42,12 +57,39 @@ export function envelopePrefix(topic, event) {
 	const hit = byTopic?.get(topic);
 	if (hit !== undefined) return hit;
 	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
-	// Let the periodic sweep make space. Replacing an entry on every
-	// miss turns a scan larger than the cache into all writes and no hits.
-	if (totalSize >= ENVELOPE_CACHE_MAX) return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+	const quotedTopic = esc(topic);
+	if (event !== lastEvent) {
+		eventTail = ',"event":' + esc(event) + ',"data":';
+		lastEvent = event;
+	}
+	// Give a miss 128 further misses to repeat. A longer rotation also
+	// gets a slot occasionally without replacing the cache on every scan.
+	if (totalSize >= ENVELOPE_CACHE_MAX) {
+		const repeated = candidateLife > 0 && topic === candidateTopic && event === candidateEvent;
+		if (!repeated && fullMisses++ % ENVELOPE_CACHE_MAX !== 0) {
+			if (!candidateLife) {
+				candidateTopic = topic;
+				candidateEvent = event;
+				candidateLife = 128;
+			} else candidateLife--;
+			return '{"topic":' + quotedTopic + eventTail;
+		}
+		candidateLife = 0;
+	}
 	// Join once on admission so the hot table retains one flat string per
 	// pair. Building a rope here retains its intermediate strings as well.
-	const prefix = ['{"topic":', esc(topic), ',"event":', esc(event), ',"data":'].join('');
+	const prefix = ['{"topic":', quotedTopic, eventTail].join('');
+	if (totalSize >= ENVELOPE_CACHE_MAX) {
+		// Validate the new pair above before dropping a good one.
+		const oldest = envelopePrefixCache.keys().next().value;
+		const topics = envelopePrefixCache.get(oldest);
+		topics.delete(topics.keys().next().value);
+		if (topics.size === 0) {
+			envelopePrefixCache.delete(oldest);
+			if (oldest === event) byTopic = undefined;
+		}
+		totalSize--;
+	}
 	if (byTopic === undefined) {
 		byTopic = new Map();
 		envelopePrefixCache.set(event, byTopic);
@@ -65,6 +107,7 @@ export function clearEnvelopePrefixCache() {
 	envelopePrefixCache.clear();
 	totalSize = 0;
 	lastOuterSize = 0;
+	resetAdmission();
 }
 
 /**
