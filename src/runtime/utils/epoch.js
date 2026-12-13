@@ -126,6 +126,88 @@ export function topicEpochValue(topic) {
 	return override !== undefined ? override : fallbackEpoch(topic);
 }
 
+/** @param {string} topic */
+function forgetTopicEpoch(topic) {
+	_topicEpochs.delete(topic);
+	if (_evicted === null) _evicted = new Uint32Array(EVICTED_BUCKETS);
+	const bucket = evictedBucket(topic);
+	// Skip 0 on wrap: 0 means "never dropped".
+	_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
+}
+
+// Keep delivery records with the authority that supplies subscribe epochs.
+// The replay plugin can be a different copy of the package from the handler.
+export const WS_REPLAY_DELIVERIES = Symbol.for('adapter-uws.platform.replay-deliveries');
+
+/**
+ * Remember which numbers a replacement ring must not issue. Once a record
+ * leaves the queue the authority also retires its epoch, if still advertised.
+ * A topic's newer epoch is already safe. Nothing accumulates as one working
+ * set of topics repeatedly clears and restarts.
+ * @param {(topic: string, epoch: number) => void} retire
+ */
+export function createReplayDeliveries(retire) {
+	/** @type {Map<string, { epoch: number, seq: number, active: boolean }>} */
+	const deliveries = new Map();
+	/** @type {string[]} */
+	const keys = [];
+	let head = 0;
+	// A stale local observation can outlive its entry in the exact queue.
+	// A collision only invalidates observations made before that drop.
+	/** @type {Float64Array | undefined} */
+	let displaced;
+	let revision = 0;
+	/** @param {string} topic */
+	function markDisplaced(topic) {
+		if (typeof topic !== 'string') return;
+		(displaced ??= new Float64Array(32768))[evictedBucket(topic) & 32767] = ++revision;
+	}
+	return {
+		deliveries,
+		bumpTopicEpoch: mintTopicEpoch,
+		get revision() { return revision; },
+		markDisplaced,
+		/** @param {string} topic @param {number} since */
+		displacedSince(topic, since) {
+			return displaced !== undefined && typeof topic === 'string' && displaced[evictedBucket(topic) & 32767] > since;
+		},
+		/** @param {string} topic @param {number} epoch @param {number} seq */
+		record(topic, epoch, seq) {
+			const last = deliveries.get(topic);
+			if (last !== undefined) {
+				if (last.epoch === epoch) {
+					if (seq > last.seq) last.seq = seq;
+					return last;
+				}
+				// Every ring checks the epoch as well as the active flag.
+				// Reuse the slot when just this topic's counter restarted.
+				markDisplaced(topic);
+				last.epoch = epoch;
+				last.seq = seq;
+				return last;
+			} else if (keys.length < 8192) {
+				keys.push(topic);
+			} else {
+				const oldest = keys[head];
+				const entry = deliveries.get(oldest);
+				entry.active = false;
+				markDisplaced(oldest);
+				deliveries.delete(oldest);
+				keys[head] = topic;
+				head = (head + 1) % keys.length;
+				retire(oldest, entry.epoch);
+			}
+			const delivery = { epoch, seq, active: true };
+			deliveries.set(topic, delivery);
+			return delivery;
+		}
+	};
+}
+
+export const replayDeliveries = createReplayDeliveries((topic, epoch) => {
+	if (topicEpochValue(topic) === epoch) forgetTopicEpoch(topic);
+});
+
 /**
  * Install a topic's minted epoch. Re-installing refreshes the entry's
  * recency, so the cap always evicts the longest-undisturbed override.
@@ -136,14 +218,7 @@ export function topicEpochValue(topic) {
 export function overrideTopicEpoch(topic, epoch) {
 	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= TOPIC_EPOCH_OVERRIDE_MAX) {
 		const oldest = _topicEpochs.keys().next().value;
-		if (oldest !== undefined) {
-			_topicEpochs.delete(oldest);
-			if (_evicted === null) _evicted = new Uint32Array(EVICTED_BUCKETS);
-			const bucket = evictedBucket(oldest);
-			// Skip 0 on wrap: 0 means "never dropped" and would answer the
-			// process generation.
-			_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
-		}
+		if (oldest !== undefined) forgetTopicEpoch(oldest);
 	}
 	_topicEpochs.set(topic, epoch);
 }

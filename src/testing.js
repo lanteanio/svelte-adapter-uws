@@ -19,6 +19,7 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_REVISION, incompatibleHello, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
+import { WS_REPLAY_DELIVERIES, replayDeliveries } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -2143,6 +2144,7 @@ export async function createTestServer(input = {}) {
 				sendWireRetirement(ws, evictedTopicIds, sendControlStatusT);
 			}
 		},
+		[WS_REPLAY_DELIVERIES]: replayDeliveries,
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
 		},
@@ -3815,9 +3817,7 @@ export async function createTestServer(input = {}) {
 			return topicEpochValue(topic);
 		},
 		/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-		bumpTopicEpoch(topic) {
-			return mintTopicEpoch(topic);
-		},
+		bumpTopicEpoch: mintTopicEpoch,
 		/**
 		 * Live protection posture: `'normal'`, `'elevated'`, or `'siege'`.
 		 * Mirrors the production platform getter; read-only.

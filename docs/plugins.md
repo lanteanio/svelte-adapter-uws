@@ -303,7 +303,21 @@ by the next read alongside its new sequence number.
 
 A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` instead of `since()`: it returns `{ events, seq, epoch, complete }` from one read, and `complete` is true only when `events` is every message after the cursor in the cursor's generation. Apply the events and hand back `(seq, epoch)` when it is; otherwise reload from the source of truth. An empty `since()` result does not mean nothing was missed - the cursor may be past a restarted counter, or the buffer may have dropped the next message - so `complete` is false for a stale epoch, a malformed cursor or one past `seq` (all with no events), for a missing epoch (with the buffered run, as `since()` returns it, since the cursor cannot prove its generation), and for a buffer that no longer holds the message after the cursor (with what is left).
 
-A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so a `resume` hook that compares the client's `lastSeenEpochs` (see [Detecting a reset seq space](./hooks.md#detecting-a-reset-seq-space-per-topic-epoch)) cold-rehydrates that topic instead of gap-filling from the new sequence. That answer does not lapse: however many topics restart later, a restarted topic never reports the generation its pre-restart subscribers were acknowledged with. That safety has a price under an unbounded key space: each worker keeps the last 4096 minted epochs exactly and folds older ones into a 65536-bucket table, so once more topics restart than the 4096 table holds, each further restart sends about 1/65536 of all other topics' next resume (this buffer's topics included) to a cold rehydrate - about 1.5% after 1000 such restarts, 14% after 10000. Every such mismatch fails safe: a resync, never a foreign history. A bounded set of topics never reaches it; size `maxTopics` above the working set so evictions stay rare.
+A restart also mints a fresh `platform.topicEpoch(topic)`. A `resume` hook
+that compares the client's `lastSeenEpochs` can request a new snapshot when
+the epoch changes (see [Detecting a reset seq space](./hooks.md#detecting-a-reset-seq-space-per-topic-epoch)).
+
+A worker remembers the last 4,096 topic epoch overrides and tracks the
+highest delivered sequence for up to 8,192 distinct replay topics. When
+a delivery record leaves the table, the worker retires its epoch if it is
+still advertised. Another buffer can then start numbering at one without
+accepting an old cursor. Repeated resets of the same topics reuse their
+slots. A new topic keeps the generation its subscribers received.
+
+Dropping an override or retiring a delivered epoch advances one of 65,536
+counters shared across topics. Other topics in the same bucket can need a
+fresh snapshot on reconnect. Size `maxTopics` above your working set to
+avoid unnecessary evictions.
 
 A topic that holds no messages reports the generation its first publish inherits, so a cursor read at seq 0 stays valid across that publish. Any eviction or clear of another topic moves that shared generation for every empty topic: a seq-0 cursor read before it reloads instead of replaying. Generations are a counter passed through a permutation keyed per buffer instance: none repeats within a process, two of them do not reveal how many topics restarted in between, and a restarted process matches a cursor from the previous one only by a 2^-32 chance.
 

@@ -21,7 +21,7 @@ import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
 import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
-import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope } from '../utils/epoch.js';
+import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_DELIVERIES, replayDeliveries } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
@@ -455,6 +455,7 @@ export const platform = {
 			sendWireRetirement(ws, evictedTopicIds, sendControl);
 		}
 	},
+	[WS_REPLAY_DELIVERIES]: replayDeliveries,
 	[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 		if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
 	},
@@ -3613,9 +3614,7 @@ export const platform = {
 	 * @param {string} topic
 	 * @returns {number} the minted epoch, as topicEpoch(topic) now answers
 	 */
-	bumpTopicEpoch(topic) {
-		return mintTopicEpoch(topic);
-	},
+	bumpTopicEpoch: mintTopicEpoch,
 
 	// Clock and RNG exposed through the same injectable runtime module the
 	// adapter itself reads, so plugins and app code share one swappable source

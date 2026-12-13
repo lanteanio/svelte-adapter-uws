@@ -28,7 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
-import { explicitSeqValue } from '../../runtime/utils/epoch.js';
+import { createReplayDeliveries, explicitSeqValue, WS_REPLAY_DELIVERIES } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -45,21 +45,17 @@ import { readPluginOptions } from '../_shared/options.js';
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
-// Recent sequence bounds are exact. Once a topic leaves this fixed queue,
-// the platform may still advertise its original generation. Remember every
-// displaced (topic, epoch) in a non-expiring Bloom filter. A collision costs
-// a cold rehydrate. Dropping a bit could instead join unrelated histories.
-// The filter uses 256 KiB per process, allocated on the first displacement.
-const MAX_DELIVERED_TOPICS = 4096;
 /** @typedef {{ epoch: number, seq: number }} Delivery */
-/** @type {Map<string, Delivery>} */
-const deliveredSeqs = new Map();
-/** @type {string[]} */
-const deliveryKeys = [];
-let deliveryHead = 0;
-/** @type {Uint32Array | undefined} */
-let displaced;
-let displacementCount = 0;
+/** @typedef {ReturnType<typeof createReplayDeliveries>} History */
+
+// Older platforms have no way to retire a token when its number leaves
+// the queue. Decline their unverified epoch after a drop in that bucket.
+const unverified = createReplayDeliveries(() => {});
+
+/** @param {any} platform @returns {History} */
+function historyFor(platform) {
+	return platform?.[WS_REPLAY_DELIVERIES] ?? unverified;
+}
 
 // A synchronous platform callback can start a replacement buffer before
 // returning. Reserve the proposed cursor across that callback without
@@ -81,44 +77,31 @@ function releaseDelivery(current) {
 	if (current.superseded) current.superseded = false;
 }
 
-/** @param {string} topic @param {number} epoch @param {boolean} add */
-function displacedGeneration(topic, epoch, add) {
-	if (typeof topic !== 'string') return false;
-	if (add) displacementCount++;
-	const bits = displaced ??= new Uint32Array(65536);
-	let hash = 0x811c9dc5 ^ epoch;
-	for (let i = 0; i < topic.length; i++) hash = Math.imul(hash ^ topic.charCodeAt(i), 0x01000193);
-	const stride = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) | 1;
-	for (let i = 0; i < 4; i++, hash = (hash + stride) | 0) {
-		const index = (hash >>> 5) & 0xffff;
-		const mask = 1 << (hash & 31);
-		if (add) bits[index] |= mask;
-		else if (!(bits[index] & mask)) return false;
+/**
+ * A nested send or rotation has taken over this topic. An outer send
+ * finishing later must not restore its older generation.
+ * @param {Reservation | null} pending @param {string} topic @param {number} epoch @param {History} history
+ */
+function supersedePending(pending, topic, epoch, history) {
+	for (; pending !== null; pending = pending.previous) {
+		if (pending.topic === topic && pending.epoch !== epoch) {
+			pending.superseded = true;
+			history.markDisplaced(topic);
+		}
 	}
-	return true;
 }
 
-/** @param {string} topic @param {number} epoch @param {number} seq */
-function noteDelivered(topic, epoch, seq) {
-	const last = deliveredSeqs.get(topic);
-	if (last !== undefined) {
-		if (last.epoch === epoch) {
-			if (seq > last.seq) last.seq = seq;
-			return last;
-		}
-		displacedGeneration(topic, last.epoch, true);
-	} else if (deliveryKeys.length < MAX_DELIVERED_TOPICS) {
-		deliveryKeys.push(topic);
-	} else {
-		const oldest = deliveryKeys[deliveryHead];
-		displacedGeneration(oldest, deliveredSeqs.get(oldest).epoch, true);
-		deliveredSeqs.delete(oldest);
-		deliveryKeys[deliveryHead] = topic;
-		deliveryHead = (deliveryHead + 1) % MAX_DELIVERED_TOPICS;
+/**
+ * Keep a compact sequence record without retaining the ring or its payload.
+ * @param {TopicState} state @param {number} seq
+ */
+function rememberDelivery(state, seq) {
+	const current = state.delivery;
+	if (current !== null && current.active && current.epoch === state.epoch) {
+		if (seq > current.seq) current.seq = seq;
+		return;
 	}
-	const record = { epoch, seq };
-	deliveredSeqs.set(topic, record);
-	return record;
+	state.delivery = state.history.record(state.topic, state.epoch, seq);
 }
 
 /**
@@ -141,15 +124,15 @@ function platformTopicEpoch(platform, topic) {
  * @param {string} topic
  * @param {number} epoch
  * @param {number} firstSeq
- * @param {boolean} [checkDisplaced]
+ * @param {History} history
  */
-function namesDeliveredSequence(topic, epoch, firstSeq, checkDisplaced = true) {
+function namesDeliveredSequence(topic, epoch, firstSeq, history) {
 	for (let pending = inFlight; pending !== null; pending = pending.previous) {
 		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq) return true;
 	}
-	const last = deliveredSeqs.get(topic);
+	const last = history.deliveries.get(topic);
 	if (last !== undefined && last.epoch === epoch && last.seq >= firstSeq) return true;
-	return checkDisplaced && displaced !== undefined && displacedGeneration(topic, epoch, false);
+	return false;
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -383,7 +366,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & Reservation & { retired: boolean, emptyEpoch?: number, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, emptyEpoch?: number, history: History, delivery: (Delivery & {active: boolean}) | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -607,11 +590,12 @@ export function createReplay(options = {}) {
 	let vacantEpoch = token(restarts);
 	/** @type {number | undefined} Displacement count when this token was first shared. */
 	let vacantSharedAt;
-	/** @type {Map<string, { epoch: number | null, emptyEpoch?: number }>} */
+	let vacantHistory = unverified;
+	/** @type {Map<string, { epoch: number | null, emptyEpoch?: number, history: History, revision: number }>} */
 	const observedVacantTopics = new Map();
 
-	function noteVacantObserved(topic, epoch, emptyEpoch = undefined) {
-		observedVacantTopics.set(topic, { epoch, emptyEpoch });
+	function noteVacantObserved(topic, epoch, emptyEpoch = undefined, history = vacantHistory) {
+		observedVacantTopics.set(topic, { epoch, emptyEpoch, history, revision: history.revision });
 		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.keys().next().value);
 	}
 
@@ -623,37 +607,42 @@ export function createReplay(options = {}) {
 
 	// A provider may publish through this same buffer while looking up an
 	// epoch. A nested first write uses our vacant token without calling back.
-	const resolvingEpochs = new Set();
-	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true) {
+	const resolvingEpochs = [];
+	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true, history = platform ? historyFor(platform) : vacantHistory) {
 		let observed = observedVacantTopics.get(topic);
 		let epoch = observed?.epoch;
-		if (epoch == null && platform != null && !resolvingEpochs.has(topic)) {
-			resolvingEpochs.add(topic);
+		if (!platform && observed) {
+			history = observed.history;
+			if (history.displacedSince(topic, observed.revision)) epoch = null;
+		}
+		if (platform != null && !resolvingEpochs.includes(topic)) {
+			resolvingEpochs.push(topic);
 			try {
 				epoch = platformTopicEpoch(platform, topic);
 			} finally {
-				resolvingEpochs.delete(topic);
+				resolvingEpochs.pop();
 			}
 			const nested = topics.get(topic);
 			if (nested) return nested.epoch;
 			observed = observedVacantTopics.get(topic);
-			epoch = observed?.epoch ?? epoch;
+			epoch ??= observed?.epoch;
 		}
 		epoch ??= null;
 		// Replay and reset can advertise our own token on the platform.
 		// Another buffer may then have numbered it, just as it could have
 		// numbered a platform token. Recheck both before starting a ring.
-		if (epoch !== null && epoch !== vacantEpoch && namesDeliveredSequence(topic, epoch, firstSeq)) epoch = null;
+		if (epoch !== null && (namesDeliveredSequence(topic, epoch, firstSeq, history) ||
+			(history === unverified && history.displacedSince(topic, 0)))) epoch = null;
 		if (epoch === null || epoch === vacantEpoch) {
-			// A fresh token cannot have been displaced before it was issued.
-			// Even a full filter must not reject it on every cold read.
-			if ((epoch !== null || vacantSharedAt !== undefined) &&
-				namesDeliveredSequence(topic, vacantEpoch, firstSeq, vacantSharedAt !== displacementCount)) {
+			if (vacantSharedAt !== undefined && (
+				namesDeliveredSequence(topic, vacantEpoch, firstSeq, vacantHistory) ||
+				vacantHistory.displacedSince(topic, vacantSharedAt)
+			)) {
 				nextVacantEpoch(vacantEpoch);
 			}
 			epoch = null;
 		}
-		if (remember) noteVacantObserved(topic, epoch, epoch === null ? vacantEpoch : observed?.emptyEpoch);
+		if (remember) noteVacantObserved(topic, epoch, epoch === null ? vacantEpoch : observed?.emptyEpoch, history);
 		return epoch ?? vacantEpoch;
 	}
 
@@ -667,7 +656,7 @@ export function createReplay(options = {}) {
 	}
 
 	function nextVacantEpoch(avoid) {
-		observedVacantTopics.clear();
+		if (observedVacantTopics.size > 0) observedVacantTopics.clear();
 		vacantEpoch = freshEpoch(avoid);
 		vacantSharedAt = undefined;
 		return vacantEpoch;
@@ -689,7 +678,16 @@ export function createReplay(options = {}) {
 			if (typeof sync === 'function') {
 				// Mark sharing before the callback. A provider can publish through
 				// another buffer while synchronizing, or throw after doing so.
-				if (!live && epoch === vacantEpoch) vacantSharedAt ??= displacementCount;
+				if (!live && epoch === vacantEpoch) {
+					vacantHistory = historyFor(platform);
+					vacantSharedAt ??= vacantHistory.revision;
+				}
+				if (live) {
+					rememberDelivery(live, live.seq);
+					const history = historyFor(platform);
+					if (history !== live.history) history.record(topic, epoch, live.seq);
+					supersedePending(inFlight, topic, epoch, live.history);
+				}
 				sync.call(platform, topic, epoch);
 			}
 		} catch { /* best effort */ }
@@ -698,7 +696,12 @@ export function createReplay(options = {}) {
 	// A bump callback can itself publish the first row of the next generation.
 	function resetPlatformEpoch(platform, topic) {
 		if (topics.has(topic)) return;
-		try { platform?.bumpTopicEpoch?.(topic); } catch { /* the replay epoch still moved */ }
+		try {
+			// A new token is already waiting to be installed. Keep custom
+			// notifications but skip a second mint on the built-in platform.
+			const bump = platform?.bumpTopicEpoch;
+			if (bump && bump !== historyFor(platform).bumpTopicEpoch) bump.call(platform, topic);
+		} catch { /* the replay epoch still moved */ }
 		if (!topics.has(topic)) syncPlatformEpoch(platform, topic, vacantEpoch);
 	}
 
@@ -902,20 +905,11 @@ export function createReplay(options = {}) {
 
 	function notePublished(platform, state, seq, reservation) {
 		if (reservation.superseded) return;
-		for (let pending = reservation.previous; pending !== null; pending = pending.previous) {
-			if (pending.topic === state.topic && pending.epoch !== state.epoch) {
-				pending.superseded = true;
-				displacedGeneration(pending.topic, pending.epoch, true);
-			}
-		}
-		// A clear or eviction during fan-out already retired this generation.
-		// Do not reinstall its epoch over the one a nested publish delivered.
+		if (reservation.previous !== null) supersedePending(reservation.previous, state.topic, state.epoch, state.history);
+		// A clear during fan-out cannot retract the frame. Record the
+		// delivery but do not reinstall a generation that already ended.
+		rememberDelivery(state, seq);
 		if (state.retired) return;
-		// Keep only the small shared record, never the ring or its payloads.
-		// Once displaced its entire generation is already fenced.
-		const last = state.delivery;
-		if (last === null || last.epoch !== state.epoch) state.delivery = noteDelivered(state.topic, state.epoch, seq);
-		else if (seq > last.seq) last.seq = seq;
 		// Successful writes always have a ring. Synchronize directly without
 		// the vacant-token bookkeeping. The provider getter can still retire,
 		// replace or rotate the generation, so recheck it before calling.
@@ -923,6 +917,8 @@ export function createReplay(options = {}) {
 		try {
 			const sync = platform[WS_SYNC_TOPIC_EPOCH];
 			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+				const history = historyFor(platform);
+				if (history !== state.history) history.record(state.topic, epoch, seq);
 				sync.call(platform, state.topic, epoch);
 			}
 		} catch { /* best effort */ }
@@ -951,12 +947,13 @@ export function createReplay(options = {}) {
 		// Even a first send can throw after reaching a peer. If the
 		// provider cannot sync the rotation it still advertises this
 		// token to other buffers, so fence it before rotating.
-		displacedGeneration(state.topic, previous, true);
+		state.history.markDisplaced(state.topic);
+		if (!reservation.superseded) rememberDelivery(state, vacant ? state.seq : state.seq + 1);
 		state.emptyEpoch = undefined;
 		state.epoch = vacant && previous === vacantEpoch
 			? nextVacantEpoch(previous)
 			: freshEpoch(previous);
-		if (vacant) noteVacantObserved(state.topic, state.epoch);
+		if (vacant) noteVacantObserved(state.topic, state.epoch, undefined, state.history);
 		if (!reservation.superseded) syncPlatformEpoch(platform, state.topic, state.epoch, vacant ? undefined : state, reservation);
 	}
 
@@ -987,10 +984,11 @@ export function createReplay(options = {}) {
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
+			if (!stillCurrent && !reservation.superseded) rememberDelivery(state, state.seq);
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch, state.emptyEpoch);
+				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch, state.emptyEpoch, state.history);
 				invalidateUncertainCursor(platform, state, event, true, reservation);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
@@ -1041,12 +1039,13 @@ export function createReplay(options = {}) {
 			} catch (error) {
 				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 			}
-			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false);
+			const history = historyFor(platform);
+			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false, history);
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
 				const observed = observedVacantTopics.get(topic);
-				state = { topic, retired: false, previous: null, superseded: false, delivery: null, emptyEpoch: observed?.emptyEpoch, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, retired: false, previous: null, superseded: false, history, delivery: null, emptyEpoch: observed?.emptyEpoch, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1054,6 +1053,10 @@ export function createReplay(options = {}) {
 					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 				}
 				if (observed) observedVacantTopics.delete(topic);
+				if (initialEpoch === vacantEpoch && history !== unverified) {
+					vacantSharedAt ??= history.revision;
+					vacantHistory = history;
+				}
 				lastPlatform = platform;
 				appendTopic(state);
 				return publishNew(platform, publishFn, topic, event, data, state, firstSeq, !!observed);
@@ -1100,6 +1103,7 @@ export function createReplay(options = {}) {
 			notePublished(platform, state, next, reservation);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
+			if (!stillCurrent && !reservation.superseded) rememberDelivery(state, state.seq);
 			if (stillCurrent && state.seq === next) {
 				if (overwritten === undefined) state.buf[slot] = overwritten;
 				else {

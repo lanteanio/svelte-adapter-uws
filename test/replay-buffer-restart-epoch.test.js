@@ -209,7 +209,129 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(first.read(topic, 0).seq).toBe(0);
 	});
 
-	it.each([4095, 4096, 8192])('rejects the old cursor after %i unrelated topics', async (count) => {
+	it.each([false, true])('fences delivery cleared during fan-out even when the wrapper throws: %s', async (fail) => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('clear-during-delivery');
+		const first = createReplay();
+		const second = createReplay();
+		publish(first, platform, topic, 1);
+		first.clearTopic(topic);
+		const vacant = first.currentEpoch(topic);
+		const wrapped = Object.create(platform);
+		let stamp;
+		wrapped.publish = (...args) => {
+			const result = platform.publish(...args);
+			stamp = args[3];
+			second.clearTopic(topic);
+			if (fail) throw new Error('fan-out failed');
+			return result;
+		};
+		second.publish(wrapped, topic, 'row', 'second');
+		expect(stamp).toEqual({ seq: 1, epoch: vacant });
+		expect(first.read(topic, 0, stamp.epoch).complete).toBe(false);
+		publish(first, platform, topic, 2);
+		expect(first.read(topic, 1, stamp.epoch)).toMatchObject({ complete: false, events: [], seq: 2 });
+	});
+
+	it('reserves the rows retained under a new epoch after a failed delivery', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('retained');
+		const first = createReplay();
+		const replacement = createReplay();
+		publish(first, platform, topic, 1);
+		const wrapped = Object.create(platform);
+		wrapped.publish = () => { throw new Error('fan-out failed'); };
+		expect(first.publish(wrapped, topic, 'row', 'uncertain').outcome).toBe('indeterminate');
+		const retained = first.currentEpoch(topic);
+		expect(platform.topicEpoch(topic)).toBe(retained);
+		publish(replacement, platform, topic, 2);
+		publish(first, platform, topic, 1);
+		expect(replacement.read(topic, 1, retained)).toMatchObject({ complete: false, events: [] });
+	});
+
+	it('registers a history when a partial publisher hands it to the full platform', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('partial');
+		const first = createReplay();
+		const next = createReplay();
+		publish(first, { publish: platform.publish.bind(platform) }, topic, 1);
+		publish(first, platform, topic, 1);
+		const epoch = first.currentEpoch(topic);
+		expect(platform.topicEpoch(topic)).toBe(epoch);
+		publish(next, platform, topic, 3);
+		expect(next.read(topic, 2, epoch)).toMatchObject({ complete: false, events: [] });
+	});
+
+	it('preserves a nested rollback when an outer cleared ring also throws', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('nested-retained');
+		const outer = createReplay();
+		const inner = createReplay();
+		const replacement = createReplay();
+		publish(inner, platform, topic, 1);
+		const fail = Object.create(platform);
+		fail.publish = () => { outer.clearTopic(topic); throw new Error('inner'); };
+		const wrapped = Object.create(platform);
+		wrapped.publish = () => {
+			inner.publish(fail, topic, 'row', 'uncertain');
+			throw new Error('outer');
+		};
+		expect(outer.publish(wrapped, topic, 'row', 'outer').outcome).toBe('indeterminate');
+		const retained = inner.currentEpoch(topic);
+		expect(platform.topicEpoch(topic)).toBe(retained);
+		publish(replacement, platform, topic, 2);
+		expect(replacement.read(topic, 1, retained)).toMatchObject({ complete: false, events: [] });
+	});
+
+	it('keeps fresh subscriptions and rejects used cursors after two million generation changes', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('long-lived');
+		const first = createReplay();
+		publish(first, platform, topic, 1);
+		const original = first.currentEpoch(topic);
+		const churn = createReplay({ size: 1, maxTopics: 100 });
+		const names = Array.from({ length: 150 }, (_, i) => topic + '-busy-' + i);
+		const local = Object.create(platform);
+		// Avoid two million socket fan-outs. Evictions, numbering and the
+		// platform epoch authority all use the real implementation.
+		local.publish = () => true;
+		let sent = 0;
+		for (let i = 0; i < 2_000_300; i++) {
+			if (churn.publish(local, names[i % names.length], 'row', i).seq === 1) sent++;
+		}
+		expect(sent).toBe(2_000_300);
+
+		const fresh = topic + '-fresh';
+		const client = await connect(server.wsUrl, fresh);
+		clients.push(client);
+		const next = createReplay();
+		publish(next, platform, fresh, 1);
+		await until(() => rows(client).length === 1, 'first numbered frame');
+		expect(rows(client)[0]).toMatchObject({ seq: 1, epoch: client.ack.epoch });
+		publish(next, platform, topic, 2);
+		expect(next.read(topic, 1, original)).toMatchObject({ complete: false, events: [] });
+
+		const uncertain = topic + '-uncertain';
+		const wrapped = Object.create(platform);
+		let stamp;
+		wrapped.publish = (...args) => {
+			platform.publish(...args);
+			stamp = args[3];
+			expect(next.publish(platform, uncertain, 'row', 1n).outcome).toBe('indeterminate');
+			throw new Error('fan-out failed');
+		};
+		const result = next.publish(wrapped, uncertain, 'row', 'uncertain');
+		expect(result.error.message).toBe('fan-out failed');
+		publish(next, platform, uncertain, 2);
+		expect(next.read(uncertain, 1, stamp.epoch)).toMatchObject({ complete: false, events: [], seq: 2 });
+	}, 120000);
+
+	it.each([4095, 4096, 8191, 8192, 16384])('rejects the old cursor after %i unrelated topics', async (count) => {
 		server = await createTestServer({});
 		const topic = topicName('churn');
 		const first = createReplay();
