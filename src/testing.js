@@ -245,8 +245,9 @@ function probeMounted(value) {
  * @param {unknown} readinessCheckPath
  * @param {any} upgradeAdmission
  * @param {any} options
+ * @param {string[]} warnings
  */
-function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options) {
+function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options, warnings) {
 	const wsOption = 'the createTestServer option wsPath';
 	assertMountPath(wsOption, wsPath, TypeError);
 	/** @type {Array<[string, string]>} */
@@ -278,9 +279,13 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
 		const auth = options.authPath ?? '/__ws/auth';
 		const pathOption = 'the createTestServer option path';
 		const authOption = 'the createTestServer option authPath';
-		assertMountPath(pathOption, path, TypeError);
-		assertMountPath(authOption, auth, TypeError);
-		assertDistinctMounts([[pathOption, path], [authOption, auth], ...exact], prefixes, TypeError);
+		try {
+			assertMountPath(pathOption, path, TypeError);
+			assertMountPath(authOption, auth, TypeError);
+			assertDistinctMounts([[pathOption, path], [authOption, auth], ...exact], prefixes, TypeError);
+		} catch (error) {
+			warnings.push(error.message);
+		}
 	}
 }
 
@@ -294,7 +299,7 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
  * @returns {Promise<import('./testing.js').TestServer>}
  */
 export async function createTestServer(input = {}) {
-	const { options, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
+	const { options, warnings, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
 	// A permissive test double for a restrictive production deployment creates a
 	// false-green authorization test. Apply the same value guard as the adapter
 	// and Vite surfaces before the option is normalized with `=== true`.
@@ -329,7 +334,7 @@ export async function createTestServer(input = {}) {
 	});
 	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
 	const { wsPath = '/ws', upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz' } = options;
-	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options);
+	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options, warnings);
 	const http = { inflightRequests: 0 };
 	const guardFramingMirror = (handler) => trackHttp(http, checkHttpFraming(handler));
 	// Read with `??`, not as a destructuring default. Every other surface folds
@@ -943,7 +948,7 @@ export async function createTestServer(input = {}) {
 		return sendControlStatusT(ws, payload);
 	}
 
-	warnUnknownTestServerOptions(options, handler);
+	warnUnknownTestServerOptions(options, handler, warnings);
 
 	// The simulator injects an in-memory app + a uWS helper bundle via the
 	// internal __app / __uws options so the same dispatch runs over the virtual

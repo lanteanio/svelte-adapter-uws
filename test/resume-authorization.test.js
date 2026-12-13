@@ -217,10 +217,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		['subscribeBatch: {}', { subscribeBatch: {} }]
 	])('fails closed when %s is exported as a truthy non-function', async (_label, brokenHook) => {
 		const seen = [];
-		const handler = { resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); } };
-		const c = await boot(handler);
-		// Exercise the live frame boundary independently of startup validation.
-		Object.assign(handler, brokenHook);
+		const c = await boot({ ...brokenHook, resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); } });
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { 'secret:room': 3 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		expect(seen).toEqual([]);

@@ -21,9 +21,9 @@ function describeUnknown(key, keys, prefix) {
 	return suggestion ? `${prefix}${key} (did you mean '${prefix}${suggestion}'?)` : prefix + key;
 }
 
-function checkHook(name, hook) {
-	if (hook !== undefined && typeof hook !== 'function') {
-		throw new TypeError(`createTestServer ${name} must be a function, got ${describeValue(hook)}`);
+function checkHook(warnings, name, hook) {
+	if (hook != null && hook !== false && typeof hook !== 'function') {
+		warnings.push(`createTestServer ${name} must be a function, got ${describeValue(hook)}`);
 	}
 }
 
@@ -52,34 +52,51 @@ export function readTestServerOptions(input) {
 	for (const key of Object.keys(input)) {
 		if (!known.has(key)) options[key] = undefined;
 	}
-	const { port = 0, host, handler = {}, primaryInit } = options;
+	const { host, handler = {}, primaryInit } = options;
+	let { port = 0 } = options;
+	const warnings = [];
 	if (!Number.isInteger(port) || port < 0 || port > 65535) {
-		throw new RangeError('createTestServer port must be an integer from 0 to 65535, got ' + describeValue(port, { min: 0, max: 65535 }));
+		const problem = 'createTestServer port must be an integer from 0 to 65535, got ' + describeValue(port, { min: 0, max: 65535 });
+		if (typeof port !== 'number' && port !== '') throw new RangeError(problem);
+		// The native listener converts numeric ports to an unsigned short.
+		port = Number(port) & 0xffff;
+		warnings.push(problem + '. Listening on ' + (port || 'an available port'));
 	}
 	if (host !== undefined && (typeof host !== 'string' || host.length === 0)) {
 		throw new TypeError('createTestServer host must be a non-empty string');
 	}
-	if (!handler || typeof handler !== 'object' || Array.isArray(handler)) {
+	if (!handler || (typeof handler !== 'object' && typeof handler !== 'function') || Array.isArray(handler)) {
 		throw new TypeError('createTestServer handler must be an object of WebSocket hooks');
 	}
-	assertUpgradeLimits(options, key => `the createTestServer option ${key}`);
-	computeWorkerCount(options.workers, 'the createTestServer option workers');
-	checkHook('primaryInit', primaryInit);
+	// The harness never mounts the production worker pool or upgrade limiter.
+	// Report mistakes in a forwarded production config without blocking tests.
+	for (const validate of [
+		() => assertUpgradeLimits(options, key => 'the createTestServer option ' + key),
+		() => computeWorkerCount(options.workers, 'the createTestServer option workers')
+	]) {
+		try { validate(); } catch (error) { warnings.push(error.message); }
+	}
+	checkHook(warnings, 'primaryInit', primaryInit);
 	// These hooks are consumed during startup. Connection hooks remain live.
 	let init;
 	let egressTenantOf;
 	for (const name of knownWsExports) {
 		const hook = name === 'init' || name === 'egressTenantOf' ? handler[name] : staticHook(handler, name);
 		if (name === 'init') init = hook;
-		if (name === 'egressTenantOf') egressTenantOf = hook;
-		// Both resolvers explicitly accept null to turn off attribution.
-		if (hook === null && (name === 'attribution' || name === 'egressTenantOf')) continue;
-		checkHook('handler.' + name, hook);
+		if (name === 'egressTenantOf') {
+			if (hook != null && hook !== false && typeof hook !== 'function') {
+				throw new TypeError('handler.egressTenantOf must be a function');
+			}
+			egressTenantOf = hook || null;
+			continue;
+		}
+		checkHook(warnings, 'handler.' + name, hook);
 	}
-	return { options, port, host, handler, primaryInit, init, egressTenantOf };
+	return { options, warnings, port, host, handler, primaryInit, init, egressTenantOf };
 }
 
-export function warnUnknownTestServerOptions(options, handler) {
+export function warnUnknownTestServerOptions(options, handler, warnings) {
+	if (warnings.length) console.warn('[svelte-adapter-uws] createTestServer: ' + warnings.join('\n'));
 	const unknown = unknownWebsocketOptionKeys(options, testServerKeys(), describeUnknown);
 	for (const name of Object.keys(handler)) {
 		if (!knownWsExports.has(name)) unknown.push(describeUnknown(name, knownWsExports, 'handler.'));

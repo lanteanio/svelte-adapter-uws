@@ -301,15 +301,8 @@ describe.each(surfaces)('open message attestation on %s', (surface) => {
 				lanes.set(ws, { platform: ctx.platform, policy: typeof ctx.message === 'function' ? 'unexpected' : null });
 			}
 		};
-		const malformed = label !== 'omitted';
-		if (malformed && surface === 'createTestServer') {
-			await expect(boot(surface, { ...handler, message: value })).rejects.toThrow(/handler\.message.*function/);
-		} else if (malformed) handler.message = value;
-		const url = await boot(surface, handler);
-		// The test server rejects invalid static hooks before listening. Also
-		// exercise the live connection if a hook changes after startup.
-		if (malformed && surface === 'createTestServer') handler.message = value;
-		const { client, verdict } = await proveDetailed(url, kind);
+		if (label !== 'omitted') handler.message = value;
+		const { client, verdict } = await proveDetailed(await boot(surface, handler), kind);
 		expect(verdict).toEqual({ type: 'attestation-refused' });
 		expect(contexts).toHaveLength(1);
 		expect(contexts[0].message).toBeUndefined();

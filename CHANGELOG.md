@@ -155,8 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
-- `createTestServer` warns about misspelled options and hook names. Invalid
-  hooks and ports now reject startup. Bind errors include the requested
+- `createTestServer` warns about misspelled options and hook names. It also
+  reports bad hooks, numeric ports and unused production settings without
+  preventing a test server from starting. Bind errors include the requested
   address and port and preserve the original error as `cause`.
 - A socket excluded from `publishWire` or `publishWireBatch` also skips that
   event during resume. Per-entry exclusions override the batch default.

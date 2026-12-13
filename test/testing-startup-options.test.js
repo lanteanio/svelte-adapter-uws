@@ -13,6 +13,14 @@ function simulated(options, listen) {
 
 afterEach(() => vi.restoreAllMocks());
 
+async function expectWarning(options, expected) {
+	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	const server = await simulated(options);
+	try {
+		expect(warn.mock.calls.flat().join(' ')).toMatch(expected);
+	} finally { await server.close(); }
+}
+
 describe('createTestServer startup', () => {
 	it('warns about dropped settings and handler typos with their correct paths', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -63,8 +71,8 @@ describe('createTestServer startup', () => {
 	it.each([
 		['upgradeRateLimit', -1], ['authPathRateLimit', '5'], ['upgradeTimeout', -1],
 		['upgradeRateLimitWindow', 0], ['authPathRateLimitWindow', 0]
-	])('applies the production value check to %s', async (key, value) => {
-		await expect(simulated({ [key]: value })).rejects.toThrow('createTestServer option ' + key);
+	])('reports an unused production setting for %s', async (key, value) => {
+		await expectWarning({ [key]: value }, 'createTestServer option ' + key);
 	});
 
 	it.each([
@@ -76,7 +84,7 @@ describe('createTestServer startup', () => {
 		[{ workers: 0 }, /workers.*object/],
 		[{ workers: { compute: -1 } }, /workers.compute.*non-negative integer/]
 	])('checks forwarded production values %j', async (options, problem) => {
-		await expect(simulated(options).then(server => server.close())).rejects.toThrow(problem);
+		await expectWarning(options, problem);
 	});
 
 	it('checks and uses the same admission settings when supplied by a getter', async () => {
@@ -115,25 +123,42 @@ describe('createTestServer startup', () => {
 		await expect(simulated({ messageAdmission: { maxQueu: 1 } })).rejects.toThrow(/messageAdmission.*maxQueu/);
 	});
 
-	it.each(['abc', '8080', -1, 65536, 0.5, NaN, Infinity, null])('rejects port %s before touching the listener', async port => {
+	it.each(['abc', '8080', null])('rejects port %s before touching the listener', async port => {
 		const App = vi.fn(() => { throw new Error('native app created'); });
 		await expect(createTestServer({ port, __uws: { App } })).rejects.toThrow(/port.*0.*65535/);
 		expect(App).not.toHaveBeenCalled();
 	});
 
-	it.each(['init', 'shutdown', 'open', 'message', 'upgrade', 'close', 'drain', 'subscribe', 'subscribeBatch',
-		'unsubscribe', 'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'])('rejects a non-function handler.%s before binding', async key => {
-		const App = vi.fn(() => { throw new Error('native app created'); });
-		await expect(createTestServer({ handler: { [key]: 'yes' }, __uws: { App } }))
-			.rejects.toThrow(new RegExp('handler\\.' + key + '.*function'));
-		expect(App).not.toHaveBeenCalled();
+	it.each(['', -1, 70000, 45872.5, NaN, Infinity])('warns and starts for a coerced port %s', async port => {
+		await expectWarning({ port }, /port.*0.*65535/);
+	});
+
+	it.each([null, false])('allows optional hooks to be disabled with %j', async disabled => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const handler = Object.assign(function hooks() {}, {
+			message: disabled, open: disabled, subscribe: disabled, shutdown: disabled,
+			upgrade: disabled, admin: disabled, init: disabled, authenticate: disabled
+		});
+		const server = await simulated({ handler, primaryInit: disabled });
+		try {
+			expect(warn).not.toHaveBeenCalled();
+		} finally { await server.close(); }
+	});
+
+	it.each(['shutdown', 'open', 'message', 'upgrade', 'close', 'drain', 'subscribe', 'subscribeBatch',
+		'unsubscribe', 'authenticate', 'resume', 'admin', 'attribution'])('reports a non-function handler.%s', async key => {
+		await expectWarning({ handler: { [key]: 'yes' } }, new RegExp('handler\\.' + key + '.*function'));
+	});
+
+	it('still refuses an unusable tenant resolver', async () => {
+		await expect(simulated({ handler: { egressTenantOf: 'yes' } })).rejects.toThrow(/egressTenantOf.*function/);
 	});
 
 	it('checks inherited values without invoking a connection hook getter at startup', async () => {
 		const get = vi.fn(() => () => {});
 		const parent = Object.defineProperty({ upgrade: 'broken' }, 'message', { get });
 		const handler = Object.create(parent);
-		await expect(simulated({ handler })).rejects.toThrow(/handler\.upgrade.*function/);
+		await expectWarning({ handler }, /handler\.upgrade.*function/);
 		handler.upgrade = () => {};
 		const server = await simulated({ handler });
 		try {
@@ -141,10 +166,10 @@ describe('createTestServer startup', () => {
 		} finally { await server.close(); }
 	});
 
-	it('rejects an invalid options bag, handler or primaryInit', async () => {
+	it('diagnoses an invalid options bag, handler or primaryInit', async () => {
 		await expect(createTestServer(null)).rejects.toThrow(/createTestServer.*options.*object/);
 		await expect(simulated({ handler: [] })).rejects.toThrow(/handler.*object/);
-		await expect(simulated({ primaryInit: 'file.js' })).rejects.toThrow(/primaryInit.*function/);
+		await expectWarning({ primaryInit: 'file.js' }, /primaryInit.*function/);
 	});
 
 	it('keeps the original cause of a thrown bind error and names the requested endpoint', async () => {
