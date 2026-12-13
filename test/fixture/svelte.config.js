@@ -27,6 +27,7 @@ export default {
 		outDir: fixtureKitOutDir(name),
 		paths: { base: variant.base ?? '' },
 		alias: variant.kitAlias,
+		...(variant.vitePlugin === false ? { files: { hooks: { server: 'src/hooks.prerender' } } } : {}),
 		adapter: adapter({
 			out: variant.out,
 			healthCheckPath: variant.healthCheckPath,

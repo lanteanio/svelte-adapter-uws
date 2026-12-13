@@ -1365,29 +1365,16 @@ export default function (opts = {}) {
 		emulate() {
 			return {
 				platform() {
-					// Vite plugin sets this when installed. Wrap with a fresh
-					// requestId per call - Kit invokes platform() once per
-					// dev request, but without access to the request itself,
-					// so X-Request-ID is not honoured in dev (production
-					// reads the header).
-					if (globalThis.__uws_dev_platform) {
-						const clone = Object.create(globalThis.__uws_dev_platform);
-						clone.requestId = randomUuid();
-						return clone;
-					}
+					// Kit also calls this while prerendering and in preview. An
+					// absent platform lets hooks use event.platform?.requestId
+					// in all three modes without requiring a live dev server.
+					if (!globalThis.__uws_dev_platform) return undefined;
 
-					// No Vite plugin - if WebSocket isn't configured, that's fine
-					if (!websocket) return undefined;
-
-					// WebSocket IS configured but plugin is missing - return a
-					// helpful proxy that throws only when actually used
-					const msg = 'WebSocket platform not available in dev. Add the Vite plugin.\n' + VITE_WS_CONFIG_HINT;
-					return new Proxy(/** @type {any} */ ({}), {
-						get(_, prop) {
-							if (typeof prop === 'symbol' || prop === 'then') return undefined;
-							throw new Error(msg);
-						}
-					});
+					// Kit does not pass request headers here, so only the built
+					// server can honour X-Request-ID on HTTP requests.
+					const clone = Object.create(globalThis.__uws_dev_platform);
+					clone.requestId = randomUuid();
+					return clone;
 				}
 			};
 		}

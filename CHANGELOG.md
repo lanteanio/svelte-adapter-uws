@@ -168,6 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Returning a Fetch `Response` from `upgrade` refuses the handshake with
   HTTP 401 on all servers. Return `false` for a deliberate refusal. The
   server warns once and keeps the response body and headers private.
+- Hooks can read `event.platform?.requestId` during prerendering and preview.
+  Without a running Vite plugin, the emulated platform is undefined.
 
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.

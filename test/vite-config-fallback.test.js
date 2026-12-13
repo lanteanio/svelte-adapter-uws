@@ -20,6 +20,33 @@ afterEach(async () => {
 	vi.unstubAllEnvs();
 });
 
+describe('SvelteKit platform emulation', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('allows optional reads during prerender and preview without a plugin', () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const emulator = adapter({ websocket: true }).emulate();
+		for (const prerender of [false, true, 'auto']) {
+			const platform = emulator.platform({ config: {}, prerender });
+			expect(platform?.requestId).toBeUndefined();
+			expect(platform).toBeUndefined();
+		}
+	});
+
+	it('keeps the dev platform and gives each request its own id', () => {
+		const dev = { publish: vi.fn() };
+		vi.stubGlobal('__uws_dev_platform', dev);
+		const emulator = adapter({ websocket: true }).emulate();
+		const a = emulator.platform({ config: {}, prerender: false });
+		const b = emulator.platform({ config: {}, prerender: false });
+		expect(a.publish).toBe(dev.publish);
+		expect(a.requestId).toBeTruthy();
+		expect(b.requestId).toBeTruthy();
+		expect(b.requestId).not.toBe(a.requestId);
+		expect(dev).not.toHaveProperty('requestId');
+	});
+});
+
 function connect(port, origin) {
 	return new Promise((resolve, reject) => {
 		const client = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
