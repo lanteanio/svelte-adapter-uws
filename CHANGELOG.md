@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Arming client subscription authorization during startup now rechecks
+  subscriptions accepted while initialization was pending. Clients receive
+  the usual denial for a refused request with a reference. Server grants stay
+  in place.
+
 ### Added
 
 - [Mixed versions](./docs/wire-compatibility.md) now expose a wire mismatch

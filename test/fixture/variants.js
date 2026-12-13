@@ -669,6 +669,12 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	latearm: {
+		out: 'build-late-arm',
+		handler: './src/hooks.ws.late-arm.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	// A truthy non-function `subscribe` export with an echoing `resume` hook:
 	// the standalone resume lane must treat any truthy `subscribe` export as
 	// authorization in force rather than falling back to open access.

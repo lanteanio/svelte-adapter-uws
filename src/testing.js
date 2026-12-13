@@ -6,7 +6,7 @@ import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, 
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
-import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
+import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
@@ -3306,7 +3306,10 @@ export async function createTestServer(input = {}) {
 				return null;
 			}
 			const held = subs.has(topic);
-			if (held && !membershipUnconfirmed(ud, topic)) return null;
+			if (held && !membershipUnconfirmed(ud, topic)) {
+				confirmServerGrant(subs, topic);
+				return null;
+			}
 			if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
 			// Track this subscribe across its authorization await. A revocation
 			// landing in that gap cannot remove a subscription that does not exist
@@ -3414,8 +3417,16 @@ export async function createTestServer(input = {}) {
 			if (mode !== 'legacy' && mode !== 'strict') {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 			}
+			const first = !SUBSCRIBE_AUTHZ_T;
 			SUBSCRIBE_AUTHZ_T = true;
 			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_T = true;
+			if (first) {
+				for (const raw of wsConnections) {
+					recheckWireSubscriptions(raw, !SUBSCRIBE_AUTHZ_STRICT_T && hasUserSubscribeHookT(),
+						(socket, topic) => platform.unsubscribe(socket, topic),
+						(topic, ref) => sendDeniedT(raw, topic, ref, 'FORBIDDEN'));
+				}
+			}
 			return SUBSCRIBE_AUTHZ_STRICT_T ? 'strict' : 'legacy';
 		},
 		unsubscribe(ws, topic) {
@@ -4806,7 +4817,7 @@ export async function createTestServer(input = {}) {
 									}
 									try { ws.subscribe(msg.topic); }
 									catch { closedWsAbortsT++; return; }
-									addLogicalSubscription(subs, msg.topic);
+									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_T);
 									if (_cap && flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic))) return;
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) return;
 								} finally {
@@ -5209,7 +5220,7 @@ export async function createTestServer(input = {}) {
 											}
 											try { ws.subscribe(topic); }
 											catch { closedWsAbortsT++; controlGone = true; continue; }
-											addLogicalSubscription(udSubs, topic);
+											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_T);
 											if (_batchCap) {
 												// Batch: honor only a per-topic map watermark; a bare number is ambiguous
 												// across topics (it would apply one floor to all and could wrongly skip a
@@ -5833,7 +5844,7 @@ export async function createTestServer(input = {}) {
 			// single-process mode which has no primary thread.
 			try {
 				if (metrics != null) bindMetricsT(metrics);
-				if (init) {
+				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'
 						? ((await primaryInit({ env: process.env })) ?? null)
 						: null;

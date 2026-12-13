@@ -157,6 +157,18 @@ describe('dev-server grant conjunct (src/vite.js)', () => {
 		expect(await platform.checkSubscribe(ws, 'room')).toBeNull();
 	});
 
+	it('withdraws an early dev subscription when strict mode starts', async () => {
+		const { ws } = await bootDev({}, {});
+		const platform = ws.getUserData()[WS_PLATFORM];
+		const joined = waitClientFrame(frame => frame?.type === 'subscribed' && frame.ref === 71);
+		client.send(JSON.stringify({ type: 'subscribe', topic: 'early', ref: 71 }));
+		await joined;
+		const denied = waitClientFrame(frame => frame?.type === 'subscribe-denied' && frame.ref === 71);
+		platform.authorizeWireSubscribe('strict');
+		expect(await denied).toMatchObject({ topic: 'early', reason: 'FORBIDDEN' });
+		expect(platform.subscribers('early')).toBe(0);
+	});
+
 	it('denies an ungranted raw subscribe when the flat plugin option is armed', async () => {
 		await bootDev({ authorizeWireSubscribe: true }, {});
 		const denied = waitClientFrame(

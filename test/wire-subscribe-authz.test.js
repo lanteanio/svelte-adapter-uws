@@ -161,9 +161,38 @@ describeUWS('wire-subscribe authorization', () => {
 		// Arm it (what svelte-realtime does at init).
 		expect(server.platform.authorizeWireSubscribe()).toBe('legacy');
 
+		expect(server.platform.subscribers('free:1')).toBe(0);
+		await expect.poll(() => frames.find(f => f.type === 'subscribe-denied' && f.ref === 1)).toMatchObject({ topic: 'free:1', reason: 'FORBIDDEN' });
+
 		// After arming: a never-authorized topic is denied.
 		expect(await subscribeAndAwait(ws, frames, 'free:2', 2)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
 
+		ws.close();
+	});
+
+	it('retains explicit grants and subscriptions approved by an application hook', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({ handler: { open(ws) { socket = ws; }, subscribe() {} } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		expect(await subscribeAndAwait(ws, frames, 'granted', 21)).toMatchObject({ type: 'subscribed' });
+		expect(await subscribeAndAwait(ws, frames, 'approved', 22)).toMatchObject({ type: 'subscribed' });
+		await server.platform.subscribe(socket, 'granted');
+		server.platform.authorizeWireSubscribe();
+		expect(server.platform.subscribers('granted')).toBe(1);
+		expect(server.platform.subscribers('approved')).toBe(1);
+		ws.close();
+	});
+
+	it('preserves a later explicit grant across strict arming', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({ handler: { open(ws) { socket = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		expect(await subscribeAndAwait(ws, frames, 'granted', 23)).toMatchObject({ type: 'subscribed' });
+		await server.platform.subscribe(socket, 'granted');
+		server.platform.authorizeWireSubscribe('strict');
+		expect(server.platform.subscribers('granted')).toBe(1);
 		ws.close();
 	});
 

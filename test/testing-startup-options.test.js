@@ -22,6 +22,10 @@ async function expectWarning(options, expected) {
 }
 
 describe('createTestServer startup', () => {
+	it('warns and starts when a conditional init is not callable', async () => {
+		await expectWarning({ handler: { init: true } }, /init/);
+	});
+
 	it('warns about dropped settings and handler typos with their correct paths', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const server = await simulated({

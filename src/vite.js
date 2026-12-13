@@ -5,7 +5,7 @@ import { responseConnectionHeaders, responseContentLength, isResponseHopHeader }
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
-import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
+import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -2301,7 +2301,10 @@ export default function uws(options = {}) {
 					return null;
 				}
 				const held = subs.has(topic);
-				if (held && !membershipUnconfirmed(ud, topic)) return null;
+				if (held && !membershipUnconfirmed(ud, topic)) {
+					confirmServerGrant(subs, topic);
+					return null;
+				}
 				if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
 				// In-flight authorization is bounded before the hook await, the same
 				// bound production applies: pending attempts are live hook work the
@@ -2405,8 +2408,18 @@ export default function uws(options = {}) {
 				if (mode !== 'legacy' && mode !== 'strict') {
 					throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 				}
+				const first = !SUBSCRIBE_AUTHZ_V;
 				SUBSCRIBE_AUTHZ_V = true;
 				if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
+				if (first) {
+					for (const raw of connections) {
+						const wrapped = wsWrappers.get(raw);
+						if (!wrapped) continue;
+						recheckWireSubscriptions(wrapped, !SUBSCRIBE_AUTHZ_STRICT_V && hasUserSubscribeHookV(subscriptionOwner(wrapped, this, getHandlers)),
+							(socket, topic) => platform.unsubscribe(socket, topic),
+							(topic, ref) => sendDenied(raw, topic, ref, 'FORBIDDEN'));
+					}
+				}
 				return SUBSCRIBE_AUTHZ_STRICT_V ? 'strict' : 'legacy';
 			},
 			unsubscribe(ws, topic) {
@@ -6124,7 +6137,7 @@ export default function uws(options = {}) {
 											return;
 										}
 										subscriptions.get(ws)?.add(msg.topic);
-										addLogicalSubscription(subs, msg.topic);
+										addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_V);
 										if (_cap) flushResumeTopicV(_cap, msg.topic);
 									} finally {
 										if (_cap) discardResumeCaptureV(_cap);
@@ -6493,7 +6506,7 @@ export default function uws(options = {}) {
 													continue;
 												}
 												subs?.add(topic);
-												addLogicalSubscription(udSubs, topic);
+												addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_V);
 												if (_batchCap) flushResumeTopicV(_batchCap, topic);
 												if (!controlGone && sendSubscribedV(ws, topic, ref) === CONTROL_GONE_V) controlGone = true;
 											}

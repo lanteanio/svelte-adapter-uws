@@ -38,7 +38,7 @@ import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // own copy of the cap decision, which is the divergence this seam exists to end.
 import { LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
 import { isValidWireTopic } from './topic.js';
-import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
+import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
 
@@ -813,6 +813,38 @@ export function observeSubscriptionRemovals(ws, listener) {
 	return attachSubscriptionRemovalListener(subs, listener);
 }
 
+// Shared by the application and runtime copies. Keep the request ref only for
+// memberships installed by a wire request before the first arming. A server
+// grant for an already held topic takes ownership of that membership.
+const EARLY_WIRE = Symbol.for('adapter-uws.early-wire-subscriptions');
+
+export function addWireSubscription(subs, topic, ref, armed) {
+	if (subs.has(topic)) return;
+	if (!addLogicalSubscription(subs, topic) || armed) return;
+	(subs[EARLY_WIRE] ??= new Map()).set(topic, ref);
+}
+
+export function confirmServerGrant(subs, topic) {
+	subs[EARLY_WIRE]?.delete(topic);
+}
+
+// Consume the map once. Revocation runs ordinary unsubscribe bookkeeping,
+// including observers, derived topics, write grants and pending operations.
+// Re-entrant grants remove their own pending entry before the loop reaches it.
+export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
+	let subs;
+	try { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }
+	const early = subs?.[EARLY_WIRE];
+	if (!early) return;
+	for (const [topic, ref] of early) {
+		if (isSettledSubscriptionRegistry(subs)) break;
+		if (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;
+		unsubscribe(ws, topic);
+		if (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);
+	}
+	delete subs[EARLY_WIRE];
+}
+
 /**
  * Add one logical topic exactly once and charge accounting only on growth.
  * A registry the close path already settled still grows, but is not charged -
@@ -841,6 +873,7 @@ export function addLogicalSubscription(subscriptions, topic) {
  */
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
+	confirmServerGrant(subscriptions, topic);
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
 		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
 	}
@@ -974,7 +1007,10 @@ export function attemptTrackedSubscribe(ws, topic) {
 		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
 	}
 	try {
-		if (subs instanceof Set) addLogicalSubscription(subs, topic);
+		if (subs instanceof Set) {
+			confirmServerGrant(subs, topic);
+			addLogicalSubscription(subs, topic);
+		}
 		// Join the shared fan-out cohort if the topic is already shared.
 		ud?.[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 	} catch { /* socket died between the calls; close cleanup owns the registry */ }
