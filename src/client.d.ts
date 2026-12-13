@@ -494,7 +494,7 @@ export type FailureClass = 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'AU
 type FailureDiagnosticText = {
 	/** External diagnostic/support text; map stable failure fields to an application message key for UI. */
 	diagnosticReason: string;
-	/** @deprecated Use `diagnosticReason`. This exact alias remains for the 0.6 compatibility window. */
+	/** @deprecated Use `diagnosticReason`. */
 	reason: string;
 };
 

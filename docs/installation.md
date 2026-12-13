@@ -119,6 +119,9 @@ declared peer range. Other package managers may only warn. Two prereleases
 can satisfy those ranges without having been tested together. Check the
 versions in the startup banner after upgrading.
 
+A deprecated name keeps working until the next major version. This does not cover
+prereleases (`-next`): names can change between them.
+
 At startup, the production server prints the adapter version that produced
 the build, the wire revision from `protocol.schema.json` and the installed
 versions of `svelte-realtime` and `svelte-adapter-uws-extensions`.
