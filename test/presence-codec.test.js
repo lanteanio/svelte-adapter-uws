@@ -179,6 +179,26 @@ describe('presence roster __proto__ keys (JSON.parse parity)', () => {
 });
 
 describe('binary presence field updates', () => {
+	it.each(['\ud83d', '\udd2c'])('uses JSON for an unpaired code unit in a field key or value (%j)', half => {
+		for (const fields of [{ name: half }, { labels: [{ [half]: 1, '\ufffd': 2 }] }]) {
+			expect(encodePresence('diff', { updates: { a: fields } })).toBeNull();
+		}
+		expect(encodePresence('state', { [half]: { name: 'one' }, '\ufffd': { name: 'two' } })).toBeNull();
+	});
+
+	it('keeps complete pairs, replacement characters and literal escapes on the binary lane', () => {
+		const fields = { '\ud83d\udd2c': 1, '\ufffd': 2, label: '\\ud83d' };
+		const data = { joins: {}, leaves: {}, updates: { a: fields } };
+		expect(decodePresence(encodePresence('diff', data))).toEqual({ event: 'diff', data });
+	});
+
+	it.runIf(typeof JSON.rawJSON === 'function')('checks the parsed text of escaped surrogate pairs', () => {
+		const diff = text => ({ joins: {}, leaves: {}, updates: { a: { label: JSON.rawJSON(text) } } });
+		expect(encodePresence('diff', diff('"\\uD83D"'))).toBeNull();
+		const full = diff('"\\uD83D\\uDD2C"');
+		expect(decodePresence(encodePresence('diff', full)).data).toEqual(JSON.parse(JSON.stringify(full)));
+	});
+
 	it('carries joins, leaves and compact field updates together in op 4', () => {
 		const data = {
 			joins: { '1': { id: '1', name: 'Alice' } },

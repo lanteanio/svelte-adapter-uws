@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPresence } from '../src/plugins/presence/server.js';
+import { createPresence, createPresenceWireCodec } from '../src/plugins/presence/server.js';
+import { connect } from '../src/client.js';
+import { presence as members } from '../src/plugins/presence/client.js';
 import { createTestServer } from '../src/testing.js';
 import { connectRealClient, hasUWS } from './helpers/real-runtime.js';
 
@@ -73,6 +75,36 @@ describeUWS('presence identity field matching over WebSocket', () => {
 		expect(state).not.toBeNull();
 		return state.parsed.data;
 	}
+
+	it('delivers split code units unchanged to a binary presence store', async () => {
+		const wire = createPresenceWireCodec();
+		const encode = vi.spyOn(wire, 'encode');
+		const fields = { name: 'Alice\ud83d', labels: { '\ud83d': 1, '\ud83e': 2, '\ufffd': 3 } };
+		server = await createTestServer({ handler: {
+			message(ws, { platform, data }) {
+				if (JSON.parse(Buffer.from(data).toString('utf8')).type !== 'send-fields') return;
+				platform.sendWire(ws, PRESENCE_TOPIC, 'state', { a: { id: 'a' } }, wire);
+				platform.sendWire(ws, PRESENCE_TOPIC, 'diff', { joins: {}, leaves: {}, updates: { a: fields } }, wire);
+			}
+		} });
+		server.platform.registerWireCodec(wire);
+		const connection = connect({ url: server.wsUrl });
+		clients.push(connection);
+		let roster, status;
+		const unsubscribe = connection.status.subscribe(value => { status = value; });
+		const stop = members(ROOM, { maxAge: 0 }).subscribe(value => { roster = value; });
+		try {
+			await expect.poll(() => status).toBe('open');
+			connection.send({ type: 'send-fields' });
+			await expect.poll(() => roster?.[0]?.name).toBeDefined();
+			expect(roster).toEqual([{ id: 'a', ...fields }]);
+			expect(encode.mock.results[0].value).toBeInstanceOf(Uint8Array);
+			expect(encode.mock.results[1].value).toBeNull();
+		} finally {
+			stop();
+			unsubscribe();
+		}
+	});
 
 	it.each([
 		{ label: 'Unicode-only key', key: '\u7528\u6237', allowed: ['\u72b6\u6001', '...'], aliases: [], empty: true },

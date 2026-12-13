@@ -204,6 +204,9 @@ function writeNode(w, v, depth, jsonState) {
 		return;
 	}
 	if (t === 'string') {
+		// UTF-8 would replace a lone surrogate. Let the enclosing state
+		// use JSON, which escapes the original code unit.
+		if (jsonState && !v.isWellFormed()) throw new TypeError('wire-value: string requires JSON');
 		const bytes = ENC.encode(v);
 		if (bytes.byteLength <= INLINE_STR_MAX) {
 			w.u8(INLINE_STR_BASE | bytes.byteLength);
@@ -253,6 +256,7 @@ function writeNode(w, v, depth, jsonState) {
 			const vt = typeof val;
 			if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
+			if (jsonState && !key.isWellFormed()) throw new TypeError('wire-value: object key requires JSON');
 			reserveChildren(w, 1, depth);
 			kept++;
 			w.str(key);

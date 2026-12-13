@@ -55,6 +55,7 @@ function writeRoster(w, map) {
 	for (let i = 0; i < keys.length; i++) {
 		const json = JSON.stringify(map[keys[i]]);
 		if (json === undefined) continue; // matches JSON.stringify dropping the key
+		if (!keys[i].isWellFormed()) throw new TypeError('presence: roster key requires JSON');
 		outKeys.push(keys[i]);
 		outJsons.push(json);
 	}
@@ -136,7 +137,7 @@ export function encodePresence(event, data) {
 					// omitted values before applying the compact field encoding.
 					const fields = JSON.parse(JSON.stringify(updates));
 					if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return null;
-					writeValue(w, fields);
+					writeValue(w, fields, true);
 				}
 				return w.take();
 			}
