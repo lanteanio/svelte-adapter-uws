@@ -506,7 +506,10 @@ type FailureDiagnosticText = {
  * provider (`'url-provider'`, with `status` naming the provider outcome).
  */
 export type Failure =
-	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number } & FailureDiagnosticText)
+	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number;
+		/** The first welcome was incompatible. A missing or invalid revision is null. */
+		wireMismatch?: { clientRevision: number; serverRevision: number | null };
+	} & FailureDiagnosticText)
 	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText)
 	| ({ kind: 'url-provider'; class: 'TERMINAL' | 'RETRY'; status: 'refetch' | 'unavailable' | 'terminal' } & FailureDiagnosticText);
 

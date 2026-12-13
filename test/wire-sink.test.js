@@ -24,7 +24,7 @@ class MockWebSocket {
 		queueMicrotask(() => {
 			if (this.readyState === MockWebSocket.CONNECTING) {
 				this.readyState = MockWebSocket.OPEN;
-				this.onopen?.();
+				this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 			}
 		});
 	}

@@ -328,7 +328,7 @@ describe('trimmed bundles run', () => {
 		const listeners = { addEventListener() {}, removeEventListener() {} };
 		globalThis.window = { ...listeners, location: { protocol: 'http:', host: 'app.test', origin: 'http://app.test' } };
 		globalThis.document = { ...listeners, hidden: false };
-		const open = (sock) => { sock.readyState = 1; sock.onopen(); };
+		const open = (sock) => { sock.readyState = 1; sock.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); };
 		const frame = (sock, value) => sock.onmessage({ data: JSON.stringify(value) });
 		const binary = (sock, bytes) => sock.onmessage({ data: new Uint8Array(bytes).buffer });
 		const tick = () => new Promise((resolve) => setTimeout(resolve, 0));

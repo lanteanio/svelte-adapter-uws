@@ -5,7 +5,7 @@ class Socket {
 	static all = [];
 	constructor() { this.readyState = 0; Socket.all.push(this); }
 	send() {}
-	open() { this.readyState = 1; this.onopen?.(); }
+	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 	close(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
 }
 let client, runtime, connection;

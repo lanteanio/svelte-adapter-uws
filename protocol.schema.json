@@ -130,6 +130,7 @@
       "type": "object",
       "properties": {
         "type": { "const": "welcome" },
+        "wireRevision": { "type": "integer", "minimum": 1 },
         "sessionId": { "type": "string" },
         "maxPayloadLength": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "caps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
@@ -150,6 +151,7 @@
       "type": "object",
       "properties": {
         "type": { "const": "hello" },
+        "wireRevision": { "type": "integer", "minimum": 1 },
         "caps": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["type", "caps"]

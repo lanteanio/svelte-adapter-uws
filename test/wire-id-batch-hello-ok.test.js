@@ -1055,7 +1055,7 @@ describe('bundled client (client-connection + client-topics) end-to-end', () => 
 				this.readyState = 1;
 				this.bufferedAmount = 0;
 				mockSock = this;
-				queueMicrotask(() => this.onopen?.());
+				queueMicrotask(() => this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }));
 			}
 			send(data) { sent.push(JSON.parse(data)); }
 			close() { this.readyState = 3; }

@@ -29,7 +29,7 @@ class ControlledSocket {
 	}
 
 	close() { this.readyState = 2; }
-	open() { this.readyState = 1; this.onopen?.(); }
+	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 	closed(code = 1000, reason = '') { this.readyState = 3; this.onclose?.({ code, reason }); }
 	failUpgrade() { this.readyState = 3; this.onerror?.(); this.onclose?.({ code: 1006, reason: '' }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }

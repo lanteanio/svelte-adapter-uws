@@ -1,6 +1,15 @@
 // Increment only for incompatible changes to the protocol, across all transports.
 export const WIRE_REVISION = 1;
 
+/** A raw client can omit hello. The last published client always sent seq.epoch:1.
+ * @param {{wireRevision?: unknown, caps: unknown[]}} hello
+ */
+export function incompatibleHello(hello) {
+	return hello.wireRevision === undefined
+		? hello.caps.includes('seq.epoch:1')
+		: hello.wireRevision !== WIRE_REVISION;
+}
+
 /**
  * Binary wire primitives for the `0x03` topic-PAYLOAD frame.
  *

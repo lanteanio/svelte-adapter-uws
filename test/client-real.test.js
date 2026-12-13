@@ -22,7 +22,7 @@ class MockWebSocket {
 		queueMicrotask(() => {
 			if (this.readyState === MockWebSocket.CONNECTING && !MockWebSocket._holdHandshake) {
 				this.readyState = MockWebSocket.OPEN;
-				this.onopen?.();
+				this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 			}
 		});
 	}

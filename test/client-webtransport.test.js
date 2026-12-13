@@ -161,7 +161,7 @@ class TestTransport {
 		this.input.enqueue(encodeStreamMessage(typeof data === 'object' && !ArrayBuffer.isView(data) ? JSON.stringify(data) : data).record);
 	}
 
-	welcome() { this.push({ type: 'welcome', sessionId: 'session' }); }
+	welcome() { this.push({ type: 'welcome', wireRevision: 1, sessionId: 'session' }); }
 	resetByPeer(code) { this.input.error(new TestStreamError('', { streamErrorCode: code })); }
 	loseSession() {
 		this.endSession();

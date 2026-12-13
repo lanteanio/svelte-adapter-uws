@@ -319,7 +319,7 @@ globalThis.window = { ...listeners, location: { protocol: 'http:', host: 'app.te
 globalThis.document = { ...listeners, hidden: false };
 const { clientConnection } = await import(new URL('client-connection.js', src).href);
 clientConnection.get();
-sock.readyState = 1; sock.onopen();
+sock.readyState = 1; sock.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 const notice = { topic: 'todos', event: '__realtime.gap', data: { source: 'database-notify' } };
 const frames = {
 	notice,

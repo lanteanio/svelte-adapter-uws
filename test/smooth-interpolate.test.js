@@ -29,7 +29,7 @@ class ChannelSocket {
 		queueMicrotask(() => {
 			if (this.readyState === ChannelSocket.CONNECTING) {
 				this.readyState = ChannelSocket.OPEN;
-				this.onopen?.();
+				this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 			}
 		});
 	}
@@ -777,7 +777,7 @@ describe('cursor render worker wiring', () => {
 		}
 		send(s) { this.sent.push(s); }
 		close() { this.readyState = 3; if (this.onclose) this.onclose({}); }
-		open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+		open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 		message(data) { if (this.onmessage) this.onmessage({ data }); }
 	}
 

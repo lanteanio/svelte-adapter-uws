@@ -865,7 +865,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 					if (this.readyState === BridgedWebSocket.CONNECTING) {
 						if (facade.state === 'open') {
 							this.readyState = BridgedWebSocket.OPEN;
-							this.onopen?.();
+							this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 						} else if (facade.state === 'rejected' || facade.state === 'closed') {
 							this.readyState = BridgedWebSocket.CLOSED;
 							this.onclose?.({ code: facade.closeInfo?.code ?? 1006, reason: facade.closeInfo?.reason ?? '' });
@@ -1036,7 +1036,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 			queueMicrotask(() => {
 				if (this.readyState === MockIngressSocket.CONNECTING) {
 					this.readyState = MockIngressSocket.OPEN;
-					this.onopen?.();
+					this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 				}
 			});
 		}

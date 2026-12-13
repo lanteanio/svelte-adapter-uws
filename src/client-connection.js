@@ -1021,10 +1021,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// no resume, sends queued forever). Each handler acts only while its
 		// socket is still the current one.
 		const sock = ws;
+		// Keep every sender (including plugins) on a connecting socket until
+		// welcome proves compatibility. No revision branch on send or receive.
+		const opening = /** @type {any} */ ({
+			readyState: SOCKET_CONNECTING,
+			bufferedAmount: 0,
+			close: (code) => sock.close(code)
+		});
+		/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
+		let wireMismatch;
 		// A silent or rejected handshake can leave the socket in CONNECTING.
 		// Settle the attempt ourselves if the transport has not done so.
 		function failHandshake() {
-			if (ws === sock && sock.readyState === SOCKET_CONNECTING) abandonSocket();
+			if (ws === opening) abandonSocket();
 		}
 		socketAttemptTimer = setTimer(failHandshake, ATTEMPT_TIMEOUT_MS);
 		// Read inbound binary frames as ArrayBuffer (default is Blob, which is
@@ -1054,7 +1063,26 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		serverCaps = null;
 		baseEpochMs = null;
 
-		ws.onopen = () => {
+		function acceptWelcome(msg) {
+			serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
+				? msg.maxPayloadLength
+				: null;
+			if (Array.isArray(msg.caps)) {
+				/** @type {string[]} */
+				const parsedCaps = [];
+				for (let i = 0; i < msg.caps.length; i++) {
+					const token = msg.caps[i];
+					if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
+				}
+				serverCaps = Object.freeze(parsedCaps);
+			} else {
+				serverCaps = null;
+			}
+			storeSessionId(msg.sessionId);
+			if (debug) console.log('[ws] welcome sessionId=%s', msg.sessionId);
+		}
+
+		function connected() {
 			if (ws !== sock) return;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
@@ -1078,6 +1106,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// advertises what it can decode; the wire format is the server's
 			// call. Old servers ignore the unknown frame type.
 			resendHello();
+			if (ws !== sock) return;
 
 			// Resubscribe every tracked topic, with recovery for the window
 			// the disconnect missed, ahead of anything queued below.
@@ -1092,9 +1121,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				if (debug) console.log('[ws] flush ->', msg);
 				if (msg !== undefined) ws?.send(msg);
 			}
-		};
+		}
 
-		ws.onmessage = (rawEvent) => {
+		sock.onmessage = (rawEvent) => {
 			if (ws !== sock) return;
 			lastServerMessage = now();
 			try {
@@ -1171,22 +1200,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					return;
 				}
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
-					serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
-						? msg.maxPayloadLength
-						: null;
-					if (Array.isArray(msg.caps)) {
-						/** @type {string[]} */
-						const parsedCaps = [];
-						for (let i = 0; i < msg.caps.length; i++) {
-							const token = msg.caps[i];
-							if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
-						}
-						serverCaps = Object.freeze(parsedCaps);
-					} else {
-						serverCaps = null;
-					}
-					storeSessionId(msg.sessionId);
-					if (debug) console.log('[ws] welcome sessionId=%s', msg.sessionId);
+					acceptWelcome(msg);
 					return;
 				}
 				if (msg.type === 'resumed') {
@@ -1327,10 +1341,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 		};
 
-		ws.onclose = (event) => {
+		sock.onclose = (event) => {
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
-			if (ws !== sock) return;
+			if (ws !== sock && ws !== opening) return;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
@@ -1401,7 +1415,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				backoffAttempt = Math.max(backoffAttempt, 5);
 				failureStore.set({ kind: 'ws-close', class: 'THROTTLE', code, ...failureDiagnosticText(reason) });
 			} else {
-				failureStore.set({ kind: 'ws-close', class: 'RETRY', code, ...failureDiagnosticText(reason) });
+				failureStore.set({ kind: 'ws-close', class: 'RETRY', code, ...failureDiagnosticText(reason), ...(wireMismatch && { wireMismatch }) });
 			}
 
 			if (!currentAttempt(generation)) return;
@@ -1409,7 +1423,32 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (currentAttempt(generation)) scheduleReconnect();
 		};
 
-		ws.onerror = failHandshake;
+		sock.onerror = failHandshake;
+		opening.onclose = (event) => sock.onclose?.(event);
+		ws = opening;
+		const receive = sock.onmessage;
+		sock.onmessage = (event) => {
+			if (ws !== opening) return;
+			let welcome;
+			try {
+				const data = event.data;
+				if (typeof data === 'string' && data.length <= 1048576 &&
+					(data.length * 3 <= 1048576 || utf8ByteLength(data) <= 1048576)) welcome = JSON.parse(data);
+			} catch { /* Missing or malformed welcome cannot establish compatibility. */ }
+			const revision = welcome?.type === 'welcome' && !welcome.topic && typeof welcome.sessionId === 'string'
+				? welcome.wireRevision : null;
+			if (revision !== WIRE_REVISION) {
+				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
+				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
+				abandonSocket('Incompatible wire revision');
+				if (generation === connectionGeneration && !intentionallyClosed) reloadForWireRevision(serverRevision);
+				return;
+			}
+			ws = sock;
+			sock.onmessage = receive;
+			acceptWelcome(welcome);
+			connected();
+		};
 	}
 
 	/**
@@ -1945,7 +1984,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// connect - is covered by buildHelloCaps() reading the registry at open).
 	function resendHello() {
 		if (ws && ws.readyState === SOCKET_OPEN) {
-			ws.send(JSON.stringify({ type: 'hello', caps: helloCaps() }));
+			ws.send(JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: helloCaps() }));
 		}
 	}
 

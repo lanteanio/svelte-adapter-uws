@@ -21,7 +21,7 @@ class ControlledSocket {
 		this.sent.push(value);
 	}
 	close() { this.readyState = 2; }
-	open() { this.readyState = 1; this.onopen?.(); }
+	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 	closed(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 	frames() { return this.sent.map(value => typeof value === 'string' ? JSON.parse(value) : value); }

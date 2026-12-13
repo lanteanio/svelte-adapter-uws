@@ -120,7 +120,7 @@ class ControlledSocket {
 	}
 	send(value) { this.sent.push(value); }
 	close() { this.readyState = 3; }
-	open() { this.readyState = 1; this.onopen?.(); }
+	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 	/** The frames from index `from` on, binary ones as `binary:<id>`. */
 	since(from) {

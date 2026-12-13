@@ -203,7 +203,7 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
 ## 2. Connection lifecycle
 
 1. The client opens the WebSocket. The server immediately sends `welcome` with a
-   session id.
+   session id and a positive integer `wireRevision` (currently 1).
 2. The client MAY send `hello` to advertise capabilities (section 5). A client
    that never sends `hello` gets the zero-feature JSON path - the
    backward-compatible default, always correct.
@@ -230,8 +230,8 @@ either direction.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
-| `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
+| `welcome` | s->c | `{"type":"welcome","wireRevision":1,"sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
+| `hello` | c->s | `{"type":"hello","wireRevision":1,"caps":["batch","lease", ...]}` |
 | `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true,"noSeq"?:true}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
@@ -245,6 +245,16 @@ client's own inbound DoS guard (section 1.3). `hello` advertises the client's
 decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
 server will honour credit-based flow control for a client that advertised
 `lease`.
+
+The bundled client waits for the first `welcome` before opening, subscribing,
+or dispatching data. The server and bundled client MUST send the same
+`wireRevision` in `welcome` and `hello`. Increase it for incompatible wire
+changes only. The client retries on a missing or different revision, with
+[one guarded page reload](./docs/wire-compatibility.md) if the server is newer.
+The server closes a different declared revision or a legacy unversioned
+`hello` containing `seq.epoch:1` with 1008 before processing capabilities.
+An unversioned raw client may still use the base JSON protocol. A raw client
+opting into versioned codecs should check the revision before sending data.
 
 When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
 confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the
@@ -984,7 +994,7 @@ Rules:
    of every `0x03` or `0x04` frame (section 6). The cursor family shares one gating token
    family but selects its schema version (1, 2, 3, or 4) from the negotiated set,
    so a single connection always sees one cursor schema version on the wire.
-3. **A token is never reinterpreted.** Adding a field to a frame an existing token
+3. **From 0.6.0 on, a token is never reinterpreted.** Adding a field to a frame an existing token
    already gates is fine (unknown JSON fields are ignored). Changing the meaning
    of an existing field requires a new token version.
 4. **Absence is JSON.** Old client, old server, or a missing token all converge on

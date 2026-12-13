@@ -26,7 +26,7 @@ class CursorSocket {
 		CursorSocket.last = this;
 		queueMicrotask(() => {
 			this.readyState = 1;
-			this.onopen?.();
+			this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 		});
 	}
 	send() {}

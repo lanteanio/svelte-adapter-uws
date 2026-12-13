@@ -18,7 +18,7 @@ describe('subscription retry policy', () => {
 	let socket;
 	class Socket {
 		constructor() { this.readyState = 0; this.requests = []; socket = this; }
-		open() { this.readyState = 1; this.onopen(); }
+		open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
 		close(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
 		send(text) {
 			const frame = JSON.parse(text);
