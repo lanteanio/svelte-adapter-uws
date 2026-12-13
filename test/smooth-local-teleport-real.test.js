@@ -23,6 +23,7 @@ describe('local smooth corrections over actual socket acknowledgements', () => {
 		vi.stubGlobal('window', { location: { protocol: 'http:', host: '127.0.0.1:' + server.address().port } });
 		server.on('connection', socket => {
 			peer = socket;
+			socket.send(JSON.stringify({ type: 'welcome', wireRevision: 1, sessionId: 'test' }));
 			socket.on('message', bytes => {
 				const message = JSON.parse(bytes.toString());
 				if (message.kind === 'commands') sent.push(...message.batch);

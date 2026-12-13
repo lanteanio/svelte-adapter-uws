@@ -64,20 +64,22 @@ describe('repeat-set field delta (OP_STATE_DELTA_SAME)', () => {
 			encodeSmooth('update', { key: 'p', data: { x: 1, y: 1, hp: 5 } }, enc), // first-sight {x,y,hp}
 			encodeSmooth('update', { key: 'p', data: { x: 2, y: 2, hp: 5 } }, enc), // set shrinks to {x,y}
 			encodeSmooth('update', { key: 'p', data: { x: 3, y: 3, hp: 5 } }, enc), // repeat {x,y}
-			encodeSmooth('update', { key: 'p', data: { x: 3, y: 4, hp: 5 } }, enc), // only y: new set
-			encodeSmooth('update', { key: 'p', data: { x: 3, y: 5, hp: 5 } }, enc), // repeat {y}
-			encodeSmooth('update', { key: 'p', data: { x: 3, y: 5, hp: 5, label: 'hi' } }, enc), // literal appears
-			encodeSmooth('update', { key: 'p', data: { x: 4, y: 6, hp: 5, label: 'hi' } }, enc) // numeric again, full
+			encodeSmooth('update', { key: 'p', data: { x: 3, y: 4, hp: 5 } }, enc), // x pauses, the set repeats once
+			encodeSmooth('update', { key: 'p', data: { x: 3, y: 5, hp: 5 } }, enc), // x rests: new set {y}
+			encodeSmooth('update', { key: 'p', data: { x: 3, y: 6, hp: 5 } }, enc), // repeat {y}
+			encodeSmooth('update', { key: 'p', data: { x: 3, y: 6, hp: 5, label: 'hi' } }, enc), // literal appears
+			encodeSmooth('update', { key: 'p', data: { x: 4, y: 7, hp: 5, label: 'hi' } }, enc) // numeric again, full
 		];
 		expect(frames.map((f) => f[0])).toEqual([
-			OP_STATE_DELTA, OP_STATE_DELTA, OP_STATE_DELTA_SAME,
+			OP_STATE_DELTA, OP_STATE_DELTA, OP_STATE_DELTA_SAME, OP_STATE_DELTA_SAME,
 			OP_STATE_DELTA, OP_STATE_DELTA_SAME, OP_STATE_DELTA, OP_STATE_DELTA
 		]);
 		const decoded = frames.map((f) => decodeSmooth(f, dec).data.data);
 		expect(decoded[2]).toEqual({ x: 3, y: 3, hp: 5 });
-		expect(decoded[4]).toEqual({ x: 3, y: 5, hp: 5 });
-		expect(decoded[5]).toEqual({ x: 3, y: 5, hp: 5, label: 'hi' });
-		expect(decoded[6]).toEqual({ x: 4, y: 6, hp: 5, label: 'hi' });
+		expect(decoded[3]).toEqual({ x: 3, y: 4, hp: 5 });
+		expect(decoded[5]).toEqual({ x: 3, y: 6, hp: 5 });
+		expect(decoded[6]).toEqual({ x: 3, y: 6, hp: 5, label: 'hi' });
+		expect(decoded[7]).toEqual({ x: 4, y: 7, hp: 5, label: 'hi' });
 	});
 
 	it('REMOVE clears the repeat basis: a re-appearing key first-sights with a full delta', () => {
