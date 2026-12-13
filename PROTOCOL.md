@@ -1250,13 +1250,131 @@ Use opcode 4 when a diff includes field changes. The keys of `updates` are
 member keys and the values contain the fields to merge. The encoding is
 stateless and shared by all binary subscribers to the same event.
 
+#### 6.3.3 Smooth entities (`smooth.protocol:1`)
+
+A schema 1 payload starts with one opcode byte. `key` is a reference into the
+connection's entity dictionary and `field` one into its field dictionary
+(section 6.3). All smooth topics of a connection share these dictionaries, the
+stamps and the streams below. `t` is the server time in integer milliseconds. The first stamp on
+a connection is absolute and each later one is the nonnegative difference
+from the stamp before it.
+
+| Opcode | Event | Fields after the opcode |
+| --- | --- | --- |
+| 1 | `update` | `[t][key][json:str]`, a state of any type |
+| 2 | `update` | `[t][key][x:f32][y:f32]`, a state with exactly these two fields |
+| 3 | `ack` | `[flags:u8][id:varint][time:varint][body]`, see below |
+| 4 | `remove` | `[key]` |
+| 5 | `update` | `[t][key][delta][numbers]` |
+| 6 | `update` | `[t][key][numbers]`, repeats the number fields of the entity's last delta |
+| 7 | `update-batch` | `[t][count:varint]`, then `count` entries, then `[numbers]` |
+| 8 | `update` | `[t][key][len:varint][bytes]`, an application-defined state |
+
+A batch entry is `[opcode:u8][key]` followed by the fields that the same opcode
+has after its key, without the `numbers`. The numbers of all entries follow
+the last entry as a single bit stream in entry order. Opcodes 1, 2, 4, 5, 6
+and 8 may appear in a batch. A batch carries at most 65,536 entries.
+
+```
+delta = [n:varint][field]*n  [m:varint][field, wire-value]*m  [k:varint][field]*k
+```
+
+The three lists hold the changed number fields, the other changed fields with
+their values, and the removed fields. All other fields keep their value from
+the entity's last delta. Opcodes 1, 2 and 8 replace the state for the
+application and leave that basis alone. Opcode 4 and the eviction of a key
+discard it.
+
+**Numbers** form one bit stream, most significant bit first, padded with zero
+bits to a full byte. Each number is encoded against the previous number of the
+same entity and field. Number streams end when their field is sent as a value or
+removed. A first number is one bit and its raw pattern, `0` with a
+float32 or `1` with a float64. It selects the lane `int` for a safe integer
+other than negative zero, and otherwise the lane of its width. A later
+number starts with a prefix:
+
+| Prefix | In lane `int` | In lane `f32` | In lane `f64` |
+| --- | --- | --- | --- |
+| `0` | same step as before | same value | same value |
+| `10` | `step` | `xor32` | `xor64` |
+| `110` | to `f32` | to `int` | to `int` |
+| `111` | to `f64` | to `f64` | to `f32` |
+
+A lane change is followed by `0` for an unchanged value, or for an unchanged
+step in `int`, or by `1` and the payload of the new lane.
+
+- `step` is the change of the difference between consecutive integers:
+  `0` with 7 bits, `10` with 9, `110` with 12 or `111` with 32, each in two's
+  complement. A value in another lane resets the difference to zero.
+- `xor32` is the exclusive or with the float32 pattern of the previous number.
+  `1` starts a window of `[lead:5][length-1:5]` and the `length` bits behind
+  the leading zeros. `0` reuses the last window. A number too large for
+  float32 leaves the pattern as it was, or zero if it was the first.
+- `xor64` is the same on the float64 pattern, with `[lead:6][length-1:6]`.
+
+**Acknowledgements** go to the owner of an entity. Bit 0 of `flags` marks
+`id` as the nonnegative difference from the id of the previous
+acknowledgement. Bit 1 marks `time` as the difference from its time, with the
+zigzag mapping of section 6.3.1. Bits 2 to 4 hold the subtype, bits 5 to 7
+MUST be zero:
+
+| Subtype | Body |
+| --- | --- |
+| 0 | `[x:f32][y:f32]` |
+| 1 | `[json:str]` |
+| 2 | one `wire-value`, for a state that is not an object |
+| 3 | `[0:u8][delta][numbers]`, or `[1:u8][numbers]` to repeat the last number fields |
+| 4 | `[len:varint][bytes]`, an application-defined state |
+
+Subtype 3 has its own basis and number streams on the connection, apart from
+those of the entities. It shares their field dictionary. Every acknowledgement
+delivers the complete current state, so a sender compares the values it sent
+before, also when the application changed an object in place. A receiver that
+hands the state to an application that may change it keeps its own copy.
+
+A receiver MUST drop a payload that is truncated, has bytes left over or uses
+an unknown opcode, flag or subtype. A rejected batch or acknowledgement MUST
+leave every dictionary, basis and number stream as it was.
+
+#### 6.3.4 Entity cells (`cellsnap.protocol:1`)
+
+A schema 1 payload stands alone: it uses no dictionary and no earlier frame.
+It starts with `[opcode:u8][flags:u8]`. Bit 0 of `flags` marks the entity as
+`[entityId:varint]` instead of `[key:str]`. Bit 1 marks `t` as a varint with
+the full time. Without it `t` is the time modulo 65536 in two big-endian
+bytes. All other bits MUST be zero.
+
+| Opcode | Event | Fields after the flags |
+| --- | --- | --- |
+| 1 | `update` | `[t][entity][json:str]` |
+| 2 | `update` | `[t][entity][x:f32][y:f32]` |
+| 3 | `remove` | `[entity]`, with flag bit 1 clear |
+| 4 | `cell-batch` | `[t][count:varint]` and `count` entries, with flag bit 0 clear |
+| 5 | `update` | `[t][entity][len:varint][bytes]`, an application-defined state |
+| 6 | `update` | `[t][entity][state:wire-value]` |
+
+A batch entry is `[kind:u8][entity]` and the state. Bit 7 of `kind` marks an
+`entityId`. Its low bits select `0` two f32 coordinates, `1` a `wire-value`, `2`
+application bytes with their length, `3` a removal without a state, or `4` a JSON string.
+Entries apply in order, at most 65,536 of them.
+
+A sender uses the short time only if its receivers know the server clock to
+within 32768 ms. They choose the time nearest to their estimate, from 32768 ms
+before it to 32767 ms after it. A receiver without an estimate MUST drop the
+frame. A sender uses an `entityId` only after it told the receivers
+which key it stands for.
+
 ### 6.4 Backward compatibility and degradation
 
 A topic is sent in binary form only to a connection that advertised the matching
 binary token. Any other connection (no `hello`, missing token, or unknown schema
 version) receives the JSON data-event envelope for the same topic. The two forms
 are interchangeable at the topic level; a deployment can serve binary and JSON
-subscribers of the same topic simultaneously.
+subscribers of the same topic simultaneously. JSON defines the value: a binary
+cell state or acknowledgement decodes to what `JSON.parse` returns for the
+same data. This includes text with unpaired surrogates, dates and typed arrays.
+Two exceptions in plain entity updates carry more than JSON can: a byte slice
+arrives as bytes, and a BigInt as `null`.
 
 Binary delivery for a capability MAY cease permanently mid-connection. If a
 `wire-id` announce or a stateful binary frame is dropped under backpressure, or a
