@@ -11,6 +11,8 @@
  * The socket here is a deliberately minimal protocol client, not a port of
  * client.js:
  *
+ *   - A matching welcome must precede all traffic on this socket. The
+ *     worker reports wire mismatches to the page that owns it.
  *   - `hello` advertises cursor codecs and liveness. Without 'batch'
  *     the server never sends batch envelopes here, and without 'lease' flow
  *     control never activates - this socket's egress is a throttled viewport
@@ -52,7 +54,7 @@
  */
 
 import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
-import { parseBinaryFrame } from '../../runtime/wire.js';
+import { parseBinaryFrame, parseWireWelcome, WIRE_REVISION } from '../../runtime/wire.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
@@ -149,6 +151,8 @@ export function attachCursorWorker(scope) {
 	// - socket state -
 	/** @type {WebSocket | null} */
 	let ws = null;
+	let negotiated = false;
+	let reportedMismatch = false;
 	let attempt = 0;
 	let reconnectTimer = null;
 	let idleTimer = null;
@@ -341,9 +345,36 @@ export function attachCursorWorker(scope) {
 			return;
 		}
 		ws = sock;
+		negotiated = false;
 		sock.binaryType = 'arraybuffer';
+		function refuseWelcome(revision) {
+			if (ws !== sock || negotiated) return;
+			const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
+			closeSocket();
+			scheduleReconnect();
+			clearCursorState();
+			postRoster();
+			if (feedRate > 0) postFeed();
+			markDirty();
+			reportedMismatch = true;
+			scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision } });
+		}
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
+			idleTimer = setTimer(() => refuseWelcome(null), PROBE_TIMEOUT_MS);
+		};
+		sock.onmessage = (ev) => {
+			if (ws !== sock) return;
+			const revision = parseWireWelcome(ev.data)?.wireRevision;
+			if (revision !== WIRE_REVISION) return refuseWelcome(revision);
+			// Hand off once. Steady-state decoding needs no revision check.
+			sock.onmessage = (event) => { if (ws === sock) handleWireMessage(event.data); };
+			negotiated = true;
+			clearIdle();
+			if (reportedMismatch) {
+				reportedMismatch = false;
+				scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: null });
+			}
 			attempt = 0;
 			lastServerMessage = monotonicNow();
 			idleTimer = setTimer(checkIdle, idleMs);
@@ -353,6 +384,7 @@ export function attachCursorWorker(scope) {
 			// position stream pays off exactly on that high-cadence consumer.
 			sock.send(JSON.stringify({
 				type: 'hello',
+				wireRevision: WIRE_REVISION,
 				caps: smoother
 					? [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, 'liveness:1']
 					: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1']
@@ -368,7 +400,6 @@ export function attachCursorWorker(scope) {
 			viewportWireAt = 0;
 			sendViewportWire();
 		};
-		sock.onmessage = (ev) => { if (ws === sock) handleWireMessage(ev.data); };
 		sock.onclose = (ev) => {
 			if (ws !== sock) return;
 			ws = null;
@@ -391,7 +422,7 @@ export function attachCursorWorker(scope) {
 	}
 
 	function sendViewportWire() {
-		if (!rect || !ws || ws.readyState !== 1) return;
+		if (!rect || !negotiated || !ws || ws.readyState !== 1) return;
 		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
 		if (sig === viewportWireSig) return;
 		const wait = viewportWireAt + VIEWPORT_WIRE_MIN_INTERVAL_MS - now();
@@ -588,6 +619,7 @@ export function attachCursorWorker(scope) {
 		if (msg.type === 'init') {
 			const nextTopic = String(msg.topic);
 			if (phase === 'running') stopRuntime();
+			reportedMismatch = false;
 			if (msg.canvas) canvas = msg.canvas;
 			if (nextTopic !== topic) {
 				// Keys are per-topic; stale display config must not leak onto

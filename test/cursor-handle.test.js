@@ -7,8 +7,9 @@
 // Browser globals are patched before the module import, mirroring
 // cursor-viewport-client.test.js. Each vitest vmForks file owns its globals.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { WIRE_REVISION } from '../src/runtime/wire.js';
 
 class MockWebSocket {
 	static CONNECTING = 0;
@@ -110,6 +111,40 @@ const initsOf = (w) => w.posted.filter((p) => p.msg.type === 'init');
 const ofType = (w, type) => w.posted.filter((p) => p.msg.type === type);
 
 describe('handle shape and caching', () => {
+	it('exposes a dedicated socket mismatch until recovery and requests just one newer-wire reload', async () => {
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas: makeCanvas(), rendering: 'worker' });
+		const reload = vi.fn();
+		const storage = new Map();
+		vi.stubGlobal('location', { reload });
+		vi.stubGlobal('sessionStorage', { getItem: (k) => storage.get(k), setItem: (k, v) => storage.set(k, v) });
+		const stop = handle.mount();
+		try {
+			await flush();
+			expect(get(handle.wireMismatch)).toBeNull();
+			const worker = MockWorker.instances[0];
+			const notice = { type: 'wire-mismatch', topic, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: null } };
+			worker.emit(notice);
+			expect(get(handle.wireMismatch)).toEqual(notice.wireMismatch);
+			expect(reload).not.toHaveBeenCalled();
+			const newer = { ...notice, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: WIRE_REVISION + 1 } };
+			worker.emit({ ...newer, topic: 'previous-board' });
+			expect(reload).not.toHaveBeenCalled();
+			worker.emit(newer);
+			worker.emit(newer);
+			expect(reload).toHaveBeenCalledTimes(1);
+			expect(get(handle.wireMismatch)).toEqual(newer.wireMismatch);
+			worker.emit({ ...notice, wireMismatch: null });
+			expect(get(handle.wireMismatch)).toBeNull();
+			worker.emit(notice);
+			stop();
+			expect(get(handle.wireMismatch)).toBeNull();
+		} finally {
+			stop();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('returns a handle for a canvas call, a store otherwise, and caches by topic+canvas', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();

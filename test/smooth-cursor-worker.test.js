@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
-import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
 import {
 	encodeCursor,
 	CursorTimeEncodeDict,
@@ -42,6 +42,7 @@ class MockWebSocket {
 	open() {
 		this.readyState = 1;
 		if (this.onopen) this.onopen();
+		this.message(JSON.stringify({ type: 'welcome', sessionId: 'cursor', wireRevision: WIRE_REVISION }));
 	}
 	message(data) { if (this.onmessage) this.onmessage({ data }); }
 }
@@ -138,6 +139,7 @@ describe('smoothing handshake', () => {
 		sock().open();
 		expect(sentJson(sock())[0]).toEqual({
 			type: 'hello',
+			wireRevision: WIRE_REVISION,
 			caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, 'liveness:1']
 		});
 	});
@@ -145,7 +147,7 @@ describe('smoothing handshake', () => {
 	it('a non-smoothing worker keeps the lean caps and no smoother', () => {
 		const { ctrl, sock } = boot({ smooth: null });
 		sock().open();
-		expect(sentJson(sock())[0]).toEqual({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1'] });
+		expect(sentJson(sock())[0]).toEqual({ type: 'hello', wireRevision: WIRE_REVISION, caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1'] });
 		expect(ctrl._smoother).toBe(null);
 	});
 });

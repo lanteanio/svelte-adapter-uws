@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-import { buildBinaryFrame, wireIdAnnounce } from '../src/runtime/wire.js';
+import { buildBinaryFrame, wireIdAnnounce, WIRE_REVISION } from '../src/runtime/wire.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
 import { isLivenessProbe, LIVENESS_CAP } from '../src/runtime/handler/liveness.js';
 import { resumedFrame } from '../src/runtime/utils/resume-authorization.js';
@@ -312,7 +312,11 @@ describe('cursor-worker ignores non-cursor wire-id.cap', () => {
 		}
 		send(s) { this.sent.push(s); }
 		close() { this.readyState = 3; this.onclose?.({}); }
-		open() { this.readyState = 1; this.onopen?.(); }
+		open() {
+			this.readyState = 1;
+			this.onopen?.();
+			this.message(JSON.stringify({ type: 'welcome', sessionId: 'cursor', wireRevision: WIRE_REVISION }));
+		}
 		message(data) { this.onmessage?.({ data }); }
 	}
 

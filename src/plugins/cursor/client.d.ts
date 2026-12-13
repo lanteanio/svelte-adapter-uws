@@ -94,6 +94,13 @@ export interface CursorHandle<UserInfo = unknown> {
 	 */
 	readonly self: string | null;
 	/**
+	 * Incompatible wire on the dedicated cursor socket. A missing or
+	 * malformed welcome reports a null server revision. Clears on a
+	 * compatible welcome or unmount. Main-thread rendering uses the main
+	 * connection's failure store and leaves this readable at null.
+	 */
+	readonly wireMismatch: Readable<{ clientRevision: number; serverRevision: number | null } | null>;
+	/**
 	 * Present only when `mainThreadFeed` is enabled: the thinned, rate-capped
 	 * position feed (board coordinates, in-view and non-hidden cursors only),
 	 * updated at the feed rate rather than the wire rate.

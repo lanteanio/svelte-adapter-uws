@@ -1,7 +1,7 @@
 /** Cursor stores, movement and optional canvas rendering. */
 
 import { on, status } from '../../client.js';
-import { clientConnection } from '../../client-connection.js';
+import { clientConnection, reloadForWireRevision } from '../../client-connection.js';
 import { monotonicNow, microtask } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -189,6 +189,7 @@ function cursorOnCanvas(topic, options) {
 			configure: () => {},
 			destroy: () => {},
 			self: null,
+			wireMismatch: { subscribe: inertSelf.subscribe },
 			...(feedRate > 0 ? { feed: { subscribe: inert.subscribe } } : {}),
 			...(rendering === 'main' ? { store: { subscribe: inert.subscribe, self: { subscribe: inertSelf.subscribe } } } : {})
 		};
@@ -222,6 +223,7 @@ function cursorOnCanvas(topic, options) {
 	/** @type {Map<string, any>} latest roster (worker mode: pushed; fallback: derived) */
 	let roster = new Map();
 	const feedStore = feedRate > 0 ? writable(new Map()) : null;
+	const wireMismatch = writable(null);
 
 	// Worker-mode internals.
 	let initSent = false;
@@ -353,6 +355,12 @@ function cursorOnCanvas(topic, options) {
 
 	function workerSink(msg) {
 		if (msg === null || typeof msg !== 'object') return;
+		if (msg.type === 'wire-mismatch' && msg.topic === topic) {
+			const revision = msg.wireMismatch?.serverRevision ?? null;
+			wireMismatch.set(msg.wireMismatch);
+			if (host.activeSink === workerSink) reloadForWireRevision(revision);
+			return;
+		}
 		if (msg.type === 'roster' && Array.isArray(msg.users)) {
 			roster = new Map(msg.users);
 			pushConfig();
@@ -449,6 +457,7 @@ function cursorOnCanvas(topic, options) {
 		initSent = false;
 		host.activeTopic = null;
 		host.activeSink = null;
+		wireMismatch.set(null);
 	}
 
 	function mountWorker() {
@@ -605,6 +614,7 @@ function cursorOnCanvas(topic, options) {
 	}
 
 	const handle = {
+		wireMismatch: { subscribe: wireMismatch.subscribe },
 		/**
 		 * Start rendering. Returns a teardown function, so the natural Svelte
 		 * binding is `$effect(() => cursor(topic, { canvas }).mount())`.
