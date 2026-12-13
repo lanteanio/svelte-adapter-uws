@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A response body handed over in several ready chunks is sent complete, with
+  `Content-Length` and compression, up to 1 MiB. It used to stream
+  uncompressed after the second chunk for requests with credentials and for
+  methods other than GET. Bodies that wait for a chunk and event streams
+  still start at once.
 - Browser bundle tests cap 13 entries at their recorded Brotli size plus
   the larger of 2% or 256 bytes. Smaller bundles pass. Smooth adds compact
   acknowledgements, numeric and cell decoding, and atomic grouped updates.

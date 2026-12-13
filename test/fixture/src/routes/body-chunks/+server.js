@@ -45,9 +45,25 @@ async function render(url) {
 			cancel() { clearTimeout(timer); cancelled++; }
 		}));
 	}
+	if (shape === 'ready') {
+		// `count` chunks of `size` bytes, each there when it is read; then the
+		// end, a refused value (`end=bad`) or nothing more (`end=open`).
+		const count = Number(url.searchParams.get('count'));
+		const size = Number(url.searchParams.get('size'));
+		let sent = 0;
+		return new Response(new ReadableStream({
+			pull(controller) {
+				if (sent < count) controller.enqueue(new Uint8Array(size).fill(97 + sent++ % 26));
+				else if (url.searchParams.get('end') === 'bad') controller.enqueue(42);
+				else if (url.searchParams.get('end') !== 'open') controller.close();
+			},
+			cancel() { cancelled++; }
+		}), { headers: { 'content-type': url.searchParams.get('type') ?? 'text/plain' } });
+	}
 	if (shape === 'fail-after') {
 		// Two ready chunks, then a value the writer refuses, all in one turn: the
-		// stream fails after its headers and a prefix went out.
+		// stream fails after its headers and a prefix went out. An event stream
+		// is the one body that is not read ahead.
 		return new Response(new ReadableStream({
 			start(controller) {
 				controller.enqueue(bytes);
@@ -55,7 +71,7 @@ async function render(url) {
 				controller.enqueue(42);
 				controller.close();
 			}
-		}), { headers: { 'content-type': 'application/octet-stream' } });
+		}), { headers: { 'content-type': 'text/event-stream' } });
 	}
 	if (shape === 'number-only' || shape === 'null-only') {
 		// The refused value is the whole body: enqueued and closed in one turn.

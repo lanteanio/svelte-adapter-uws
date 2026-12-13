@@ -164,11 +164,13 @@ exact bytes of ArrayBuffers and views. Unsupported chunks cancel the source
 and fail the response. String bytes count toward the cap and qualify for
 compression.
 
-Ready finite bodies retain length framing and compression. If a later read
-is still pending after the buffered prefix gets one check phase of the
-event loop, the adapter streams the response. Deferred page shells and SSE
-events can leave immediately. The adapter neither shares nor compresses
-these streams.
+A body whose chunks are all ready is sent complete, with `Content-Length`
+and compression, however many chunks it has and whatever the request method.
+Reading ahead stops at 1 MiB, and after one check phase of the event loop
+when the next chunk is not there yet. The response then streams, starting
+with what was read. Deferred page shells and SSE events can leave
+immediately. The adapter neither shares nor compresses these streams. If a
+chunk fails while nothing has been sent, the client gets a 500.
 
 | Response | Length handling |
 | --- | --- |

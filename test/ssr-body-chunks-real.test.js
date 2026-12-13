@@ -164,6 +164,53 @@ function read(url, options = {}) {
 		const body = coding ? gunzipSync(response.body) : response.body;
 		expect(body.toString()).toBe('Grüße '.repeat(400));
 	});
+	/** The body `shape=ready` produces. */
+	const readyBody = (count, size) => Buffer.concat(Array.from({ length: count }, (_, i) => Buffer.alloc(size, 97 + i % 26)));
+	const COOKIE = { headers: { cookie: 'session=test' } };
+	it.each([['post', { method: 'POST' }], ['credentialed', COOKIE]])('sends a body of ready chunks complete to a %s request', async (lane, options) => {
+		for (const [count, size] of [[2, 600], [3000, 7], [40, 4096], [10, 102400], [1024, 1024]]) {
+			for (const gzip of [false, true]) {
+				const headers = { .../** @type {any} */ (options).headers, ...(gzip ? { 'accept-encoding': 'gzip' } : {}) };
+				const response = await read(server.httpUrl + `/body-chunks?shape=ready&count=${count}&size=${size}`, { ...options, headers });
+				const name = `${count} x ${size}, gzip ${gzip}`;
+				expect(response.status, name).toBe(200);
+				expect(response.headers['transfer-encoding'], name).toBeUndefined();
+				expect(Number(response.headers['content-length']), name).toBe(response.body.length);
+				const coding = response.headers['content-encoding'];
+				expect(coding, name).toBe(gzip && lane === 'post' ? 'gzip' : undefined);
+				expect((coding ? gunzipSync(response.body) : response.body).equals(readyBody(count, size)), name).toBe(true);
+			}
+		}
+	});
+	it('streams a ready body over the limit and keeps its bytes in order', async () => {
+		for (const [count, size] of [[1025, 1024], [30, 102400], [3, 700000], [200000, 6]]) {
+			const response = await read(server.httpUrl + `/body-chunks?shape=ready&count=${count}&size=${size}`, { method: 'POST', headers: { 'accept-encoding': 'gzip' } });
+			expect(response.headers['transfer-encoding'], `${count} x ${size}`).toBe('chunked');
+			expect(response.headers['content-encoding']).toBeUndefined();
+			expect(response.body.equals(readyBody(count, size)), `${count} x ${size}`).toBe(true);
+		}
+	});
+	it('answers 500 for a refused chunk behind ready ones', async () => {
+		const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+		try {
+			const response = await read(server.httpUrl + '/body-chunks?shape=ready&count=5&size=10&end=bad', { method: 'POST', agent });
+			expect(response.status).toBe(500);
+			expect(response.body.toString()).not.toContain('aaaa');
+			expect((await read(server.httpUrl + '/body-chunks?shape=bytes', { agent })).status).toBe(200);
+		} finally { agent.destroy(); }
+	});
+	it.each(['text/event-stream', 'text/plain'])('sends ready chunks of an open %s body at once and cancels it with the client', async type => {
+		const stats = async () => (await read(server.httpUrl + '/body-chunks?shape=stats')).body.toString();
+		const before = JSON.parse(await stats()).cancelled;
+		const req = request(server.httpUrl + '/body-chunks?shape=ready&count=20&size=10&end=open&type=' + type, { method: 'POST' });
+		const response = await new Promise((resolve, reject) => { req.on('response', resolve); req.on('error', reject); req.end(); });
+		let got = 0;
+		for await (const chunk of response) if ((got += chunk.length) === 200) break;
+		expect(got).toBe(200);
+		expect(response.headers['transfer-encoding']).toBe('chunked');
+		req.destroy();
+		await expect.poll(async () => JSON.parse(await stats()).cancelled).toBe(before + 1);
+	});
 	it('counts UTF-8 string bytes toward the sharing cap', async () => {
 		// 40 ready chunks of 8192 characters are 640 KiB as UTF-8 but 320 K
 		// characters: counted in bytes the body passes the 512 KiB cap, is

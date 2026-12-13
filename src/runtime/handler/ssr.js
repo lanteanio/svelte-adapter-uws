@@ -3,7 +3,7 @@
 /* global ENV_PREFIX */
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { responseChunkBytes } from './response-body.js';
-import { readReady } from './response-read.js';
+import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { server } from '../_init.js';
@@ -1173,6 +1173,20 @@ function framedLength(status, value) {
 
 const EMPTY = new Uint8Array(0);
 
+/**
+ * Whether a body handed over in several chunks is read on to see if it ends
+ * there. An event stream never does, and one that declares more than the
+ * limit cannot.
+ *
+ * @param {Response} response
+ */
+function readsAhead(response) {
+	const { headers } = response;
+	if (/^text\/event-stream/i.test(headers.get('content-type') ?? '')) return false;
+	const declared = framedLength(response.status, headers.has('transfer-encoding') ? null : responseContentLength(headers));
+	return declared === null || declared <= MAX_DYNAMIC_COMPRESS_BYTES;
+}
+
 // A response with no progress on its socket for this long ends the wait.
 const DRAIN_DEADLINE_MS = 30000;
 
@@ -1492,6 +1506,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	let streamDone = false;
 	/** @type {FramedBody | null} */
 	let framed = null;
+	/** @type {import('./response-read.js').ReadAllowance} */
+	const allowance = { spent: false };
 	try {
 		// Read first chunk - if it's also the last, write headers + body in one cork
 		const first = reader ? await reader.read() : { done: false, value: shared.body };
@@ -1522,10 +1538,32 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			return;
 		}
 
-		const firstBytes = responseChunkBytes(first.value);
-		const second = reader ? await readReady(reader) : null;
-		if (!second || second.done || state.aborted) {
-			// Single-chunk response (common for SSR) - one cork, one syscall
+		let firstBytes = responseChunkBytes(first.value);
+		const second = reader ? await readReady(reader, allowance) : null;
+		let complete = !second || second.done;
+		/** @type {Promise<ReadableStreamReadResult<unknown>> | null} */
+		let pending = second?.pending ?? null;
+		// Chunks read past the first, in the order they go out.
+		/** @type {Array<Uint8Array | null>} */
+		let ready = [];
+		if (!complete && pending === null && !state.aborted) {
+			const secondBytes = responseChunkBytes(/** @type {any} */ (second).value);
+			if (readsAhead(response)) {
+				// A body whose chunks are all there is complete, however many it
+				// was handed over in.
+				const ahead = await readReadyChunks(/** @type {any} */ (reader), firstBytes, secondBytes, MAX_DYNAMIC_COMPRESS_BYTES, allowance, state);
+				complete = ahead.done;
+				pending = ahead.pending;
+				if (complete) {
+					firstBytes = ahead.parts.length === 1 ? ahead.parts[0] : Buffer.concat(ahead.parts);
+					if (firstBytes.byteLength !== ahead.total) throw detachedChunk();
+				}
+				else [firstBytes = EMPTY, ...ready] = ahead.parts;
+			} else ready = [secondBytes];
+		}
+		releaseReadAllowance(allowance);
+		if (complete || state.aborted) {
+			// Complete response (common for SSR) - one cork, one syscall
 			if (!state.aborted) {
 				let close = answerBody(state);
 				if (close !== false) {
@@ -1604,17 +1642,24 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			return;
 		}
 
-		// Streaming response. Headers + ready prefix share one cork so a
-		// pending second chunk cannot hold the first. Later chunks are each
+		// Streaming response. Headers and the first two chunks in hand share one
+		// cork so a pending chunk cannot hold them. Later chunks are each
 		// written inside their own cork via writeChunkWithBackpressure, which
 		// also captures the drain signal from res.write() without tripping the
 		// uWS "writes must be made from within a corked callback" warning.
 		if (state.aborted) return;
-		let secondBytes = second.pending ? null : responseChunkBytes(second.value);
 		streaming = true;
 		state.body?.streamStarts();
 		state.responseStarted = true;
-		let pending = second.pending;
+		let sent = 0;
+		// The next chunk in hand, released here so a slow client does not hold
+		// the ones already written; null once reading goes on.
+		const inHand = () => {
+			if (sent >= ready.length) return null;
+			const bytes = ready[sent];
+			ready[sent++] = null;
+			return bytes;
+		};
 
 		// A declared length frames the stream instead of chunked coding, so a
 		// download reports its size and progress (see FramedBody). The first
@@ -1626,26 +1671,22 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			if (declared !== null) {
 				framed = new FramedBody(res, declared, state, target, requestId);
 				opened = framed.push(firstBytes, true);
-				if (opened === true && !state.aborted && secondBytes !== null) {
-					opened = framed.push(secondBytes, true);
-					secondBytes = null;
+				if (opened === true && !state.aborted && sent < ready.length) {
+					opened = framed.push(/** @type {Uint8Array} */ (inHand()), true);
 				}
 				return;
 			}
 			res.write(firstBytes);
-			if (secondBytes && !state.aborted) res.write(secondBytes);
+			if (!state.aborted && sent < ready.length) res.write(/** @type {Uint8Array} */ (inHand()));
 		});
 		if (state.aborted) return;
 		if (framed !== null) {
-			/** @type {Uint8Array | null} */
-			let ready = secondBytes;
 			let result = opened;
 			for (;;) {
 				if (result === false) break;
 				if (result !== true && (!(await result) || state.aborted)) break;
-				let bytes;
-				if (ready !== null) { bytes = ready; ready = null; }
-				else {
+				let bytes = inHand();
+				if (bytes === null) {
 					const next = pending || reader.read();
 					pending = null;
 					const { done, value } = await next;
@@ -1659,13 +1700,17 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		}
 
 		for (;;) {
-			const next = pending || reader.read();
-			pending = null;
-			const { done, value } = await next;
-			if (done) { streamDone = true; break; }
-			if (state.aborted) break;
+			let bytes = inHand();
+			if (bytes === null) {
+				const next = pending || reader.read();
+				pending = null;
+				const { done, value } = await next;
+				if (done) { streamDone = true; break; }
+				if (state.aborted) break;
+				bytes = responseChunkBytes(value);
+			}
 
-			const result = writeChunkWithBackpressure(res, responseChunkBytes(value), 30000, state);
+			const result = writeChunkWithBackpressure(res, bytes, 30000, state);
 			if (result !== true) {
 				const drained = await result;
 				if (!drained) break;
@@ -1676,6 +1721,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		/** @type {unknown} */
 		let failure = null;
 		if (state.cancelResponse === cancel) state.cancelResponse = null;
+		releaseReadAllowance(allowance);
 		if (streaming && !state.aborted) {
 			if (streamDone) {
 				// A chunked response cannot add Connection: close after its
