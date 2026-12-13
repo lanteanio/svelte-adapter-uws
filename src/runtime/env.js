@@ -70,7 +70,20 @@ function envFlag(name, fallback) {
 	const value = env(name, fallback);
 	if (value === '0') return false;
 	if (value === '1') return true;
-	throw new Error(`${ENV_PREFIX}${name} must be '0' or '1'.`);
+
+	// The published flags each had one spelling that changed the default.
+	// Keep aliases that say what they did, and explain ambiguous migrations
+	// without echoing arbitrary environment text into the startup log.
+	const enabled = fallback === '1';
+	if (value === '' || value === String(enabled)) return enabled;
+	const key = ENV_PREFIX + name;
+	if (value === 'true' || value === 'false') {
+		throw new Error(
+			`${key}=${value} was ${enabled ? 'on' : 'off'} in 0.6.0-next.99. ` +
+			`Set ${key}=1 to enable it or ${key}=0 to disable it.`
+		);
+	}
+	throw new Error(`Invalid ${key}. Use '0' or '1'.`);
 }
 
 /**
@@ -78,10 +91,13 @@ function envFlag(name, fallback) {
  * environment left by the app's init hook before passing it to workers.
  */
 export function readBootSettings() {
-	const raw = env('RECONNECT_DISPERSAL_MS', '5000');
-	const reconnectDispersalMs = Number(raw);
-	if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(reconnectDispersalMs)) {
-		throw new Error(`${ENV_PREFIX}RECONNECT_DISPERSAL_MS must be a non-negative decimal integer up to ${Number.MAX_SAFE_INTEGER}.`);
+	// Keep the decimal prefix that existing deployments use (e.g. 12ms).
+	const reconnectDispersalMs = parseInt(env('RECONNECT_DISPERSAL_MS', '') || '5000', 10);
+	if (!Number.isFinite(reconnectDispersalMs) || reconnectDispersalMs < 0) {
+		throw new Error(
+			`${ENV_PREFIX}RECONNECT_DISPERSAL_MS must start with a non-negative integer in milliseconds. ` +
+			'Use 5000 or leave it empty to keep the 0.6.0-next.99 fallback.'
+		);
 	}
 	return {
 		reconnectDispersalMs,

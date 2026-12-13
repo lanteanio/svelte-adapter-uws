@@ -11,7 +11,25 @@ The Vite plugin uses that same prefix. For instance, set `MY_APP_ORIGIN`
 to pin the development authentication URL and same-origin checks.
 Bare `ORIGIN` is ignored in that configuration.
 
-Set `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE` and `SSL_WATCH` to exactly `0` or `1`, or leave them unset for their defaults. `RECONNECT_DISPERSAL_MS` accepts whole milliseconds written in decimal digits from `0` through `9007199254740991`. Blank or invalid values stop startup even when the feature is inactive. The cluster primary checks these settings again after `primaryInit` and before starting workers.
+Use `0` for off and `1` for on. Empty and unset values select the defaults.
+These flags also accept the lowercase word that preserves their earlier behavior.
+
+| Flag | Default | Also accepted | Stops startup |
+| --- | --- | --- | --- |
+| `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE` | `0` | `false` | `true` |
+| `SSL_WATCH` | `1` | `true` | `false` |
+
+Version 0.6.0-next.99 read the last column as the default. Choose `0` or `1`
+explicitly before upgrading. Other spellings, including `yes`, also stop startup.
+
+`RECONNECT_DISPERSAL_MS` defaults to 5000 when empty or unset. Use whole
+milliseconds. For compatibility the server reads the leading decimal integer
+with `parseInt(value, 10)`, so ` 12ms` and `12.5` both give 12. A negative
+result, a missing number or a result outside the finite number range stops
+startup. The cluster primary checks all five settings even for inactive
+features and checks again after `primaryInit` before starting workers.
+
+## Server settings
 
 | Variable | Default | Description |
 | --- | --- | --- |

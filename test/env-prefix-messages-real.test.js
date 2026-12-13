@@ -123,47 +123,82 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		if (omitted) expect(output).not.toContain(omitted);
 	}, 40000);
 
+	const flags = [
+		['PROXY_PROTOCOL', 'proxyProtocol', false],
+		['WS_DEBUG', 'wsDebug', false],
+		['RESTART_ON_STATE_DIVERGENCE', 'restartOnStateDivergence', false],
+		['SSL_WATCH', 'sslWatch', true]
+	];
+
+	// Import the built parser as well as booting each value in a fresh
+	// process. Reaching the listener alone would miss a flipped setting.
 	it.each([
-		['PROXY_PROTOCOL', 'true'],
-		['WS_DEBUG', 'yes'],
-		['RESTART_ON_STATE_DIVERGENCE', 'true'],
-		['SSL_WATCH', 'false'],
-		['RECONNECT_DISPERSAL_MS', '12-private-value']
-	])('refuses invalid %s before listening, even with inactive features', async (name, value) => {
-		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
-		expect(code, output).toBe(1);
-		const rule = name === 'RECONNECT_DISPERSAL_MS' ? 'a non-negative decimal integer' : "'0' or '1'";
-		expect(output).toContain(`TEST_PROXY_${name} must be ${rule}`);
-		expect(output).not.toContain('Listening on');
-		expect(output).not.toContain(value);
+		...flags.flatMap(([name, key, initial]) => [
+			[name, '0', key, false],
+			[name, '1', key, true],
+			[name, '', key, initial],
+			[name, String(initial), key, initial]
+		]),
+		...[
+			['', 5000], ['0', 0], ['1', 1], ['0123', 123], ['1.5', 1],
+			['12ms', 12], ['  +15 ', 15], ['0x10', 0], ['1e2', 1],
+			['9007199254740992', 9007199254740992]
+		].map(([value, expected]) => ['RECONNECT_DISPERSAL_MS', value, 'reconnectDispersalMs', expected])
+	])('starts with %s=%j and preserves its published meaning', async (name, value, key, expected) => {
+		const { output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
+		expect(output).toContain('Listening on');
+		const { readBootSettings } = await import(pathToFileURL(path.join(fixtureDir, variantOut('hookcrashproxy'), 'env.js')).href);
+		try {
+			vi.stubEnv('TEST_PROXY_' + name, value);
+			expect(readBootSettings()[key]).toBe(expected);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	}, 40000);
 
-	it('parses complete decimal windows and exact flags, with defaults only for absent settings', async () => {
+	it.each(flags)('explains why the opposite Boolean spelling of %s is refused', async (name, _key, initial) => {
+		const value = String(!initial);
+		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
+		expect(code, output).toBe(1);
+		expect(output).not.toContain('Listening on');
+		const key = 'TEST_PROXY_' + name;
+		expect(output).toContain(`${key}=${value} was ${initial ? 'on' : 'off'} in 0.6.0-next.99`);
+		expect(output).toContain(`${key}=1 to enable it`);
+		expect(output).toContain(`${key}=0 to disable it`);
+	}, 40000);
+
+	it.each([
+		...flags.flatMap(([name]) => ['yes', ' 12ms', 'private-value'].map(value => [name, value])),
+		...['true', 'false', 'yes', '-1', ' ', '9'.repeat(320), 'private-value']
+			.map(value => ['RECONNECT_DISPERSAL_MS', value])
+	])('rejects invalid %s=%j without printing arbitrary values', async (name, value) => {
+		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
+		expect(code, output).toBe(1);
+		expect(output).toContain(name === 'RECONNECT_DISPERSAL_MS'
+			? 'TEST_PROXY_RECONNECT_DISPERSAL_MS must start with a non-negative integer'
+			: `Invalid TEST_PROXY_${name}. Use '0' or '1'.`);
+		expect(output).not.toContain('Listening on');
+		if (value === 'private-value') expect(output).not.toContain(value);
+	}, 40000);
+
+	it('uses defaults for absent settings and ignores unprefixed values', async () => {
 		const { readBootSettings } = await import(pathToFileURL(path.join(fixtureDir, variantOut('hookcrashproxy'), 'env.js')).href);
-		const flags = ['PROXY_PROTOCOL', 'WS_DEBUG', 'RESTART_ON_STATE_DIVERGENCE', 'SSL_WATCH'];
-		const windowKey = 'TEST_PROXY_RECONNECT_DISPERSAL_MS';
 		try {
-			for (const name of flags) vi.stubEnv('TEST_PROXY_' + name, undefined);
-			vi.stubEnv(windowKey, undefined);
+			for (const [name] of flags) vi.stubEnv('TEST_PROXY_' + name, undefined);
+			vi.stubEnv('TEST_PROXY_RECONNECT_DISPERSAL_MS', undefined);
 			vi.stubEnv('WS_DEBUG', 'bare');
 			expect(readBootSettings()).toEqual({
 				proxyProtocol: false, wsDebug: false, restartOnStateDivergence: false,
 				sslWatch: true, reconnectDispersalMs: 5000
 			});
-			for (const name of flags) {
+			for (const [name] of flags) {
 				const key = 'TEST_PROXY_' + name;
-				for (const value of ['', ' ', '0 ', '01', '2']) {
+				for (const value of [' ', '0 ', '01', '2']) {
 					vi.stubEnv(key, value);
-					expect(readBootSettings).toThrow(key + " must be '0' or '1'.");
+					expect(readBootSettings).toThrow(`Invalid ${key}. Use '0' or '1'.`);
 				}
 				vi.stubEnv(key, undefined);
 			}
-			for (const value of ['', '-1', '1.5', '12ms', '0x10', '1e2', ' 1', '9007199254740992']) {
-				vi.stubEnv(windowKey, value);
-				expect(readBootSettings).toThrow(windowKey + ' must be a non-negative decimal integer');
-			}
-			vi.stubEnv(windowKey, '0123');
-			expect(readBootSettings().reconnectDispersalMs).toBe(123);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -215,7 +250,7 @@ describeUWS('cluster settings before and after primaryInit', () => {
 		}, { until: 'Primary thread starting' });
 		expect(code, output).toBe(1);
 		expect(output.includes('__PRIMARY_INIT_HOLDING__')).toBe(phase === 'after');
-		expect(output).toContain("PROXY_PROTOCOL must be '0' or '1'.");
+		expect(output).toContain("Invalid PROXY_PROTOCOL. Use '0' or '1'.");
 		expect(output).not.toContain('private-value');
 		expect(output).not.toContain('Primary thread starting');
 	}, 40000);

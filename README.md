@@ -88,6 +88,11 @@ before sending private data.
 - [Plugins](./docs/plugins.md) add presence, cursors, replay and more.
 - [Adapter options](./docs/adapter-options.md) control caching, backpressure and connection limits.
 - [Environment variables](./docs/environment.md) configure the server and graceful shutdown.
+  Empty values keep defaults for `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE`,
+  `SSL_WATCH` and `RECONNECT_DISPERSAL_MS`. Use `0` or `1` for flags.
+  The first three also accept `false` and `SSL_WATCH` accepts `true`.
+  Other flag values stop startup. The reconnect window reads a leading
+  decimal integer in milliseconds and rejects negative or nonfinite results.
 - [Clustering](./docs/clustering.md) spreads connections across CPU cores.
 - [Docker](./docs/docker.md) packages the built app with its native dependencies.
 - [Capacity planning](./docs/capacity/v1/README.md) helps you measure how many users your server can handle.

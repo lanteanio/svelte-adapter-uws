@@ -227,9 +227,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on both the server and `createTestServer`. Existing synchronous callbacks
   keep their return types. Hook scheduling is unchanged.
 
-- Startup rejects values other than 0 or 1 for `PROXY_PROTOCOL`, `WS_DEBUG`,
-  `RESTART_ON_STATE_DIVERGENCE` and `SSL_WATCH`. `RECONNECT_DISPERSAL_MS`
-  requires a nonnegative safe decimal integer.
+- Empty `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE`,
+  `SSL_WATCH` and `RECONNECT_DISPERSAL_MS` use their defaults. Flags accept
+  `0` and `1`. The first three flags also accept `false` and `SSL_WATCH`
+  accepts `true`. The opposite words now stop startup and explain the
+  previous behavior. Other unsupported flag values also stop startup.
+  The reconnect window still reads a leading decimal integer. A negative
+  or nonfinite result now stops startup instead of selecting 5000 ms.
 
 - TLS startup identifies the setting and path for unreadable files, invalid
   PEM data, and mismatched certificates and keys before opening a listener.
