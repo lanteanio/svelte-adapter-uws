@@ -35,6 +35,12 @@ describeUWS('101 handshake header injection (built runtime)', () => {
 
 	afterAll(async () => { await server?.stop(); });
 
+	it('refuses a Fetch Response from upgrade without forwarding its body', async () => {
+		const { status, raw } = await rawUpgrade(server.port, { 'x-fixture-vector': 'response' });
+		expect(status).toBe('401');
+		expect(raw).not.toContain('Use the login page');
+	});
+
 	it('writes the explicit 101 status before helper-provided response headers', async () => {
 		const { raw } = await rawUpgrade(server.port, { 'x-fixture-vector': 'helper-status' });
 		expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 101 Switching Protocols');

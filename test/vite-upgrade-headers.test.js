@@ -86,6 +86,13 @@ async function upgradeOnce(handler) {
 }
 
 describe('dev applies custom 101 response headers', () => {
+	it('refuses a Fetch Response returned by an async upgrade hook', async () => {
+		const seen = await upgradeOnce({
+			async upgrade() { return new Response(null, { status: 403 }); }
+		});
+		expect(seen.status).toBe(401);
+	});
+
 	it('puts an application header on the handshake the client receives', async () => {
 		const seen = await upgradeOnce({
 			upgrade() {

@@ -1,5 +1,6 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import net from 'node:net';
+import { rawUpgrade as readHandshake } from './helpers/real-runtime.js';
 
 let uWS;
 try {
@@ -139,6 +140,24 @@ describeUWS('upgradeResponse handshake', () => {
 	afterEach(async () => {
 		await server?.close();
 		server = null;
+	});
+
+	it('refuses every Fetch Response and explains the return contract once', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			server = await createTestServer({
+				handler: { upgrade: () => new Response('Private message') }
+			});
+			for (let i = 0; i < 2; i++) {
+				const { status, raw } = await readHandshake(server.port);
+				expect(status).toBe('401');
+				expect(raw).not.toContain('Private message');
+			}
+			expect(warn.mock.calls.filter(([text]) => String(text).includes('Fetch Response'))).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it('completes the WebSocket handshake and delivers a custom header from an upgrade hook', async () => {

@@ -158,6 +158,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Returning a Fetch `Response` from `upgrade` refuses the handshake with
+  HTTP 401 on all servers. Return `false` for a deliberate refusal. The
+  server warns once and keeps the response body and headers private.
+
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
 - `createTestServer` warns about misspelled options and hook names. It also
