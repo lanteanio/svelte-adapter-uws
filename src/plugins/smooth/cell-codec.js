@@ -31,7 +31,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter } from '../../runtime/wire.js';
-import { writeValue, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
+import { writeStateValue, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
@@ -316,7 +316,7 @@ function encodeCellInternal(event, data, options, w) {
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				writeValue(w, s, reads, captured);
+				writeStateValue(w, s, reads, captured);
 				return w.take();
 			} catch {
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
@@ -413,7 +413,7 @@ function encodeCellInternal(event, data, options, w) {
 				try {
 					w.u8(CELL_ENTRY_VALUE | idBit);
 					writeCellIdentity(w, ident);
-					writeValue(w, s, reads, captured);
+					writeStateValue(w, s, reads, captured);
 					return true;
 				} catch {
 					// Discard this partial entry and its node charges only.

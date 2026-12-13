@@ -23,7 +23,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { writeValue, readValue } from '../../runtime/wire-value.js';
+import { writeStateValue, readValue } from '../../runtime/wire-value.js';
 
 /** Negotiated capability for the presence binary wire. Bumped only for an incompatible schema. */
 export const PRESENCE_CAPABILITY = 'presence.protocol:1';
@@ -137,7 +137,7 @@ export function encodePresence(event, data) {
 					// omitted values before applying the compact field encoding.
 					const fields = JSON.parse(JSON.stringify(updates));
 					if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return null;
-					writeValue(w, fields, true);
+					writeStateValue(w, fields);
 				}
 				return w.take();
 			}

@@ -2,7 +2,7 @@
 // so what a bundler keeps from it is part of its contract. These tests bundle
 // the package the way an application's production build does - minified ESM
 // for the browser, tree-shaken, `svelte` left to the application - and check
-// two things:
+// upper size limits and two more properties:
 //
 //   1. that an entry which never opens a connection carries none of it, one
 //      which never touches a topic carries none of the topic plane, and no
@@ -30,12 +30,39 @@ import { encodeValue } from '../src/runtime/wire-value.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
+// Measured with the locked esbuild and Node's default Brotli quality.
+// The allowance covers small changes in minification and compression.
+// Only a larger download can exceed it. The cursor renderer is lazy.
+const BROTLI_BYTES = {
+	status: 5828,
+	connect: 12890,
+	connectCore: 7312,
+	on: 11391,
+	crud: 12024,
+	'namespace connect + status': 13055,
+	full: 15249,
+	'plugins/presence/client': 12402,
+	'plugins/replay/client': 12216,
+	'plugins/crdt/client': 7057,
+	'plugins/crdt/channel': 37209,
+	'plugins/cursor/client (eager)': 19946,
+	'plugins/smooth/client': 29495
+};
+
 /** @param {string} name @param {{ contents: Uint8Array }[]} files */
-function reportSize(name, files) {
-	if (process.env.CLIENT_BUNDLE_REPORT !== '1') return;
-	const raw = files.reduce((total, file) => total + file.contents.length, 0);
+function checkSize(name, files) {
+	const recorded = BROTLI_BYTES[name];
+	const report = process.env.CLIENT_BUNDLE_REPORT === '1';
+	if (!report && recorded === undefined) return;
 	const brotli = files.reduce((total, file) => total + brotliCompressSync(file.contents).length, 0);
-	console.log(`${name}: ${raw} raw / ${brotli} brotli`);
+	if (report) {
+		const raw = files.reduce((total, file) => total + file.contents.length, 0);
+		console.log(`${name}: ${raw} raw / ${brotli} brotli`);
+	}
+	if (recorded !== undefined) {
+		const limit = recorded + Math.max(256, Math.ceil(recorded * 0.02));
+		expect(brotli, `${name} Brotli bytes`).toBeLessThanOrEqual(limit);
+	}
 }
 
 /**
@@ -116,7 +143,7 @@ describe('cursor entry points', () => {
 
 	it('loads the canvas renderer and smoother only through the split fallback chunk', async () => {
 		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/client';", true);
-		reportSize('plugins/cursor/client (eager)', bundle.files);
+		checkSize('plugins/cursor/client (eager)', bundle.files);
 		for (const module of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
 			'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
 			expect(bundle.inputs).not.toContain(module);
@@ -144,7 +171,7 @@ describe('browser client bundles', () => {
 
 	it.each(Object.entries(ENTRIES))('keeps WebTransport and server diagnostics out of %s', async (name, contents) => {
 		const { files, modules } = await bundleForBrowser(contents);
-		reportSize(name, files);
+		checkSize(name, files);
 		for (const file of Object.keys(modules)) {
 			expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
 			expect(file, name).not.toMatch(/client-webtransport(-socket)?\.js$/);
@@ -156,7 +183,7 @@ describe('browser client bundles', () => {
 	it.each(subpaths)('leaves server-only modules out of %s', async (subpath) => {
 		const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
 		const { files, inputs, modules } = await bundleForBrowser(contents);
-		reportSize(subpath.slice(2), files);
+		checkSize(subpath.slice(2), files);
 		const names = Object.keys(modules);
 		for (const internal of ['ws-symbols', 'subscription-topics', 'topic']) {
 			expect(names, subpath).not.toContain('src/runtime/utils/' + internal + '.js');

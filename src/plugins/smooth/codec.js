@@ -75,7 +75,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, writeStateValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -1042,7 +1042,8 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				litOffsets = [0];
 			}
 			litBuf.push(k);
-			writeValue(lw, v, key === null ? slot : false);
+			if (key === null) writeStateValue(lw, v, slot);
+			else writeValue(lw, v);
 			litOffsets.push(lw.len);
 		}
 	}
@@ -1703,7 +1704,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					try {
 						writeAckHeader(w, ACK_SUB_VALUE, id, t, dict);
 						const body = w.len;
-						writeValue(w, s === undefined ? null : s, capture);
+						writeStateValue(w, s === undefined ? null : s, capture);
 						if (dict.clock !== frameClock) {
 							const payload = w._buf.slice(body, w.len);
 							w.len = start;
@@ -1824,6 +1825,47 @@ function setDecodedField(out, field, value) {
 }
 
 /**
+ * A group's working view of one dictionary. Only changed keys and numeric
+ * slots that are read for an update are copied. Track the exact size after
+ * each insertion, eviction and removal, even when a group repeats a key.
+ */
+class StagedMap {
+	constructor(base, copy) {
+		this.base = base;
+		this.size = base.size;
+		this.copy = copy;
+		this.changes = new Map();
+	}
+	get(key) {
+		if (this.changes.has(key)) return this.changes.get(key);
+		const current = this.base.get(key);
+		if (current === undefined || !this.copy) return current;
+		const value = this.copy(current);
+		this.changes.set(key, value);
+		return value;
+	}
+	has(key) {
+		return this.changes.has(key) ? this.changes.get(key) !== undefined : this.base.has(key);
+	}
+	set(key, value) {
+		if (!this.has(key)) this.size++;
+		this.changes.set(key, value);
+	}
+	delete(key) {
+		if (this.has(key)) this.size--;
+		this.changes.set(key, undefined);
+	}
+	commit() {
+		for (const [k, value] of this.changes) {
+			if (value === undefined) this.base.delete(k);
+			else if (value instanceof StagedMap) value.commit();
+			else this.base.set(k, value);
+		}
+		numericOrders.delete(this.base);
+	}
+}
+
+/**
  * Apply one decoded field-delta entry: reconstruct the state from the key's
  * baseline plus the head, pull the numeric values off `br`, and advance the
  * key's delta state (baseline, slots, remembered numeric set). A fresh object
@@ -1839,14 +1881,14 @@ function applyDeltaEntry(dict, key, head, br) {
 	const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const prev = dict.baseline.get(key);
 	if (prev === undefined && !(dict.baseline.size < maxKeys)) {
-		throw new RangeError('wire: smooth baseline capacity exceeded');
+		throw new RangeError();
 	}
 	if (!dict.lastNum.has(key) && !(dict.lastNum.size < maxKeys)) {
-		throw new RangeError('wire: smooth delta history capacity exceeded');
+		throw new RangeError();
 	}
 	let keySlots = dict.slots.get(key);
 	if (head.numFields.length > 0 && keySlots === undefined && !(dict.slots.size < maxKeys)) {
-		throw new RangeError('wire: smooth stream slots capacity exceeded');
+		throw new RangeError();
 	}
 	const out = prev === undefined ? {} : { ...prev };
 	for (let i = 0; i < head.litPairs.length; i++) setDecodedField(out, head.litPairs[i][0], head.litPairs[i][1]);
@@ -1861,7 +1903,7 @@ function applyDeltaEntry(dict, key, head, br) {
 			let slot = keySlots.get(f);
 			if (slot === undefined) {
 				if (!(keySlots.size < maxFields)) {
-					throw new RangeError('wire: smooth field stream slots capacity exceeded');
+					throw new RangeError();
 				}
 				slot = createStreamSlot();
 				keySlots.set(f, slot);
@@ -2112,7 +2154,19 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 					return finish({ event: 'update-batch', data: { updates: numeric }, t });
 				}
 				r.pos = start;
-				const stagedKeys = { byId: Object.create(null), list: [], addedCount: 0 };
+				const staged = {
+					maxEntries: dict.maxEntries,
+					fields: dict.fields,
+					baseline: new StagedMap(dict.baseline),
+					lastNum: new StagedMap(dict.lastNum),
+					slots: new StagedMap(dict.slots, slots => new StagedMap(slots, cloneStreamSlot))
+				};
+				const remove = key => {
+					staged.baseline.delete(key);
+					staged.lastNum.delete(key);
+					staged.slots.delete(key);
+				};
+				const stagedKeys = { byId: Object.create(null), list: [], addedCount: 0, stageEviction: remove };
 				const stagedFields = { byId: Object.create(null), list: [], addedCount: 0 };
 				const heads = new Array(count);
 				let anyBits = false;
@@ -2159,193 +2213,30 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				}
 				if (!anyBits && !r.done) return null;
 				const br = anyBits ? new BitReader(r._buf, r.pos) : null;
-				const maxKeys = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
-				const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-				// Track keys that `commitStagedKeys(dict, stagedKeys)` will evict so
-				// capacity accounting stays accurate on LRU-evicting batches.
-				const evictedKeys = new Set();
-				const simById = new Map();
-				for (let i = 0; i < stagedKeys.list.length; i += 2) {
-					const id = /** @type {number} */ (stagedKeys.list[i]);
-					const key = /** @type {string} */ (stagedKeys.list[i + 1]);
-					const prevKey = simById.has(id) ? simById.get(id) : dict.byId.get(id);
-					Map.prototype.set.call(simById, id, key);
-					if (prevKey !== undefined && prevKey !== key) evictedKeys.add(prevKey);
-				}
-				let baselineDelta = 0;
-				let lastNumDelta = 0;
-				let slotsDelta = 0;
-				for (const ek of evictedKeys) {
-					if (dict.baseline.has(ek)) baselineDelta--;
-					if (dict.lastNum.has(ek)) lastNumDelta--;
-					if (dict.slots.has(ek)) slotsDelta--;
-				}
-				/** @type {Record<string, { removed: boolean, clearedSlots: boolean, baseline: any, lastNum: string[] | undefined, slots: Record<string, ReturnType<typeof createStreamSlot>> | null, deletedFields: Record<string, boolean> }>} */
-				const stagedEntities = Object.create(null);
-				/** @type {string[]} */
-				const stagedOrder = [];
 				const updates = new Array(count);
-
-				/** @param {string} key */
-				const getStagedEntity = (key) => {
-					let ent = stagedEntities[key];
-					if (ent === undefined) {
-						const wasEvicted = evictedKeys.has(key);
-						ent = {
-							removed: false,
-							clearedSlots: false,
-							baseline: wasEvicted ? undefined : dict.baseline.get(key),
-							lastNum: wasEvicted ? undefined : dict.lastNum.get(key),
-							slots: null,
-							deletedFields: Object.create(null)
-						};
-						stagedEntities[key] = ent;
-						stagedOrder.push(key);
-					}
-					return ent;
-				};
-
 				for (let i = 0; i < count; i++) {
-					const h = heads[i];
-					if (h.sub === OP_REMOVE) {
-						const ent = getStagedEntity(h.key);
-						if (ent.baseline !== undefined) baselineDelta--;
-						if (ent.lastNum !== undefined) lastNumDelta--;
-						if (ent.slots !== null || (!ent.clearedSlots && !evictedKeys.has(h.key) && dict.slots.has(h.key))) slotsDelta--;
-						ent.removed = true;
-						ent.clearedSlots = true;
-						ent.baseline = undefined;
-						ent.lastNum = undefined;
-						ent.slots = null;
-						ent.deletedFields = Object.create(null);
-						updates[i] = { key: h.key, remove: true };
+					const { key, sub, head, out } = heads[i];
+					if (sub === OP_REMOVE) {
+						remove(key);
+						updates[i] = { key, remove: true };
 						continue;
 					}
-					if (h.sub === OP_XY || h.sub === OP_STATE || h.sub === OP_STATE_BINARY) {
-						updates[i] = { key: h.key, data: h.out };
-						continue;
+					let data = out;
+					if (sub === OP_STATE_DELTA) data = applyDeltaEntry(staged, key, head, br);
+					if (sub === OP_STATE_DELTA_SAME) {
+						data = applySameEntry(staged, key, br);
+						if (data === null) return null;
 					}
-					const ent = getStagedEntity(h.key);
-					const baseKeySlots = ent.clearedSlots || evictedKeys.has(h.key) ? undefined : dict.slots.get(h.key);
-					if (h.sub === OP_STATE_DELTA_SAME) {
-						const fields = ent.lastNum;
-						if (fields === undefined || fields.length === 0 || ent.baseline === undefined) return null;
-						if (ent.slots === null && baseKeySlots === undefined) return null;
-						const stagedSlots = ent.slots ?? Object.create(null);
-						for (let j = 0; j < fields.length; j++) {
-							const f = fields[j];
-							if (stagedSlots[f] === undefined) {
-								const existing = ent.deletedFields[f] ? undefined : baseKeySlots?.get(f);
-								if (existing === undefined) return null;
-								stagedSlots[f] = cloneStreamSlot(existing);
-							}
-						}
-						const out = { ...ent.baseline };
-						for (let j = 0; j < fields.length; j++) {
-							const f = fields[j];
-							setDecodedField(out, f, readSmoothValue(/** @type {BitReader} */ (br), stagedSlots[f]));
-						}
-						ent.slots = stagedSlots;
-						ent.baseline = out;
-						updates[i] = { key: h.key, data: out };
-						continue;
-					}
-					// OP_STATE_DELTA
-					const head = h.head;
-					if (ent.baseline === undefined && !(dict.baseline.size + baselineDelta < maxKeys)) {
-						throw new RangeError('wire: smooth baseline capacity exceeded');
-					}
-					if (ent.lastNum === undefined && !(dict.lastNum.size + lastNumDelta < maxKeys)) {
-						throw new RangeError('wire: smooth delta history capacity exceeded');
-					}
-					const hasKeySlots = ent.slots !== null || baseKeySlots !== undefined;
-					if (head.numFields.length > 0 && !hasKeySlots && !(dict.slots.size + slotsDelta < maxKeys)) {
-						throw new RangeError('wire: smooth stream slots capacity exceeded');
-					}
-					const out = ent.baseline === undefined ? {} : { ...ent.baseline };
-					for (let j = 0; j < head.litPairs.length; j++) setDecodedField(out, head.litPairs[j][0], head.litPairs[j][1]);
-					for (let j = 0; j < head.remFields.length; j++) delete out[head.remFields[j]];
-					if (head.numFields.length > 0) {
-						if (!hasKeySlots) slotsDelta++;
-						const stagedSlots = ent.slots ?? Object.create(null);
-						let existingFieldCount = 0;
-						if (baseKeySlots !== undefined) {
-							for (const k of baseKeySlots.keys()) {
-								if (!ent.deletedFields[k]) existingFieldCount++;
-							}
-						}
-						for (const f in stagedSlots) {
-							if (!baseKeySlots || !baseKeySlots.has(f) || ent.deletedFields[f]) existingFieldCount++;
-						}
-						for (let j = 0; j < head.numFields.length; j++) {
-							const f = head.numFields[j];
-							let slot = stagedSlots[f];
-							if (slot === undefined) {
-								const existing = ent.deletedFields[f] ? undefined : baseKeySlots?.get(f);
-								if (existing !== undefined) {
-									slot = cloneStreamSlot(existing);
-								} else {
-									if (!(existingFieldCount < maxFields)) {
-										throw new RangeError('wire: smooth field stream slots capacity exceeded');
-									}
-									slot = createStreamSlot();
-									existingFieldCount++;
-								}
-								stagedSlots[f] = slot;
-								delete ent.deletedFields[f];
-							}
-							setDecodedField(out, f, readSmoothValue(/** @type {BitReader} */ (br), slot));
-						}
-						ent.slots = stagedSlots;
-					}
-					for (let j = 0; j < head.litPairs.length; j++) {
-						const f = head.litPairs[j][0];
-						if (ent.slots !== null) delete ent.slots[f];
-						ent.deletedFields[f] = true;
-					}
-					for (let j = 0; j < head.remFields.length; j++) {
-						const f = head.remFields[j];
-						if (ent.slots !== null) delete ent.slots[f];
-						ent.deletedFields[f] = true;
-					}
-					if (ent.baseline === undefined) baselineDelta++;
-					if (ent.lastNum === undefined) lastNumDelta++;
-					ent.removed = false;
-					ent.lastNum = head.numFields;
-					ent.baseline = out;
-					updates[i] = { key: h.key, data: out };
+					updates[i] = { key, data };
 				}
-				if (anyBits && !isBitReaderExactEnd(/** @type {BitReader} */ (br))) return null;
+				if (anyBits && !isBitReaderExactEnd(br)) return null;
 
-				// Commit transactionally after every byte, bit, and padding bit verified.
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKeys);
 				commitStagedKeys(dict.fields, stagedFields);
-				for (let i = 0; i < stagedOrder.length; i++) {
-					const key = stagedOrder[i];
-					const ent = stagedEntities[key];
-					if (ent.removed) {
-						dict.baseline.delete(key);
-						dict.slots.delete(key);
-						dict.lastNum.delete(key);
-						continue;
-					}
-					if (ent.clearedSlots) dict.slots.delete(key);
-					let keySlots = dict.slots.get(key);
-					if (ent.slots !== null) {
-						if (keySlots === undefined) {
-							keySlots = new Map();
-							dict.slots.set(key, keySlots);
-						}
-						for (const f in ent.slots) keySlots.set(f, ent.slots[f]);
-					}
-					if (keySlots !== undefined) {
-						numericOrders.delete(keySlots);
-						for (const f in ent.deletedFields) keySlots.delete(f);
-					}
-					dict.lastNum.set(key, /** @type {string[]} */ (ent.lastNum));
-					dict.baseline.set(key, ent.baseline);
-				}
+				staged.baseline.commit();
+				staged.lastNum.commit();
+				staged.slots.commit();
 				return finish({ event: 'update-batch', data: { updates }, t });
 			}
 			case OP_XY: {
@@ -2468,7 +2359,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 									slot = cloneStreamSlot(existing);
 								} else {
 									if (!(existingCount + newSlotCount < maxFields)) {
-										throw new RangeError('wire: smooth ack field stream slots capacity exceeded');
+										throw new RangeError();
 									}
 									slot = createStreamSlot();
 									newSlotCount++;

@@ -171,20 +171,51 @@ export function stringifyState(key, value, capture) {
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
- * @param {boolean | StateReads} [jsonState] Decline values that need the enclosing state serialized as JSON.
- * @param {{keys: string[], values: any[]}} [fields] Captured top-level object fields for a possible JSON retry.
  */
-export function writeValue(w, v, jsonState = false, fields) {
+export function writeValue(w, v) {
+	writeRoot(w, v);
+}
+
+// Only server state encoders need JSON parity checks and a record of
+// getters for fallback. Command writers can omit this whole policy.
+const statePolicy = {
+	field: stateField,
+	check(value, type) {
+		if (type === 'string') {
+			if (!value.isWellFormed()) throw new TypeError('wire-value: string requires JSON');
+		} else if (type === 'bigint' || ((type === 'object' || type === 'function') && stateNeedsJSON(value))) {
+			throw new TypeError('wire-value: state requires JSON serialization');
+		}
+	},
+	key(key, value, type) {
+		if (type === 'function' && 'toJSON' in value) throw new TypeError('wire-value: state requires JSON serialization');
+		if (value !== undefined && type !== 'symbol' && type !== 'function' && !key.isWellFormed()) {
+			throw new TypeError('wire-value: object key requires JSON');
+		}
+	}
+};
+
+/**
+ * @param {ByteWriter} w
+ * @param {any} v
+ * @param {StateReads} [capture] Save getter results if this state can retry as JSON.
+ * @param {{keys: string[], values: any[]}} [fields] Captured top-level object fields.
+ */
+export function writeStateValue(w, v, capture, fields) {
+	writeRoot(w, v, statePolicy, capture, fields);
+}
+
+function writeRoot(w, v, policy, capture, fields) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, fields ?? v, 0, jsonState, fields);
+	writeNode(w, fields ?? v, 0, policy, capture, fields);
 }
 
 // Only cache accessors. A later sibling may require JSON, but an accessor
 // alone must not force byte slices in an otherwise compact state into JSON.
-/** @param {any} obj @param {string | number} key @param {boolean | StateReads} capture */
+/** @param {any} obj @param {string | number} key @param {StateReads} [capture] */
 function stateField(obj, key, capture) {
-	if (typeof capture !== 'object' || !Object.getOwnPropertyDescriptor(obj, key)?.get) return obj[key];
+	if (!capture || !Object.getOwnPropertyDescriptor(obj, key)?.get) return obj[key];
 	const reads = capture.reads ??= new WeakMap();
 	let entry = reads.get(obj);
 	if (!entry) {
@@ -208,8 +239,8 @@ function stateField(obj, key, capture) {
 	return item;
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean | StateReads} jsonState @param {{keys: string[], values: any[]}} [fields] */
-function writeNode(w, v, depth, jsonState, fields) {
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] */
+function writeNode(w, v, depth, policy, capture, fields) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -236,10 +267,8 @@ function writeNode(w, v, depth, jsonState, fields) {
 		w.f64(v);
 		return;
 	}
+	policy?.check(v, t);
 	if (t === 'string') {
-		// UTF-8 would replace a lone surrogate. Let the enclosing state
-		// use JSON, which escapes the original code unit.
-		if (jsonState && !v.isWellFormed()) throw new TypeError('wire-value: string requires JSON');
 		const bytes = ENC.encode(v);
 		if (bytes.byteLength <= INLINE_STR_MAX) {
 			w.u8(INLINE_STR_BASE | bytes.byteLength);
@@ -249,9 +278,6 @@ function writeNode(w, v, depth, jsonState, fields) {
 		}
 		w.bytes(bytes);
 		return;
-	}
-	if (jsonState && (t === 'object' || t === 'function') && stateNeedsJSON(v)) {
-		throw new TypeError('wire-value: state requires JSON serialization');
 	}
 	if (v instanceof Uint8Array || (ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === '[object Uint8Array]')) {
 		if (v.byteLength > MAX_VALUE_BYTES) throw new CompactValueLimitError('wire-value: byte slice limit exceeded');
@@ -269,7 +295,7 @@ function writeNode(w, v, depth, jsonState, fields) {
 			w.u8(TAG_ARRAY);
 			w.varint(length);
 		}
-		for (let i = 0; i < length; i++) writeNode(w, stateField(v, i, jsonState), depth + 1, jsonState);
+		for (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture) : v[i], depth + 1, policy, capture);
 		return;
 	}
 	if (t === 'object') {
@@ -285,15 +311,14 @@ function writeNode(w, v, depth, jsonState, fields) {
 		let kept = 0;
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
-			const val = fields ? fields.values[i] : stateField(v, key, jsonState);
+			const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];
 			const vt = typeof val;
-			if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
+			policy?.key(key, val, vt);
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
-			if (jsonState && !key.isWellFormed()) throw new TypeError('wire-value: object key requires JSON');
 			reserveChildren(w, 1, depth);
 			kept++;
 			w.str(key);
-			writeNode(w, val, depth + 1, jsonState);
+			writeNode(w, val, depth + 1, policy, capture);
 		}
 		if (kept !== keys.length) {
 			const end = w.len;
@@ -304,7 +329,6 @@ function writeNode(w, v, depth, jsonState, fields) {
 		}
 		return;
 	}
-	if (jsonState && t === 'bigint') throw new TypeError('wire-value: bigint has no JSON representation');
 	// function / symbol / bigint at a value position: JSON would drop bigint by
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
