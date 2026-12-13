@@ -105,7 +105,11 @@ function listFlags(value) {
  */
 export function responseMayBeCompressed(headers) {
 	const value = headers.get('cache-control');
-	return value === null || (listFlags(value) & (NO_TRANSFORM | MALFORMED)) === 0;
+	if (value === null) return true;
+	const flags = listFlags(value);
+	if ((flags & NO_TRANSFORM) !== 0) return false;
+	// The members behind a quoting mistake are unread, so look for the word.
+	return (flags & MALFORMED) === 0 || !/no-transform/i.test(value);
 }
 
 /**

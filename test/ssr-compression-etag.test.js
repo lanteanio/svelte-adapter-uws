@@ -219,10 +219,18 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 			expect(plain.equals(body)).toBe(true);
 		});
 
+		it('compresses under a Cache-Control that is malformed but does not ask for the original bytes', async () => {
+			const rec = createRecorder();
+			const res = singleChunkResponse(html, { 'content-type': 'text/html', 'cache-control': 'private, extra="unterminated' });
+			await writeResponse(rec.res, res, { aborted: false }, 'gzip');
+			expect(headerOf(rec, 'content-encoding')).toBe('gzip');
+			expect(gunzipSync(rec.body).toString()).toBe(html);
+		});
+
 		it.each([
 			['public, No-Transform, max-age=60', {}],
 			['no-transform', { 'set-cookie': 'locale=en' }],
-			['extra="unterminated', { 'set-cookie': 'locale=en' }]
+			['extra="unterminated, no-transform', { 'set-cookie': 'locale=en' }]
 		])('preserves the original bytes and validator for Cache-Control %s', async (value, extra) => {
 			const rec = createRecorder();
 			const res = singleChunkResponse(html, { 'content-type': 'text/html', etag: '"original"', 'cache-control': value, ...extra });
