@@ -64,9 +64,9 @@ it('reports the expected factory option without echoing its rejected contents', 
 });
 
 describe('build switches', () => {
-	it.each(['websocket', 'precompress'])('rejects non-boolean %s values without echoing them', (key) => {
+	it.each(['websocket', 'precompress'])('rejects %s text that does not say on, without echoing it', (key) => {
 		const expected = key === 'websocket' ? 'a boolean or an options object' : 'a boolean';
-		for (const value of ['false', 'true', 'yes', 'private-value', 1, [], () => {}, Object(false), new Date(0)]) {
+		for (const value of ['false', 'FALSE', '0', 'no', 'off', 'null', 'undefined', ' ', 'private-value']) {
 			let error;
 			try { adapter({ [key]: value }); } catch (caught) { error = caught; }
 			expect(error?.message).toContain(key + ' must be ' + expected + ' - got ');
@@ -81,7 +81,6 @@ describe('build switches', () => {
 		}
 		expect(() => adapter({ websocket: {} })).not.toThrow();
 		expect(adapter({ websocket: { path: '/realtime' } }).websocketPath).toBe('/realtime');
-		expect(() => adapter({ precompress: {} })).toThrow(/precompress must be a boolean/);
 	});
 });
 

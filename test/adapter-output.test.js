@@ -1,24 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import adapter from '../src/index.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 describe('build output directory', () => {
-	it.runIf(hasUWS).each([null, '', 0])('keeps conditional feature flags off for %j', async value => {
-		const build = adapter({ websocket: value, precompress: value });
-		const compress = vi.fn();
-		const writeServer = vi.fn(() => { throw new Error('assets copied'); });
-		await expect(build.adapt({
-			config: { paths: { base: '' } },
-			getBuildDirectory: () => 'tmp',
-			rimraf() {}, mkdirp() {}, log: { minor() {} }, writeClient() {}, writePrerendered() {},
-			compress, writeServer
-		})).rejects.toThrow('assets copied');
-		expect(compress).not.toHaveBeenCalled();
-		expect(build.websocketPath).toBeNull();
-		expect(build.serverModules).toEqual(adapter({ websocket: false }).serverModules);
+	const switched = [null, '', 0, NaN, 0n, false].map(value => [value, false]).concat([true, 1, 2, 'true', 'True', '1', 'yes', 'on', [], () => {}].map(value => [value, true]));
+	it.runIf(hasUWS).each(switched)('reads the feature switches %o as on: %s', async (value, on) => {
+		const tmp = mkdtempSync(path.join(tmpdir(), 'uws-switch-'));
+		try {
+			const compress = vi.fn();
+			await expect(adapter({ websocket: value, precompress: value }).adapt({
+				config: { paths: { base: '' } },
+				getBuildDirectory: () => tmp, getAppPath: () => '_app', generateManifest: () => '{}',
+				rimraf() {}, mkdirp() {}, log: { minor() {}, warn() {} }, writeClient() {}, writePrerendered() {}, writeServer() {},
+				prerendered: { paths: [] }, routes: [], compress
+				// No server was written, so the bundling behind both switches fails.
+			})).rejects.toThrow();
+			expect(compress.mock.calls.length > 0).toBe(on);
+			const handler = readFileSync(path.join(tmp, 'ws-handler.js'), 'utf8');
+			expect(handler.includes('No WebSocket handler configured')).toBe(!on);
+		} finally { rmSync(tmp, { recursive: true, force: true }); }
 	});
 
 	it('refuses invalid paths before receiving a builder', () => {

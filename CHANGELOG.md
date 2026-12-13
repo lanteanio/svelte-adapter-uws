@@ -206,6 +206,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Text such as `"false"` now fails validation for `precompress` and
+  `websocket` instead of turning them on. Every other value keeps its
+  meaning: `null`, `''` and `0` are off, `1` and `"true"` are on.
 - Byte ranges now work for hashed files under `/_app/immutable/`, so audio
   and video imported in a component seeks without downloading everything
   before it. Multiple, malformed and unsatisfiable ranges still get the full
@@ -338,8 +341,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands that need a repository checkout.
 - Builds refuse an empty `out` path, the project and working directories and their parents
   before clearing output. Relative paths still resolve from the working directory.
-- Non-empty strings such as `"false"` now fail validation for `precompress`
-  and `websocket`. Conditional values `null`, `''` and `0` still turn them off.
 - The upgrade response brand is private in TypeScript. Client types reject
   simultaneous `url` and `resolveUrl` and require a provider to enable
   `refreshOnUnauthorized`. Use an intersection type to extend the

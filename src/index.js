@@ -513,6 +513,17 @@ function assertSeparateOutput(directory, root) {
 	}
 }
 
+/**
+ * Whether a switch holds text that does not say "on". A switch is otherwise
+ * read by its truthiness, which is right for an empty variable or a
+ * conditional `null` but would turn the feature on for 'false'.
+ *
+ * @param {unknown} value
+ */
+function unclearSwitch(value) {
+	return typeof value === 'string' && value !== '' && !/^\s*(?:true|1|yes|on)\s*$/i.test(value);
+}
+
 /** @param {unknown} value */
 function outputDirectory(value) {
 	if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(OUTPUT_HELP);
@@ -629,25 +640,22 @@ export default function (opts = {}) {
 	}
 	const staticDotfiles = opts.staticDotfiles === true;
 
-	// Empty environment switches and conditional option bags disable the feature.
-	const precompress = compress === null || compress === '' || compress === 0 ? false : compress;
-	if (typeof precompress !== 'boolean') {
+	if (unclearSwitch(compress)) {
 		throw new Error(
-			`precompress must be a boolean - got ${describeValue(precompress)}. ` +
+			`precompress must be a boolean - got ${describeValue(compress)}. ` +
 			'Convert an environment setting explicitly, e.g. process.env.PRECOMPRESS === "true".'
 		);
 	}
+	const precompress = Boolean(compress);
 
-	const configured = opts.websocket;
-	const ws = configured === null || configured === '' || configured === 0 ? false : configured;
-	if (ws !== undefined && typeof ws !== 'boolean' &&
-		(typeof ws !== 'object' || ws === null || Array.isArray(ws) || Object.prototype.toString.call(ws) !== '[object Object]')) {
+	const ws = opts.websocket;
+	if (unclearSwitch(ws)) {
 		throw new Error(
 			`websocket must be a boolean or an options object - got ${describeValue(ws)}. ` +
 			'Convert an environment setting explicitly, e.g. process.env.WEBSOCKET === "true".'
 		);
 	}
-	const websocket = ws === true ? {} : ws || null;
+	const websocket = !ws ? null : typeof ws === 'object' || typeof ws === 'function' ? /** @type {any} */ (ws) : {};
 	const waitingRoomTemplate = websocket?.upgradeAdmission?.waitingRoom?.template;
 	const waitingRoomRenderer = websocket?.upgradeAdmission?.waitingRoom?.renderer;
 	if (waitingRoomRenderer != null && typeof waitingRoomRenderer !== 'string') {
