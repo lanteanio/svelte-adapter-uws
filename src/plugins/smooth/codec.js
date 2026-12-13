@@ -965,6 +965,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 			if (isKeptValue(old)) unmatched--;
 			if (v === old) continue;
 		}
+		if (!k.isWellFormed()) throw new TypeError('smooth: field name requires JSON');
 		if (typeof v === 'number' && Number.isFinite(v)) numBuf.push(k);
 		else litBuf.push(k);
 	}

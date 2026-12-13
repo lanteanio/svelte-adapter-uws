@@ -53,6 +53,37 @@ it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the val
 	expect(reads).toBe(1);
 });
 
+it('declines lossy cell identities, including removals', () => {
+	const key = 'player\ud83d';
+	expect(encodeCell('remove', { key })).toBeNull();
+	expect(encodeCell('update', { key, data: { x: 1, y: 1 }, t: 10 })).toBeNull();
+	expect(encodeCell('cell-batch', { entries: [{ key, remove: true }], t: 10 })).toBeNull();
+});
+
+it.each([
+	{ name: 'player\ud83d' },
+	{ votes: { '\ud83d': 1, '\ud83e': 2, '\ufffd': 3 } },
+	{ '\ud83d': 1, '\ud83e': 2, '\ufffd': 3 },
+	['ok', '\udc00']
+])('preserves unpaired code units in cell updates, groups and acknowledgements (%j)', state => {
+	const entry = { key: 'p', data: state };
+	const expected = JSON.parse(JSON.stringify(state));
+	expect(decodeCell(encodeCell('update', { ...entry, t: 10 })).data.data).toEqual(expected);
+	const entries = [{ key: 'left', data: 2 }, entry, { key: 'right', remove: true }];
+	expect(decodeCell(encodeCell('cell-batch', { entries, t: 10 })).data.entries).toEqual([
+		{ event: 'update', ...entries[0] },
+		{ event: 'update', key: 'p', data: expected },
+		{ event: 'remove', key: 'right' }
+	]);
+	const enc = new SmoothEncodeDict(() => 10);
+	const dec = new SmoothDecodeDict();
+	for (const [i, value] of [{ score: 1 }, state, { score: 2 }].entries()) {
+		const data = { id: i + 1, t: 10 + i, state: value };
+		const bytes = encodeSmooth('ack', data, enc);
+		expect(decodeSmooth(bytes, dec, 1).data).toEqual(data);
+	}
+});
+
 /** Scripted deterministic wall clock for encoder tests. */
 function scriptedTime(values) {
 	let i = 0;

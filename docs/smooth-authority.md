@@ -22,6 +22,12 @@ the per-binding codec state.
 
 ## Deliver one completed result
 
+Treat each state returned from `apply` as immutable. Both updates and
+acknowledgements compare fields by reference with the previous state.
+When changing nested data, return a new object for each changed level.
+For example, use `{ ...state, items: [...state.items, item] }` to append
+an item. Mutating the existing array can hide the change from the owner.
+
 **Required action:** Deliver the committed result once, including a partial
 result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use

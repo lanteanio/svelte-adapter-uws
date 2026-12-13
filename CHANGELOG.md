@@ -70,7 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   throws. Prediction can reuse an acknowledged command slot.
 
 - Smooth updates, acknowledgements and cell batches support application
-  state bytes. Acknowledgements can use field deltas. Cell updates can
+  state bytes. Acknowledgements now compare fields by reference, just
+  like updates. Return new objects and arrays for changed fields so the
+  owner receives the new values. Cell updates can
   share a timestamp and use numeric ids. Upgrade clients and servers
   together when moving from an earlier 0.6 prerelease.
 - A Smooth command binding uses an absolute first id until the preceding
@@ -174,6 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Presence uses JSON for fields and roster keys containing unpaired
   surrogates, preserving distinct keys and the original text.
 
+- Cell updates and Smooth acknowledgements preserve unpaired surrogates
+  in nested text and field names, including in mixed cell batches.
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
 - `createTestServer` warns about misspelled options and hook names. It also

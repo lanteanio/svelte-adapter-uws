@@ -212,7 +212,10 @@ function writeCellStamp(w, t, fullT) {
  */
 function writeCellIdentity(w, ident) {
 	if (ident.numeric) w.varint(ident.id);
-	else w.str(ident.key);
+	else {
+		if (!ident.key.isWellFormed()) throw new TypeError('smooth: cell key requires JSON');
+		w.str(ident.key);
+	}
 }
 
 // Field and entity names often fit a single length byte. Write short ASCII
