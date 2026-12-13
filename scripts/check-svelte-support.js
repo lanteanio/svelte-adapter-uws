@@ -1,27 +1,21 @@
 #!/usr/bin/env node
 /**
- * Keep the public Svelte 4 support row tied to the independently locked
- * application fixture that CI actually installs, checks, builds, and boots.
+ * Check fixture metadata and the Svelte 4 commands that users and CI run.
  */
 import { isScriptEntry } from './script-entry.js';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import MarkdownIt from 'markdown-it';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const startMarker = '<!-- svelte-support:start -->';
-const endMarker = '<!-- svelte-support:end -->';
 
 function readJson(path) {
 	return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-// The public reproduce sequence and the CI job are two spellings of the same
-// first success, so they are generated and checked from one list. The preflight
-// sits between install and check in both: it is what makes an unmet native
-// prerequisite fail at the prerequisite boundary instead of several steps later
-// inside an unrelated command.
+// Check the native prerequisites before the first SvelteKit command.
 const setupSequence = [
 	'npm ci --install-links',
 	'npm exec -- svelte-adapter-uws-preflight',
@@ -37,39 +31,6 @@ export function loadSvelte4Profile(base = root) {
 	const rootPkg = readJson(join(base, 'package.json'));
 	const node = readFileSync(join(base, '.nvmrc'), 'utf8').trim();
 	return { fixture, pkg, lock, rootPkg, node };
-}
-
-export function renderSvelte4Support(profile) {
-	const deps = profile.pkg.dependencies;
-	const dev = profile.pkg.devDependencies;
-	return [
-		startMarker,
-		'| Profile | Svelte | SvelteKit | Vite plugin | Vite | Type checker | Node |',
-		'|---|---|---|---|---|---|---|',
-		'| Locked Svelte 4 | `' + deps.svelte + '` | `' + deps['@sveltejs/kit'] +
-			'` | `' + dev['@sveltejs/vite-plugin-svelte'] + '` | `' +
-			dev.vite + '` | `' + dev['svelte-check'] + '` | `' + profile.node + '` |',
-		'',
-		'Run the type/store, build, HTTP, and WebSocket checks in a clean clone of this repository.',
-		'The preflight runs before the first check so an unmet Node, platform or native',
-		'prerequisite stops here rather than inside a later build:',
-		'',
-		'```bash',
-		'cd test/fixtures/svelte4',
-		...setupSequence,
-		'```',
-		endMarker
-	].join('\n');
-}
-
-function replaceBlock(source, block) {
-	const start = source.indexOf(startMarker);
-	const end = source.indexOf(endMarker);
-	if (start < 0 || end < start || source.indexOf(startMarker, start + 1) >= 0 ||
-		source.indexOf(endMarker, end + 1) >= 0) {
-		throw new Error('README must contain one ordered Svelte support block');
-	}
-	return source.slice(0, start) + block + source.slice(end + endMarker.length);
 }
 
 // npm records a bin path without the leading './' a manifest may carry, and
@@ -110,7 +71,7 @@ function sequenceErrors(source, prefix, label) {
 	return errors;
 }
 
-export function validateSvelte4Profile(profile, readme, workflow) {
+export function validateSvelte4Profile(profile, guide, workflow) {
 	const errors = [];
 	const exact = (value) => /^\d+\.\d+\.\d+$/.test(value || '');
 	const deps = profile.pkg.dependencies || {};
@@ -178,9 +139,9 @@ export function validateSvelte4Profile(profile, readme, workflow) {
 		}
 	}
 	// Validate the runnable fixture instructions independently of surrounding prose.
-	const start = readme.indexOf(startMarker);
-	const end = readme.indexOf(endMarker, start);
-	const block = start >= 0 && end > start ? readme.slice(start, end) : '';
+	const block = new MarkdownIt().parse(guide, {}).find(token =>
+		token.type === 'fence' && token.content.includes('cd test/fixtures/svelte4')
+	)?.content ?? '';
 	errors.push(...sequenceErrors(block, '', 'the published reproduce sequence'));
 	const floorSteps = parse(workflow)?.jobs?.floor?.steps;
 	const fixtureSteps = Array.isArray(floorSteps)
@@ -193,18 +154,11 @@ export function validateSvelte4Profile(profile, readme, workflow) {
 	return errors;
 }
 
-export function checkSvelte4Support({ write = false } = {}) {
+export function checkSvelte4Support() {
 	const profile = loadSvelte4Profile();
-	const readmePath = join(root, 'README.md');
+	const guide = readFileSync(join(root, 'docs', 'svelte-4.md'), 'utf8');
 	const workflowPath = join(root, '.github', 'workflows', 'test.yml');
-	let readme = readFileSync(readmePath, 'utf8');
-	if (write) {
-		// Written with LF, like every generated artifact here, so a rewrite on a
-		// CRLF working copy cannot leave the file with mixed endings.
-		readme = replaceBlock(readme, renderSvelte4Support(profile)).replace(/\r\n/g, '\n');
-		writeFileSync(readmePath, readme);
-	}
-	const errors = validateSvelte4Profile(profile, readme, readFileSync(workflowPath, 'utf8'));
+	const errors = validateSvelte4Profile(profile, guide, readFileSync(workflowPath, 'utf8'));
 	if (errors.length) throw new Error(errors.join('\n'));
 	console.log(
 		'check-svelte-support: Svelte ' + profile.pkg.dependencies.svelte +
@@ -216,7 +170,7 @@ export function checkSvelte4Support({ write = false } = {}) {
 
 if (isScriptEntry(import.meta.url)) {
 	try {
-		checkSvelte4Support({ write: process.argv.includes('--write') });
+		checkSvelte4Support();
 	} catch (error) {
 		console.error('check-svelte-support FAILED: ' + (error instanceof Error ? error.message : String(error)));
 		process.exitCode = 1;

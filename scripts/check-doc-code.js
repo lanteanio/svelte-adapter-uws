@@ -15,7 +15,7 @@
  *                                   and API-checked, never copy-paste runnable
  *   fragment  / reviewed-fragment - does not parse standalone; requires an
  *                                   explicit marker with a reason
- *   command   / manual-command    - shell commands (bash, sh)
+ *   command   / manual-command    - shell commands (bash, sh, PowerShell)
  *   config    / manual-config     - configuration files (dockerfile, ini, nginx)
  *   output    / reviewed-output   - console/log output samples (plain, text)
  *
@@ -49,7 +49,31 @@ import { parse as parseYaml } from 'yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const markdown = new MarkdownIt({ html: true, linkify: true, typographer: false });
-const documents = ['README.md', 'docs/adapter-options.md', 'docs/coalesced-delivery.md', 'docs/plugins.md', 'docs/smooth-authority.md'];
+const documents = [
+	'README.md',
+	'docs/adapter-options.md',
+	'docs/authentication.md',
+	'docs/client.md',
+	'docs/clustering.md',
+	'docs/coalesced-delivery.md',
+	'docs/development.md',
+	'docs/docker.md',
+	'docs/environment.md',
+	'docs/hooks.md',
+	'docs/http.md',
+	'docs/installation.md',
+	'docs/performance.md',
+	'docs/platform.md',
+	'docs/plugins.md',
+	'docs/seeding.md',
+	'docs/smooth-authority.md',
+	'docs/svelte-4.md',
+	'docs/testing.md',
+	'docs/todo.md',
+	'docs/troubleshooting.md',
+	'docs/tuning.md',
+	'docs/websocket.md'
+];
 const COMPILER_CHANNEL = new Map([
 	['js', 'acorn'],
 	['ts', 'typescript'],
@@ -64,7 +88,7 @@ const LANGUAGE_ALIASES = new Map([
 	['shell', 'sh'],
 	['text', 'plain']
 ]);
-const COMMAND_LANGUAGES = new Set(['bash', 'sh']);
+const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'powershell']);
 const CONFIG_LANGUAGES = new Set(['dockerfile', 'ini', 'nginx']);
 const OUTPUT_LANGUAGES = new Set(['plain']);
 const PACKED_VERIFICATION = 'test/packed-readme-examples.test.js';
@@ -850,7 +874,7 @@ function main() {
 	}
 	const { classifications, channels, notRunnable } = summarize(blocks);
 	console.log(
-		'check-doc-code: ' + blocks.length + ' README fences classified; classes ' +
+		'check-doc-code: ' + blocks.length + ' documentation fences classified; classes ' +
 		Object.entries(classifications).map(([name, count]) => name + '=' + count).join(', ') +
 		'; channels ' + Object.entries(channels).map(([name, count]) => name + '=' + count).join(', ') +
 		'; not runnable ' + Object.entries(notRunnable).map(([name, count]) => name + '=' + count).join(', ')

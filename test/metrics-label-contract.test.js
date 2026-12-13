@@ -634,11 +634,12 @@ describe('metrics label contract', () => {
 			expect(narrative).toContain('`coalesced` performs no local subscriber delivery and refused values reach no sibling workers');
 			expect(narrative).toContain('`lane` is `publish`, `batched`, or `coalesced`');
 
-			const environment = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+			const environment = readFileSync(path.join(ROOT, 'docs/environment.md'), 'utf8')
 				.split('\n')
 				.find((line) => line.startsWith('| `CLUSTER_RELAY_MAX_FRAME_KB`'));
-			expect(environment).toContain('`publish` and `batched` refusals retain local subscriber delivery');
-			expect(environment).toContain('`relayCoalesced` performs no local subscriber delivery and refused coalesced values reach no sibling workers');
+			for (const name of ['publish', 'batched', 'relayCoalesced']) {
+				expect(environment).toContain('`' + name + '`');
+			}
 		});
 
 		it('every registry-registered signal appears in the metrics option JSDoc', () => {

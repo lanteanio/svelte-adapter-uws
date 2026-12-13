@@ -6,7 +6,7 @@ adapter's contract explicitly; a platform object's method presence does not
 identify its adapter.
 
 For `platform.now()`, `platform.monotonic()`, `platform.hlc()` and
-`platform.random`, see [Clocks, ordering and randomness](../README.md#clocks-ordering-and-randomness).
+`platform.random`, see [Clocks, ordering and randomness](./platform.md#clocks-ordering-and-randomness).
 
 - `PLATFORM_MEMBERS` remains the frozen inventory of all public uWS `Platform`
   names, including inherited and contextual members. `PlatformMember` is its

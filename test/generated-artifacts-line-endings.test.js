@@ -54,7 +54,8 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		const workflow = readFileSync(
 			fileURLToPath(new URL('../.github/workflows/test.yml', import.meta.url)), 'utf8'
 		);
-		for (const source of [asLf(readme), asCrlf(readme)]) {
+		const guide = readFileSync(new URL('../docs/svelte-4.md', import.meta.url), 'utf8');
+		for (const source of [asLf(guide), asCrlf(guide)]) {
 			expect(validateSvelte4Profile(profile, source, workflow)).toEqual([]);
 			expect(validateSvelte4Profile(profile, source.replaceAll('npm run smoke', 'npm run missing'), workflow))
 				.toContain('the published reproduce sequence is missing the step: npm run smoke');

@@ -322,7 +322,7 @@ see the [0.6 prerelease history](./docs/prereleases.md).
 
 ### Changed
 
-- A HEAD request no longer reads the response body: the body is cancelled unread, as when the client goes away early. A `ReadableStream` source must stop enqueueing once its `cancel()` runs; one that keeps enqueueing from a timer throws there and stops the process. See [Streamed response bodies](https://github.com/lanteanio/svelte-adapter-uws/blob/main/README.md#streamed-response-bodies).
+- A HEAD request no longer reads the response body: the body is cancelled unread, as when the client goes away early. A `ReadableStream` source must stop enqueueing once its `cancel()` runs; one that keeps enqueueing from a timer throws there and stops the process. See [Streamed response bodies](./docs/performance.md#streamed-response-bodies).
 - Request deduplication covers anonymous GET requests only. Concurrent HEAD requests each render.
 - An anonymous GET response is shared between concurrent requests only when its whole body is ready at once and is at most 512 KB. A body that waits on I/O (a page streaming a `load` promise, a file stream, a proxied `fetch()` body), an event stream, or a larger body streams to the request that rendered it, and the requests that waited render their own. These bodies go out chunked and without dynamic compression, where 0.5.11 buffered them whole and sent them compressed with a `Content-Length`.
 

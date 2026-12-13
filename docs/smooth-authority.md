@@ -2,7 +2,7 @@
 
 **Decision:** Use the authority drain result to deliver committed updates,
 acknowledgements and one-shot events. Each tick belongs to the application;
-[the Smooth overview](../README.md#smooth-prediction-and-reconciliation)
+[the Smooth overview](./plugins.md#smooth-prediction-and-reconciliation)
 describes prediction, pacing and client setup.
 
 ## Keep one command id sequence per owner

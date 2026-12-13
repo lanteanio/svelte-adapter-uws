@@ -38,7 +38,7 @@ describe('ecosystem translation contract', () => {
 		expect(packageJson.files).toContain('docs');
 		expect(packageFiles()).toContain('docs/translating.md');
 		expect(packageFiles()).toContain('docs/messages.v1.json');
-		expect(readme).toContain('[translation contract](./docs/translating.md)');
+		expect(readme).toContain('](./docs/translating.md)');
 		expect(registry.schemaVersion).toBe(1);
 		expect(registry.sourceLocale).toBe('en');
 		expect(registry.catalogOwner).toBe('application');

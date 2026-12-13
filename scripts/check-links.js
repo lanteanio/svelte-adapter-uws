@@ -6,10 +6,8 @@
  *
  * A dead anchor is invisible to every other gate in this repository and to the
  * author writing it - GitHub renders it as an ordinary link and silently does
- * nothing when it is clicked. The README carries several thousand lines and a
- * table of contents, its headings get reworded, and the links to them do not
- * move with them; one such link had been dead in the published README for some
- * time before this existed.
+ * nothing when it is clicked. A heading change can break links from several
+ * other guides even when the file itself still exists.
  *
  * The slug rule is GitHub's, reproduced exactly, because an approximation is
  * worse than nothing here: it either passes dead links or fails live ones. In

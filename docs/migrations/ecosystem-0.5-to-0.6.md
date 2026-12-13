@@ -1,7 +1,7 @@
 # Upgrade an application from 0.5.x to 0.6.x
 
 [migration index](../../MIGRATION.md) | [adapter guide](./0.5-to-0.6.md) |
-[compatibility table](../../README.md#version-compatibility)
+[compatibility table](../installation.md#version-compatibility)
 
 Save your current package manifest, lockfile and deployable application. If you
 use persistent storage, check the extensions guide and take any required

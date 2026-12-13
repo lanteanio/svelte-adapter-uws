@@ -4,14 +4,14 @@
 	"publishConfig": {
 		"tag": "next"
 	},
-	"description": "SvelteKit adapter for uWebSockets.js - high-performance C++ HTTP server with built-in WebSocket support",
+	"description": "Run SvelteKit on uWebSockets.js and serve pages and WebSockets on the same port.",
 	"author": "Kevin Radziszewski",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/lanteanio/svelte-adapter-uws.git"
 	},
-	"homepage": "https://github.com/lanteanio/svelte-adapter-uws#readme",
+	"homepage": "https://svelte-realtime.dev/docs/ecosystem/adapter",
 	"bugs": {
 		"url": "https://github.com/lanteanio/svelte-adapter-uws/issues"
 	},
@@ -396,7 +396,8 @@
 		"uwebsockets",
 		"uws",
 		"performance",
-		"websocket"
+		"websocket",
+		"realtime"
 	],
 	"devDependencies": {
 		"@arethetypeswrong/cli": "^0.18.5",

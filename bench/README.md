@@ -1,7 +1,7 @@
 # Benchmark reproduction index
 
-[README performance claims](../README.md#performance) |
-[deterministic CI budgets](../README.md#deterministic-ci-io-budgets) |
+[Performance measurements](../docs/performance.md#performance) |
+[deterministic CI budgets](../docs/performance.md#deterministic-ci-io-budgets) |
 [contributor verification](../CONTRIBUTING.md#what-to-run-before-you-propose-a-change)
 
 This directory contains repository-only performance experiments. It is not in
@@ -15,7 +15,7 @@ supposed to rewrite a source file or a committed golden.
 | Claim or question | Exact command | Output | Interpretation limit |
 | --- | --- | --- | --- |
 | HTTP adapter overhead by layer | `node bench/run.mjs` | requests/s, average and p99 latency, and deltas from bare uWS | Wall-clock, loopback, synthetic fixed responses; compare matched runs on one idle host. |
-| README HTTP and WebSocket comparison tables | `node bench/run-compare.mjs` | adapter/uWS/Node HTTP rows plus uWS/adapter/ws/socket.io delivery | Saturation on loopback is not an Internet workload or a general library ranking. Fan-out below the expected ratio means the sender outran delivery. |
+| HTTP and WebSocket comparison tables | `node bench/run-compare.mjs` | adapter/uWS/Node HTTP rows plus uWS/adapter/ws/socket.io delivery | Saturation on loopback is not an Internet workload or a general library ranking. Fan-out below the expected ratio means the sender outran delivery. |
 | WebSocket implementations only | `node bench/run-ws-only.mjs` | sent/received rates and fan-out ratio for four servers | Treat received messages/s with the fan-out ratio; sent rate alone is not throughput. |
 | Old versus optimized adapter WebSocket handler | `node bench/run-ws-compare.mjs` | old/current delivered messages/s | Historical code copies isolate one change; they are not supported server implementations. |
 | Anonymous SSR render deduplication | `node bench/run-dedup.mjs` | renders per 200-request burst and reduction ratio | Proves same-key coalescing under the fixture's 5 ms delay, not end-user latency or personalized-route safety. |
@@ -24,7 +24,7 @@ supposed to rewrite a source file or a committed golden.
 | Cursor binary decode claims | `node bench/micro-wire-decode.mjs` | JSON/v1/v2 bytes and median decode nanoseconds | CPU microbenchmark after warm-up; it excludes network, rendering, and compression. |
 | Cursor encode/fan-out crossover | `node bench/encode-crossover.mjs` | per-subscriber CPU ratios and bytes/frame | A synthetic steady-state room; choose wire policy from CPU and bytes together, not one column. |
 | Real compressed wire-size claims | `node bench/ws-compression-ab.mjs` | raw and TCP-observed bytes/frame for binary and JSON | Local negotiated permessage-deflate; proxy, TLS, dictionary history, and application payloads can change the result. |
-| Smooth replay cost quoted in the README | `node bench/35-smooth-replay-ab.mjs` | nanoseconds per acknowledgement and replayed command | Pure steady-state predictor work; excludes transport and rendering. |
+| Smooth replay cost | `node bench/35-smooth-replay-ab.mjs` | nanoseconds per acknowledgement and replayed command | Pure steady-state predictor work; excludes transport and rendering. |
 | CRDT merge/flush/compaction claims | `node bench/micro-crdt-apply.mjs` | nanoseconds/op, flush bytes, and explicit gates | Synthetic Yjs documents; data shape and edit locality matter in applications. |
 | Accept-Encoding decision inside the static and single-chunk SSR lanes | `node bench/38-content-coding-lanes-ab.mjs` | requests/s and p99 per arm under a browser's Accept-Encoding, one route per arm, alternating every round: the replaced substring test, the shipped weighted decision, and the shipped decision loaded a second time as the control, for each lane; plus the built `serveStatic` when the fixture is built | Both lanes are transcriptions of the shipped 200 paths with only the selection swapped; read each arm against its lane's control, and treat a delta inside the control's spread as noise. Loopback saturation on synthetic bodies, not a page's real cost. |
 | Request-framing guard ahead of the built static lane | `node bench/39-request-framing-guard-ab.mjs` | requests/s per arm serving one asset through the built `serveStatic`, alternating every round: no guard, the shipped one-lookup guard, both framing headers, a walk of the header list, that walk with a length gate, and no guard a second time as the control | Only the walk sees a framing header sent empty or twice, and it costs about 8% of every asset request across both runs recorded in the file, so one lookup runs in front of every route and those two shapes are refused only where the whole header set is read and acted on. The two lookup arms are within a few percent of each other and of the control, so read them as a pair rather than apart. Read any arm inside the control's drift as unchanged. Loopback saturation on one asset, not a page's real cost. |
@@ -176,7 +176,7 @@ new profile cannot arrive undocumented.
 - Prefer an alternating A/B runner and report median plus variation. One fast
   sample is not evidence.
 - A result inside the baseline's variation is inconclusive. Do not relabel it
-  as a win, and do not compare rounded README numbers to a new raw run.
+  as a win, and do not compare rounded reference numbers to a new raw run.
 - Throughput without delivery, fan-out, error, backpressure, or recovery checks
   can reward dropped work. Keep every integrity line from stdout.
 - Pure and deterministic profiles answer algorithm questions; live profiles

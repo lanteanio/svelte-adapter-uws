@@ -12,7 +12,7 @@ const PACKAGE = JSON.parse(read('package.json'));
 
 describe('the protocol conformance destination', () => {
 	it('is reachable from each parent and routes back to the normative surface', () => {
-		expect(README).toContain('[protocol conformance](./docs/protocol-conformance.md)');
+		expect(README).toContain('](./docs/protocol-conformance.md)');
 		expect(PROTOCOL).toContain('[conformance index](./docs/protocol-conformance.md)');
 		expect(VECTORS).toContain('[conformance index](../docs/protocol-conformance.md)');
 		expect(CONFORMANCE).toContain('[wire protocol](../PROTOCOL.md)');
@@ -68,7 +68,7 @@ describe('the protocol conformance destination', () => {
 });
 
 describe('the benchmark reproduction destination', () => {
-	it('maps the README claims to commands, outputs, and interpretation limits', () => {
+	it('maps performance claims to commands, outputs, and interpretation limits', () => {
 		for (const command of [
 			'node bench/run.mjs',
 			'node bench/run-compare.mjs',
@@ -101,8 +101,8 @@ describe('the benchmark reproduction destination', () => {
 	it('keeps development tooling repository-only and links it through a stable source route', () => {
 		expect(PACKAGE.files).not.toContain('bench');
 		expect(packageFiles().some((relative) => relative.startsWith('bench/'))).toBe(false);
-		expect(README).toContain('https://github.com/lanteanio/svelte-adapter-uws/blob/dev/bench/README.md');
-		expect(README).not.toContain('](./bench/README.md)');
+		expect(read('docs/performance.md')).toContain('https://github.com/lanteanio/svelte-adapter-uws/blob/dev/bench/README.md');
+		expect(read('docs/performance.md')).not.toContain('](../bench/README.md)');
 		expect(documentationFiles()).toContain('bench/README.md');
 	});
 });

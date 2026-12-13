@@ -182,9 +182,8 @@ and has no config:
   fixture's generated `test/fixture/build*` output, which the suite's global
   setup produces in every clone, is the one untracked target a test may
   import.
-- **check-svelte-support** - the published Svelte support row is generated from
-  the locked Svelte 4 fixture's own metadata, so the claim and the tested tuple
-  cannot disagree.
+- **check-svelte-support** - checks the Svelte 4 fixture lockfile, its
+  [setup commands](./docs/svelte-4.md) and the CI steps that run them.
 - **generate-error-reference --check** - every emitted diagnostic has a stable
   id and a `docs/errors.md` entry naming cause, consequence, recovery and next
   action. The check compares IDs, prefixes and links against the runtime registry.
@@ -194,7 +193,7 @@ and has no config:
   `${{ }}` expression in the `run:` or `shell:` of any step, or in a run
   default, of every workflow in `.github/workflows`: pass the value through
   `env:` and read it as a variable.
-- **check-doc-code** - every README fence is classified, and every fence
+- **check-doc-code** - the examples in the README and reference guides are classified, and every fence
   claiming to be runnable is executed against the packed tarball.
 - **check-operations-pack** - the versioned operations corpus is complete and
   its local links resolve.

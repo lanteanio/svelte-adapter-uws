@@ -1,0 +1,80 @@
+# Development, Preview & Production
+
+[Package overview](../README.md) | [Public entry points](./entry-points.md)
+
+## WebSocket development (requires the Vite plugin)
+
+The Vite plugin is required for WebSocket support in both dev and production (see [Step 2](./websocket.md#step-2-add-the-vite-plugin-required)). It spins up a `ws` WebSocket server alongside Vite's dev server, so the client protocol and `event.platform` API are available during development.
+
+It is a behavioural implementation of those contracts, not the production handler: it runs on `ws` and does not exercise the built uWS artifact, worker/cluster lifecycle, TLS, upgrade admission, or build-time option substitution. Security-sensitive runtime tests should also boot the built fixture; a passing dev-server test alone is not production evidence.
+
+Handler replacements serialize socket close, shutdown and initialization; see [Development lifecycle](./development-lifecycle.md) for resource ownership and timeout behavior.
+
+Inbound message size does match production: both default to 1 MiB. The Vite plugin has a separate size limit. Repeat a custom production ceiling as `uws({ maxPayloadLength: 64 * 1024 })`; `platform.maxPayloadLength` reports the exact limit the dev server enforces.
+
+When your `hooks.ws` file changes, the plugin reloads the handler and closes existing connections so they reconnect with the new code, avoiding a manual dev-server restart.
+
+If `init` throws or rejects in development and cleanup succeeds, the next authentication POST or WebSocket upgrade after a one-second delay retries initialization. Repeated failures double the delay up to 30 seconds.
+
+In development, unpinned `allowedOrigins: 'same-origin'` checks the host of WebSocket upgrades and authentication requests against Vite's configured host policy, including localhost, its subdomains, and IP literals. If a custom development hostname falls outside this policy, add it to `server.allowedHosts` even if the HTTPS page already loads, or set `ORIGIN` to pin the canonical origin.
+
+`devSkipOriginCheck: true` skips the host policy on both routes and the origin check on WebSocket upgrades. The authentication route uses `authPathRequireOrigin` for its origin check.
+
+The dev server also serves a built-in, loopback-only diagnostics dashboard at `/__uws/dashboard` - live connections, topics, presence, pressure, and versions over Server-Sent Events, with a downloadable static report for bug reports. See [docs/dev-dashboard.md](./dev-dashboard.md) for the access-control design, the `dashboard` plugin option, and the extension-section registry.
+
+**vite.config.ts**
+
+```ts
+import adapter from "svelte-adapter-uws";
+import { sveltekit } from "@sveltejs/kit/vite";
+import uws from "svelte-adapter-uws/vite";
+
+export default {
+  plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()],
+};
+```
+
+## `npm run preview` - WebSockets don't work
+
+SvelteKit's preview server is Vite's built-in HTTP server. It doesn't know about uWebSockets.js or WebSocket upgrades. Your HTTP routes and SSR will work, but **WebSocket connections will fail**.
+
+After building, run `ORIGIN=http://localhost:3000 node build` to test WebSockets locally.
+
+## Production runtime (built uWS artifact)
+
+For a local WebSocket server, pin the origin to the browser URL.
+
+```bash
+npm run build
+ORIGIN=http://localhost:3000 node build
+```
+
+If you change the port, update the origin too.
+
+```bash
+PORT=8080 HOST=0.0.0.0 ORIGIN=http://localhost:8080 node build
+```
+
+Or with TLS:
+
+```bash
+SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 node build
+```
+
+## TypeScript setup
+
+Add the platform type to your `src/app.d.ts`:
+
+```ts
+import type { Platform as AdapterPlatform } from "svelte-adapter-uws";
+
+declare global {
+  namespace App {
+    interface Platform extends AdapterPlatform {}
+  }
+}
+
+export {};
+```
+
+Now `event.platform.publish()`, `event.platform.topic()`, etc. are fully typed.

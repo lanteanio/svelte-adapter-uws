@@ -69,7 +69,7 @@ overwrite cannot support a promised deletion time.
 
 **Transfer/recipient posture:** Depends on deployment region, hosting, proxy, and downstream recipients.
 
-**Implementation evidence:** `svelte-adapter-uws:README.md#websocket-handler-hooksws`, `svelte-adapter-uws:src/runtime/handler.js`.
+**Implementation evidence:** `svelte-adapter-uws:./hooks.md#websocket-handler-hooksws`, `svelte-adapter-uws:src/runtime/handler.js`.
 
 ### browser-connection-resume
 
@@ -247,7 +247,7 @@ overwrite cannot support a promised deletion time.
 
 **Transfer/recipient posture:** Redis provider and every subscribed application instance receive the routed identifiers/events.
 
-**Implementation evidence:** `svelte-adapter-uws:README.md#presence`, `svelte-adapter-uws-extensions:src/redis/presence.js`, `svelte-adapter-uws-extensions:src/redis/groups.js`, `svelte-adapter-uws-extensions:src/redis/cursor.js`.
+**Implementation evidence:** `svelte-adapter-uws:./plugins.md#presence`, `svelte-adapter-uws-extensions:src/redis/presence.js`, `svelte-adapter-uws-extensions:src/redis/groups.js`, `svelte-adapter-uws-extensions:src/redis/cursor.js`.
 
 ### logs-metrics-and-traces
 

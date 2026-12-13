@@ -6,7 +6,7 @@ This is the adapter-owned machine-readable contract exposed as
 `svelte-adapter-uws/observability`. It defines the fields a conforming
 structured event or log may use and the complete adapter metric inventory.
 Sibling packages can consume and validate this schema; they retain ownership of
-their own signal inventories. See the [package README](../README.md#cluster-wide-metrics)
+their own signal inventories. See the [metrics reference](./adapter-options.md#cluster-wide-metrics)
 for runtime setup and the [reference queries](../examples/observability/queries.md).
 
 A schema-version change is required before removing a field, changing a unit,

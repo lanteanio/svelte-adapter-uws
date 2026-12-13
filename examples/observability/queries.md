@@ -1,6 +1,6 @@
 # Reference queries
 
-These assume you scrape [`platform.metricsSnapshot()`](../../README.md#cluster-wide-metrics),
+These assume you scrape [`platform.metricsSnapshot()`](../../docs/adapter-options.md#cluster-wide-metrics),
 which returns one already-merged document for one deployment target. Add the scrape target
 label `adapter="svelte-adapter-uws"`; the rules correlate each adapter target with its own
 `up` series. Preserve job, instance, cluster and other external labels. A global `sum()`

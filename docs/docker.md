@@ -1,0 +1,47 @@
+# Deploying with Docker
+
+[Package overview](../README.md) | [Public entry points](./entry-points.md)
+
+uWebSockets.js is a native C++ addon, so your Docker image needs to match the platform it was compiled for. Build inside the container to be safe.
+
+```dockerfile
+FROM node:22-trixie-slim AS build
+
+# The pinned HTTPS archive needs no Git client or native compiler.
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+
+# Runtime stage - keep the same glibc >= 2.38 family as the build stage.
+FROM node:22-trixie-slim
+
+WORKDIR /app
+COPY --from=build /app/build build/
+COPY --from=build /app/node_modules node_modules/
+COPY package.json .
+
+EXPOSE 3000
+CMD ["node", "build"]
+```
+
+With TLS:
+
+```dockerfile
+CMD ["sh", "-c", "SSL_CERT=/certs/cert.pem SSL_KEY=/certs/key.pem node build"]
+```
+
+With environment variables:
+
+```bash
+docker run -p 3000:3000 \
+  -e PORT=3000 \
+  -e ORIGIN=https://example.com \
+  my-app
+```
+
+> **Important:** Use Debian Trixie or Ubuntu 24.04+ based images (glibc >= 2.38). Bookworm-based images (`node:*-slim`, `node:*-bookworm`) ship glibc 2.36 which is too old for uWebSockets.js. Don't use Alpine either - uWebSockets.js binaries are compiled against glibc, not musl.

@@ -11,8 +11,8 @@ export type { WebSocket } from 'uWebSockets.js';
 /**
  * ## Environment variables (runtime)
  *
- * See [Environment variables](../README.md#environment-variables) in the
- * package README for runtime settings, defaults and `envPrefix` behavior.
+ * See [Environment variables](../docs/environment.md#environment-variables) in the
+ * runtime guide for environment settings, defaults and `envPrefix` behavior.
  *
  * ### Multi-core clustering
  *
