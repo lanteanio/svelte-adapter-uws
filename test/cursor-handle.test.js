@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { WIRE_REVISION } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 
 class MockWebSocket {
 	static CONNECTING = 0;

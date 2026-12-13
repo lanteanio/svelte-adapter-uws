@@ -11,8 +11,8 @@
  * The socket here is a deliberately minimal protocol client, not a port of
  * client.js:
  *
- *   - A matching welcome must precede all traffic on this socket. The
- *     worker reports wire mismatches to the page that owns it.
+ *   - A welcome naming another wire revision, or none, ends this socket. The
+ *     worker reports the mismatch to the page that owns it.
  *   - `hello` advertises cursor codecs and liveness. Without 'batch'
  *     the server never sends batch envelopes here, and without 'lease' flow
  *     control never activates - this socket's egress is a throttled viewport
@@ -54,7 +54,8 @@
  */
 
 import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
-import { parseBinaryFrame, parseWireWelcome, WIRE_REVISION } from '../../runtime/wire.js';
+import { parseBinaryFrame } from '../../runtime/wire.js';
+import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
@@ -74,6 +75,7 @@ const TOPIC_PREFIX = '__cursor:';
 const RECONNECT_BASE_MS = 3000;
 const RECONNECT_MAX_MS = 300000;
 const PROBE_TIMEOUT_MS = 15000;
+const WELCOME_GRACE_MS = 1000;
 const SERVER_TIMEOUT_MS = 150000;
 const VIEWPORT_WIRE_MIN_INTERVAL_MS = 100;
 const MAX_FRAME_BYTES = 1048576;
@@ -348,7 +350,7 @@ export function attachCursorWorker(scope) {
 		negotiated = false;
 		sock.binaryType = 'arraybuffer';
 		function refuseWelcome(revision) {
-			if (ws !== sock || negotiated) return;
+			if (ws !== sock) return;
 			const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 			closeSocket();
 			scheduleReconnect();
@@ -361,14 +363,21 @@ export function attachCursorWorker(scope) {
 		}
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
-			idleTimer = setTimer(() => refuseWelcome(null), PROBE_TIMEOUT_MS);
+			idleTimer = setTimer(admit, WELCOME_GRACE_MS);
 		};
+		// The adapter sends welcome first. Anything else comes from a custom
+		// server speaking the base JSON protocol. Steady-state decoding needs
+		// no revision check.
 		sock.onmessage = (ev) => {
 			if (ws !== sock) return;
-			const revision = parseWireWelcome(ev.data)?.wireRevision;
-			if (revision !== WIRE_REVISION) return refuseWelcome(revision);
-			// Hand off once. Steady-state decoding needs no revision check.
+			const welcome = parseWireWelcome(ev.data);
+			if (welcome && welcome.wireRevision !== WIRE_REVISION) return refuseWelcome(welcome.wireRevision);
 			sock.onmessage = (event) => { if (ws === sock) handleWireMessage(event.data); };
+			admit();
+			if (!welcome && ws === sock) handleWireMessage(ev.data);
+		};
+		function admit() {
+			if (phase !== 'running' || ws !== sock || negotiated) return;
 			negotiated = true;
 			clearIdle();
 			if (reportedMismatch) {
@@ -399,7 +408,7 @@ export function attachCursorWorker(scope) {
 			viewportWireSig = '';
 			viewportWireAt = 0;
 			sendViewportWire();
-		};
+		}
 		sock.onclose = (ev) => {
 			if (ws !== sock) return;
 			ws = null;

@@ -8,7 +8,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-import { buildBinaryFrame, wireIdAnnounce, WIRE_REVISION } from '../src/runtime/wire.js';
+import { buildBinaryFrame, wireIdAnnounce } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
 import { isLivenessProbe, LIVENESS_CAP } from '../src/runtime/handler/liveness.js';
 import { resumedFrame } from '../src/runtime/utils/resume-authorization.js';

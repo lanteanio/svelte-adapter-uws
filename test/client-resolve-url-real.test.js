@@ -66,7 +66,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			wss.handleUpgrade(req, socket, head, (ws) => {
 				ws._ticket = ticket;
 				connectedSockets.push(ws);
-				ws.send(JSON.stringify({ type: 'welcome', sessionId: 'sess-' + connectedSockets.length }));
+				ws.send(JSON.stringify({ type: 'welcome', wireRevision: 1, sessionId: 'sess-' + connectedSockets.length }));
 				ws.on('message', (raw) => {
 					const msg = JSON.parse(raw.toString());
 					if (msg.type === 'subscribe' && msg.ref !== undefined) {

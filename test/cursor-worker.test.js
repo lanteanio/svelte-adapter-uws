@@ -12,7 +12,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { attachCursorWorker, CURSOR_SUBPROTOCOL } from '../src/plugins/cursor/cursor-worker.js';
 import { CURSOR_LANE_SUBPROTOCOL } from '../src/runtime/utils.js';
-import { buildBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import {
 	encodeCursor,
 	CursorEncodeDict,
@@ -142,11 +143,7 @@ describe('handshake', () => {
 	it.each([
 		['old welcome', JSON.stringify({ type: 'welcome', sessionId: 's' }), null],
 		['new welcome', JSON.stringify({ type: 'welcome', sessionId: 's', wireRevision: WIRE_REVISION + 1 }), WIRE_REVISION + 1],
-		['invalid version', JSON.stringify({ type: 'welcome', sessionId: 's', wireRevision: String(WIRE_REVISION) }), null],
-		['invalid welcome', JSON.stringify({ type: 'welcome', wireRevision: WIRE_REVISION }), null],
-		['catalog first', JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [{ key: 'a', user: {} }] }), null],
-		['binary first', new ArrayBuffer(16), null],
-		['invalid JSON', '{', null]
+		['invalid version', JSON.stringify({ type: 'welcome', sessionId: 's', wireRevision: String(WIRE_REVISION) }), null]
 	])('refuses a first frame with %s and backs off until a compatible welcome', (_label, data, serverRevision) => {
 		const { scope, ctrl, sock } = boot({ subscribeBase: true });
 		for (let i = 0; i < 2; i++) {
@@ -170,16 +167,31 @@ describe('handshake', () => {
 		expect(scope.posted.at(-1).msg).toEqual({ type: 'wire-mismatch', topic: 't', wireMismatch: null });
 	});
 
-	it('recycles a socket missing its first welcome without sending application frames', () => {
-		const { scope, sock } = boot();
+	it('serves a custom server that never sends a welcome', () => {
+		const { ctrl, sock } = boot();
 		const silent = sock();
 		silent.open(false);
-		vi.advanceTimersByTime(15000);
-		expect(silent.readyState).toBe(3);
 		expect(silent.sent).toEqual([]);
-		expect(scope.posted.at(-1).msg.wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
-		vi.advanceTimersByTime(5000);
-		expect(sockets).toHaveLength(2);
+		vi.advanceTimersByTime(1000);
+		expect(sentJson(silent).map((msg) => msg.type)).toEqual(['hello', 'cursor-snapshot']);
+		silent.message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [{ key: 'a', user: {} }] }));
+		expect(ctrl._state.userMap.size).toBe(1);
+	});
+
+	it('reads a first frame that is not a welcome, and nothing after a late incompatible one', () => {
+		const first = boot();
+		first.sock().open(false);
+		first.sock().message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [{ key: 'a', user: {} }] }));
+		expect(first.ctrl._state.userMap.size).toBe(1);
+		const slow = boot();
+		const late = slow.sock();
+		late.open(false);
+		vi.advanceTimersByTime(1000);
+		late.message(JSON.stringify({ type: 'welcome', sessionId: 's' }));
+		late.message(JSON.stringify({ topic: '__cursor:t', event: 'catalog', data: [{ key: 'a', user: {} }] }));
+		expect(late.readyState).toBe(3);
+		expect(slow.ctrl._state.userMap.size).toBe(0);
+		expect(slow.scope.posted.at(-1).msg.wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
 	});
 
 	it('waits for its own matching base acknowledgement and reauthorizes on reconnect', () => {

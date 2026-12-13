@@ -1,7 +1,7 @@
 /** Cursor stores, movement and optional canvas rendering. */
 
 import { on, status } from '../../client.js';
-import { clientConnection, reloadForWireRevision } from '../../client-connection.js';
+import { clientConnection, followWireRevision } from '../../client-connection.js';
 import { monotonicNow, microtask } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -358,7 +358,7 @@ function cursorOnCanvas(topic, options) {
 		if (msg.type === 'wire-mismatch' && msg.topic === topic) {
 			const revision = msg.wireMismatch?.serverRevision ?? null;
 			wireMismatch.set(msg.wireMismatch);
-			if (host.activeSink === workerSink) reloadForWireRevision(revision);
+			if (host.activeSink === workerSink) followWireRevision(revision);
 			return;
 		}
 		if (msg.type === 'roster' && Array.isArray(msg.users)) {

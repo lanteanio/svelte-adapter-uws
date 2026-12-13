@@ -135,7 +135,7 @@
         "maxPayloadLength": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "caps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       },
-      "required": ["type", "sessionId"]
+      "required": ["type", "wireRevision", "sessionId"]
     },
     "reconnect": {
       "description": "Server -> client drain advisory: the node is draining/restarting and asks the client to reconnect on a jittered schedule in [afterMs, afterMs+windowMs), so a fleet does not stampede the replacement. Additive and unknown-type-safe (an old client ignores it).",

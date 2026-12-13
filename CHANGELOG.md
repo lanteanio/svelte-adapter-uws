@@ -20,9 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- [Mixed versions](./docs/wire-compatibility.md) now expose a wire mismatch
-  through the failure store. An older tab reloads once where possible. Tabs
-  running next.99 receive close code 1008 and need a manual refresh.
+- Client and server now compare their wire revision when they connect, so
+  [builds with different formats](./docs/wire-compatibility.md) never read each
+  other's data. An older tab reloads its page once. A newer tab retries until
+  it reaches a matching server. The failure store names both revisions in
+  `wireMismatch`. Tabs running next.99 are closed with code 1008 and need a
+  manual refresh. A custom server that sends `welcome` to the bundled client
+  must include `"wireRevision":1`, also in tests.
 
 - Upgrade metrics now include live handshake counts, configured limits
   and recovery after a capacity refusal on the server and in tests.

@@ -9,16 +9,20 @@ format need no reload.
 | What the tab sees | What it does |
 | --- | --- |
 | The server speaks the same revision | Opens and clears the previous failure. |
-| The server speaks a newer revision | Tries one full page reload. A cached page that still has the old client keeps retrying with backoff. |
+| The server speaks a newer revision | Reloads the page once. A cached page that still has the old client keeps retrying with backoff. |
 | The server speaks an older revision or sends a welcome without one | Retries with backoff, without a reload. |
-| The server stays silent | The connection attempt times out and follows the normal retry policy. |
+| A custom server starts with another frame, or sends nothing for a second | Opens and speaks the base JSON protocol. |
 
-The browser records the reload in session storage before navigating. The
-guard is shared by connections in a tab running the same client revision.
-If the tab cannot store it, the client only retries. A reload can discard
-unsaved page state. Keep retry limits in mind if you override
-`maxReconnectAttempts`. Serve fresh HTML on reload and deploy the client
-and server together.
+The browser records the reload in session storage before navigating, so a
+reload that brings back the same client is not repeated. During a rolling
+deployment a reload can land on an old replica. The tab works there, and may
+reload again when that replica goes away, at most once a minute. All
+connections of the tab share this guard. If the tab cannot store it, the
+client only retries.
+
+A reload can discard unsaved page state. Keep retry limits in mind if you
+override `maxReconnectAttempts`. Serve fresh HTML on reload and deploy the
+client and server together.
 
 ## Showing a notice
 
@@ -46,17 +50,23 @@ or when the handle is destroyed.
 
 ## Upgrading from 0.6.0-next.99
 
-That client predates the reload guard. The server recognizes its
-unversioned `hello` and closes with code 1008 before negotiating codecs.
-The old tab can briefly show `open`, then reports `failed` with a terminal
-close. Refresh the page to load the new client. Reconnecting with the same
-bundle cannot upgrade it.
+That client contains no reload. The server recognizes its `hello` and
+closes with code 1008 before negotiating codecs. The old tab briefly shows
+`open`, then `failed` with the reason `Incompatible wire revision`, and
+stops retrying. Refresh the page to load the new client. Earlier 0.6
+prereleases are refused the same way when they loaded the presence or Smooth
+client.
 
-Plain WebSocket clients still work without a library handshake. Until
-next.99 sends its first hello, the server cannot distinguish it from such
-a client. A server open hook can send an initial event and an old tab's open
-callback can send before the refusal. Do not rely on the refusal to suppress
-that traffic. Keep those initial messages compatible during this upgrade.
-The current bundled client sends its version before notifying open listeners.
+An old tab notifies its open listeners before it sends `hello`, so your
+`message` hook can still receive what those listeners send, and the tab
+receives what your `open` hook sends. Until `hello` the server only sends
+the JSON form of an event, which both versions read the same way, so the tab
+shows no wrong data. If your own messages changed in the same deployment,
+keep those first ones readable for old tabs.
 
-For custom clients, see [connection setup](../PROTOCOL.md).
+## Custom clients and servers
+
+A plain WebSocket client needs no handshake and no revision. A custom server
+for the bundled client either sends no `welcome` or names its `wireRevision`
+there. That includes hand-written servers in tests. See
+[connection setup](../PROTOCOL.md#2-connection-lifecycle).

@@ -192,7 +192,7 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 	});
 
 	it('the validator itself discriminates (a valid frame is not accepted as the wrong def)', () => {
-		const welcome = { type: 'welcome', sessionId: 'x' };
+		const welcome = { type: 'welcome', wireRevision: 1, sessionId: 'x' };
 		expect(isValid(root.$defs.welcome, welcome)).toBe(true);
 		expect(isValid(root.$defs.subscribed, welcome)).toBe(false);
 	});

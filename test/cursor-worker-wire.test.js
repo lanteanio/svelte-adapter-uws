@@ -15,7 +15,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
-import { parseBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import {
 	decodeCursor,
 	CursorDecodeDict,

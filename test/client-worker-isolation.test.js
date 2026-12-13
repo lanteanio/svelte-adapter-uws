@@ -27,15 +27,17 @@ import * as client from ${client};
 import { setRuntimeEnv } from ${runtime};
 import { setSubscriptionAccountingHook } from ${symbols};
 it('owns an open mock singleton and injected timers', () => {
+	let socket;
 	class Socket {
 		static CONNECTING = 0; static OPEN = 1;
-		constructor() { this.readyState = 1; }
+		constructor() { this.readyState = 1; socket = this; }
 		send() {}
 		close() { this.readyState = 3; }
 	}
 	globalThis.WebSocket = Socket;
 	setRuntimeEnv({ timers: { set: () => null, setInterval: () => null, setImmediate: () => null, clear() {}, clearInterval() {} } });
 	const connection = client.connect({ url: 'ws://mock.invalid/ws' });
+	socket.onmessage({ data: '{"type":"welcome","wireRevision":1,"sessionId":"mock"}' });
 	expect(connection.send({ kind: 'mock' })).toBe(true);
 	setSubscriptionAccountingHook(() => {});
 	globalThis[Symbol.for('adapter-uws.derived-topic-prefixes')].add('previous-file:');

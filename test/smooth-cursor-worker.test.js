@@ -9,7 +9,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
-import { buildBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import {
 	encodeCursor,
 	CursorTimeEncodeDict,

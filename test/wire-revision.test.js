@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { connect } from '../src/client.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
-import { WIRE_REVISION } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import { createTestServer } from '../src/testing.js';
+import { CursorDecodeDict, CursorEncodeDict, CursorStreamEncodeDict, CursorTimeEncodeDict, decodeCursor, encodeCursor } from '../src/plugins/cursor/codec.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 let connection;
@@ -112,6 +113,28 @@ it('reloads a stale tab only once across alternating newer replicas', async () =
 	expect(sockets).toHaveLength(3);
 });
 
+it('reloads again, at most once a minute, after the tab reached a matching replica', async () => {
+	start();
+	sockets.at(-1).welcome(WIRE_REVISION + 1);
+	expect(location.reload).toHaveBeenCalledOnce();
+	// The reload landed on an old replica, which answers until it is replaced.
+	await vi.advanceTimersByTimeAsync(100);
+	sockets.at(-1).welcome(WIRE_REVISION);
+	sockets.at(-1).close();
+	await vi.advanceTimersByTimeAsync(100);
+	sockets.at(-1).welcome(WIRE_REVISION + 1);
+	expect(location.reload).toHaveBeenCalledOnce();
+	await vi.advanceTimersByTimeAsync(60000);
+	sockets.at(-1).welcome(WIRE_REVISION + 1);
+	expect(location.reload).toHaveBeenCalledTimes(2);
+	// A page that still brings back this client never reloads by itself.
+	for (let i = 0; i < 12; i++) {
+		await vi.advanceTimersByTimeAsync(30000);
+		if (sockets.at(-1).readyState === 1) sockets.at(-1).welcome(WIRE_REVISION + 1);
+	}
+	expect(location.reload).toHaveBeenCalledTimes(2);
+});
+
 it('retries without reloading if the tab cannot store the guard', async () => {
 	start();
 	sessionStorage.setItem = () => { throw new Error('unavailable'); };
@@ -121,17 +144,39 @@ it('retries without reloading if the tab cannot store the guard', async () => {
 	expect(sockets).toHaveLength(2);
 });
 
-it('never dispatches data in place of a welcome and times out a silent open transport', async () => {
+it.each(['first frame', 'silence'])('opens for a custom server without a welcome (%s)', async cue => {
 	const { statuses, received } = start();
-	sockets[0].deliver({ topic: 'news', event: 'add', data: 42 });
+	const [socket] = sockets;
+	connection.sendQueued({ type: 'queued' });
+	socket.onopen();
+	expect(statuses.at(-1)).toBe('connecting');
+	if (cue === 'silence') await vi.advanceTimersByTimeAsync(1000);
+	socket.deliver({ topic: 'news', event: 'add', data: 42 });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(statuses.at(-1)).toBe('open');
+	expect(received).toEqual([42]);
+	expect(socket.sent[0].type).toBe('hello');
+	expect(socket.sent).toContainEqual({ type: 'queued' });
+});
+
+it('drops a connection whose incompatible welcome arrives late, before reading its data', async () => {
+	const { statuses, failures, received } = start();
+	const [socket] = sockets;
+	socket.onopen();
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(statuses.at(-1)).toBe('open');
+	socket.welcome(undefined);
+	socket.deliver({ topic: 'news', event: 'add', data: 42 });
+	expect(socket.readyState).toBe(3);
+	expect(statuses.at(-1)).toBe('disconnected');
+	expect(failures.at(-1).wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
 	expect(received).toEqual([]);
-	await vi.advanceTimersByTimeAsync(15100);
-	expect(sockets[1].readyState).toBe(3);
-	expect(statuses).not.toContain('open');
 });
 
 it.runIf(hasUWS).each([
 	{ type: 'hello', caps: ['batch', 'seq.epoch:1'] },
+	{ type: 'hello', caps: ['batch', 'lease', 'presence.protocol:1', 'presence.protocol:2'] },
+	{ type: 'hello', caps: ['batch', 'lease', 'wire.ingress:1', 'smooth.protocol:1'] },
 	{ type: 'hello', caps: [], wireRevision: WIRE_REVISION + 1 }
 ])('refuses an incompatible hello before handling the following subscription (%j)', async hello => {
 	const subscribe = vi.fn();
@@ -148,4 +193,57 @@ it.runIf(hasUWS).each([
 	} finally {
 		await server.close();
 	}
+});
+
+it.runIf(hasUWS).each([
+	{ type: 'hello', caps: ['batch'] },
+	{ type: 'hello', caps: ['batch', 'lease', 'game.fanout:1'] },
+	{ type: 'hello', caps: ['cursor.protocol:1', 'cursor.protocol:2', 'liveness:1'] },
+	{ type: 'hello', caps: ['presence.protocol:1'] },
+	null
+])('keeps a plain client without a revision connected (%j)', async hello => {
+	const server = await createTestServer({ handler: {
+		open: (ws, { platform }) => { platform.send(ws, 'hi', 'set', 1); },
+		message: (ws, { msg, platform }) => { platform.send(ws, 'echo', 'set', msg); }
+	} });
+	const socket = new WebSocket(server.wsUrl);
+	try {
+		const topics = new Map();
+		socket.onmessage = ({ data }) => { const frame = JSON.parse(data); topics.set(frame.type ?? frame.topic, frame); };
+		await new Promise(resolve => { socket.onopen = resolve; });
+		socket.send(JSON.stringify({ type: 'early' }));
+		if (hello) socket.send(JSON.stringify(hello));
+		socket.send(JSON.stringify({ type: 'subscribe', topic: 'news', ref: 1 }));
+		await vi.waitFor(() => expect(topics.has('subscribed')).toBe(true));
+		server.platform.publish('news', 'add', 42);
+		await vi.waitFor(() => expect(topics.get('news')?.data).toBe(42));
+		expect(topics.get('hi').data).toBe(1);
+		expect(topics.get('echo').data).toEqual({ type: 'early' });
+		expect(socket.readyState).toBe(1);
+	} finally {
+		socket.close();
+		await server.close();
+	}
+});
+
+// The dedicated cursor socket of 0.6.0-next.99 sends no revision and stays
+// connected, so its frames keep the bytes that client reads.
+it.each([
+	[1, null, ['040161077b226e223a317d', '0101613fc0000040000000', '02020161400000004020000001624040000040800000', '030161']],
+	[2, CursorEncodeDict, ['04010161077b226e223a317d', '010101613fc0000040000000', '020201016140000000402000000101624040000040800000', '03010161']],
+	[3, CursorTimeEncodeDict, ['0400000161077b226e223a317d', '01f807023fc0000040000000', '021002024000000040200000000101624040000040800000', '0302']],
+	[4, CursorStreamEncodeDict, ['0400000161077b226e223a317d', '01f807023ff80000000000004000000000000000', '0210020200010162e097fffcd02801000000000000080200000000000000', '0302']]
+])('keeps cursor schema %i readable for an already open cursor worker', (schemaVersion, Dict, bytes) => {
+	let t = 1000;
+	const state = Dict ? new Dict(() => t += 16) : undefined;
+	const reader = new CursorDecodeDict();
+	const events = [
+		['join', { key: 'a', user: { n: 1 } }],
+		['update', { key: 'a', data: { x: 1.5, y: 2 } }],
+		['bulk', [{ key: 'a', data: { x: 2, y: 2.5 } }, { key: 'b', data: { x: 3, y: 4 } }]],
+		['remove', { key: 'a' }]
+	];
+	expect(events.map(([event, data]) => Buffer.from(encodeCursor(event, data, state)).toString('hex'))).toEqual(bytes);
+	expect(bytes.map(hex => decodeCursor(new Uint8Array(Buffer.from(hex, 'hex')), reader, schemaVersion)))
+		.toEqual(events.map(([event, data]) => expect.objectContaining({ event, data })));
 });

@@ -31,8 +31,9 @@ on the target platform with optional dependencies installed.
 Run your application's checks, tests and production build. Start the build
 and verify a page load, WebSocket connection, publish and reconnect against
 the backends you use. Commit the updated manifest and lockfile together.
-Deploy matching browser assets and server workers together and reconnect
-clients so that they all use the same wire format.
+Deploy matching browser assets and server workers together. Open tabs keep
+the old client until they reload, see
+[rolling deployments](../wire-compatibility.md).
 
 ## Rollback order
 

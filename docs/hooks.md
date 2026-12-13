@@ -120,7 +120,7 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
 
 ## Session resume
 
-On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","sessionId":"..."}`).
+On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","wireRevision":1,"sessionId":"..."}`).
 
 If the socket refuses the welcome frame, the adapter releases the connection permit and closes with code 1011 before either the application `open` or `close` hook runs. A welcome queued by the transport under backpressure counts as accepted. The client stores the id in `sessionStorage` (keyed per ws path) and tracks the highest `seq` it has seen for each topic.
 
@@ -215,7 +215,7 @@ export function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 }
 ```
 
-The epoch is strictly additive. An old client omits it (and an old server omits the ack field); a missing epoch is treated as a match, so resume behaves exactly as before. In a single worker every topic shares the one per-process generation, so a restart cold-rehydrates every tracked topic at once - correct, since the whole in-memory seq map reset together.
+A custom client may omit the epoch, and the server then treats its offset as a match. The bundled client records an offset only from a message that carries the epoch of its topic. In a single worker every topic shares the one per-process generation, so a restart cold-rehydrates every tracked topic at once - correct, since the whole in-memory seq map reset together.
 
 ## Subscribe acknowledgements
 
@@ -301,7 +301,7 @@ per topic.
 
 The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, event, data, seq? }`. Control messages from a client (`subscribe`, `unsubscribe`, `subscribe-batch`, and the whole-session `resume` older clients send) use `{ type, topic, ref? }`, `{ type, topics, ref? }`, or `{ type, sessionId, lastSeenSeqs }`.
 
-The server emits `{"type":"welcome","sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
+The server emits `{"type":"welcome","wireRevision":1,"sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
 
 To avoid JSON-parsing every incoming message, the handler uses an 8-byte prefix check: compact control messages start with `{"type":`, while user envelopes (`{"topic":`) and other application JSON frames do not match and skip `JSON.parse` entirely. Control-shaped frames (`{"type":`) at or above 8 KiB are rejected with `CONTROL_FRAME_TOO_LARGE` without parsing, while non-control application text frames pass through up to `maxPayloadLength`.
 

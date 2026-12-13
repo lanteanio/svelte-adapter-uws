@@ -10,7 +10,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 import { encodeCursor, CursorEncodeDict, CursorTimeEncodeDict } from '../src/plugins/cursor/codec.js';
 import { applyEvent, mergeOutput } from '../src/plugins/cursor/decode.js';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
-import { WIRE_REVISION } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 import { getRuntimeEnv, setRuntimeEnv as setServerRuntimeEnv } from '../src/runtime/runtime.js';
 import { mockWs, mockPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';

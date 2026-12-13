@@ -1,5 +1,3 @@
-export { WIRE_REVISION, incompatibleHello, parseWireWelcome } from './utils/wire-revision.js';
-
 /**
  * Binary wire primitives for the `0x03` topic-PAYLOAD frame.
  *

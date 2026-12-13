@@ -246,15 +246,25 @@ decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
 server will honour credit-based flow control for a client that advertised
 `lease`.
 
-The bundled client waits for the first `welcome` before opening, subscribing,
-or dispatching data. The server and bundled client MUST send the same
-`wireRevision` in `welcome` and `hello`. Increase it for incompatible wire
-changes only. The client retries on a missing or different revision, with
-[one guarded page reload](./docs/wire-compatibility.md) if the server is newer.
-The server closes a different declared revision or a legacy unversioned
-`hello` containing `seq.epoch:1` with 1008 before processing capabilities.
-An unversioned raw client may still use the base JSON protocol. A raw client
-opting into versioned codecs should check the revision before sending data.
+`wireRevision` names the incompatible state of this protocol and increases
+with each incompatible change. Both bundled peers send it, and it is compared
+once per connection:
+
+- The bundled client reads the first server frame before it opens, subscribes
+  or dispatches data. A `welcome` with another revision ends the connection,
+  and so does a `welcome` without one, because servers up to 0.6.0-next.99
+  sent none. The client then retries with backoff and
+  [reloads the page](./docs/wire-compatibility.md) if the server is newer.
+- A server that sends `welcome` MUST therefore include the `wireRevision` it
+  implements. A minimal server may omit `welcome`. The bundled client opens on
+  its first other frame, or after one second of silence.
+- The server closes a `hello` with another revision with code 1008 before it
+  processes capabilities. It also closes a `hello` without a revision that
+  comes from an earlier bundled client: one with `seq.epoch:1`, or with `lease`
+  and one of `presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
+- Any other client may omit `hello` or its `wireRevision`. Everything a server
+  sends before `hello` is base JSON. A client that decodes binary codecs SHOULD
+  check the revision in `welcome` and send its own.
 
 When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
 confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the

@@ -14,18 +14,30 @@ import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer,
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
+const WIRE_RELOAD_INTERVAL_MS = 60000;
+
 /**
- * Reload at most once per tab running this older wire. Alternating replicas and
- * the cursor worker share this guard. Without durable tab storage, just retry.
+ * Load the page again when the server speaks a newer wire. The tab records the
+ * time first, and a reload that still brings back this client is not repeated
+ * on its own. During a rolling deployment the reload can land on an old replica,
+ * which works until that replica goes away. After a connection to a matching
+ * server ('+') the tab may reload again, at most once a minute. The cursor
+ * worker shares this guard. Without tab storage the client only retries.
  * @param {number | null} serverRevision
  */
-export function reloadForWireRevision(serverRevision) {
-	if (serverRevision === null || serverRevision <= WIRE_REVISION) return;
+export function followWireRevision(serverRevision) {
+	if (serverRevision === null || serverRevision < WIRE_REVISION) return;
 	try {
 		const key = 'svelte-adapter-uws.reload.' + WIRE_REVISION;
-		if (sessionStorage.getItem(key)) return;
-		sessionStorage.setItem(key, '1');
-		if (sessionStorage.getItem(key) === '1') location.reload();
+		const last = sessionStorage.getItem(key);
+		if (serverRevision === WIRE_REVISION) {
+			if (last && !last.endsWith('+')) sessionStorage.setItem(key, last + '+');
+			return;
+		}
+		if (last && !(last.endsWith('+') && Math.abs(now() - parseInt(last, 10)) >= WIRE_RELOAD_INTERVAL_MS)) return;
+		const entry = String(now());
+		sessionStorage.setItem(key, entry);
+		if (sessionStorage.getItem(key) === entry) location.reload();
 	} catch { /* Storage or navigation is unavailable. Reconnection is already scheduled. */ }
 }
 
@@ -616,6 +628,7 @@ function failureDiagnosticText(diagnosticReason) {
  * without this the client would sit in 'connecting' indefinitely.
  */
 export const ATTEMPT_TIMEOUT_MS = 15_000;
+const WELCOME_GRACE_MS = 1000;
 
 // close({ leave: true }) sends LEAVE_CLOSE_CODE: the user left on purpose,
 // which the server's close hook reports as ctx.leave so presence can drop the
@@ -1024,8 +1037,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// no resume, sends queued forever). Each handler acts only while its
 		// socket is still the current one.
 		const sock = ws;
-		// Keep every sender (including plugins) on a connecting socket until
-		// welcome proves compatibility. No revision branch on send or receive.
+		// Keep every sender (including plugins) on a connecting socket until the
+		// first frame settles the wire. No revision branch on send or receive.
 		const opening = /** @type {any} */ ({
 			readyState: SOCKET_CONNECTING,
 			bufferedAmount: 0,
@@ -1432,21 +1445,38 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		opening.onclose = (event) => sock.onclose?.(event);
 		ws = opening;
 		const receive = sock.onmessage;
-		sock.onmessage = (event) => {
+		function admit() {
 			if (ws !== opening) return;
+			ws = sock;
+			connected();
+		}
+		// The adapter sends welcome first, so a server that stays silent or starts
+		// with something else is a custom one speaking the base JSON protocol.
+		sock.onopen = () => {
+			if (ws !== opening) return;
+			clearSocketAttemptTimer();
+			socketAttemptTimer = setTimer(admit, WELCOME_GRACE_MS);
+		};
+		sock.onmessage = (event) => {
+			if (ws !== opening && ws !== sock) return;
+			sock.onmessage = receive;
 			const welcome = parseWireWelcome(event.data);
-			const revision = welcome?.wireRevision;
+			if (!welcome) {
+				admit();
+				receive(event);
+				return;
+			}
+			const revision = welcome.wireRevision;
 			if (revision !== WIRE_REVISION) {
 				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
 				abandonSocket('Incompatible wire revision');
-				if (generation === connectionGeneration && !intentionallyClosed) reloadForWireRevision(serverRevision);
+				if (generation === connectionGeneration && !intentionallyClosed) followWireRevision(serverRevision);
 				return;
 			}
-			ws = sock;
-			sock.onmessage = receive;
 			acceptWelcome(welcome);
-			connected();
+			followWireRevision(revision);
+			admit();
 		};
 	}
 
