@@ -6,6 +6,21 @@ import adapter from '../src/index.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 describe('build output directory', () => {
+	it.runIf(hasUWS).each([null, '', 0])('keeps conditional feature flags off for %j', async value => {
+		const build = adapter({ websocket: value, precompress: value });
+		const compress = vi.fn();
+		const writeServer = vi.fn(() => { throw new Error('assets copied'); });
+		await expect(build.adapt({
+			config: { paths: { base: '' } },
+			getBuildDirectory: () => 'tmp',
+			rimraf() {}, mkdirp() {}, log: { minor() {} }, writeClient() {}, writePrerendered() {},
+			compress, writeServer
+		})).rejects.toThrow('assets copied');
+		expect(compress).not.toHaveBeenCalled();
+		expect(build.websocketPath).toBeNull();
+		expect(build.serverModules).toEqual(adapter({ websocket: false }).serverModules);
+	});
+
 	it('refuses invalid paths before receiving a builder', () => {
 		for (const out of [
 			'', ' ', '\t', '.', './', '././', 'nested/..', '../outside', 'foo/../../bar',

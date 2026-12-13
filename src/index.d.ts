@@ -157,7 +157,7 @@ export interface AdapterOptions {
 	 * Precompress static assets with gzip and brotli.
 	 * @default true
 	 */
-	precompress?: boolean;
+	precompress?: boolean | null | '' | 0;
 
 	/**
 	 * Prefix for environment variables. The Vite plugin also uses this prefix
@@ -369,7 +369,7 @@ export interface AdapterOptions {
 	 * })
 	 * ```
 	 */
-	websocket?: boolean | WebSocketOptions;
+	websocket?: boolean | WebSocketOptions | null | '' | 0;
 }
 
 export interface MessageAdmissionOptions {

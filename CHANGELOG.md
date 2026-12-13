@@ -253,9 +253,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands that need a repository checkout.
 - Builds require a dedicated `out` directory below the project root.
   Relative and absolute paths are accepted. Parent segments and links are refused before clearing output.
-- `precompress` requires a boolean. `websocket` accepts a boolean or options
-  object. Strings such as `"false"` now fail validation instead of enabling
-  compression or the built-in WebSocket endpoint.
+- Non-empty strings such as `"false"` now fail validation for `precompress`
+  and `websocket`. Conditional values `null`, `''` and `0` still turn them off.
 - The upgrade response brand is private in TypeScript. Client types reject
   simultaneous `url` and `resolveUrl` and require a provider to enable
   `refreshOnUnauthorized`. Use an intersection type to extend the

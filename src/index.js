@@ -545,7 +545,7 @@ function resolveOutputDirectory(root, directory) {
 
 /** @type {import('./index.js').default} */
 export default function (opts = {}) {
-	const { out: output = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const { out: output = 'build', precompress: compress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
 	const directory = outputDirectory(output);
 	if (typeof envPrefix !== 'string') throw new TypeError('envPrefix must be a string.');
 	// Readiness-gated boot warmup: render the configured paths once during the
@@ -631,6 +631,8 @@ export default function (opts = {}) {
 	}
 	const staticDotfiles = opts.staticDotfiles === true;
 
+	// Empty environment switches and conditional option bags disable the feature.
+	const precompress = compress === null || compress === '' || compress === 0 ? false : compress;
 	if (typeof precompress !== 'boolean') {
 		throw new Error(
 			`precompress must be a boolean - got ${describeValue(precompress)}. ` +
@@ -638,7 +640,8 @@ export default function (opts = {}) {
 		);
 	}
 
-	const ws = opts.websocket;
+	const configured = opts.websocket;
+	const ws = configured === null || configured === '' || configured === 0 ? false : configured;
 	if (ws !== undefined && typeof ws !== 'boolean' &&
 		(typeof ws !== 'object' || ws === null || Array.isArray(ws) || Object.prototype.toString.call(ws) !== '[object Object]')) {
 		throw new Error(
