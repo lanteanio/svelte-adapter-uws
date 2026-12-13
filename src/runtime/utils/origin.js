@@ -317,7 +317,7 @@ export function originFromHeaders(headers, source) {
 		const claimed = headers[source.protocolHeader];
 		if (claimed) {
 			try {
-				protocol = decodeURIComponent(claimed);
+				protocol = decodeURIComponent(claimed).toLowerCase();
 			} catch {
 				throw new OriginHeaderError(source.protocolHeader, "'http' or 'https'");
 			}

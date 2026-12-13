@@ -526,6 +526,13 @@ describe('get_origin', () => {
 			.toBe('https://localhost:3000');
 	});
 
+	it.each(['HTTPS', 'hTTpS', 'Http', 'HTTP'])('normalizes %s in the configured protocol header', scheme => {
+		expect(get_origin(
+			{ host: 'example.com', 'x-forwarded-proto': scheme },
+			{ ...defaults, protocol_header: 'x-forwarded-proto' }
+		)).toBe(scheme.toLowerCase() + '://example.com');
+	});
+
 	it('uses protocol header', () => {
 		expect(get_origin(
 			{ host: 'example.com', 'x-forwarded-proto': 'https' },
@@ -612,7 +619,7 @@ describe('get_origin', () => {
 
 	it('refuses a protocol header that is not http or https, a malformed escape included', () => {
 		const proto = { ...defaults, protocol_header: 'x-forwarded-proto' };
-		for (const value of ['ftp', 'https, https', 'HTTPS', '%E0%A4%A']) {
+		for (const value of ['ftp', 'https, https', 'HTTPs:', '%E0%A4%A']) {
 			let caught = null;
 			try { get_origin({ host: 'example.com', 'x-forwarded-proto': value }, proto); } catch (err) { caught = err; }
 			expect(caught?.header, value).toBe('x-forwarded-proto');
