@@ -1039,9 +1039,9 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		expect(view.remoteCount).toBe(0);
 	});
 
-	it('keeps a pending non-positional update for the push consumer when sample is called', async () => {
+	it('reports each update to sample() and to the onFrame consumer, whoever asks first', async () => {
 		const t = makeTransport({ states: [{ key: 'other', state: { hp: 75 } }] });
-		const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t });
+		const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, cmdRate: 0 });
 		const original = globalThis.requestAnimationFrame;
 		let frame;
 		globalThis.requestAnimationFrame = cb => { frame = cb; return 1; };
@@ -1052,36 +1052,89 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 				seen.push(remote.get('other').hp);
 				expect(ch.sample().remoteCount).toBe(1);
 			});
-			expect(ch.sample().changed).toBe(false);
+			const read = () => {
+				const rows = [];
+				const view = ch.sample((key, _x, _y, state) => rows.push([key, state.hp]), fakeMono);
+				return [view.changed, rows];
+			};
+			const update = hp => MockWebSocket._last.emit({
+				topic: wire(t), event: 'update', data: { key: 'other', data: { hp } }, t: fakeServerBase + 1
+			});
+			expect(read()).toEqual([true, [['other', 75]]]);
+			expect(read()).toEqual([false, [['other', 75]]]);
 			frame();
 			expect(seen).toEqual([75]);
-			const view = ch.sample();
-			const renderTime = view.renderTime;
-			expect(view.local.x).toBe(0);
-			MockWebSocket._last.emit({
-				topic: wire(t), event: 'update',
-				data: { key: 'other', data: { hp: 10 } }, t: fakeServerBase + 1
-			});
+			const before = ch.sample().renderTime;
+			update(10);
 			ch.command({ dx: 4 });
 			fakeMono += 50;
-			const visited = [];
-			const visit = (key, _x, _y, state) => visited.push([key, state.hp]);
-			expect(ch.sample(visit, fakeMono)).toBe(view);
-			expect(view.renderTime).toBe(renderTime);
-			expect(view.local.x).toBe(0);
-			ch.forEachRemote(visit);
-			expect(visited).toEqual([['other', 75], ['other', 75]]);
-			expect(t.sent).toHaveLength(0);
+			expect(read()).toEqual([true, [['other', 10]]]);
+			expect(t.sent).toHaveLength(1);
+			const view = ch.sample();
+			expect(view.renderTime).toBeGreaterThan(before);
+			expect(view.local.state.x).toBe(4);
 			frame();
 			expect(seen).toEqual([75, 10]);
-			expect(t.sent).toHaveLength(1);
-			expect(ch.sample().local.state.x).toBe(4);
-			expect(ch.sample().renderTime).toBeGreaterThan(renderTime);
-			expect(ch.sample(fakeMono, visit)).toBe(view);
-			expect(visited.at(-1)).toEqual(['other', 10]);
+			update(20);
+			frame();
+			expect(seen).toEqual([75, 10, 20]);
+			expect(read()).toEqual([false, [['other', 20]]]);
+			update(30);
+			ch.onFrame((_local, remote) => seen.push(remote.get('other').hp));
+			frame();
+			expect(read()).toEqual([true, [['other', 30]]]);
+			expect(seen).toEqual([75, 10, 20, 30]);
 		} finally {
 			globalThis.requestAnimationFrame = original;
 			ch.destroy();
+		}
+	});
+
+	it('paints the same playback with and without sample() calls around each frame', async () => {
+		const original = globalThis.requestAnimationFrame;
+		let queue = [];
+		globalThis.requestAnimationFrame = cb => queue.push(cb);
+		const open = () => {
+			const t = makeTransport();
+			const painted = [];
+			const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, cmdRate: 0 });
+			return { t, ch, painted };
+		};
+		const [plain, sampled] = [open(), open()];
+		try {
+			await drainMicrotasks();
+			for (const { ch, painted } of [plain, sampled]) {
+				ch.onFrame((local, remote) => painted.push([fakeMono, local.x, remote.get('other').x]));
+			}
+			const frames = [];
+			for (let i = 0; i < 60; i++) {
+				fakeMono += 16;
+				if (i < 20 && i % 3 === 0) {
+					for (const { t, ch } of [plain, sampled]) {
+						MockWebSocket._last.emit({
+							topic: wire(t), event: 'update',
+							data: { key: 'other', data: { x: i * 2, y: 0 } }, t: fakeServerBase + (fakeMono - 10000)
+						});
+						ch.command({ dx: 1 });
+					}
+				}
+				const positions = [];
+				sampled.ch.sample((_key, x) => positions.push(x));
+				const run = queue;
+				queue = [];
+				for (const cb of run) cb();
+				if (i % 2) frames.push(sampled.ch.sample(() => {}).changed);
+				expect(positions[0]).toBe(plain.painted.at(-1)[2]);
+			}
+			expect(plain.painted.length).toBeGreaterThan(20);
+			expect(plain.painted.length).toBeLessThan(60);
+			expect(sampled.painted).toEqual(plain.painted);
+			expect(frames[0]).toBe(true);
+			expect(frames.at(-1)).toBe(false);
+		} finally {
+			globalThis.requestAnimationFrame = original;
+			plain.ch.destroy();
+			sampled.ch.destroy();
 		}
 	});
 

@@ -468,8 +468,9 @@ export function createSmoothChannel(options) {
 	const cellOf = new Map();
 	let smoothName = null;
 	let destroyed = false;
-	let dirty = true;
-	let localMotionPending = false;
+	let revision = 0;
+	const painted = { seen: -1, moving: false };
+	const sampled = { seen: -1, moving: false };
 	let wasOverflowed = false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
@@ -509,8 +510,6 @@ export function createSmoothChannel(options) {
 	const samplePoint = { x: 0, y: 0, fresh: 0 };
 	const frameLocal = { state: options.initial, x: NaN, y: NaN, positional: false };
 	const frameView = { local: frameLocal, changed: false, renderTime: 0, remoteCount: 0 };
-	/** @type {Map<string, any> | null} Last frame delivered to the push consumer. */
-	let pushed = null;
 	let activeRenderTime = 0;
 	let hasSampled = false;
 	let stepping = false;
@@ -518,7 +517,6 @@ export function createSmoothChannel(options) {
 	let activeVisitor = null;
 
 	function clearFrameView() {
-		pushed = null;
 		frameLocal.state = null;
 		frameLocal.x = NaN;
 		frameLocal.y = NaN;
@@ -527,14 +525,6 @@ export function createSmoothChannel(options) {
 		frameView.renderTime = 0;
 		frameView.remoteCount = 0;
 		return frameView;
-	}
-
-	function visitPushedEntry(state, key) {
-		if (state !== null && typeof state === 'object' && typeof state.x === 'number') {
-			activeVisitor(key, state.x, typeof state.y === 'number' ? state.y : NaN, state, state[SMOOTH_FRESHNESS]);
-		} else {
-			activeVisitor(key, NaN, NaN, state, undefined);
-		}
 	}
 
 	function visitRemoteEntry(state, key) {
@@ -554,8 +544,7 @@ export function createSmoothChannel(options) {
 		const prev = activeVisitor;
 		activeVisitor = visitor;
 		try {
-			if (frameCb !== null) pushed?.forEach(visitPushedEntry);
-			else merged.forEach(visitRemoteEntry);
+			merged.forEach(visitRemoteEntry);
 		} finally {
 			activeVisitor = prev;
 		}
@@ -584,7 +573,7 @@ export function createSmoothChannel(options) {
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
 		if (selfKey !== null && d.key === selfKey) {
-			if (predictor.rebase(s)) dirty = true;
+			if (predictor.rebase(s)) revision++;
 			return;
 		}
 		// A remote authority frame arrived: the world is live. Stamp it for the
@@ -596,7 +585,7 @@ export function createSmoothChannel(options) {
 		// state (a fresh envelope only when a codec is on - the raw path
 		// stays allocation-identical).
 		smoother.ingest(s === d.data ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
-		dirty = true;
+		revision++;
 	}
 
 	function ingest(ev) {
@@ -622,7 +611,7 @@ export function createSmoothChannel(options) {
 			catch {
 				reportStoreFailure();
 				predictor.sync(ackState, d.id);
-				dirty = true;
+				revision++;
 				resync();
 				return;
 			}
@@ -633,7 +622,7 @@ export function createSmoothChannel(options) {
 					smoother.noteServerStamp(d.t);
 				}
 				if (wasOverflowed && !predictor.overflowed) notifyOverflow(false);
-				dirty = true;
+				revision++;
 			}
 			return;
 		}
@@ -655,7 +644,7 @@ export function createSmoothChannel(options) {
 					lastFrameAt = recvMono;
 					merged.delete(u.key);
 					smoother.ingest({ event: 'remove', data: { key: u.key } }, recvMono);
-					dirty = true;
+					revision++;
 					continue;
 				}
 				ingestUpdate({ event: 'update', data: u, t: ev.t }, u, recvMono);
@@ -668,7 +657,7 @@ export function createSmoothChannel(options) {
 			lastFrameAt = recvMono;
 			merged.delete(d.key);
 			smoother.ingest(ev, recvMono);
-			dirty = true;
+			revision++;
 			return;
 		}
 		if (ev.event === 'event') {
@@ -864,7 +853,6 @@ export function createSmoothChannel(options) {
 					cellOf.clear();
 					smoother.reset();
 					hasSampled = false;
-					if (frameCb !== null) clearFrameView();
 				}
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
@@ -877,7 +865,7 @@ export function createSmoothChannel(options) {
 				predictor.sync(own === undefined ? options.initial : own, ack, outQueue[0]?.id);
 				lastFrameAt = recvMono;
 				if (wasOverflowed) notifyOverflow(false);
-				dirty = true;
+				revision++;
 				// A sync reply proves the server loaded this topic's smooth runtime,
 				// so its ingress command route is now registered. Converge the
 				// ingress binding if the first announce (sent on connect) raced ahead
@@ -938,7 +926,13 @@ export function createSmoothChannel(options) {
 		}, synced ? Math.max(minFlushMs, 16) : 1000);
 	}
 
-	function stepFrame(mono) {
+	/**
+	 * Advance to `mono` and report whether anything changed since the given
+	 * reader last asked.
+	 * @param {number} mono
+	 * @param {{ seen: number, moving: boolean }} reader
+	 */
+	function stepFrame(mono, reader) {
 		stepping = true;
 		try {
 			flush(mono);
@@ -954,7 +948,7 @@ export function createSmoothChannel(options) {
 					stalled = nextStalled;
 					if (stallCb) stallCb(nextStalled);
 					if (destroyed) return false;
-					dirty = true;
+					revision++;
 				}
 			}
 			if (predictor.checkOverflow(mono)) {
@@ -977,24 +971,18 @@ export function createSmoothChannel(options) {
 			// frames a packet happened to land in, quantizing motion to the wire
 			// rate. The flag only bridges playback: once every ring settles it
 			// stays false and the loop goes quiet again.
-			const hadMotion = smoother.motionPending;
+			let moving = smoother.motionPending;
 			activeRenderTime = smoother.beginFrame(mono);
 			hasSampled = true;
 			const localMotion = predictor.renderInto(localPoint, mono);
+			if (localMotion) moving = true;
+			const changed = moving || reader.moving || reader.seen !== revision;
+			// The render loop and sample() draw independently. Motion that one of
+			// them played still has to reach the other's next frame.
+			if (moving) painted.moving = sampled.moving = true;
+			reader.seen = revision;
 			// Retain the preceding local verdict so the settling frame is painted.
-			const changed = dirty || hadMotion || localMotion || localMotionPending;
-			const predicted = predictor.predicted;
-			frameLocal.state = predicted;
-			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
-			frameLocal.x = localPoint.x;
-			frameLocal.y = localPoint.y;
-			frameView.changed = changed;
-			frameView.renderTime = activeRenderTime;
-			frameView.remoteCount = merged.size;
-			if (changed) {
-				localMotionPending = localMotion;
-				dirty = false;
-			}
+			reader.moving = localMotion;
 			return changed;
 		} finally {
 			stepping = false;
@@ -1004,11 +992,11 @@ export function createSmoothChannel(options) {
 	function loop() {
 		if (destroyed) return;
 		raf = scheduleFrame(loop);
-		if (!stepFrame(monotonicNow()) || frameCb === null) return;
+		if (!stepFrame(monotonicNow(), painted) || frameCb === null) return;
 
-		const predicted = frameLocal.state;
+		const predicted = predictor.predicted;
 		let local = predicted;
-		if (frameLocal.positional) {
+		if (predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number') {
 			local = { ...predicted, x: localPoint.x, y: localPoint.y };
 		}
 		const remote = new Map();
@@ -1028,7 +1016,6 @@ export function createSmoothChannel(options) {
 				remote.set(key, state);
 			}
 		}
-		pushed = remote;
 		frameCb(local, remote);
 	}
 
@@ -1074,7 +1061,7 @@ export function createSmoothChannel(options) {
 			if (outQueue.length >= 256) outQueue.shift();
 			outQueue.push({ id, cmd: packed });
 			scheduleFlush();
-			dirty = true;
+			revision++;
 			// Deliver the discrete events `apply` emitted on this optimistic
 			// application (`origin:'local'`) the same frame the command was
 			// issued. The drain runs unconditionally so the predictor's event
@@ -1164,7 +1151,7 @@ export function createSmoothChannel(options) {
 				throw new Error("smooth: onFrame cannot be used in 'pull' mode; call sample() from your own frame loop");
 			}
 			frameCb = cb;
-			dirty = true;
+			revision++;
 			if (raf === null && !destroyed) raf = scheduleFrame(loop);
 		},
 
@@ -1196,12 +1183,16 @@ export function createSmoothChannel(options) {
 			} else {
 				monoNow = typeof a === 'number' ? a : b;
 			}
-			// Reading the last push frame must not flush commands or advance
-			// interpolation before the scheduled paint.
-			if (frameCb === null) {
-				stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow());
-				if (destroyed) return clearFrameView();
-			}
+			const changed = stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow(), sampled);
+			if (destroyed) return clearFrameView();
+			const predicted = predictor.predicted;
+			frameLocal.state = predicted;
+			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
+			frameLocal.x = localPoint.x;
+			frameLocal.y = localPoint.y;
+			frameView.changed = changed;
+			frameView.renderTime = activeRenderTime;
+			frameView.remoteCount = merged.size;
 			if (visitor !== null) runRemoteVisitor(visitor);
 			return frameView;
 		},
@@ -1213,7 +1204,7 @@ export function createSmoothChannel(options) {
 		 */
 		forEachRemote(visitor) {
 			if (destroyed || typeof visitor !== 'function') return;
-			if (!hasSampled && frameCb === null) {
+			if (!hasSampled) {
 				activeRenderTime = smoother.beginFrame(monotonicNow());
 				hasSampled = true;
 			}
