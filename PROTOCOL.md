@@ -2114,9 +2114,11 @@ remain on the reliable stream.
   datagram with sequence zero or the reliable stream fallback below. The
   inner payload is `[0x03][flags:u8][id:varint][t:varint][state]`. The
   `flags` byte carries the subtype in bits 2-4. Bits 0 and 1 (id and time
-  deltas) and bits 5-7 (reserved) MUST be zero. Both `id`, the last accepted
-  command id, and `t`, the authoritative sample time in nonnegative integer
-  milliseconds, are absolute. The flags byte MUST have one of two values.
+  deltas) and bits 5-7 (reserved) MUST be zero. Both fields are absolute.
+  `id` is the greatest command id applied in the state sent with this
+  acknowledgement. Commands still in the queue MUST NOT be acknowledged.
+  `t` is the authoritative sample time in nonnegative integer milliseconds.
+  The flags byte MUST have one of two values.
 
   - `0x00` (subtype 0) carries two big-endian float32 coordinates, x then y.
     For id 9, time 10 and position (1, 2), the payload is

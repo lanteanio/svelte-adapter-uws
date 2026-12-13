@@ -126,7 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This path reports the native result to `publishOutcomeHook`. Client
   topic metadata is refreshed when the codec registry changes.
 - The provisional datagram specification defines redundant command batches
-  and self-contained acknowledgements. This is a specification change only.
+  and self-contained acknowledgements. Each acknowledgement identifies the
+  last command applied to the sent state. This is a specification change only.
 - Shared binary egress charges count the encoded topic id. When a stateless
   publish skips JSON, topic rates use the binary frame charge once per
   message. Ordinary JSON rates still use UTF-16 code units.
@@ -171,8 +172,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a send callback queues more commands.
 - Smooth acknowledgements for arrays, primitives and null now use the
   native frame buffer, including when a large value needs JSON encoding.
-- The datagram acknowledgement layout in the protocol now places the
-  subtype in the flags byte before the absolute id and timestamp.
 - Cell updates and Smooth acknowledgements honor custom `toJSON` methods
   and their enclosing keys, nested dates and boxed primitives, including
   in mixed cell batches. The encoder reads each compact coordinate
