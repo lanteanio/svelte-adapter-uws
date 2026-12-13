@@ -516,20 +516,15 @@ function assertSeparateOutput(directory, root) {
 /** @param {unknown} value */
 function outputDirectory(value) {
 	if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(OUTPUT_HELP);
-	if (process.platform === 'win32') {
-		const local = value.replace(/^[a-zA-Z]:(?=[\\/])/, '');
-		if (local.includes(':') || local.split(/[\\/]/).some(part => part !== '.' && part !== '..' && /[. ]$/.test(part))) {
-			throw new Error(OUTPUT_HELP);
-		}
-	}
 	assertSeparateOutput(path.resolve(value), process.cwd());
 	return value;
 }
 
 /**
  * Relative output follows the process working directory, even if Vite was
- * started from a workspace root. Check both spellings before removing an
- * existing directory, including a project reached through a junction.
+ * started from a workspace root. An existing directory is removed first, so
+ * its real path must not hold the project either, however it was spelled or
+ * linked. A link in its place is only unlinked, which leaves its target alone.
  * @param {string} root
  * @param {string} directory
  */
@@ -537,18 +532,11 @@ function resolveOutputDirectory(root, directory) {
 	const out = path.resolve(directory);
 	assertSeparateOutput(out, root);
 	const entry = lstatSync(out, { throwIfNoEntry: false });
-	if (entry) {
-		if (!entry.isDirectory() && !entry.isSymbolicLink()) throw new Error(OUTPUT_HELP);
-		let target;
-		try { target = realpathSync(out); }
-		catch (error) {
-			// A retired release can leave a dangling output junction. The
-			// builder removes the link itself before creating the directory.
-			if (entry.isSymbolicLink() && error?.code === 'ENOENT') return out;
-			throw error;
-		}
-		assertSeparateOutput(target, realpathSync(process.cwd()));
-		assertSeparateOutput(target, realpathSync(root));
+	if (entry && !entry.isSymbolicLink()) {
+		// The native call also gives the case a directory really has.
+		const target = realpathSync.native(out);
+		assertSeparateOutput(target, realpathSync.native(process.cwd()));
+		assertSeparateOutput(target, realpathSync.native(root));
 	}
 	return out;
 }

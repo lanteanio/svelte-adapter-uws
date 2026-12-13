@@ -24,7 +24,7 @@ adapter({
 });
 ```
 
-Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. A relative path resolves from the working directory where you run the build, even with a separate Vite root. Absolute paths and shared output folders such as `../../dist/web` work too. You can build through a linked parent directory. If the output itself is a link, the build replaces it with a directory. Empty paths, files, the project and working directories, and their parents are refused.
+Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. A relative path resolves from the working directory where you run the build, even with a separate Vite root. Absolute paths and shared output folders such as `../../dist/web` work too. You can build through a linked parent directory. If the output itself is a link, the build replaces it with a directory. Empty paths, the project and working directories, and their parents are refused.
 
 Use booleans for `precompress` and `websocket`, or pass a WebSocket options object to enable a custom handler. For both options, `null`, `''` and `0` disable the feature. The adapter rejects non-empty strings, including `"false"`. For an environment switch, use an explicit comparison such as `websocket: process.env.WEBSOCKET === 'true'`.
 

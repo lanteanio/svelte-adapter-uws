@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import adapter from '../src/index.js';
@@ -24,7 +24,7 @@ describe('build output directory', () => {
 	it('refuses invalid paths before receiving a builder', () => {
 		for (const out of [
 			'', ' ', '\t', '.', './', '././', 'nested/..', '../', process.cwd(), path.parse(process.cwd()).root,
-			...(process.platform === 'win32' ? ['C:build', 'Z:/', 'Q:/', 'nested\\..', 'nested/.. /build'] : []),
+			...(process.platform === 'win32' ? ['Z:/', 'Q:/', 'nested\\..'] : []),
 			'bad\0path', null, false, 1, [], {}
 		]) {
 			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*project root/);
@@ -54,18 +54,25 @@ describe('build output directory', () => {
 				candidate.vite.plugins[0].configResolved({ root: alias });
 				return candidate.adapt(builder);
 			}
-			for (const out of [alias, project, root, path.join(project, 'parent'), path.join(project, 'file')]) {
+			const upper = process.platform === 'win32' ? [project.toUpperCase()] : [];
+			for (const out of [alias, project, root, path.join(project, 'parent', 'project'), path.join(alias, 'parent', 'project'), ...upper]) {
 				await expect(build(out)).rejects.toThrow(/out must be a non-empty path/);
 			}
 			expect(builder.rimraf).not.toHaveBeenCalled();
 			for (const out of [
 				undefined, path.join(project, 'dangling'), './dist/site/', 'build/../site', '../dist/web', outside, path.join(project, 'dist'),
 				path.join(project, 'link'), path.join(project, 'link', 'build'), path.join(alias, 'dist'),
-				...(process.platform === 'win32' ? [] : ['build:site'])
+				// A link to a parent is replaced, not followed; a file is replaced as well.
+				path.join(project, 'parent'), path.join(project, 'file'), 'build.',
+				...(process.platform === 'win32' ? ['C:build'] : ['build:site'])
 			]) {
 				await expect(build(out)).rejects.toThrow('removal reached');
 				expect(builder.rimraf).toHaveBeenLastCalledWith(path.resolve(out ?? 'build'));
 			}
+			// What SvelteKit's builder does with a link named as the output.
+			rmSync(path.join(project, 'parent'), { recursive: true, force: true });
+			expect(existsSync(path.join(project, 'parent'))).toBe(false);
+			expect(existsSync(path.join(project, 'file'))).toBe(true);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

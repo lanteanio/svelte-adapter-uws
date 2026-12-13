@@ -14,12 +14,13 @@ import uws from '../../../src/vite.js';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const script = fileURLToPath(import.meta.url);
 // The alias build runs from the repository root, so the Vite root is not the
-// working directory.
+// working directory. Its relative output must follow the working directory.
 const aliasRootBuild = process.argv.includes('--build-alias-root');
 if (!aliasRootBuild) process.chdir(root);
 process.env.KIT3_MODULE_TOKEN = 'fixture-secret';
 const aliasDir = path.join(root, 'src', 'ws-root-alias');
 const aliasOut = path.join(root, 'build-alias-root');
+const repository = path.resolve(root, '../../..');
 // SvelteKit's build analysis loads the Vite configuration file again, so the
 // alias build needs one; it names its root, which is not the working directory.
 const aliasConfig = path.join(root, 'vite.alias-root.config.js');
@@ -75,14 +76,14 @@ if (aliasRootBuild) {
 		"import adapter from '../../../src/index.js';",
 		'export default {',
 		'	root: ' + JSON.stringify(root) + ", logLevel: 'error',",
-		"	plugins: [sveltekit({ alias: { wsroot: 'src/ws-root-alias' }, adapter: adapter({ out: " + JSON.stringify(aliasOut) + ", websocket: { handler: 'wsroot/handler.js' } }) })]",
+		"	plugins: [sveltekit({ alias: { wsroot: 'src/ws-root-alias' }, adapter: adapter({ out: " + JSON.stringify(path.relative(repository, aliasOut)) + ", websocket: { handler: 'wsroot/handler.js' } }) })]",
 		'};',
 		''
 	].join('\n'));
 	try {
 		writeFileSync(path.join(aliasDir, 'handler.js'), "export function open(ws) { ws.send('alias-root-marker'); }\n");
 		const result = spawnSync(process.execPath, [script, '--build-alias-root'], {
-			cwd: path.resolve(root, '../../..'), env: process.env, encoding: 'utf8', timeout: 120000, windowsHide: true
+			cwd: repository, env: process.env, encoding: 'utf8', timeout: 120000, windowsHide: true
 		});
 		assert.ifError(result.error);
 		assert.equal(result.status, 0, result.stdout + result.stderr);
