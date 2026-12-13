@@ -401,6 +401,8 @@ export function createSmoothAuthority(options) {
 	const scratchEvents = [];
 	const scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };
 	let draining = false;
+	let currentEntity = null;
+	const suspendedEntities = new Set();
 
 	/**
 	 * Record an eviction after the queue mutation has settled. Only invoked on
@@ -429,7 +431,7 @@ export function createSmoothAuthority(options) {
 		}
 	}
 
-	const rng = createSharedRandom();
+	let rng = createSharedRandom();
 	const ctx = { firstTime: true, rng, key: null };
 
 	// Discrete-event channel. The developer's `apply` may call
@@ -706,6 +708,8 @@ export function createSmoothAuthority(options) {
 			let prevCtxKey;
 			let prevCurrentId;
 			let prevEventOrdinal;
+			let prevRng;
+			let prevEntity;
 			let updates;
 			let acks;
 			let events;
@@ -715,6 +719,12 @@ export function createSmoothAuthority(options) {
 				prevCtxKey = ctx.key;
 				prevCurrentId = currentId;
 				prevEventOrdinal = eventOrdinal;
+				// A nested drain may process other entities, but the caller still
+				// owns its queue and the partially consumed command random stream.
+				prevEntity = currentEntity;
+				suspendedEntities.add(prevEntity);
+				prevRng = rng;
+				ctx.rng = rng = createSharedRandom();
 				updates = [];
 				acks = [];
 				events = [];
@@ -741,6 +751,8 @@ export function createSmoothAuthority(options) {
 						if (hadSlots) clearEntitySlots(e);
 						continue;
 					}
+					if (reentrant && suspendedEntities.has(e)) continue;
+					currentEntity = e;
 					const key = e.key;
 					// Attribution for this entity's applications (client-commanded and
 					// server-injected alike): `apply` reads it as `ctx.key`.
@@ -978,6 +990,9 @@ export function createSmoothAuthority(options) {
 				return scratchResult;
 			} finally {
 				if (reentrant) {
+					suspendedEntities.delete(prevEntity);
+					currentEntity = prevEntity;
+					ctx.rng = rng = /** @type {ReturnType<typeof createSharedRandom>} */ (prevRng);
 					eventSink = /** @type {any[]} */ (prevEventSink);
 					ctx.key = /** @type {string | null} */ (prevCtxKey);
 					currentId = /** @type {number} */ (prevCurrentId);
@@ -993,6 +1008,7 @@ export function createSmoothAuthority(options) {
 						if (eventSink.length !== 0) eventSink.length = 0;
 					}
 					ctx.key = null;
+					currentEntity = null;
 					draining = false;
 				}
 			}

@@ -181,6 +181,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `encodeCell` preserves absolute time in recordings and room clocks.
   The live cell codec keeps short stamps. To decode those directly, pass
   `refEpochMs` in the sender's clock domain.
+- A nested Smooth `drain()` skips entities already being processed and
+  keeps each command's random sequence intact.
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
 - `createTestServer` warns about misspelled options and hook names. It also
