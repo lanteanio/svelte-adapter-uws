@@ -667,8 +667,16 @@ export interface CellWireCodecOptions {
 	encodeBinary?: ((state: unknown) => Uint8Array | null) | null;
 	/** Optional shared-topic prefix override (defaults to `CELL_TOPIC_PREFIX`). */
 	sharedPrefix?: string;
-	/** Use full timestamps for recordings or custom clocks without a synchronized client. Live frames default to short stamps. */
+	/**
+	 * Full timestamps by default. Set to `false` to send the low 16 bits only,
+	 * when every receiver keeps a reference within 32768 ms of the stamp.
+	 */
 	fullTimestamp?: boolean;
+	/**
+	 * Set to `true` to send `entityId` instead of `key` for rows that have both.
+	 * Announce each id to the receivers first. By default the key is sent.
+	 */
+	numericIds?: boolean;
 }
 
 /** Options for {@link decodeCell}. */
@@ -697,9 +705,9 @@ export function createEntityIdRegistry(): CellEntityIdRegistry;
 /**
  * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth
  * codec used for spatial cell-topic interest. `shared: true` (no per-connection
- * state), so a cell topic fans out natively to its subscribers. Encodes an
- * interpolated entity snapshots or batches
- * so every subscriber's frame is byte-identical. `binary: false` returns null.
+ * state), so a cell topic fans out natively to its subscribers. Encodes
+ * interpolated entity snapshots or batches so every subscriber's frame is
+ * byte-identical. `binary: false` returns null.
  */
 export function createCellWireCodec(options?: CellWireCodecOptions): {
 	capability: string;
@@ -713,7 +721,7 @@ export function createCellWireCodec(options?: CellWireCodecOptions): {
 export function encodeCell(
 	event: string,
 	data: any,
-	options?: { encodeBinary?: ((state: unknown) => Uint8Array | null) | null; fullTimestamp?: boolean }
+	options?: { encodeBinary?: ((state: unknown) => Uint8Array | null) | null; fullTimestamp?: boolean; numericIds?: boolean }
 ): Uint8Array | null;
 
 /**

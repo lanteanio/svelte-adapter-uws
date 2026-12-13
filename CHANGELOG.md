@@ -227,9 +227,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cell updates and Smooth acknowledgements preserve unpaired surrogates
   in nested text and field names, including in mixed cell batches.
-- `encodeCell` preserves absolute time in recordings and room clocks.
-  The live cell codec keeps short stamps. To decode those directly, pass
-  `refEpochMs` in the sender's clock domain.
 - A nested Smooth `drain()` skips entities already being processed and
   keeps each command's random sequence intact.
 - Smooth reads state fields once before encoding and keeps the original
@@ -271,8 +268,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change object fields or shorten arrays.
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also
-  update the channel when the server skips binary encoding and prefer
-  a valid numeric entity id over a key, as binary updates do.
+  update the channel when the server skips binary encoding.
 - Stateful wire updates can defer JSON envelope assembly until a reader
   needs it. Values that can fail serialization still run before the first
   sequence number is assigned. Smooth update batches reuse native frame

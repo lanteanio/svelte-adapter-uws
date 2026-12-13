@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { encodeCell, decodeCell } from '../src/plugins/smooth/cell-codec.js';
+import { encodeCell, decodeCell, createCellWireCodec } from '../src/plugins/smooth/cell-codec.js';
 import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 
 function roundTrip(event, state) {
@@ -45,18 +45,30 @@ it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('keeps byte val
 });
 
 describe('CellSnap row identities', () => {
-	it.each(['update', 'remove', 'cell-batch'])('writes the first valid numeric binding for %s without reading its alias', event => {
+	it.each([
+		['update', false], ['remove', false], ['cell-batch', false], ['update', true], ['remove', true], ['cell-batch', true]
+	])('reads one identity for %s with numeric ids %s', (event, numericIds) => {
 		let reads = 0;
-		const row = {
-			get entityId() { return ++reads === 1 ? 7 : 9; },
-			get key() { throw new Error('an alias cannot override an entity id'); },
-			t: 1, data: { x: 1, y: 2 }
-		};
+		const row = { t: 1, data: { x: 1, y: 2 } };
+		Object.defineProperty(row, numericIds ? 'entityId' : 'key', { enumerable: true, get: () => ++reads === 1 ? numericIds ? 7 : 'bob' : 9 });
+		Object.defineProperty(row, numericIds ? 'key' : 'entityId', { enumerable: true, get() { throw new Error('the other name must stay unread'); } });
 		const batch = event === 'cell-batch';
-		const frame = encodeCell(event, batch ? { t: 1, entries: [row] } : row);
-		const { data } = decodeCell(frame);
-		expect(batch ? data.entries[0] : data).toMatchObject({ entityId: 7, key: '7' });
+		const codec = createCellWireCodec({ numericIds });
+		const { data } = decodeCell(codec.encode(event, batch ? { t: 1, entries: [row] } : row));
+		const ident = batch ? data.entries[0] : data;
+		expect([ident.key, ident.entityId]).toEqual(numericIds ? ['7', 7] : ['bob', undefined]);
 		expect(reads).toBe(1);
+	});
+
+	it.each([
+		[{ entityId: 7 }, '7'], [{ entityId: 0 }, '0'], [{ key: 42 }, '42'], [{ key: 'bob', entityId: -1 }, 'bob'],
+		[{ key: 'bob', entityId: 7.5 }, 'bob'], [{ key: 9, entityId: 3 }, '3']
+	])('resolves %j without options', (ident, key) => {
+		expect(decodeCell(encodeCell('remove', ident)).data.key).toBe(key);
+	});
+
+	it('declines an option that is not a boolean', () => {
+		expect(() => createCellWireCodec({ numericIds: 1 })).toThrow(/numericIds/);
 	});
 
 	it.each(['alias', 0])('captures fallback key %s once for a grouped removal', key => {

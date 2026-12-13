@@ -188,12 +188,11 @@ function receiveCellEvent(frame) {
 	if (data == null) return;
 	/** @param {any} item @param {boolean} remove */
 	function normalize(item, remove) {
-		// Match the binary encoder's identity order for updates and removals.
-		const entityId = item?.entityId;
-		let key = Number.isSafeInteger(entityId) && entityId >= 0
-			? entityId : typeof item === 'object' ? item?.key : item;
+		// JSON always carries the key when the producer knows one.
+		let key = typeof item === 'object' ? item?.key : item;
 		if (typeof key !== 'string') {
-			const id = key;
+			const entityId = item?.entityId;
+			const id = Number.isSafeInteger(entityId) && entityId >= 0 ? entityId : key;
 			if (!Number.isSafeInteger(id) || id < 0) return null;
 			let resolved;
 			try { resolved = channel?.resolveEntityKey?.(id); }

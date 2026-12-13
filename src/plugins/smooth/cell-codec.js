@@ -11,10 +11,10 @@
  *
  * This codec is that identical-to-all form: STATELESS (no per-connection
  * dictionary), so every subscriber's `0x03` frame is byte-identical and eligible
- * for the `shared: true` cohort path. Each frame carries string keys or numeric
- * entity ids and a full timestamp or its low 16 bits. Compact timestamps
- * need a reference clock within 32768 ms of the server stamp. A batch
- * carries a single timestamp and any mix of XY, structured values, raw
+ * for the `shared: true` cohort path. Each frame carries string keys and a full
+ * timestamp. A producer can ask for numeric entity ids, and for the low 16
+ * bits of the timestamp when its receivers keep a reference clock within
+ * 32768 ms of the server stamp. A batch carries a single timestamp and any mix of XY, structured values, raw
  * bytes and removals. Each frame can be decoded without previous frames.
  *
  * There is no ACK op: an acknowledgement is a per-owner single-target frame and
@@ -29,15 +29,12 @@
  * @module svelte-adapter-uws/plugins/smooth/cell-codec
  */
 
-import { readXY } from './coordinates.js';
 import { ByteWriter } from '../../runtime/wire.js';
-import { writeStateValue, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
+import { writeStateValue, writeStateName, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
-
 	CELL_SCHEMA_VERSION,
-
 	OP_STATE,
 	OP_XY,
 	OP_REMOVE,
@@ -61,10 +58,8 @@ import {
 
 export {
 	CELL_CAPABILITY,
-
 	CELL_TOPIC_PREFIX,
 	CELL_SCHEMA_VERSION,
-
 	OP_STATE,
 	OP_XY,
 	OP_REMOVE,
@@ -88,7 +83,7 @@ export {
 	decodeCell
 } from './cell-decode.js';
 
-const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['binary', 'encodeBinary', 'sharedPrefix', 'fullTimestamp']);
+const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['binary', 'encodeBinary', 'sharedPrefix', 'fullTimestamp', 'numericIds']);
 
 /**
  * Create a stateless room-wide registry mapping string entity keys to monotonic
@@ -161,13 +156,15 @@ export function createEntityIdRegistry() {
 }
 
 /**
- * Resolve an entity identifier from `entry` for cell frames: prefers a valid
- * non-negative safe integer `entityId` (or numeric `key`), falling back to a
- * string `key`. Returns `null` when neither is valid.
+ * Resolve an entity identifier from `entry` for cell frames. A string `key`
+ * wins unless the producer asked for numeric ids: a row spread from an
+ * application record can hold an `entityId` nobody announced to the
+ * receivers. Returns `null` when neither is valid.
  * @param {any} entry
+ * @param {boolean} preferId
  * @returns {{ numeric: boolean, id: number, key: string } | null}
  */
-function resolveCellIdentity(entry) {
+function resolveCellIdentity(entry, preferId) {
 	if (typeof entry === 'number') {
 		if (Number.isSafeInteger(entry) && entry >= 0) return { numeric: true, id: entry, key: '' };
 		return null;
@@ -176,17 +173,18 @@ function resolveCellIdentity(entry) {
 		return { numeric: false, id: 0, key: entry };
 	}
 	if (!entry || typeof entry !== 'object') return null;
+	const key = preferId ? undefined : entry.key;
+	if (typeof key === 'string') return { numeric: false, id: 0, key };
 	const id = entry.entityId;
 	if (Number.isSafeInteger(id) && id >= 0) return { numeric: true, id, key: '' };
-	const key = entry.key;
-	if (Number.isSafeInteger(key) && key >= 0) return { numeric: true, id: key, key: '' };
-	if (typeof key === 'string') return { numeric: false, id: 0, key };
-	return null;
+	const other = preferId ? entry.key : key;
+	if (typeof other === 'string') return { numeric: false, id: 0, key: other };
+	return Number.isSafeInteger(other) && other >= 0 ? { numeric: true, id: other, key: '' } : null;
 }
 
 /**
- * Write a cell timestamp: 2-byte big-endian `t16` by default (pure modulo so
- * 13-digit epoch timestamps stay exact), or full `varint` when `fullT` is true.
+ * Write a cell timestamp: a full `varint`, or the 2-byte big-endian `t16`
+ * (pure modulo so 13-digit epoch timestamps stay exact) when `fullT` is false.
  * @param {ByteWriter} w
  * @param {number} t
  * @param {boolean} fullT
@@ -208,34 +206,13 @@ function writeCellStamp(w, t, fullT) {
  */
 function writeCellIdentity(w, ident) {
 	if (ident.numeric) w.varint(ident.id);
-	else {
-		if (!ident.key.isWellFormed()) throw new TypeError('smooth: cell key requires JSON');
-		w.str(ident.key);
-	}
-}
-
-// Field and entity names often fit a single length byte. Write short ASCII
-// names directly, using the ordinary UTF-8 writer for every other string.
-class CellWriter extends ByteWriter {
-	str(s) {
-		if (s.length > 127) return super.str(s);
-		const start = this.len;
-		this._ensure(1 + s.length);
-		for (let i = 0; i < s.length; i++) {
-			const code = s.charCodeAt(i);
-			if (code > 127) return super.str(s);
-			this._buf[start + 1 + i] = code;
-		}
-		this._buf[start] = s.length;
-		this.len += 1 + s.length;
-	}
+	else writeStateName(w, ident.key);
 }
 
 let spareWriter;
 
-// A nested serializer may require JSON after compact encoding has read
-// other fields. Capture them once, in wire order, without building a
-// second object or enumerating its keys on the compact path.
+// Read the fields once, in wire order. They may turn out to be a position,
+// or a nested serializer may require JSON after others were written.
 /** @param {any} state */
 function captureCellState(state) {
 	if (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return undefined;
@@ -243,6 +220,22 @@ function captureCellState(state) {
 	const values = new Array(keys.length);
 	for (let i = 0; i < keys.length; i++) values[i] = state[keys[i]];
 	return { keys, values };
+}
+
+/**
+ * Exactly two finite float32 coordinates in a plain object are a position.
+ * @param {any} state @param {ReturnType<typeof captureCellState>} captured
+ * @returns {number} the index of `x`, or -1
+ */
+function positionAt(state, captured) {
+	if (captured?.keys.length !== 2) return -1;
+	const { keys, values } = captured;
+	const at = keys[0] === 'x' ? 0 : 1;
+	if (keys[at] !== 'x' || keys[1 - at] !== 'y') return -1;
+	const proto = Object.getPrototypeOf(state);
+	if (proto !== Object.prototype && proto !== null) return -1;
+	return typeof values[0] === 'number' && Number.isFinite(Math.fround(values[0])) &&
+		typeof values[1] === 'number' && Number.isFinite(Math.fround(values[1])) ? at : -1;
 }
 
 /** @param {any} state @param {ReturnType<typeof captureCellState>} captured @param {import('../../runtime/wire-value.js').StateReads} reads */
@@ -259,18 +252,19 @@ function cellJSON(state, captured, reads) {
  *
  * @param {string} event
  * @param {any} data
- * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean } | undefined} options
- * @param {CellWriter} w
+ * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean, numericIds?: boolean } | undefined} options
+ * @param {ByteWriter} w
  * @returns {Uint8Array | null}
  */
 function encodeCellInternal(event, data, options, w) {
 	const encodeBinary = options?.encodeBinary ?? null;
-	// Standalone frames may be recorded or use a room clock. Only the
-	// live codec opts into wrapping timestamps by default.
+	// A frame may be recorded or use a room clock, so it only leaves out the
+	// high bits of its stamp on request.
 	const defaultFullT = options?.fullTimestamp !== false;
+	const preferId = options?.numericIds === true;
 	switch (event) {
 		case 'update': {
-			const ident = resolveCellIdentity(data);
+			const ident = resolveCellIdentity(data, preferId);
 			if (ident === null) return null;
 			const time = data.t;
 			if (!Number.isFinite(time) || time < 0) return null;
@@ -279,7 +273,7 @@ function encodeCellInternal(event, data, options, w) {
 			// A short absolute varint costs at most two bytes and needs no clock anchor.
 			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
 			const flags = (ident.numeric ? CELL_FLAG_NUMERIC_ID : 0) | (fullT ? CELL_FLAG_FULL_T : 0);
-			let s = data.data;
+			const s = data.data;
 			if (s === undefined) return null;
 			if (typeof encodeBinary === 'function') {
 				const bin = encodeBinary(s);
@@ -287,7 +281,7 @@ function encodeCellInternal(event, data, options, w) {
 					if (bin.byteLength > CELL_MAX_BINARY_BYTES) return null;
 					if (bin.byteLength > 0) {
 						const capacity = 24 + ident.key.length + bin.byteLength;
-						if (capacity > 65536) w = new CellWriter(capacity);
+						if (capacity > 65536) w = new ByteWriter(capacity);
 						w.u8(OP_CELL_BINARY);
 						w.u8(flags);
 						writeCellStamp(w, t, fullT);
@@ -298,18 +292,17 @@ function encodeCellInternal(event, data, options, w) {
 					}
 				}
 			}
-			const xy = readXY(s);
-			if (xy && 'fallback' in xy) s = xy.fallback;
-			else if (xy) {
+			const captured = captureCellState(s);
+			const x = positionAt(s, captured);
+			if (x >= 0) {
 				w.u8(OP_CELL_XY);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				w.f32(xy.x);
-				w.f32(xy.y);
+				w.f32(captured.values[x]);
+				w.f32(captured.values[1 - x]);
 				return w.take();
 			}
-			const captured = captureCellState(s);
 			const reads = {};
 			try {
 				w.u8(OP_CELL_VALUE);
@@ -333,7 +326,7 @@ function encodeCellInternal(event, data, options, w) {
 			return w.take();
 		}
 		case 'remove': {
-			const ident = resolveCellIdentity(data);
+			const ident = resolveCellIdentity(data, preferId);
 			if (ident === null) return null;
 			const flags = ident.numeric ? CELL_FLAG_NUMERIC_ID : 0;
 			w.u8(OP_CELL_REMOVE);
@@ -364,7 +357,7 @@ function encodeCellInternal(event, data, options, w) {
 
 			// Pre-size large batches once without displacing the small reusable writer.
 			const capacity = 16 + totalCount * 16;
-			if (capacity > 65536) w = new CellWriter(capacity);
+			if (capacity > 65536) w = new ByteWriter(capacity);
 			else w._ensure(capacity);
 			w.u8(OP_CELL_BATCH);
 			w.u8(flags);
@@ -373,7 +366,7 @@ function encodeCellInternal(event, data, options, w) {
 
 			/** @param {any} entry @param {boolean} forceRemove */
 			const writeEntry = (entry, forceRemove) => {
-				const ident = resolveCellIdentity(entry);
+				const ident = resolveCellIdentity(entry, preferId);
 				if (ident === null) return false;
 				const idBit = ident.numeric ? CELL_ENTRY_NUMERIC_ID : 0;
 				const isRemove = forceRemove || (typeof entry === 'object' && (entry.remove === true || entry.event === 'remove'));
@@ -382,7 +375,7 @@ function encodeCellInternal(event, data, options, w) {
 					writeCellIdentity(w, ident);
 					return true;
 				}
-				let s = entry.data;
+				const s = entry.data;
 				if (s === undefined) return false;
 				if (typeof encodeBinary === 'function') {
 					const bin = encodeBinary(s);
@@ -397,16 +390,15 @@ function encodeCellInternal(event, data, options, w) {
 						}
 					}
 				}
-				const xy = readXY(s);
-				if (xy && 'fallback' in xy) s = xy.fallback;
-				else if (xy) {
+				const captured = captureCellState(s);
+				const x = positionAt(s, captured);
+				if (x >= 0) {
 					w.u8(CELL_ENTRY_XY | idBit);
 					writeCellIdentity(w, ident);
-					w.f32(xy.x);
-					w.f32(xy.y);
+					w.f32(captured.values[x]);
+					w.f32(captured.values[1 - x]);
 					return true;
 				}
-				const captured = captureCellState(s);
 				const reads = {};
 				const start = w.len;
 				const nodes = w.valueNodes;
@@ -458,13 +450,13 @@ function encodeCellInternal(event, data, options, w) {
  *
  * @param {string} event - `'update'` | `'remove'`, or `'cell-batch'` / `'batch'` / `'update-batch'`
  * @param {any} data - `t` is the absolute server tick stamp (required on `'update'` and batch events).
- * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean }} [options]
+ * @param {{ encodeBinary?: ((state: any) => Uint8Array | null) | null, fullTimestamp?: boolean, numericIds?: boolean }} [options]
  * @returns {Uint8Array | null} payload bytes, or null to fall back to JSON
  */
 export function encodeCell(event, data, options) {
 	// A getter or application codec can reenter. Only the current call owns
 	// this writer, and take() copies the exact result before we reuse it.
-	const w = spareWriter ?? new CellWriter(128);
+	const w = spareWriter ?? new ByteWriter(128);
 	spareWriter = undefined;
 	try {
 		return encodeCellInternal(event, data, options, w);
@@ -492,7 +484,8 @@ export function encodeCell(event, data, options) {
  *   binary?: boolean,
  *   encodeBinary?: ((state: any) => Uint8Array | null) | null,
  *   sharedPrefix?: string,
- *   fullTimestamp?: boolean
+ *   fullTimestamp?: boolean,
+ *   numericIds?: boolean
  * }} [options] `binary: false` -> null (JSON for everyone), matching the smooth
  *   codec factory's escape hatch.
  */
@@ -502,6 +495,7 @@ export function createCellWireCodec(options = {}) {
 	});
 	assertBooleanOption('smooth cells: binary', options.binary);
 	assertBooleanOption('smooth cells: fullTimestamp', options.fullTimestamp);
+	assertBooleanOption('smooth cells: numericIds', options.numericIds);
 	if (options.encodeBinary !== undefined && options.encodeBinary !== null && typeof options.encodeBinary !== 'function') {
 		throw new Error('smooth cells: encodeBinary must be a function');
 	}
@@ -511,7 +505,8 @@ export function createCellWireCodec(options = {}) {
 	if (options.binary === false) return null;
 	const encodeOpts = {
 		encodeBinary: options.encodeBinary ?? null,
-		fullTimestamp: options.fullTimestamp === true
+		fullTimestamp: options.fullTimestamp,
+		numericIds: options.numericIds
 	};
 	/** @type {{ capability: string, schemaVersion: number, encode: (event: string, data: any) => Uint8Array | null, shared: true, sharedPrefix?: string }} */
 	const codec = {

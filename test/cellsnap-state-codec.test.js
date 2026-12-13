@@ -46,7 +46,7 @@ function decodeUnitBinary(bytes) {
 }
 
 describe('cellsnap.protocol:1 constants & unwrapT16 wraparound', () => {
-	it('decodes room clocks and recordings through the public functions without a clock hint', async () => {
+	it('decodes room clocks and recordings from functions and the default codec without a clock hint', async () => {
 		const api = await import('svelte-adapter-uws/plugins/smooth');
 		const now = 1700000038912;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -54,11 +54,12 @@ describe('cellsnap.protocol:1 constants & unwrapT16 wraparound', () => {
 			const row = { key: 'p', data: { x: 1, y: 2 } };
 			for (const t of [0, 16383, 16384, 100000, now, Number.MAX_SAFE_INTEGER]) {
 				clock.mockReturnValue(now);
-				const single = api.encodeCell('update', { ...row, t });
-				const group = api.encodeCell('cell-batch', { entries: [row], t });
+				const frames = [api.encodeCell, api.createCellWireCodec().encode].flatMap(encode => [
+					encode('update', { ...row, t }),
+					encode('cell-batch', { entries: [row], t })
+				]);
 				clock.mockReturnValue(now + 120000);
-				expect(api.decodeCell(single, 1)?.t).toBe(t);
-				expect(api.decodeCell(group, 1)?.t).toBe(t);
+				for (const frame of frames) expect(api.decodeCell(frame, 1)?.t).toBe(t);
 			}
 		} finally {
 			clock.mockRestore();
@@ -66,7 +67,7 @@ describe('cellsnap.protocol:1 constants & unwrapT16 wraparound', () => {
 	});
 
 	it('requires the matching room clock to decode a short live timestamp', () => {
-		const frame = serverCreateCellWireCodec().encode('update', { key: 'p', data: true, t: 100000 });
+		const frame = serverCreateCellWireCodec({ fullTimestamp: false }).encode('update', { key: 'p', data: true, t: 100000 });
 		expect(frame[1] & CELL_FLAG_FULL_T).toBe(0);
 		expect(decodeCell(frame, 1)).toBeNull();
 		expect(decodeCell(frame, 1, { refEpochMs: 99980 })?.t).toBe(100000);
@@ -130,7 +131,7 @@ describe('cellsnap.protocol:1 constants & unwrapT16 wraparound', () => {
 		expect(() => unwrapT16((maxMod + 1) % 65536, Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
 
 		// decodeCell rejects frames whose unwrapped t16 lands below 0 or past MAX_SAFE_INTEGER
-		const live = createCellWireCodec();
+		const live = createCellWireCodec({ fullTimestamp: false });
 		const frameWrapNeg = live.encode('update', { key: 'k', data: { x: 1, y: 2 }, t: 65535 });
 		expect(decodeCell(frameWrapNeg, 1, { refEpochMs: 5 })).toBeNull();
 

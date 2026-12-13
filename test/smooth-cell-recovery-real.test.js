@@ -32,7 +32,7 @@ suite('Smooth cell recovery over a live socket', () => {
 		const { platform } = server;
 		let connection, channel;
 		try {
-			const wire = createCellWireCodec();
+			const wire = createCellWireCodec({ numericIds: true, fullTimestamp: false });
 			const fallback = { ...wire, encode: () => null };
 			platform.registerWireCodec(wire);
 			connection = connect({ url: server.wsUrl, reconnectInterval: 50 });
@@ -65,9 +65,9 @@ suite('Smooth cell recovery over a live socket', () => {
 				await expect.poll(() => peers.length).toBe(i + 1);
 				await expect.poll(sample).toEqual({ recovered: 6 });
 				for (const topic of [first, second]) expect(await platform.subscribe(peers[i], topic)).toBeNull();
-				// A numeric binding wins over an alias. An invalid binding
-				// leaves a valid numeric key available for resolution.
-				send(first, { ...remove(7), key: 'old-alias' }, { ...update(8, 8), key: 'new-alias' });
+				// The binary lane sends the ids, JSON carries the keys. An
+				// invalid id leaves a valid numeric key to resolve.
+				send(first, { ...remove(7), key: 'recovered' }, { ...update(8, 8), key: 'moving' });
 				await expect.poll(sample).toEqual({ moving: 8 });
 				send(second, update(8, 9));
 				send(first, remove(8), update(7, 10));
@@ -82,6 +82,50 @@ suite('Smooth cell recovery over a live socket', () => {
 			channel?.destroy();
 			connection?.close();
 			vi.unstubAllGlobals();
+			await server.close();
+		}
+	}, 15000);
+
+	it.each(['binary', 'JSON'])('keeps the key of a %s row that also holds an application id', async (lane) => {
+		let peer;
+		const server = await createTestServer({ handler: { message(ws) { peer = ws; } } });
+		let connection, channel;
+		try {
+			connection = connect({ url: server.wsUrl, maxReconnectAttempts: 0 });
+			channel = createSmoothChannel({
+				mode: 'pull', initial: { x: 0, y: 0 }, apply: state => state,
+				transport: {
+					sendCommand() {},
+					async sync() {
+						connection.send({ ready: true });
+						return { topic: 'room', cells: 1, you: 'me', states: [{ key: 'me', state: { x: 0, y: 0 } }] };
+					}
+				}
+			});
+			await expect.poll(() => peer).toBeTruthy();
+			await expect.poll(() => channel.self).toBe('me');
+			expect(await server.platform.subscribe(peer, first)).toBeNull();
+			const wire = createCellWireCodec();
+			const own = { key: 'me', entityId: 3, data: { x: 9, y: 9 } };
+			const bob = { key: 'bob', entityId: 7, data: { x: 1, y: 2 } };
+			const rows = () => {
+				const out = {};
+				channel.sample((key, _x, _y, state) => { out[key] = state; });
+				return out;
+			};
+			// A room clock that starts at zero, far from this machine's time.
+			const send = (event, data) => lane === 'JSON'
+				? server.platform.publish(first, event, data, { seq: false })
+				: server.platform.publishWire(first, event, data, wire, { seq: false });
+			send('cell-batch', { t: 100000, entries: [own, bob] });
+			await expect.poll(rows).toEqual({ bob: bob.data });
+			send('update', { ...bob, t: 100016, data: { x: 3, y: 4 } });
+			await expect.poll(rows).toEqual({ bob: { x: 3, y: 4 } });
+			send('remove', { key: 'bob', entityId: 7 });
+			await expect.poll(rows).toEqual({});
+		} finally {
+			channel?.destroy();
+			connection?.close();
 			await server.close();
 		}
 	}, 15000);

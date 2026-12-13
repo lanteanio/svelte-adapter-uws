@@ -1542,25 +1542,28 @@ assets together when moving from an earlier prerelease.
 - Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
   Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
   a previous cell cannot remove an entity that has already moved.
-- To use `entityId` in place of `key`, give each room a
+- An entry's string `key` identifies the entity, also when the row holds an
+  `entityId` of its own. To send short numeric ids instead, pass
+  `numericIds: true` to `createCellWireCodec`. Give each room a
   `createEntityIdRegistry()` and assign ids with `getOrAssign(key)`.
   Send the mapping to every viewer before the first update that uses it,
   including on join and resync. Resolve ids on the channel with
   `resolveEntityKey(id)` so they match the sync roster and the owner's
   key. Unmapped ids use their decimal string. Release departed keys and
   avoid reusing ids while late frames can arrive.
-- `encodeCell` stores the full timestamp by default. You can decode a
-  recording or a room clock with `decodeCell(payload, 1)` at any time.
-  For live delivery, `createCellWireCodec()` uses short timestamps when
-  they save bytes. `createSmoothChannel` uses the server clock estimate
-  from sync to unwrap them. For custom clocks, include `t` in sync replies.
-  For recordings, or when delay plus clock error can reach 32768 ms,
-  use `createCellWireCodec({ fullTimestamp: true })`.
-- To request short stamps directly, pass `{ fullTimestamp: false }` to
-  `encodeCell` and decode with `decodeCell(payload, 1, { refEpochMs })`.
-  The original timestamp must be within -32768 to +32767 milliseconds
-  of that reference. A short stamp without a valid reference returns
-  `null`. An out-of-window reference can select the wrong 65536 ms cycle.
+- Frames carry the full timestamp, so `decodeCell(payload, 1)` returns it
+  exactly for any clock, a recording included. `fullTimestamp: false` on
+  `createCellWireCodec` or `encodeCell` sends its low 16 bits, which saves
+  about four bytes a frame. `createSmoothChannel` restores the rest from the
+  server clock it estimates from sync. Include `t` in sync replies if the
+  room has a clock of its own.
+- To decode a short stamp yourself, pass a reference with
+  `decodeCell(payload, 1, { refEpochMs })`. It must be within -32768 to
+  +32767 milliseconds of the original timestamp. Without a reference the
+  result is `null`. One outside that window selects the wrong 65536 ms cycle.
+- States and acknowledgements reach the client as `JSON.parse` of
+  `JSON.stringify` would return them. Send raw bytes through
+  `encodeBinary` and `decodeBinary`.
 
 #### Binary command batches
 
