@@ -16,7 +16,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, addLogicalSubscription, removeLogicalSubscription, wrapBatchEnvelopes } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
-import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds, wireIdRetireFrame } from '../wire.js';
+import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_FLAG_NO_SEQ, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -450,6 +450,10 @@ export const platform = {
 	[WS_COHORT_LEAVE](ws, ud, topic) {
 		const entry = sharedTopics.get(topic);
 		if (entry !== undefined) leaveSharedCohort(ws, ud, topic, entry);
+		const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+		if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+			sendWireRetirement(ws, evictedTopicIds, sendControl);
+		}
 	},
 	[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 		if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
@@ -2987,12 +2991,7 @@ export const platform = {
 		try { ws.unsubscribe(topic); }
 		catch { counters.closedWsAborts++; return false; }
 		removeLogicalSubscription(subs, topic);
-		const sharedEntry = sharedTopics.get(topic);
-		if (sharedEntry !== undefined) leaveSharedCohort(ws, ud, topic, sharedEntry);
-		const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
-		if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-			sendWireRetirement(ws, wireIdRetireFrame(evictedTopicIds), sendControl);
-		}
+		platform[WS_COHORT_LEAVE](ws, ud, topic);
 		runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 		return true;
 	},

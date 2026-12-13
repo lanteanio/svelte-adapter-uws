@@ -17,7 +17,7 @@ import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchComm
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, wireIdBatchFrame, wireIdRetireFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
@@ -1653,12 +1653,9 @@ export async function createTestServer(input = {}) {
 					else for (let i = 0; i < evict.ids.length; i++) retireIds.push(evict.ids[i]);
 				}
 			}
-			const frame = wantsBatch && retireIds !== null && retireIds.length > 0
-				? wireIdBatchFrame([[topic, id]], retireIds)
-				: wireIdAnnounce(topic, id);
-			const status = retireIds?.length
-				? sendWireRetirement(ws, frame, sendControlStatusT, true)
-				: sendControlStatusT(ws, frame);
+			const status = wantsBatch
+				? sendWireRetirement(ws, retireIds, sendControlStatusT, [[topic, id]])
+				: sendControlStatusT(ws, wireIdAnnounce(topic, id));
 			if (status !== CONTROL_DELIVERED_T) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs))) {
@@ -1680,7 +1677,7 @@ export async function createTestServer(input = {}) {
 					const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 					if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 					if (!isClosePending(ws) && caps && caps.has(WIRE_ID_BATCH_CAP)) {
-						sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControlStatusT);
+						sendWireRetirement(ws, [retiredId], sendControlStatusT);
 					}
 				}
 				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
@@ -1759,12 +1756,7 @@ export async function createTestServer(input = {}) {
 			const currentAnnounced = ud[WS_ANNOUNCED_SHARED_IDS];
 			const evict = planAnnouncedEvictionsT(currentAnnounced, ud[WS_SHARED_COHORTS], newTopics, pendingTopics);
 			for (let i = 0; i < evict.ids.length; i++) retireIds.push(evict.ids[i]);
-			const frame = (pairs.length === 1 && retireIds.length === 0)
-				? wireIdAnnounce(pairs[0][0], pairs[0][1])
-				: wireIdBatchFrame(pairs, retireIds.length > 0 ? retireIds : null);
-			const status = retireIds.length
-				? sendWireRetirement(ws, frame, sendControlStatusT, true)
-				: sendControlStatusT(ws, frame);
+			const status = sendWireRetirement(ws, retireIds, sendControlStatusT, pairs);
 			if (status === CONTROL_DELIVERED_T) {
 				if (currentAnnounced !== undefined) {
 					for (let i = 0; i < evict.topics.length; i++) currentAnnounced.delete(evict.topics[i]);
@@ -1807,7 +1799,7 @@ export async function createTestServer(input = {}) {
 			if (announced && announced.get(topic) === retiredId) announced.delete(topic);
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (!deferRetire && !isClosePending(ws) && !(subs && isSettledSubscriptionRegistry(subs)) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-				sendWireRetirement(ws, wireIdRetireFrame([retiredId]), sendControlStatusT);
+				sendWireRetirement(ws, [retiredId], sendControlStatusT);
 			}
 		}
 		return retiredId;
@@ -2145,6 +2137,10 @@ export async function createTestServer(input = {}) {
 		[WS_COHORT_LEAVE](ws, ud, topic) {
 			const entry = sharedTopicsT.get(topic);
 			if (entry !== undefined) leaveCohortT(ws, ud, topic, entry);
+			const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+			if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+				sendWireRetirement(ws, evictedTopicIds, sendControlStatusT);
+			}
 		},
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
@@ -3451,12 +3447,7 @@ export async function createTestServer(input = {}) {
 			try { ws.unsubscribe(topic); }
 			catch { closedWsAbortsT++; return false; }
 			removeLogicalSubscription(subs, topic);
-			const sharedEntry = sharedTopicsT.get(topic);
-			if (sharedEntry !== undefined) leaveCohortT(ws, ud, topic, sharedEntry);
-			const evictedTopicIds = evictUnsubscribedTopicWireIds(ud, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
-			if (evictedTopicIds.length > 0 && !isClosePending(ws) && ud[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-				sendWireRetirement(ws, wireIdRetireFrame(evictedTopicIds), sendControlStatusT);
-			}
+			platform[WS_COHORT_LEAVE](ws, ud, topic);
 			runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			return true;
 		},
@@ -4873,7 +4864,7 @@ export async function createTestServer(input = {}) {
 									else for (let i = 0; i < evictedTopicIds.length; i++) retiredIds.push(evictedTopicIds[i]);
 								}
 								if (retiredIds !== null && retiredIds.length > 0 && !isClosePending(ws) && !(wireSubs && isSettledSubscriptionRegistry(wireSubs)) && udWireUnsub[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-									sendWireRetirement(ws, wireIdRetireFrame(retiredIds), sendControlStatusT);
+									sendWireRetirement(ws, retiredIds, sendControlStatusT);
 								}
 								return;
 							}

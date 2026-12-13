@@ -1,3 +1,4 @@
+import { MAX_ANNOUNCED_WIRE_IDS, wireIdBatchFrame, wireIdRetireFrame, wireIdAnnounce } from '../wire.js';
 import { isValidWireTopic } from './topic.js';
 import { isClosePending } from './close-frame.js';
 
@@ -140,31 +141,51 @@ export function guardSocketTopics(ws) {
 	Object.defineProperty(ws, 'publish', PUBLISH);
 }
 
+// An accepted control can still be dropped behind an async delivery decision.
+// Keep only ids the server has already forgotten. A refused inline announcement
+// rolls back its own retirements, but any carried ids still need a retry.
+const pendingRetirements = new WeakMap();
+
+function rememberRetirements(ws, ids) {
+	if (!ids?.length || isClosePending(ws)) return;
+	const waiting = pendingRetirements.get(ws);
+	if ((waiting?.length ?? 0) + ids.length > MAX_ANNOUNCED_WIRE_IDS) {
+		pendingRetirements.delete(ws);
+		try { ws.end(1013, 'Wire id retirement backlog full'); }
+		catch { /* socket already closed */ }
+		return;
+	}
+	pendingRetirements.set(ws, waiting ? waiting.concat(ids) : ids);
+}
+
 /**
- * An unannounced id can be rolled back, but once the server forgets an id
- * the peer must also retire it. A dropped retirement leaves the peer with
- * an entry that can never be reclaimed on this socket. Reconnect to clear
- * both tables. Account for controls held behind asynchronous delivery.
- *
  * @param {any} ws
- * @param {string} payload
- * @param {(ws: any, payload: string, receipt: { onDrop: () => void }) => 0 | 1 | 2} sendControl
- * @param {boolean} [canRollback] An inline retirement commits with its announcement.
+ * @param {number[] | null} ids
+ * @param {(ws: any, payload: string, receipt?: { onDrop: () => void }) => 0 | 1 | 2} sendControl
+ * @param {Array<[string, number]>} [pairs]
  */
-export function sendWireRetirement(ws, payload, sendControl, canRollback = false) {
-	let committed = false;
+export function sendWireRetirement(ws, ids, sendControl, pairs) {
+	const pending = pendingRetirements.get(ws);
+	const retiring = pending ? (ids?.length ? pending.concat(ids) : pending) : ids;
+	if (!retiring?.length && pairs) {
+		return sendControl(ws, pairs.length === 1
+			? wireIdAnnounce(pairs[0][0], pairs[0][1])
+			: wireIdBatchFrame(pairs));
+	}
+	if (!retiring?.length) return 0;
+	const payload = pairs ? wireIdBatchFrame(pairs, retiring) : wireIdRetireFrame(retiring);
+	if (pending) pendingRetirements.delete(ws);
+	let accepted = false;
 	let dropped = false;
 	function onDrop() {
+		if (dropped) return;
 		dropped = true;
-		if (!committed || isClosePending(ws)) return;
-		committed = false;
-		try { ws.end(1013, 'Wire id retirement refused'); }
-		catch { /* socket already closed */ }
+		if (accepted) rememberRetirements(ws, retiring);
 	}
 	const status = sendControl(ws, payload, { onDrop });
-	// Control sender status: delivered (including queued), refused, gone.
-	committed = status === 0 || (status === 1 && !canRollback);
-	if (status === 1 || dropped) onDrop();
+	accepted = status === 0;
+	if (status === 1) rememberRetirements(ws, pairs ? pending : retiring);
+	else if (accepted && dropped) rememberRetirements(ws, retiring);
 	return status;
 }
 

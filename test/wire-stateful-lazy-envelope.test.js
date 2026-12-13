@@ -11,7 +11,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
-import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { createCursor } from '../src/plugins/cursor/server.js';
+import { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from '../src/subscriptions.js';
+import { WS_TOPIC_IDS } from '../src/runtime/utils/ws-symbols.js';
+import { sendWireRetirement } from '../src/runtime/utils/subscription-topics.js';
+import { parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 import { setOperationalEventSink } from '../src/observability.js';
@@ -180,10 +184,11 @@ for (const surface of ['production', 'testing']) {
 		}
 
 		it.each(surface === 'production' ? ['client', 'platform', 'held'] : ['client', 'platform'])(
-			'reconnects after a refused wire-id retirement on the %s path', async (pathKind) => {
+			'retries a refused wire-id retirement on the %s path', async (pathKind) => {
 				const topic = 'retire-' + ++serial;
 				const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
-				const peer = await connect([topic], [codec.capability, 'wire.id.batch:1']);
+				const other = topic + '-other';
+				const peer = await connect([topic, other], [codec.capability, 'wire.id.batch:1']);
 				let allow, auth;
 				try {
 					platform.publishWire(topic, 'update', {}, codec);
@@ -214,14 +219,56 @@ for (const surface of ['production', 'testing']) {
 						expect(refused).toBe(0);
 						allow(true);
 					}
-					await expect.poll(() => code, { timeout: 3000 }).toBe(1013);
-					expect(refused).toBe(1);
+					await expect.poll(() => refused, { timeout: 3000 }).toBe(1);
+					peer.socket.send = original;
+					auth?.reset();
+					await barrier(peer);
+					expect(code).toBeUndefined();
+					platform.publishWire(other, 'update', {}, codec);
+					await barrier(peer);
+					expect(peer.binaryFrames).toHaveLength(2);
+					const previous = peer.binaryFrames[0].topicId;
+					const retired = jsonFrames(peer.client).flatMap(f => f.type === 'wire-id-retire' ? f.ids : (f.r ?? []));
+					expect(retired).toEqual([previous]);
+					expect(code).toBeUndefined();
 				} finally {
 					allow?.(true);
 					auth?.reset();
 					await closeAll(peer);
 				}
 			}
+		);
+
+		it.each(['trackedUnsubscribe', 'releaseSubscription', 'cursor.detach'])(
+			'trims and retires unused ids through %s', async method => {
+				const cap = 'custom.ordered:1';
+				const peer = await connect([], [cap, 'wire.id.batch:1']);
+				const ws = peer.socket;
+				const cursor = createCursor();
+				const wire = { capability: cap, schemaVersion: 1, state: { onAttach: () => ({}) }, encode: () => Uint8Array.of(1) };
+				try {
+					await barrier(peer);
+					for (let i = 0; i < MAX_ANNOUNCED_WIRE_IDS + 2; i++) {
+						const room = 'space-' + i;
+						const isCursor = method === 'cursor.detach';
+						const topic = isCursor ? '__cursor:' + room : room;
+						if (isCursor) await cursor.attach(ws, room, platform);
+						else trackedSubscribe(ws, topic);
+						platform.publishWire(topic, 'update', {}, wire);
+						if (isCursor) cursor.detach(ws, room, platform);
+						else if (method === 'trackedUnsubscribe') trackedUnsubscribe(ws, topic);
+						else releaseSubscription(ws, topic);
+						if ((i & 63) === 63) await barrier(peer);
+					}
+					await barrier(peer);
+					expect(ws.getUserData()[WS_TOPIC_IDS].byName.size).toBe(MAX_ANNOUNCED_WIRE_IDS);
+					const retired = jsonFrames(peer.client).filter(f => f.type === 'wire-id-retire').flatMap(f => f.ids);
+					expect(retired).toEqual([2, 4]);
+				} finally {
+					cursor.destroy?.();
+					await closeAll(peer);
+				}
+			}, 30000
 		);
 
 		it('frames compact acknowledgements and a JSON fallback in sequence with and without epochs', async () => {
@@ -881,4 +928,18 @@ suite('stateful envelope under resume, relay and egress ceilings (testing)', () 
 			await sEgress.close();
 		}
 	});
+});
+
+it('retains a bounded retry list and excludes rolled-back batch retirements', () => {
+	const ws = { end: vi.fn() };
+	const refuse = () => 1;
+	sendWireRetirement(ws, [2], refuse);
+	sendWireRetirement(ws, [4], refuse, [['room', 6]]);
+	const payloads = [];
+	sendWireRetirement(ws, [8], (_, frame) => { payloads.push(JSON.parse(frame)); return 0; });
+	expect(payloads).toEqual([{ type: 'wire-id-retire', ids: [2, 8] }]);
+	sendWireRetirement(ws, Array.from({ length: MAX_ANNOUNCED_WIRE_IDS }, (_, i) => 2 * i + 10), refuse);
+	expect(ws.end).not.toHaveBeenCalled();
+	sendWireRetirement(ws, [2048], refuse);
+	expect(ws.end).toHaveBeenCalledWith(1013, expect.any(String));
 });

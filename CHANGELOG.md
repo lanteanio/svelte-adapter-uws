@@ -179,8 +179,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores a previous cell's removal after a move. JSON cell groups also
   update the channel when the server skips binary encoding and prefer
   a valid numeric entity id over a key, as binary updates do.
-- If backpressure drops a committed wire-id retirement, the server asks
-  the client to reconnect with code 1013 so stale mappings cannot accumulate.
 - Stateful wire updates can defer JSON envelope assembly until a reader
   needs it. Values that can fail serialization still run before the first
   sequence number is assigned. Smooth update batches reuse native frame
@@ -264,6 +262,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include stable IDs in the [error reference](docs/errors.md).
 - CRDT updates compare root objects directly when resolving list edits.
   This keeps work per edit independent of the number of roots.
+- WebSocket connections retry up to 512 outstanding wire id retirements
+  before asking a slow client to reconnect. Releasing a subscription through
+  a plugin now trims unused topic ids too.
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
 
