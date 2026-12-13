@@ -7,11 +7,26 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame, WIRE_REVISION } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
+
+/**
+ * Reload at most once per tab running this older wire. Alternating replicas and
+ * the cursor worker share this guard. Without durable tab storage, just retry.
+ * @param {number | null} serverRevision
+ */
+export function reloadForWireRevision(serverRevision) {
+	if (serverRevision === null || serverRevision <= WIRE_REVISION) return;
+	try {
+		const key = 'svelte-adapter-uws.reload.' + WIRE_REVISION;
+		if (sessionStorage.getItem(key)) return;
+		sessionStorage.setItem(key, '1');
+		if (sessionStorage.getItem(key) === '1') location.reload();
+	} catch { /* Storage or navigation is unavailable. Reconnection is already scheduled. */ }
+}
 
 const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;

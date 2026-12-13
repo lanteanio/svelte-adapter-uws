@@ -1,3 +1,6 @@
+// Increment only for incompatible changes to the protocol, across all transports.
+export const WIRE_REVISION = 1;
+
 /**
  * Binary wire primitives for the `0x03` topic-PAYLOAD frame.
  *
