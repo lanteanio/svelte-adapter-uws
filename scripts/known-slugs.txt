@@ -9,7 +9,10 @@
 #
 # Blank lines and `#` comments are ignored. Keep the list alphabetical.
 
+adapter-deploy
 adapter-origin
+adapter-platform
+adapter-trouble
 cf-cookies
 client-connect
 client-queue
