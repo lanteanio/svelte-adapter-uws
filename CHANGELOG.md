@@ -198,6 +198,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hooks can read `event.platform?.requestId` during prerendering and preview.
   Without a running Vite plugin, the emulated platform is undefined.
   The dev server still explains how to add a missing WebSocket plugin.
+- Smooth updates preserve dates, boxed primitives and custom `toJSON`
+  results even inside nested state. The serializer sees the same property
+  name in single updates, groups and JSON messages.
 - Presence uses JSON for fields and roster keys containing unpaired
   surrogates, preserving distinct keys and the original text.
 

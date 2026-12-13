@@ -35,6 +35,44 @@ import {
 import { WS_CAPS } from '../src/runtime/utils.js';
 import { mockWs } from './_helpers.js';
 
+it.each(['update', 'update-batch'])('matches JSON for Date and custom serializers in %s', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const custom = { toJSON(key) { return 'key-' + key; } };
+	const inherited = Object.assign(Object.create(custom), { x: 1, y: 2 });
+	const time = new Date(2100);
+	const states = [
+		{ steps: 1 }, time, custom, inherited, { time, custom }, [custom, time],
+		{ nested: [{ when: time }, custom] }, Object(7), { steps: 2 }
+	];
+	for (const state of states) {
+		const row = { key: 'p', data: state };
+		const data = event === 'update' ? row : { updates: [row, { key: 'q', data: { t: 1 } }] };
+		const bytes = encodeSmooth(event, data, enc);
+		expect(bytes).toBeInstanceOf(Uint8Array);
+		expect(decodeSmooth(bytes, dec)?.data).toEqual(JSON.parse(JSON.stringify(data)));
+	}
+});
+
+it.each(['update', 'update-batch'])('keeps the existing BigInt representation during a JSON retry in %s', event => {
+	const row = { key: 'p', data: { nested: [1n], date: new Date(0) } };
+	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
+	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({ nested: [null], date: new Date(0).toJSON() });
+});
+
+it.each(['update', 'update-batch'])('uses each getter once on a JSON retry in %s', event => {
+	let reads = 0;
+	const nested = { get n() { return ++reads; } };
+	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0) } };
+	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
+	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({
+		n: 1, nested: { n: 2 }, when: new Date(0).toJSON()
+	});
+	expect(reads).toBe(2);
+});
+
 it('keeps a short integer stop on the moving set, then drops a resting field', () => {
 	const enc = new SmoothEncodeDict(() => 1);
 	const dec = new SmoothDecodeDict();

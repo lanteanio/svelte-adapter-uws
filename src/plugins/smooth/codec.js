@@ -75,7 +75,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, writeValue, writeStateValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -899,6 +899,7 @@ function createPlanSlot() {
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
 		reads: undefined,
+		bigintAsNull: false,
 		x: 0,
 		y: 0,
 		fieldCount: 0,
@@ -971,11 +972,11 @@ function clearFields(slot) {
 	slot.litOffsets = null;
 }
 
-function capturedJSON(slot) {
+function capturedJSON(slot, key = 'state') {
 	const fields = Object.create(null);
 	const { size, keys, values } = slot.buffer;
 	for (let i = 0; i < size; i++) fields[keys[i]] = values[i];
-	return stringifyState('state', fields, slot);
+	return stringifyState(key, fields, slot);
 }
 
 /**
@@ -990,6 +991,9 @@ function capturedJSON(slot) {
  * @param {string[]} remBuf
  */
 function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
+	// Plain updates have always used the command codec's BigInt-to-null
+	// convention. Acknowledgements retain the strict JSON policy.
+	slot.bigintAsNull = key !== null;
 	const baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);
 	const lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);
 	const streams = key === null ? undefined : dict.slots.get(key);
@@ -1011,7 +1015,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 		const k = keys[i];
 		const v = values[i];
 		if (!isKeptValue(v)) {
-			if (key === null && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');
+			if (typeof v === 'function' && 'toJSON' in v) throw new StateRequiresJSON('smooth: state requires JSON');
 			continue;
 		}
 		fields++;
@@ -1028,7 +1032,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				if (v === old.value) continue;
 			}
 		}
-		if (!k.isWellFormed()) throw new TypeError('smooth: field name requires JSON');
+		if (!k.isWellFormed()) throw new StateRequiresJSON('smooth: field name requires JSON');
 		// The decoder opens streams before it removes retired fields. A new
 		// name at capacity travels as a literal, even during a rename.
 		if (typeof v === 'number' && Number.isFinite(v) && (stream !== undefined || free > 0)) {
@@ -1042,8 +1046,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				litOffsets = [0];
 			}
 			litBuf.push(k);
-			if (key === null) writeStateValue(lw, v, slot);
-			else writeValue(lw, v);
+			writeStateValue(lw, v, slot);
 			litOffsets.push(lw.len);
 		}
 	}
@@ -1263,6 +1266,18 @@ export function canEncodeSmooth(event, data) {
 	}
 }
 
+// A full-state update never advances the field baseline. Use the same
+// enclosing property as the JSON envelope, including for custom toJSON.
+function writeJSONUpdate(dict, key, json, scratch) {
+	if (typeof json !== 'string') return null;
+	const w = scratch ?? new ByteWriter(32 + json.length);
+	w.u8(OP_STATE);
+	writeDeltaStamp(w, dict);
+	dict.writeKey(w, key);
+	w.str(json);
+	return w.take();
+}
+
 let spareWriter;
 
 /**
@@ -1336,7 +1351,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					w.f32(xy.y);
 					return w.take();
 				}
-				if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
+				if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
 					// Field delta. Split the changed fields into NUMERIC (a temporal
 					// value stream, bit-packed in a trailing block) and LITERAL (the
 					// JSON-faithful value codec, inline), plus the fields that dropped
@@ -1357,10 +1372,9 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						try {
 							captureFields(plan, xy ? xy.fallback : s);
 							planObjectDelta(dict, key, 0, plan, numBuf, litBuf, remBuf);
-						} catch {
-							// A literal the value codec cannot carry: JSON fallback with
-							// every dictionary untouched (planDelta is read-only).
-							return null;
+						} catch (error) {
+							if (!(error instanceof StateRequiresJSON)) return null;
+							return writeJSONUpdate(dict, key, capturedJSON(plan, 'data'), scratch);
 						}
 						const time = dict.timeSource() ?? NaN;
 						if (dict.clock !== frameClock) {
@@ -1389,18 +1403,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 					}
 				}
-				// Array / primitive / null state: the full JSON encoding. Serialize
-				// before the stamp is written or any key interned, so a
-				// non-serializable state falls back to JSON with the dict and stamp
-				// state untouched. Does not join the delta chain (baseline frozen).
-				const json = JSON.stringify(s);
-				if (typeof json !== 'string') return null;
-				const w = scratch ?? new ByteWriter(32 + json.length);
-				w.u8(OP_STATE);
-				writeDeltaStamp(w, dict);
-				dict.writeKey(w, key);
-				w.str(json);
-				return w.take();
+				return writeJSONUpdate(dict, key, stringifyState('data', s), scratch);
 			}
 			case 'update-batch': {
 				// One tick's updates in one frame. Two passes: EVERY entry is
@@ -1469,14 +1472,23 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							slot.sub = OP_XY;
 							continue;
 						}
-						if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
+						if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
 							captureFields(slot, xy ? xy.fallback : s);
-							planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf);
+							try {
+								planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf);
+							} catch (error) {
+								if (!(error instanceof StateRequiresJSON)) return null;
+								const json = capturedJSON(slot, 'data');
+								if (typeof json !== 'string') return null;
+								slot.sub = OP_STATE;
+								slot.json = json;
+								continue;
+							}
 							valueNodes = slot.valueNodes;
 							slot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;
 							continue;
 						}
-						const json = JSON.stringify(s);
+						const json = stringifyState('data', s);
 						if (typeof json !== 'string') return null;
 						slot.sub = OP_STATE;
 						slot.json = json;

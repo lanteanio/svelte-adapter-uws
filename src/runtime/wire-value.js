@@ -151,7 +151,7 @@ export function stateNeedsJSON(value) {
 	return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]' || tag === '[object BigInt]';
 }
 
-/** @typedef {{ reads?: WeakMap<object, { view: any, values: Map<string, {index: number, items: any[]}> }> }} StateReads */
+/** @typedef {{ bigintAsNull?: boolean, reads?: WeakMap<object, { view: any, values: Map<string, {index: number, items: any[]}> }> }} StateReads */
 
 /**
  * Keep the envelope property name visible to an application's toJSON.
@@ -163,7 +163,9 @@ export function stateNeedsJSON(value) {
  */
 export function stringifyState(key, value, capture) {
 	const reads = capture?.reads;
-	const wrapped = JSON.stringify({ [key]: value }, reads && ((_, item) => reads.get(item)?.view ?? item));
+	const bigintAsNull = capture?.bigintAsNull;
+	const wrapped = JSON.stringify({ [key]: value }, (reads || bigintAsNull) && ((_, item) =>
+		bigintAsNull && typeof item === 'bigint' ? null : reads?.get(item)?.view ?? item));
 	return wrapped === '{}' ? undefined : wrapped.slice(key.length + 4, -1);
 }
 
@@ -176,21 +178,24 @@ export function writeValue(w, v) {
 	writeRoot(w, v);
 }
 
+/** A valid state needs its enclosing JSON key or escaping rules. */
+export class StateRequiresJSON extends TypeError {}
+
 // Only server state encoders need JSON parity checks and a record of
 // getters for fallback. Command writers can omit this whole policy.
 const statePolicy = {
 	field: stateField,
-	check(value, type) {
+	check(value, type, capture) {
 		if (type === 'string') {
-			if (!value.isWellFormed()) throw new TypeError('wire-value: string requires JSON');
-		} else if (type === 'bigint' || ((type === 'object' || type === 'function') && stateNeedsJSON(value))) {
-			throw new TypeError('wire-value: state requires JSON serialization');
+			if (!value.isWellFormed()) throw new StateRequiresJSON('wire-value: string requires JSON');
+		} else if ((type === 'bigint' && !capture?.bigintAsNull) || ((type === 'object' || type === 'function') && stateNeedsJSON(value))) {
+			throw new StateRequiresJSON('wire-value: state requires JSON serialization');
 		}
 	},
 	key(key, value, type) {
-		if (type === 'function' && 'toJSON' in value) throw new TypeError('wire-value: state requires JSON serialization');
+		if (type === 'function' && 'toJSON' in value) throw new StateRequiresJSON('wire-value: state requires JSON serialization');
 		if (value !== undefined && type !== 'symbol' && type !== 'function' && !key.isWellFormed()) {
-			throw new TypeError('wire-value: object key requires JSON');
+			throw new StateRequiresJSON('wire-value: object key requires JSON');
 		}
 	}
 };
@@ -267,7 +272,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 		w.f64(v);
 		return;
 	}
-	policy?.check(v, t);
+	policy?.check(v, t, capture);
 	if (t === 'string') {
 		const bytes = ENC.encode(v);
 		if (bytes.byteLength <= INLINE_STR_MAX) {
