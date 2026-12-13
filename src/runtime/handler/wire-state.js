@@ -3,7 +3,7 @@ import { gameAnnouncementReceipt } from './game-ingress.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
-import { flushWireRetirements, retirementsFull } from '../utils/subscription-topics.js';
+import { flushWireRetirements, retirementsFull } from '../utils/wire-retirement.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
 const poisonedCapCounts = new Map();

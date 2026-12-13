@@ -41,7 +41,8 @@ import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFra
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { guardSocketTopics, subscribeToCohort, flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/subscription-topics.js';
+import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
+import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';

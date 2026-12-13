@@ -14,7 +14,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from '../src/subscriptions.js';
 import { WS_TOPIC_IDS } from '../src/runtime/utils/ws-symbols.js';
-import { flushWireRetirements, retirementsFull, sendWireRetirement } from '../src/runtime/utils/subscription-topics.js';
+import { flushWireRetirements, retirementsFull, sendWireRetirement } from '../src/runtime/utils/wire-retirement.js';
 import { parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';

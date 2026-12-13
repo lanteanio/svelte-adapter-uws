@@ -9,7 +9,8 @@
 // with a real topic, and the cohort subscriptions are deliberately kept out of
 // WS_SUBSCRIPTIONS - they are a transport detail, not logical membership.
 
-import { subscribeToCohort, sendWireRetirement } from '../utils/subscription-topics.js';
+import { subscribeToCohort } from '../utils/subscription-topics.js';
+import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CAP, WIRE_ID_BATCH_CHUNK_SIZE, wireIdAnnounce } from '../wire.js';

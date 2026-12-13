@@ -8,7 +8,7 @@ import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
 import { isClosePending } from '../utils/close-frame.js';
-import { sendWireRetirement } from '../utils/subscription-topics.js';
+import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
