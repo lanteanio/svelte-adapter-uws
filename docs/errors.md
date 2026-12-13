@@ -68,6 +68,8 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-uws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-uws] PORT=0 cannot be combined with CLUSTER_MODE=reuseport (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` |
+| [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete) | `tls.config.incomplete` | `Incomplete TLS config: both ` |
+| [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin) | `origin.host-pin.missing` | `WebSocket upgrade is configured with allowedOrigins: 'same-origin' but no host pin is in place: ` |
 | [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-uws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-uws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
@@ -188,6 +190,8 @@ the stable ID tag on the line):
 - `[svelte-adapter-uws] Invalid CLUSTER_MODE: '` - [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode)
 - `[svelte-adapter-uws] PORT=0 cannot be combined with CLUSTER_MODE=reuseport (each worker would bind its own kernel-assigned port, so the workers do not share one: ` - [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port)
 - `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
+- `tls.config.incomplete` - [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete)
+- `origin.host-pin.missing` - [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin)
 - `[svelte-adapter-uws] Invalid TLS files: ` - [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files)
 - `[svelte-adapter-uws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
@@ -887,6 +891,32 @@ searchable log prefix is:
 - **Operator shortlink:** `https://svti.me/cluster-mode`
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-tls-incomplete"></a>
+## `ADAPTER-ERR-TLS-INCOMPLETE`
+
+- **Code/event:** `tls.config.incomplete`
+- **Message prefix:** `Incomplete TLS config: both `
+- **Cause:** Only one of SSL_CERT and SSL_KEY is set.
+- **Consequence:** The server exits before opening its listener.
+- **Automatic recovery:** None. Startup stops until the configuration changes.
+- **Next action:** Set both variables to the paths of a matching certificate and private key, or unset both when a proxy handles TLS.
+- **Operator shortlink:** `https://svti.me/adapter-deploy`
+- **Runtime help:** `docs/errors.md#adapter-err-tls-incomplete`
+- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
+
+<a id="adapter-err-origin-host-pin"></a>
+## `ADAPTER-ERR-ORIGIN-HOST-PIN`
+
+- **Code/event:** `origin.host-pin.missing`
+- **Message prefix:** `WebSocket upgrade is configured with allowedOrigins: 'same-origin' but no host pin is in place: `
+- **Cause:** The WebSocket endpoint uses the same-origin policy without a configured public host, native TLS, or an upgrade hook.
+- **Consequence:** The server exits before opening its listener.
+- **Automatic recovery:** None. Startup stops until the configuration changes.
+- **Next action:** Set ORIGIN to the public origin of the application, including its scheme and any non-default port. Restart the server.
+- **Operator shortlink:** `https://svti.me/adapter-trouble`
+- **Runtime help:** `docs/errors.md#adapter-err-origin-host-pin`
+- **Runtime sources:** [src/runtime/utils/origin.js](../src/runtime/utils/origin.js)
 
 <a id="adapter-err-tls-files"></a>
 ## `ADAPTER-ERR-TLS-FILES`

@@ -538,11 +538,11 @@ emitLifecycleEvent('runtime.static.indexed', 'Static files indexed.',
 
 
 if ((ssl_cert || ssl_key) && !is_tls) {
-	throw new Error(
-		`Incomplete TLS config: both ${ENV_PREFIX}SSL_CERT and ${ENV_PREFIX}SSL_KEY must be set.\n` +
+	throw new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.TLS_INCOMPLETE,
+		`${ENV_PREFIX}SSL_CERT and ${ENV_PREFIX}SSL_KEY must be set.\n` +
 		`  ${ENV_PREFIX}SSL_CERT: ${ssl_cert ? 'set' : 'missing'}\n` +
 		`  ${ENV_PREFIX}SSL_KEY: ${ssl_key ? 'set' : 'missing'}`
-	);
+	));
 }
 
 // - SvelteKit Server --------------------------------------------------------

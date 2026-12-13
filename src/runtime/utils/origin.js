@@ -1,3 +1,4 @@
+import { ADAPTER_ERROR_IDS, adapterErrorMessage } from '../error-registry.js';
 import { invalidHost } from './request-target.js';
 
 /**
@@ -252,9 +253,8 @@ export function describeUnsafeSameOriginConfig(input) {
 	if (input.optOut) return null;
 	// Every setting is named as the operator sets it.
 	const p = input.envPrefix ?? '';
-	return (
-		"WebSocket upgrade is configured with allowedOrigins: 'same-origin' but " +
-		`no host pin is in place: ${p}ORIGIN env unset, ${p}HOST_HEADER env unset, no ` +
+	return adapterErrorMessage(ADAPTER_ERROR_IDS.ORIGIN_HOST_PIN,
+		`${p}ORIGIN env unset, ${p}HOST_HEADER env unset, no ` +
 		`${p}SSL_CERT/${p}SSL_KEY for native TLS, and no upgrade() hook to authenticate ` +
 		'non-browser clients. The same-origin check then compares two ' +
 		'attacker-controlled headers (Origin vs Host) and trivially passes for ' +

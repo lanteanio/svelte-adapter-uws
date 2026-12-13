@@ -97,6 +97,7 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 	}, 40000);
 
 	it.each([
+		['the TLS pair error identifier', { SSL_CERT: 'cert.pem' }, '[ADAPTER-ERR-TLS-INCOMPLETE]'],
 		['an incomplete TLS pair', { SSL_CERT: 'cert.pem' }, 'both TEST_PROXY_SSL_CERT and TEST_PROXY_SSL_KEY must be set.'],
 		['the TLS half that is set', { SSL_CERT: 'cert.pem' }, '  TEST_PROXY_SSL_CERT: set'],
 		['the TLS half that is missing', { SSL_CERT: 'cert.pem' }, '  TEST_PROXY_SSL_KEY: missing'],
@@ -226,6 +227,7 @@ describeUWS('runtime messages under envPrefix TEST_PIN_', () => {
 	it('names the prefixed host pins when same-origin has none', async () => {
 		const { code, output } = await boot('hookcrashpin', {});
 		expect(code, output).not.toBe(0);
+		expect(output).toContain('[ADAPTER-ERR-ORIGIN-HOST-PIN]');
 		expect(output).toContain('no host pin is in place: TEST_PIN_ORIGIN env unset, TEST_PIN_HOST_HEADER env unset, no TEST_PIN_SSL_CERT/TEST_PIN_SSL_KEY for native TLS');
 		expect(output).toContain('  - TEST_PIN_SSL_CERT + TEST_PIN_SSL_KEY for native TLS');
 		expect(output).toContain('  - TEST_PIN_ORIGIN=https://example.com (behind a TLS proxy)');
