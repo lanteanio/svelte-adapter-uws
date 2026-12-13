@@ -25,14 +25,16 @@ this documents how to change it.
 - [Where things live](#where-things-live)
 - [What moves together](#what-moves-together)
 - [Review routing](#review-routing)
-- [Issue lifecycle and backlog contract](#issue-lifecycle-and-backlog-contract)
+- [Reporting a problem](#reporting-a-problem)
 - [House conventions](#house-conventions)
 - [Proposing the change](#proposing-the-change)
 
 ## Clone to green
 
+Use the `dev` branch for 0.6 work and target `dev` with your pull request.
+
 ```bash
-git clone https://github.com/lanteanio/svelte-adapter-uws.git
+git clone --branch dev https://github.com/lanteanio/svelte-adapter-uws.git
 cd svelte-adapter-uws
 
 npm run bootstrap   # root deps, locked test fixtures, then the doctor
@@ -257,8 +259,11 @@ condition to a later limitations section does not satisfy the gate.
 ## Documentation contributions
 
 The [adapter reference](https://svelte-realtime.dev/docs/ecosystem/adapter)
-is the canonical guide to configuration, APIs and deployment. Edit it in
-the [documentation site source](https://github.com/lanteanio/svelte-realtime-docs).
+covers configuration, APIs and deployment. The site source is private.
+For a correction, [open an issue in this repository](https://github.com/lanteanio/svelte-adapter-uws/issues/new/choose)
+with the page URL and the change you suggest.
+
+Edit version-specific examples and reference pages in `docs/`.
 Keep the [package README](./README.md) focused on installation, supported
 versions and getting a first route or WebSocket working. Link to the relevant
 reference page when readers need more detail.
@@ -278,9 +283,7 @@ example stays executable. For an intentional excerpt that cannot parse on its
 own, write `<!-- doc-code: fragment reason="..." -->` directly above the fence.
 
 Run `npm run verify:docs` to check package links, imports and examples,
-exercise migration paths and verify compatibility. If a change also affects
-the site, preview it with `npm run dev` and check it with `npm run verify`
-in the site's checkout.
+exercise migration paths and verify compatibility.
 
 The external URL crawl is deliberately not part of the pull-request lane:
 `.github/workflows/docs-links.yml` runs it weekly and on demand so remote
@@ -293,10 +296,12 @@ Notes on the slow parts:
   starts. On a cold tree that is one `vite build` per variant and it dominates
   the wall time. A filtered run (`npx vitest run test/utils.test.js`) pre-builds
   only the variants those files need, so single-file iteration stays fast.
-- First-time e2e setup, on top of the fixture install:
+- On Linux, install Chromium and its system libraries before the first browser run.
+  The system packages may require administrator privileges.
   ```bash
-  npx playwright install chromium
+  npx playwright install --with-deps chromium
   ```
+  On Windows and macOS, `npx playwright install chromium` is enough.
 - The `prod` e2e project boots the built server through uWS, so it needs the
   native addon. The `dev` project does not.
 
@@ -389,12 +394,14 @@ replays that exact interleaving bit-for-bit.
 
 | Path | What it owns |
 |---|---|
+| `src/` entry modules | `adapter.js` exports the package root. The smaller entry points cover `shutdown`, `upgrade-response`, `connection`, `subscriptions`, `egress`, `platform-contract`, `safe-url`, `observability` and `internal/native`. |
+| `src/build-*.js`, `src/vite-*.js` | Build and development helpers shared by the adapter and the Vite plugin. |
 | `src/index.js` | The build-time adapter: option validation, the SvelteKit `adapt()` hook, the Rollup bundling of the app's WebSocket handler, and the placeholder replace map that bakes build-time options into the copied runtime. |
 | `src/runtime/**` | Everything copied into the app's build output and executed under uWS in production. `handler.js` plus `handler/**` (request path, WebSocket path, platform API, config), `utils/**` (shared pure helpers), `wire*.js` (the frame codec), `runtime.js` (the clock/RNG/timer seam), `sim-*.js` (the in-memory app the simulator drives). |
 | `src/vite.js` | The dev-server surface. Speaks the same wire over the `ws` library. |
 | `src/testing.js` | The published in-process test server (`svelte-adapter-uws/testing`). |
 | `src/sim.js` | The deterministic simulator (`svelte-adapter-uws/sim`) and the leak harness. |
-| `src/client.js`, `src/client-*.js` | The browser client: the public surface (`client.js`), the connection and its lifecycle (`client-connection.js`), the topic plane of stores, subscriptions, recovery and binary decoding (`client-topics.js`), the console diagnostic line (`client-diagnostic.js`) and the injectable runtime seam (`client-runtime.js`). None of them runs code at module load beyond declarations, so a bundle keeps only what the application reaches. `test/client-bundles.test.js` checks which modules ship and runs the trimmed bundles. Set `CLIENT_BUNDLE_REPORT=1` and run Vitest with `--reporter=verbose` to print raw and Brotli sizes. |
+| `src/client.js`, `src/client-*.js` | The browser client: the public surface (`client.js`), RPC-only connections (`client-core.js`), WebTransport (`client-webtransport.js`), the connection and its lifecycle (`client-connection.js`), the topic plane of stores, subscriptions, recovery and binary decoding (`client-topics.js`), the console diagnostic line (`client-diagnostic.js`) and the injectable runtime seam (`client-runtime.js`). None of them runs code at module load beyond declarations, so a bundle keeps only what the application reaches. `test/client-bundles.test.js` checks which modules ship and runs the trimmed bundles. Set `CLIENT_BUNDLE_REPORT=1` and run Vitest with `--reporter=verbose` to print raw and Brotli sizes. |
 | `src/plugins/<name>/` | One opt-in plugin: `server.js` plus, where it has a browser half, `client.js`, each with its `.d.ts`. `_shared/` holds what more than one plugin needs. |
 | `test/` | Unit and integration suites, one file per subject. |
 | `test/helpers/real-runtime.js` | Boots the REAL built runtime out of the fixture and drives it over real sockets. Anything asserting a runtime security decision belongs here. |
@@ -485,82 +492,11 @@ same fact twice.
 | Documentation/generator | canonical declaration, manifest, or Markdown owner | One source of truth, packed destinations, durable routes |
 | CI, dependency, release, or security | `.github/**`, lockfiles, release/security documents | Least privilege, provenance, reproducibility, disclosure safety |
 
-## Issue lifecycle and backlog contract
+## Reporting a problem
 
-The issue forms collect the evidence a first review needs. The labels below are
-the public state machine; a maintainer may apply them manually until repository
-automation exists.
-
-### Definition of Ready
-
-An issue is `status:ready` only when:
-
-- the observed problem and desired outcome are stated in user-visible terms;
-- the owning repository and affected surfaces are known, with sibling work and
-  external dependencies linked;
-- acceptance criteria and a verification plan name the real test level needed;
-- severity, confidence, compatibility risk, and cost of delay are recorded;
-- the work is not waiting on a product decision or inaccessible evidence; and
-- security-sensitive evidence has moved to the private route in
-  `SECURITY.md`.
-
-Needs-information issues stay `status:needs-info`; they are not counted as
-ready work.
-
-### Priority and work in progress
-
-Order ready work by risk and cost of delay: exploitable security or data-loss
-defects first, then release blockers and regressions, then confirmed correctness
-bugs, then compatibility and operational work, then documentation and
-convenience. Within one class, prefer high-confidence fixes and the smallest
-change that retires the most risk; record the rationale when an item jumps the
-queue.
-
-Own one implementation issue at a time unless a maintainer has coordinated
-non-overlapping files with you. Review-only work does not count. This is
-advice about how to get a change merged rather than a quota anyone polices.
-
-### Blocked and stale work
-
-Use `status:blocked` only for a concrete dependency, decision, permission, or
-external-state wait. The latest comment names the blocker, who or what can clear
-it, useful work already exhausted, and the next review date. A difficult task
-with an available next step is not blocked.
-
-A backlog review revalidates old facts, merges duplicates, closes work whose
-premise disappeared, refreshes blocked items, and promotes only items that meet
-Ready. An item that receives no new evidence across two such reviews may be
-closed as stale with a reopening condition. There is no promised interval: this
-file opens by saying the project makes no response-time promise, and a public
-cadence with nothing automating it would be one.
-
-### Merge criteria
-
-Work is `status:in-review` after implementation and verification. It merges
-only when:
-
-- every acceptance criterion is met and no material known delta is hidden;
-- a regression test was observed failing without the fix and passing with it;
-- the required static, unit, real-runtime, simulation, browser, platform, and
-  benchmark lanes are green or an explicit reviewer accepts a named gap;
-- public docs, declarations, schema, vectors, generated files and lockfiles
-  agree with the implementation;
-- user-visible behavior has a SemVer-appropriate version and changelog entry;
-- someone other than the author has checked the evidence and risk - on a
-  project this size that is normally the maintainer, not a separate reviewer
-  you need to find; and
-- the maintainer has accepted the change for merge.
-
-### Good first issues
-
-The `good first issue` label is curated, not a synonym for low priority. Use
-it only when the reproduction is complete, the expected files and test command
-are named, no security/wire/concurrency design decision remains, and the change
-fits one small review. Remove the label if investigation expands the scope.
-An empty label is a valid state, not a backlog gap: the maintainer applies it
-only when such an issue genuinely exists, and the project does not maintain a
-standing starter queue. A newcomer who finds none labeled should start from
-the issue forms above instead of waiting for one.
+Include the smallest app or set of steps that reproduces the problem,
+the versions you used, and what you expected and saw. Remove private data.
+For a security report, follow the [private reporting instructions](./SECURITY.md).
 
 ## House conventions
 

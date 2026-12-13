@@ -293,7 +293,7 @@ async function main() {
 		const exe = chromium.executablePath();
 		results.push(existsSync(exe)
 			? { name: 'playwright', status: 'ok', detail: 'chromium installed' }
-			: { name: 'playwright', status: 'warn', detail: 'chromium not installed', fix: 'npx playwright install chromium - needed by `npm run test:e2e`, which no workflow runs' });
+			: { name: 'playwright', status: 'warn', detail: 'chromium not installed', fix: 'For `npm run test:e2e`, run `npx playwright install --with-deps chromium` on Linux or `npx playwright install chromium` on Windows and macOS.' });
 	} catch {
 		results.push({ name: 'playwright', status: 'warn', detail: 'not installed', fix: 'npm ci - `npm run test:e2e` needs it' });
 	}

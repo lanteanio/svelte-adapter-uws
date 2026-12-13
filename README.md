@@ -4574,12 +4574,14 @@ The coverage script collects V8 coverage from both the Playwright server process
 and the browser ([client entry](./src/client.js) via Chrome DevTools Protocol),
 then reports them alongside the vitest unit coverage.
 
-First-time setup for e2e:
+Before your first browser run on Linux, install Chromium and its system libraries.
 
 ```bash
-cd test/fixture && npm install && cd ../..
-npx playwright install chromium
+npm run bootstrap
+npx playwright install --with-deps chromium
 ```
+
+On Windows and macOS, run `npm run bootstrap` and `npx playwright install chromium`.
 
 ## Why this project exists
 
