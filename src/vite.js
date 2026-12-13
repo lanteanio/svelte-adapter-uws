@@ -30,6 +30,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_REVISION, incompatibleHello, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_DELIVERIES, replayDeliveries } from './runtime/utils/epoch.js';
+import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -3722,6 +3723,11 @@ export default function uws(options = {}) {
 				if (recovered) emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
 					...viteDiagnosticEndpoint(state.server), connectionsRestarted
 				}));
+				noticeOpenSubscribe({
+					handlers,
+					armed: SUBSCRIBE_AUTHZ_V,
+					stated: options.authorizeWireSubscribe !== undefined
+				});
 			});
 		})().catch(async (error) => {
 			if (!isCurrent(state, generation)) return;

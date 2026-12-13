@@ -3,15 +3,17 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
 /* global WARMUP_PATHS */
+/* global WS_OPTIONS */
 import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
-import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
+import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
+import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { bumpOutUserData, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
@@ -563,6 +565,14 @@ export async function start(host, port, opts) {
 	// primaryInit is configured.
 	if (WS_ENABLED && typeof wsModule.init === 'function') {
 		await wsModule.init({ platform, workerData: workerData?.app ?? null });
+	}
+	if (WS_ENABLED) {
+		noticeOpenSubscribe({
+			handlers: wsModule,
+			armed: subscribeAuth.enabled,
+			stated: WS_OPTIONS.wireSubscribeStated === true,
+			shared: workerData?.openSubscribeNotice
+		});
 	}
 
 	// Warm the SSR render path before readiness commits, so the first real

@@ -1792,6 +1792,10 @@ export interface WebSocketOptions {
 	 * `uws({ authorizeWireSubscribe: true })` in `vite.config.js`. Security flags
 	 * are not copied from `adapter()` into the already-created dev plugin.
 	 *
+	 * Without this and without a `subscribe` hook every topic is open to every
+	 * client, and the server says so once at start. An explicit `false` states
+	 * that every topic is public and keeps it quiet.
+	 *
 	 * @default false
 	 */
 	authorizeWireSubscribe?: boolean | 'strict';

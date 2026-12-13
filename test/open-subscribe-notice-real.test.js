@@ -1,0 +1,114 @@
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { markSideEffectHooks, registerPrefixSubscribeGate } from '../src/subscriptions.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { connectRealClient, freePort, hasUWS } from './helpers/real-runtime.js';
+import { bootViteDev } from './helpers/vite-dev.js';
+import { variantOut } from './fixture/variants.js';
+
+const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
+const EVENT = 'runtime.subscription.open';
+
+describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
+	async function run(variant, env = {}) {
+		expect(buildFixtureOnce(variant)).toBe(true);
+		const port = await freePort();
+		const child = spawn(process.execPath, [path.join(fixtureDir, variantOut(variant), 'index.js')], {
+			cwd: fixtureDir,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ORIGIN: 'http://127.0.0.1:' + port, ...env }
+		});
+		let output = '';
+		child.stdout.on('data', (chunk) => { output += chunk; });
+		child.stderr.on('data', (chunk) => { output += chunk; });
+		try {
+			await expect.poll(async () => {
+				if (child.exitCode !== null) throw new Error('exited early\n' + output);
+				return fetch('http://127.0.0.1:' + port + '/readyz').then((res) => res.status, () => 0);
+			}, { timeout: 30000 }).toBe(200);
+			// Every worker reports before it becomes ready; leave the pipes a turn.
+			await new Promise((resolve) => setTimeout(resolve, env.CLUSTER_WORKERS ? 3000 : 250));
+			return output.split('\n').filter((line) => line.includes('event=' + EVENT));
+		} finally {
+			const exited = new Promise((resolve) => child.once('exit', resolve));
+			child.kill('SIGKILL');
+			await exited;
+		}
+	}
+
+	it('is printed once when only a plugin hook is exported, also with several workers', async () => {
+		const single = await run('default');
+		expect(single).toHaveLength(1);
+		expect(single[0]).toContain('Export a subscribe hook');
+		expect(single[0]).toContain('websocket.authorizeWireSubscribe');
+		expect(await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' })).toHaveLength(1);
+	}, 400000);
+
+	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire']])(
+		'stays away with %s', async (_what, variant) => {
+			expect(await run(variant)).toEqual([]);
+		}, 400000);
+});
+
+const GATE = '@notice/';
+const cases = [
+	['no hook at all', {}, {}, 1],
+	['an upgrade hook alone', { upgrade: () => ({ id: 1 }) }, {}, 1],
+	['a plugin hook alone', markSideEffectHooks({ subscribe() {} }, ['subscribe']), {}, 1],
+	['a subscribe hook that allows everything', { subscribe: () => null }, {}, 0],
+	['a subscribeBatch hook', { subscribeBatch: () => ({}) }, {}, 0],
+	['the option on', {}, { authorizeWireSubscribe: true }, 0],
+	['the option stated as false', {}, { authorizeWireSubscribe: false }, 0],
+	['authorization armed by init', { init: ({ platform }) => { platform.authorizeWireSubscribe('strict'); } }, {}, 0],
+	['a prefix gate registered by init', { init: () => registerPrefixSubscribeGate(GATE, () => null) }, {}, 0]
+];
+for (const surface of ['test server', 'vite dev']) {
+	describe.skipIf(surface === 'test server' && !hasUWS)('the open-subscription notice on ' + surface, () => {
+		let close = null;
+		const noticed = Symbol.for('adapter-uws.open-subscribe-noticed');
+		const events = [];
+
+		async function start(handler, options) {
+			delete globalThis[noticed];
+			events.length = 0;
+			setOperationalEventSink((record) => { if (record.event === EVENT) events.push(record); });
+			if (surface === 'vite dev') {
+				const server = await bootViteDev({ handler, pluginOptions: { allowedOrigins: '*', ...options } });
+				close = server.close;
+				return server.port;
+			}
+			const { createTestServer } = await import('../src/testing.js');
+			const server = await createTestServer({ handler, init: handler.init, ...options });
+			close = () => server.close();
+			return server.port;
+		}
+
+		afterEach(async () => {
+			setOperationalEventSink(null);
+			globalThis[noticed] = true;
+			globalThis[Symbol.for('adapter-uws.prefix-subscribe-gates')]?.delete(GATE);
+			await close?.();
+			close = null;
+		});
+
+		it.each(cases)('with %s', async (_name, handler, options, expected) => {
+			await start(handler, options);
+			if (expected) await expect.poll(() => events.length, { timeout: 5000 }).toBe(1);
+			else await new Promise((resolve) => setTimeout(resolve, 400));
+			expect(events).toHaveLength(expected);
+			if (expected) expect(events[0]).toMatchObject({ severity: 'warn', component: 'runtime.subscription' });
+		});
+
+		it('still admits the subscription', async () => {
+			const port = await start({}, {});
+			const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
+			try {
+				client.send({ type: 'subscribe', topic: 'user:someone', ref: 1 });
+				expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 3000)).not.toBeNull();
+			} finally { client.close(); }
+		});
+	});
+}

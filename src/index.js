@@ -455,6 +455,9 @@ export function serializeWsOptions(websocket, adminPath) {
 		authorizeWireSubscribe: websocket?.authorizeWireSubscribe === 'strict'
 			? 'strict'
 			: websocket?.authorizeWireSubscribe === true,
+		// The value above is `false` both when the app left the option out and
+		// when it stated that every topic is public.
+		wireSubscribeStated: websocket?.authorizeWireSubscribe !== undefined,
 		// Wire-level subscribe topics default to printable ASCII
 		// only (0x20-0x7E, minus the always-illegal `"` and `\\`).
 		// This closes Unicode line separators, RTL override, and

@@ -385,7 +385,8 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.grant.js',
 		websocket: {
 			allowedOrigins: '*',
-			upgradeRateLimit: 100
+			upgradeRateLimit: 100,
+			authorizeWireSubscribe: false
 		}
 	},
 

@@ -1,0 +1,44 @@
+import { emitOperationalEvent } from '../diagnostic.js';
+import { hasAnyPrefixSubscribeGate, isAuthorizationHook } from './ws-symbols.js';
+
+// One notice per process. The dev plugin can load this module more than once,
+// so the mark lives on globalThis. Worker threads have their own global object
+// and share the flag their primary handed them instead.
+const NOTICED = Symbol.for('adapter-uws.open-subscribe-noticed');
+
+/** @param {Int32Array | null | undefined} shared */
+function claim(shared) {
+	if (shared) return Atomics.compareExchange(shared, 0, 0, 1) === 0;
+	const globals = /** @type {any} */ (globalThis);
+	if (globals[NOTICED]) return false;
+	globals[NOTICED] = true;
+	return true;
+}
+
+/**
+ * Say once that nothing decides which topics a client may subscribe to. Call
+ * it after the application's init, which may still arm the authorization.
+ *
+ * @param {object} input
+ * @param {any} input.handlers the application's WebSocket module
+ * @param {boolean} input.armed wire-subscribe authorization is on
+ * @param {boolean} input.stated `authorizeWireSubscribe` was set to any value, `false` included
+ * @param {Int32Array | null} [input.shared] the flag shared by this process's worker threads
+ * @returns {boolean} whether this call reported it
+ */
+export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
+	if (armed || stated || hasAnyPrefixSubscribeGate()) return false;
+	// A plugin hook that only keeps its own records decides nothing.
+	if (isAuthorizationHook(handlers?.subscribe) || isAuthorizationHook(handlers?.subscribeBatch)) return false;
+	if (!claim(shared)) return false;
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.subscription',
+		event: 'runtime.subscription.open',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.',
+		attributes: {}
+	});
+	return true;
+}

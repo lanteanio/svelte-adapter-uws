@@ -358,6 +358,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a plugin now trims unused topic ids too. When a pending delivery policy
   would hold a new shared topic id, the reader joins its JSON channel so
   the first update remains readable.
+- An app without a `subscribe` hook and without `authorizeWireSubscribe`
+  now says once at start that any client can subscribe to any topic. What
+  is admitted has not changed. Export a `subscribe` hook or set the option.
+  `authorizeWireSubscribe: false` states that every topic is public and
+  prints nothing ([Wire-subscribe authorization](docs/hooks.md#wire-subscribe-authorization)).
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
 

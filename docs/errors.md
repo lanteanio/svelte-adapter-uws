@@ -52,6 +52,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
+| [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
@@ -158,6 +159,7 @@ Indexed events:
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
+- `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
@@ -701,6 +703,18 @@ searchable log prefix is:
 - **Next action:** Identify the client. A repeating cycle from one page is usually a resubscribe loop - a store that re-subscribes on every render, or a reconnect handler that restores topics it never released - and fixing that removes the condition. The budget is a fixed ceiling with no option to raise it: about 4 MiB of control frames in ten seconds, and a subscribe ack costs roughly sixty bytes plus the topic name, once per topic whether or not the subscribes were batched. A binary-capable connection also receives a wire-id announce of about forty bytes plus the topic name for each shared-codec topic. The one legitimate shape that reaches it is a connection subscribing to, or a reconnect restoring, a topic set whose acks, wire-id announces, and denials for topics the app hook no longer grants add up to more than the window. The bundled client is one connection per page and restores every held topic in one burst, so with it the only lever is fewer topics per connection; a custom client can split the set across connections, or spread the subscribes across windows more than ten seconds apart.
 - **Runtime help:** `docs/errors.md#adapter-err-control-egress-exhausted`
 - **Runtime sources:** [src/runtime/handler/control-egress.js](../src/runtime/handler/control-egress.js)
+
+<a id="adapter-err-subscribe-open"></a>
+## `ADAPTER-ERR-SUBSCRIBE-OPEN`
+
+- **Code/event:** `runtime.subscription.open`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may.`
+- **Cause:** WebSockets are on, the handler exports no subscribe or subscribeBatch hook of its own, and authorizeWireSubscribe is neither set nor armed by the time init has finished. A plugin hook that only keeps its own records does not count as a decision.
+- **Consequence:** Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user: checking who connects in the upgrade hook does not limit what that client may read.
+- **Automatic recovery:** None, and nothing is refused. The line is printed once per process after init; subscriptions are admitted as before.
+- **Next action:** Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.
+- **Runtime help:** `docs/errors.md#adapter-err-subscribe-open`
+- **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
 
 <a id="adapter-err-delivery-authorization-denied"></a>
 ## `ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED`

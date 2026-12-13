@@ -341,6 +341,8 @@ restriction for applications that deliberately use public `__` topics.
 
 By default the adapter is a primitive: any connected client may subscribe to any valid, non-`__` topic, and per-topic authorization is entirely your [`subscribe` hook](./authentication.md#authentication) (with no hook, subscription is open).
 
+That includes topics the server joins a client to itself, such as `user:<id>` in the `open` hook. Checking who connects in `upgrade` does not limit what that client may read. When neither a `subscribe` hook nor wire-subscribe authorization is in place after `init` has run, the server [says so once at start](./errors.md#adapter-err-subscribe-open). If every topic is meant to be public, set `websocket.authorizeWireSubscribe: false` to state that, and nothing is printed.
+
 That is the right default for a building block, but it leaves a gap for a framework that authorizes subscriptions **server-side** - in an RPC handler that runs a guard and then calls `platform.subscribe(ws, topic)` - rather than in a wire hook.
 
 In that model a client could still send a raw `{ type: 'subscribe', topic }` frame for a topic it was never granted (a private room, another tenant's channel) and receive its fan-out, because the guard ran only on the server-initiated subscribe, not the client's wire frame.
