@@ -1,4 +1,5 @@
 import process from 'node:process';
+import { isMainThread } from 'node:worker_threads';
 
 /* global ENV_PREFIX */
 
@@ -65,39 +66,53 @@ export function env(name, fallback) {
 	return value !== undefined ? value : fallback;
 }
 
-/** @param {string} name @param {'0' | '1'} fallback */
+/** Settings already reported; the primary reads them again after its hook. */
+const reported = new Set();
+
+/**
+ * @param {string} key
+ * @param {string} message
+ */
+function warnOnce(key, message) {
+	// Workers inherit the environment, so the main thread speaks for them.
+	if (!isMainThread || reported.has(key)) return;
+	reported.add(key);
+	console.warn(`[svelte-adapter-uws] Unexpected environment value: ${message}`);
+}
+
+/**
+ * A flag with one value that changes it: '1' turns an off flag on and '0'
+ * turns an on flag off. Every other value keeps the default, so a value that
+ * reads like the opposite is reported.
+ *
+ * @param {string} name
+ * @param {'0' | '1'} fallback
+ */
 function envFlag(name, fallback) {
 	const value = env(name, fallback);
 	if (value === '0') return false;
 	if (value === '1') return true;
-
-	// The published flags each had one spelling that changed the default.
-	// Keep aliases that say what they did, and explain ambiguous migrations
-	// without echoing arbitrary environment text into the startup log.
 	const enabled = fallback === '1';
-	if (value === '' || value === String(enabled)) return enabled;
-	const key = ENV_PREFIX + name;
-	if (value === 'true' || value === 'false') {
-		throw new Error(
-			`${key}=${value} was ${enabled ? 'on' : 'off'} in 0.6.0-next.99. ` +
-			`Set ${key}=1 to enable it or ${key}=0 to disable it.`
-		);
+	if (value !== '' && value !== String(enabled)) {
+		const key = ENV_PREFIX + name;
+		// Only the two words are repeated; other text stays out of the log.
+		const given = value === 'true' || value === 'false' ? `${key}=${value}` : `The value of ${key}`;
+		warnOnce(key, `${given} is not '0' or '1' and leaves the setting ${enabled ? 'on' : 'off'}. Set ${key}=${enabled ? '0 to turn it off' : '1 to turn it on'}, or ${key}=${fallback} to keep it ${enabled ? 'on' : 'off'}.`);
 	}
-	throw new Error(`Invalid ${key}. Use '0' or '1'.`);
+	return enabled;
 }
 
 /**
- * Read these values before any feature gates. The primary also checks the
+ * Read these values before any feature gates. The primary also reads the
  * environment left by the app's init hook before passing it to workers.
  */
 export function readBootSettings() {
-	// Keep the decimal prefix that existing deployments use (e.g. 12ms).
-	const reconnectDispersalMs = parseInt(env('RECONNECT_DISPERSAL_MS', '') || '5000', 10);
+	// A decimal prefix counts, so 12ms is 12.
+	let reconnectDispersalMs = parseInt(env('RECONNECT_DISPERSAL_MS', '') || '5000', 10);
 	if (!Number.isFinite(reconnectDispersalMs) || reconnectDispersalMs < 0) {
-		throw new Error(
-			`${ENV_PREFIX}RECONNECT_DISPERSAL_MS must start with a non-negative integer in milliseconds. ` +
-			'Use 5000 or leave it empty to keep the 0.6.0-next.99 fallback.'
-		);
+		reconnectDispersalMs = 5000;
+		const key = ENV_PREFIX + 'RECONNECT_DISPERSAL_MS';
+		warnOnce(key, `${key} does not start with a non-negative whole number of milliseconds. Using 5000.`);
 	}
 	return {
 		reconnectDispersalMs,

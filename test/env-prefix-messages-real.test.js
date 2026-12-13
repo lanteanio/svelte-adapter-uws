@@ -156,29 +156,31 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		}
 	}, 40000);
 
-	it.each(flags)('explains why the opposite Boolean spelling of %s is refused', async (name, _key, initial) => {
-		const value = String(!initial);
-		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
-		expect(code, output).toBe(1);
-		expect(output).not.toContain('Listening on');
-		const key = 'TEST_PROXY_' + name;
-		expect(output).toContain(`${key}=${value} was ${initial ? 'on' : 'off'} in 0.6.0-next.99`);
-		expect(output).toContain(`${key}=1 to enable it`);
-		expect(output).toContain(`${key}=0 to disable it`);
-	}, 40000);
-
+	// Each of these kept the default before and still does; the operator is told.
 	it.each([
-		...flags.flatMap(([name]) => ['yes', ' 12ms', 'private-value'].map(value => [name, value])),
+		...flags.flatMap(([name, key, initial]) => [String(!initial), 'yes', ' 12ms', 'private-value'].map(value => [name, value, key, initial])),
 		...['true', 'false', 'yes', '-1', ' ', '9'.repeat(320), 'private-value']
-			.map(value => ['RECONNECT_DISPERSAL_MS', value])
-	])('rejects invalid %s=%j without printing arbitrary values', async (name, value) => {
-		const { code, output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
-		expect(code, output).toBe(1);
-		expect(output).toContain(name === 'RECONNECT_DISPERSAL_MS'
-			? 'TEST_PROXY_RECONNECT_DISPERSAL_MS must start with a non-negative integer'
-			: `Invalid TEST_PROXY_${name}. Use '0' or '1'.`);
-		expect(output).not.toContain('Listening on');
+			.map(value => ['RECONNECT_DISPERSAL_MS', value, 'reconnectDispersalMs', 5000])
+	])('starts with %s=%j on the default and warns once', async (name, value, key, expected) => {
+		const { output } = await boot('hookcrashproxy', { [name]: value }, { until: 'Listening on' });
+		expect(output).toContain('Listening on');
+		const setting = 'TEST_PROXY_' + name;
+		const lines = output.split('\n').filter(line => line.includes(setting) && (line.includes('leaves the setting') || line.includes('Using 5000')));
+		expect(lines, output).toHaveLength(1);
+		if (name !== 'RECONNECT_DISPERSAL_MS') {
+			expect(lines[0]).toContain(`leaves the setting ${expected ? 'on' : 'off'}`);
+			expect(lines[0]).toContain(`${setting}=${expected ? '0 to turn it off' : '1 to turn it on'}`);
+		}
 		if (value === 'private-value') expect(output).not.toContain(value);
+		const { readBootSettings } = await import(pathToFileURL(path.join(fixtureDir, variantOut('hookcrashproxy'), 'env.js')).href);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			vi.stubEnv(setting, value);
+			expect(readBootSettings()[key]).toBe(expected);
+		} finally {
+			vi.unstubAllEnvs();
+			warn.mockRestore();
+		}
 	}, 40000);
 
 	it('uses defaults for absent settings and ignores unprefixed values', async () => {
@@ -191,13 +193,12 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 				proxyProtocol: false, wsDebug: false, restartOnStateDivergence: false,
 				sslWatch: true, reconnectDispersalMs: 5000
 			});
-			for (const [name] of flags) {
-				const key = 'TEST_PROXY_' + name;
+			for (const [name, key, initial] of flags) {
 				for (const value of [' ', '0 ', '01', '2']) {
-					vi.stubEnv(key, value);
-					expect(readBootSettings).toThrow(`Invalid ${key}. Use '0' or '1'.`);
+					vi.stubEnv('TEST_PROXY_' + name, value);
+					expect(readBootSettings()[key], `${name}=${JSON.stringify(value)}`).toBe(initial);
 				}
-				vi.stubEnv(key, undefined);
+				vi.stubEnv('TEST_PROXY_' + name, undefined);
 			}
 		} finally {
 			vi.unstubAllEnvs();
@@ -242,17 +243,16 @@ describeUWS('cluster settings before and after primaryInit', () => {
 	beforeAll(() => { expect(buildFixtureOnce('slowprimary')).toBe(true); }, 400000);
 
 	it.each([
-		['before', { PROXY_PROTOCOL: 'private-value' }],
-		['after', { PRIMARY_INIT_PROXY_PROTOCOL: 'private-value' }]
-	])('refuses an invalid flag %s primaryInit without spawning workers', async (phase, settings) => {
-		const { code, output } = await boot('slowprimary', {
+		['before', { PROXY_PROTOCOL: 'true' }],
+		['by', { PRIMARY_INIT_PROXY_PROTOCOL: 'true' }]
+	])('warns once about a flag set %s primaryInit and starts the workers', async (phase, settings) => {
+		const { output } = await boot('slowprimary', {
 			CLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor', SLOW_PRIMARY_INIT_MS: '1', ...settings
-		}, { until: 'Primary thread starting' });
-		expect(code, output).toBe(1);
-		expect(output.includes('__PRIMARY_INIT_HOLDING__')).toBe(phase === 'after');
-		expect(output).toContain("Invalid PROXY_PROTOCOL. Use '0' or '1'.");
-		expect(output).not.toContain('private-value');
-		expect(output).not.toContain('Primary thread starting');
+		}, { until: 'istening on' });
+		expect(output).toContain('istening on');
+		const warned = output.indexOf('PROXY_PROTOCOL=true is not');
+		expect(output.split('PROXY_PROTOCOL=true is not')).toHaveLength(2);
+		expect(warned < output.indexOf('__PRIMARY_INIT_HOLDING__')).toBe(phase === 'before');
 	}, 40000);
 });
 
