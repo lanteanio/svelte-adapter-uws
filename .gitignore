@@ -28,3 +28,4 @@ test/fixture/.build-lock-*
 test/fixture/.svelte-kit-fixture/
 test-results
 playwright-report
+/sim-swarm-result.json

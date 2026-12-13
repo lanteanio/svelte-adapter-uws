@@ -416,6 +416,13 @@ replays that exact interleaving bit-for-bit.
 These are the propagation rules that are not obvious from the tree, and they are
 where a small patch turns into a bounced one.
 
+**Trying a change in svelte-realtime or the extensions.** Keep the checkouts side
+by side, commit the adapter change, run `npm run siblings` in the other checkout
+and run its tests there. To go back to the published packages, run `npm ci` in
+that checkout; in svelte-realtime also run `npm ci --prefix test/fixture`. The
+realtime guide describes the full check under
+[Test coordinated sibling changes](https://github.com/lanteanio/svelte-realtime/blob/dev/CONTRIBUTING.md#test-coordinated-sibling-changes).
+
 **Four surfaces speak one wire.** The uWS production runtime, the Vite dev
 server, the published test server and the simulator all implement the same
 protocol, and they are supposed to make the *same* decision in every
@@ -573,17 +580,19 @@ a missing `Signed-off-by` line is not a review failure. By submitting a
 contribution, you represent that you have the right to provide it under this
 repository's MIT license.
 
-**Commits.** Conventional Commits, as `git log` shows:
-`fix(cluster): ...`, `feat(game): ...`, `docs(readme): ...`. Describe the defect
-and the behaviour it now has. A reader a year from now has no access to
+**Commits.** Write a short imperative subject that describes the behaviour, for
+example `Validate test server options and report bind failures`. A
+conventional-commit prefix is optional. Describe the defect and the behaviour it
+now has. A reader a year from now has no access to
 whatever tracker the change was routed through, so the message has to stand on
 its own.
 
 **Changelog.** `CHANGELOG.md` follows Keep a Changelog and the project follows
-SemVer. Every shipped change gets an entry, written for someone who will read it
-a year from now with no other context: what was wrong, what it now does, and what
-they have to do about it. Publication, promotion, hotfix and rollback follow
-[`releasing.md`](./docs/releasing.md).
+SemVer. Every shipped change gets an entry under `[Unreleased]`,
+written for someone who will read it a year from now with no other context: what
+was wrong, what it now does, and what they have to do about it. Leave the version
+in `package.json` as it is; the maintainer sets it at release. Publication,
+promotion, hotfix and rollback follow [`releasing.md`](./docs/releasing.md).
 
 ## Proposing the change
 
