@@ -13,7 +13,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
-import { validateHeaderValue } from 'node:http';
+import { STATUS_CODES, validateHeaderValue } from 'node:http';
 import { devHostPolicy } from './vite-dev-host.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
@@ -23,6 +23,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_REVISION, incompatibleHello, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
@@ -53,7 +54,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
-import { refusedUpgrade, isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
@@ -581,6 +582,22 @@ function notModifiedLength(declared) {
 	if (!declared) return null;
 	const length = parseInt(declared, 10);
 	return Number.isSafeInteger(length) && length >= 0 ? String(length) : null;
+}
+
+/**
+ * A refusal from the upgrade hook as the HTTP/1.1 answer production sends.
+ * Header values are one byte per character, which latin1 writes.
+ *
+ * @param {import('./runtime/handler/upgrade-refusal.js').UpgradeRefusal} refusal
+ */
+function refusalBytes({ status, headers, body, declaredLength }) {
+	const length = status === 204 ? null
+		: status === 304 ? notModifiedLength(declaredLength)
+			: String(body?.byteLength ?? 0);
+	let head = 'HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? '') + '\r\n';
+	for (const [name, value] of headers) head += name + ': ' + value + '\r\n';
+	if (length !== null) head += 'content-length: ' + length + '\r\n';
+	return Buffer.concat([Buffer.from(head + 'connection: close\r\n\r\n', 'latin1'), body ?? Buffer.alloc(0)]);
 }
 
 /**
@@ -5687,8 +5704,18 @@ export default function uws(options = {}) {
 									requestId: wsRequestId
 								})
 							);
-							if (socket.destroyed) return;
-							if (refusedUpgrade(result)) {
+							if (socket.destroyed) { discardUpgradeRefusal(result); return; }
+							const refusal = upgradeRefusalResponse(result);
+							if (refusal !== null) {
+								/** @type {{ cancelResponse?: (() => void) | null }} */
+								const reading = {};
+								const stop = () => reading.cancelResponse?.();
+								socket.once('close', stop);
+								const answer = await readUpgradeRefusal(refusal, reading).finally(() => socket.off('close', stop));
+								if (!socket.destroyed) socket.end(refusalBytes(answer));
+								return;
+							}
+							if (result === false) {
 								socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\nUnauthorized');
 								socket.destroy();
 								return;

@@ -15,7 +15,15 @@ import { VECTORS_BY_NAME, buildShapeHeaders } from './handshake-vectors.js';
 
 export function upgrade({ headers }) {
 	const name = headers['x-fixture-vector'];
-	if (name === 'response') return new Response('Use the login page', { status: 401 });
+	if (name === 'response') {
+		return new Response('Use the login page', {
+			status: 403,
+			headers: [['x-reason', 'no-session'], ['sec-websocket-accept', 'forged'], ['set-cookie', 'a=1'], ['set-cookie', 'b=2']]
+		});
+	}
+	if (name === 'response-bare') return new Response(null, { status: 401 });
+	if (name === 'error-object') return new Error('lookup failed');
+	if (name === 'thrown-response') throw new Response('Private message', { status: 401 });
 	if (name === 'helper-status') return upgradeResponse({}, { 'x-fixture': 'upgrade' });
 	// Shape vectors need a whole object built a particular way (a getter that
 	// rewrites an already-read key, an own `__proto__` key), so they are built

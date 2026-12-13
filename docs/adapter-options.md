@@ -767,7 +767,8 @@ An application `upgrade()` hook that returns `false` produces HTTP `401`
 in production, Vite development, and `createTestServer`. The server
 evaluates each arriving request. Node's built-in WebSocket client was
 observed retrying a refused `401` once on Node 24.23.0 and 26.14.0, using
-the same handshake key. If both requests reach `upgrade()`, it runs twice.
+the same handshake key. A returned `Response` is sent as it is and counts
+under the same reason. If both requests reach `upgrade()`, it runs twice.
 Each hook refusal increments `upgrade_rejected_total{reason="auth_rejected"}`
 where metrics are enabled. Each request that reaches the production
 per-address limiter uses its own unit. Keep refusal-side effects idempotent

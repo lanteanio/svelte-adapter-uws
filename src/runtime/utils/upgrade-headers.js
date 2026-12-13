@@ -15,19 +15,6 @@
 // header to production. A shared predicate makes that class of divergence
 // impossible rather than merely discouraged.
 
-let warnedUpgradeResponse = false;
-
-/** @param {unknown} result */
-export function refusedUpgrade(result) {
-	if (result === false) return true;
-	if (!(result instanceof Response)) return false;
-	if (!warnedUpgradeResponse) {
-		warnedUpgradeResponse = true;
-		console.warn('[adapter-uws] upgrade returned a Fetch Response. The handshake was refused with HTTP 401. Return false to refuse or user data to accept.');
-	}
-	return true;
-}
-
 /** RFC 7230 token: the only shape a header NAME may take. */
 export const UPGRADE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/i;
 

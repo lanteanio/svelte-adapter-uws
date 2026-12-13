@@ -31,7 +31,7 @@ afterEach(async () => {
  * Boot the dev plugin against a real HTTP server and open one real client.
  *
  * @param {any} handler - the ws handler module the plugin will load
- * @returns {Promise<{ status: number, headers: Record<string, any>, raw: string[] }>}
+ * @returns {Promise<{ status: number, headers: Record<string, any>, raw: string[], body?: string }>}
  *   the 101 as the client saw it
  */
 async function upgradeOnce(handler) {
@@ -73,7 +73,10 @@ async function upgradeOnce(handler) {
 		});
 		client.on('unexpected-response', (_req, res) => {
 			clearTimeout(timer);
-			resolve({ status: res.statusCode, headers: res.headers, raw: res.rawHeaders ?? [] });
+			let body = '';
+			res.setEncoding('utf8');
+			res.on('data', (chunk) => { body += chunk; });
+			res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: res.rawHeaders ?? [], body }));
 		});
 		client.on('error', (err) => {
 			clearTimeout(timer);
@@ -90,7 +93,28 @@ describe('dev applies custom 101 response headers', () => {
 		const seen = await upgradeOnce({
 			async upgrade() { return new Response(null, { status: 403 }); }
 		});
+		expect(seen.status).toBe(403);
+	});
+
+	it('sends the headers and body of a returned Response and refuses a returned Error', async () => {
+		const seen = await upgradeOnce({
+			upgrade() {
+				const answer = new Response('log in first', { status: 401, headers: { 'x-reason': 'caf\u00e9' } });
+				answer.headers.append('set-cookie', 'a=1');
+				answer.headers.append('set-cookie', 'b=2');
+				return answer;
+			}
+		});
 		expect(seen.status).toBe(401);
+		expect(seen.headers['x-reason']).toBe('caf\u00e9');
+		expect(seen.headers['set-cookie']).toEqual(['a=1', 'b=2']);
+		expect(seen.headers['content-length']).toBe('12');
+		expect(seen.body).toBe('log in first');
+		httpServer.closeAllConnections();
+		await new Promise((resolve) => httpServer.close(resolve));
+
+		const failed = await upgradeOnce({ upgrade() { return new Error('lookup failed'); } });
+		expect(failed.status).toBe(500);
 	});
 
 	it('puts an application header on the handshake the client receives', async () => {

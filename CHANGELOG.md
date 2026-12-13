@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `Response` returned from the `upgrade` hook now refuses the handshake and
+  is sent as the answer with its status, headers and body. It used to open the
+  connection without any user data. A returned `Error` answers 500 as a thrown
+  one does. Production, `vite dev` and `createTestServer` agree.
 - Arming client subscription authorization during startup now rechecks
   subscriptions accepted while initialization was pending. Clients receive
   the usual denial for a refused request with a reference. Server grants stay
@@ -192,9 +196,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Returning a Fetch `Response` from `upgrade` refuses the handshake with
-  HTTP 401 on all servers. Return `false` for a deliberate refusal. The
-  server warns once and keeps the response body and headers private.
 - Hooks can read `event.platform?.requestId` during prerendering and preview.
   Without a running Vite plugin, the emulated platform is undefined.
   The dev server still explains how to add a missing WebSocket plugin.

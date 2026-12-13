@@ -24,11 +24,12 @@ import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAva
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
-import { refusedUpgrade, isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
@@ -4363,7 +4364,9 @@ export async function createTestServer(input = {}) {
 
 			let aborted = false;
 			let responseStarted = false;
-			res.onAborted(() => { aborted = true; releaseInFlight(); });
+			/** @type {{ cancelResponse?: (() => void) | null }} */
+			const refusalRead = {};
+			res.onAborted(() => { aborted = true; refusalRead.cancelResponse?.(); releaseInFlight(); });
 
 			const cookies = parseCookies(headers['cookie']);
 			// A synchronous throw must take the same path as an async rejection:
@@ -4384,8 +4387,19 @@ export async function createTestServer(input = {}) {
 					? result
 					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
-					if (aborted) { releaseInFlight(); return; }
-					if (refusedUpgrade(result)) {
+					if (aborted) { discardUpgradeRefusal(result); releaseInFlight(); return; }
+					const refusal = upgradeRefusalResponse(result);
+					if (refusal !== null) {
+						return readUpgradeRefusal(refusal, refusalRead).then((answer) => {
+							if (!aborted) {
+								mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
+								responseStarted = true;
+								writeUpgradeRefusal(res, answer);
+							}
+							releaseInFlight();
+						});
+					}
+					if (result === false) {
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
 						responseStarted = true;
 						res.cork(() => {

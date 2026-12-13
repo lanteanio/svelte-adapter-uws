@@ -64,7 +64,7 @@ import { releaseSharedWireId } from './handler/shared-wire-id.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
-import { refusedUpgrade, isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter } from './utils/rate-limiter.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
@@ -250,6 +250,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 import { platform, resolveSharedTopicOnSubscribe } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
 import { requestDone, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
@@ -2370,8 +2371,11 @@ if (WS_ENABLED) {
 			let responseStarted = false;
 			/** @type {'hook' | 'deferred'} */
 			let hookStage = 'hook';
+			/** @type {{ cancelResponse?: (() => void) | null }} */
+			const refusalRead = {};
 			res.onAborted(() => {
 				aborted = true;
+				refusalRead.cancelResponse?.();
 				if (wsDebug) debugUpgradeAborted(wsRequestId, debugClientScope(clientIp), hookStage);
 				releaseInFlight();
 			});
@@ -2383,6 +2387,7 @@ if (WS_ENABLED) {
 			if (wsOptions.upgradeTimeout > 0) {
 				timer = setTimer(() => {
 					timedOut = true;
+					refusalRead.cancelResponse?.();
 					if (!aborted && !responseStarted) {
 						responseStarted = true;
 						mUpgradeRejected?.inc({ reason: 'auth_timeout' });
@@ -2440,9 +2445,27 @@ if (WS_ENABLED) {
 					? result
 					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
+					if (aborted || timedOut || responseStarted) {
+						clearTimer(timer);
+						discardUpgradeRefusal(result);
+						return;
+					}
+					const refusal = upgradeRefusalResponse(result);
+					if (refusal !== null) {
+						// The upgrade timeout still covers the body.
+						return readUpgradeRefusal(refusal, refusalRead).then((answer) => {
+							clearTimer(timer);
+							if (aborted || timedOut || responseStarted) return;
+							mUpgradeRejected?.inc({ reason: 'auth_rejected' });
+							traceUpgradeRejection(req, headers, 'auth_rejected');
+							if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), answer.status, 'auth_rejected');
+							responseStarted = true;
+							writeUpgradeRefusal(res, answer);
+							releaseInFlight();
+						});
+					}
 					clearTimer(timer);
-					if (aborted || timedOut || responseStarted) return;
-					if (refusedUpgrade(result)) {
+					if (result === false) {
 						mUpgradeRejected?.inc({ reason: 'auth_rejected' });
 						traceUpgradeRejection(req, headers, 'auth_rejected');
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 401, 'auth_rejected');

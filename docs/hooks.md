@@ -17,7 +17,7 @@ Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discove
 ```js
 // Called during the HTTP -> WebSocket upgrade handshake.
 // Return an object to accept (becomes ws.getUserData()).
-// Return false to reject with 401.
+// Return false to reject with 401, or a Response to reject with that answer.
 // Omit this export to accept all connections.
 export async function upgrade({ headers, cookies, url, remoteAddress }) {
   const sessionId = cookies.session_id;
@@ -413,6 +413,8 @@ The `upgrade` function receives an `UpgradeContext`:
   remoteAddress: '127.0.0.1'                                     // client IP
 }
 ```
+
+A returned `Response` refuses the handshake and is sent as the answer, with its status, headers and body. The connection never opens, even for a 200. The server writes `Date`, `Content-Length` and the handshake headers itself. A browser's `WebSocket` shows every refusal as close code 1006, so return the `Response` for clients that can read it and for proxies and logs. A hook that throws or returns an `Error` answers 500.
 
 Both `WebSocketHandler` and `TestWebSocketHandler` accept `void | Promise<void>` from `open`, `message`, `drain` and `close`. Return the promise directly so the adapter can handle rejections. It awaits each `message` hook inside its callback, which can overlap with later messages. It observes rejections from `open`, `drain` and `close` without waiting for them to finish.
 

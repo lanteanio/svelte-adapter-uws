@@ -201,6 +201,7 @@ export function createInMemoryApp(opts) {
 				settle({ ok: false, status, body: body == null ? '' : String(body) });
 				return res;
 			},
+			endWithoutBody: () => res.end(),
 			upgrade: (ud, _secKey, _secProtocol, _secExtensions, _context) => {
 				if (settled || aborted) return;
 				settled = true;
