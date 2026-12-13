@@ -11,9 +11,8 @@ it.each(['ack', 'update', 'update-batch'])('stays within a single numeric field 
 		const frame = encodeSmooth(event, payload, enc);
 		expect(frame).toBeInstanceOf(Uint8Array);
 		expect(decodeSmooth(frame, dec, 1)?.data).toEqual(payload);
-		for (const dict of [enc, dec]) {
-			expect(Object.keys(dict.ackSlots).length).toBeLessThanOrEqual(1);
-			expect(dict.slots.get('a')?.size ?? 0).toBeLessThanOrEqual(1);
+		for (const streams of [enc.ackSlots, dec.ack.slots.get(''), enc.slots.get('a'), dec.slots.get('a')]) {
+			expect(streams?.size ?? 0).toBeLessThanOrEqual(1);
 		}
 		return frame;
 	}

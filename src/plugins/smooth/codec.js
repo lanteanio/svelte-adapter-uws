@@ -75,7 +75,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -774,12 +774,15 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		this.lastAckId = -1;
 		/** @type {number | null} */
 		this.lastAckT = null;
-		/** @type {any} */
-		this.ackBaseline = undefined;
-		/** @type {Record<string, ReturnType<typeof createStreamSlot>>} */
-		this.ackSlots = Object.create(null);
-		/** @type {string[] | null} */
-		this.ackLastNum = null;
+		/** @type {Map<string, ReturnType<typeof createStreamSlot>>} */
+		this.ackSlots = new Map();
+		// The sent value of every field outside the numeric streams. These
+		// are decoded copies, so changing the application's state in place
+		// still shows up as a difference at the next acknowledgement.
+		/** @type {Map<string, any>} */
+		this.ackValues = new Map();
+		/** @type {string[] | undefined} */
+		this.ackLastNum = undefined;
 		/** @type {((state: any) => Uint8Array | null) | null} */
 		this.encodeBinary = encodeBinary;
 		// Field-delta state. `fields` is a SECOND short-id dictionary, over field
@@ -828,9 +831,9 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 	resetAck() {
 		this.lastAckId = -1;
 		this.lastAckT = null;
-		this.ackBaseline = undefined;
-		this.ackSlots = Object.create(null);
-		this.ackLastNum = null;
+		this.ackSlots.clear();
+		this.ackValues.clear();
+		this.ackLastNum = undefined;
 	}
 }
 
@@ -855,12 +858,6 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		this.lastAckId = -1;
 		/** @type {number | null} */
 		this.lastAckT = null;
-		/** @type {any} */
-		this.ackBaseline = undefined;
-		/** @type {Record<string, ReturnType<typeof createStreamSlot>>} */
-		this.ackSlots = Object.create(null);
-		/** @type {string[] | null} */
-		this.ackLastNum = null;
 		/** @type {((bytes: Uint8Array) => any) | null} */
 		this.decodeBinary = decodeBinary;
 		// The decode-side twins of the encoder's field-delta state: the field-name
@@ -874,6 +871,8 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		// Decode-side twin of the encoder's `lastNum` (see SmoothEncodeDict).
 		/** @type {Map<string, string[]>} */
 		this.lastNum = new Map();
+		// The acknowledged state is a stream with a single entry of its own.
+		this.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };
 		this.onEvict = (evictedKey) => {
 			this.baseline.delete(evictedKey);
 			this.slots.delete(evictedKey);
@@ -885,9 +884,9 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 	resetAck() {
 		this.lastAckId = -1;
 		this.lastAckT = null;
-		this.ackBaseline = undefined;
-		this.ackSlots = Object.create(null);
-		this.ackLastNum = null;
+		this.ack.baseline.clear();
+		this.ack.slots.clear();
+		this.ack.lastNum.clear();
 	}
 }
 
@@ -898,8 +897,8 @@ function createPlanSlot() {
 		key: '',
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
-		reads: undefined,
-		bigintAsNull: false,
+		log: undefined,
+		lenient: false,
 		x: 0,
 		y: 0,
 		fieldCount: 0,
@@ -967,7 +966,7 @@ function clearFields(slot) {
 		}
 		slot.buffer = null;
 	}
-	slot.reads = undefined;
+	slot.log = undefined;
 	slot.litBytes = null;
 	slot.litOffsets = null;
 }
@@ -980,8 +979,44 @@ function capturedJSON(slot, key = 'state') {
 }
 
 /**
- * Classify a captured row against the current baseline. Only the original
- * immutable state is retained by the connection between frames.
+ * Compare an application value with the copy the owner received. Anything
+ * this cannot prove equal is sent again, including values that serialize
+ * themselves. The copy comes from the decoder and only holds plain data.
+ * @param {any} value
+ * @param {any} saved
+ * @returns {boolean}
+ */
+function matchesSent(value, saved) {
+	if (value === saved) return true;
+	if (value === null || saved === null || typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return false;
+	if (Array.isArray(value)) {
+		if (!Array.isArray(saved) || value.length !== saved.length) return false;
+		for (let i = 0; i < value.length; i++) if (!matchesSent(value[i], saved[i])) return false;
+		return true;
+	}
+	if (Array.isArray(saved)) return false;
+	let count = 0;
+	for (const k in saved) {
+		if (!matchesSent(value[k], saved[k]) || (k === '__proto__' && !Object.hasOwn(value, k))) return false;
+		count++;
+	}
+	const keys = Object.keys(value);
+	const proto = Object.getPrototypeOf(value);
+	if (keys.length === count && (proto === Object.prototype || proto === null)) return true;
+	// Any further field must be one that JSON leaves out.
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const item = value[k];
+		if (Object.hasOwn(saved, k)) count--;
+		else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
+	}
+	return count === 0;
+}
+
+/**
+ * Classify a captured row against the current baseline. An entity stream
+ * keeps only the state object the caller passed. An acknowledgement always
+ * delivers the current state, so it compares against copies of sent values.
  * @param {SmoothEncodeDict} dict
  * @param {string | null} key Null selects the acknowledgement stream.
  * @param {number} valueNodes
@@ -991,24 +1026,22 @@ function capturedJSON(slot, key = 'state') {
  * @param {string[]} remBuf
  */
 function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
-	// Plain updates have always used the command codec's BigInt-to-null
-	// convention. Acknowledgements retain the strict JSON policy.
-	slot.bigintAsNull = key !== null;
-	const baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);
-	const lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);
-	const streams = key === null ? undefined : dict.slots.get(key);
+	const ack = key === null;
+	// Updates keep byte slices and send BigInt as null.
+	// An acknowledgement delivers exactly what JSON would.
+	slot.lenient = !ack;
+	const baseline = ack ? undefined : dict.baseline.get(key);
+	const lastNum = ack ? dict.ackLastNum : dict.lastNum.get(key);
+	const streams = ack ? dict.ackSlots : dict.slots.get(key);
+	const sent = ack ? dict.ackValues : undefined;
 	const prev = baseline?.state;
-	let unmatched = baseline?.count ?? 0;
+	let unmatched = ack ? streams.size + sent.size : baseline?.count ?? 0;
 	let fields = 0;
 	const numStart = numBuf.length;
 	const litStart = litBuf.length;
 	const remStart = remBuf.length;
 	const { size, keys, values, numbers } = slot.buffer;
-	const limit = dict.fields.maxEntries;
-	let free = limit - (streams?.size ?? 0);
-	if (key === null && unmatched + size > limit) {
-		for (const _field in dict.ackSlots) free--;
-	}
+	let free = dict.fields.maxEntries - (streams?.size ?? 0);
 	let lw;
 	let litOffsets;
 	for (let i = 0; i < size; i++) {
@@ -1019,10 +1052,15 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 			continue;
 		}
 		fields++;
-		const stream = key === null ? dict.ackSlots[k] : streams?.get(k);
+		const stream = streams?.get(k);
 		if (stream !== undefined) {
 			unmatched--;
 			if (v === stream.prev) continue;
+		} else if (ack) {
+			if (sent.has(k)) {
+				unmatched--;
+				if (matchesSent(v, sent.get(k))) continue;
+			}
 		} else if (prev !== undefined) {
 			// A getter on an old row may no longer be readable. Send its
 			// current value rather than calling it to compare two frames.
@@ -1046,7 +1084,9 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				litOffsets = [0];
 			}
 			litBuf.push(k);
-			writeStateValue(lw, v, slot);
+			const item = ack ? v : readStateItem(v, k);
+			if (!isKeptValue(item)) throw new StateRequiresJSON('smooth: field requires JSON');
+			writeStateValue(lw, item, slot);
 			litOffsets.push(lw.len);
 		}
 	}
@@ -1054,6 +1094,10 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	if (unmatched > 0) {
 		const present = new Set();
 		for (let i = 0; i < size; i++) if (isKeptValue(values[i])) present.add(keys[i]);
+		if (ack) {
+			for (const k of streams.keys()) if (!present.has(k)) remBuf.push(k);
+			for (const k of sent.keys()) if (!present.has(k)) remBuf.push(k);
+		}
 		for (const k in prev) {
 			if (present.has(k)) continue;
 			const old = Object.getOwnPropertyDescriptor(prev, k);
@@ -1063,7 +1107,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	const numEnd = numBuf.length;
 	const numCount = numEnd - numStart;
 	let same = false;
-	if (prev !== undefined && numCount > 0 && lastNum && litBuf.length === litStart && remBuf.length === remStart) {
+	if (numCount > 0 && lastNum && litBuf.length === litStart && remBuf.length === remStart) {
 		same = sameFieldSlice(numBuf, numStart, numCount, lastNum);
 		// If a moving integer paused for one tick, a ten-bit stop can
 		// cost less than spelling out a new set of field references.
@@ -1113,10 +1157,70 @@ function restoreLiterals(slot, litBuf) {
 }
 
 /**
+ * Write one planned field list, stream its numeric values into `bw` and
+ * advance the streams. A repeat-set plan writes no field list at all.
+ *
+ * @param {import('../../runtime/wire.js').ByteWriter} w
+ * @param {import('../../runtime/wire-bits.js').BitWriter} bw
+ * @param {SmoothEncodeDict} dict
+ * @param {Map<string, ReturnType<typeof createStreamSlot>> | undefined} streams
+ * @param {string[] | undefined} lastNum the previous frame's numeric fields
+ * @param {ReturnType<typeof createPlanSlot>} plan
+ * @param {string[]} numBuf
+ * @param {string[]} litBuf
+ * @param {string[]} remBuf
+ * @returns {string[]} the numeric fields the next frame can repeat
+ */
+function writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, remBuf) {
+	if (!plan.same) {
+		const { numStart, litStart, litEnd, remStart, remEnd } = plan;
+		const numCount = plan.numEnd - numStart;
+		lastNum ??= new Array(numCount);
+		lastNum.length = numCount;
+		w.varint(numCount);
+		for (let i = 0; i < numCount; i++) {
+			const k = numBuf[numStart + i];
+			lastNum[i] = k;
+			dict.fields.writeKey(w, k);
+		}
+		w.varint(litEnd - litStart);
+		for (let i = litStart; i < litEnd; i++) {
+			dict.fields.writeKey(w, litBuf[i]);
+			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
+				/** @type {number[]} */ (plan.litOffsets)[i - litStart],
+				/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]
+			));
+		}
+		w.varint(remEnd - remStart);
+		for (let i = remStart; i < remEnd; i++) dict.fields.writeKey(w, remBuf[i]);
+	}
+	for (let i = 0; i < lastNum.length; i++) {
+		const k = lastNum[i];
+		let slot = streams.get(k);
+		if (slot === undefined) {
+			slot = createStreamSlot();
+			streams.set(k, slot);
+		}
+		const v = plan.buffer.numbers[i];
+		// Normalize -0 to 0 so the stream matches the JSON / value-codec
+		// round trip (JSON has no negative zero).
+		writeSmoothValue(bw, slot, v === 0 ? 0 : v);
+	}
+	// A field that left the numeric stream (sent as a literal now, or removed)
+	// drops its slot so a later numeric value first-sights. A repeat-set frame
+	// by definition has neither.
+	if (streams !== undefined && !plan.same) {
+		for (let i = plan.litStart; i < plan.litEnd; i++) streams.delete(litBuf[i]);
+		for (let i = plan.remStart; i < plan.remEnd; i++) streams.delete(remBuf[i]);
+	}
+	return lastNum;
+}
+
+/**
  * Write one planned delta body - keyref plus the byte-aligned head - into `w`,
  * stream the numeric values into `bw`, and advance the key's delta state
- * (baseline, slots, remembered numeric set). A repeat-set plan writes no field
- * list at all. Shared by the single-frame delta ops and the batch entries.
+ * (baseline, slots, remembered numeric set). Shared by the single-frame delta
+ * ops and the batch entries.
  *
  * @param {import('../../runtime/wire.js').ByteWriter} w
  * @param {import('../../runtime/wire-bits.js').BitWriter} bw
@@ -1131,62 +1235,14 @@ function restoreLiterals(slot, litBuf) {
  */
 function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	dict.writeKey(w, key);
-	/** @type {string[]} */
-	let numList;
-	let numStart;
-	let numCount;
-	if (plan.same) {
-		numList = /** @type {string[]} */ (dict.lastNum.get(key));
-		numStart = 0;
-		numCount = numList.length;
-	} else {
-		numList = numBuf;
-		numStart = plan.numStart;
-		numCount = plan.numEnd - numStart;
-		const litStart = plan.litStart;
-		const litCount = plan.litEnd - litStart;
-		const remStart = plan.remStart;
-		const remCount = plan.remEnd - remStart;
-		w.varint(numCount);
-		for (let i = 0; i < numCount; i++) dict.fields.writeKey(w, numBuf[numStart + i]);
-		w.varint(litCount);
-		for (let i = 0; i < litCount; i++) {
-			dict.fields.writeKey(w, litBuf[litStart + i]);
-			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
-				/** @type {number[]} */ (plan.litOffsets)[i],
-				/** @type {number[]} */ (plan.litOffsets)[i + 1]
-			));
-		}
-		w.varint(remCount);
-		for (let i = 0; i < remCount; i++) dict.fields.writeKey(w, remBuf[remStart + i]);
+	let streams = dict.slots.get(key);
+	if (streams === undefined && plan.numEnd > plan.numStart) {
+		streams = new Map();
+		dict.slots.set(key, streams);
 	}
-	// Per-(key,field) numeric slots for the temporal streams.
-	let keySlots = dict.slots.get(key);
-	if (numCount > 0) {
-		if (keySlots === undefined) {
-			keySlots = new Map();
-			dict.slots.set(key, keySlots);
-		}
-		for (let i = 0; i < numCount; i++) {
-			const k = numList[numStart + i];
-			let slot = keySlots.get(k);
-			if (slot === undefined) {
-				slot = createStreamSlot();
-				keySlots.set(k, slot);
-			}
-			const v = plan.buffer.numbers[i];
-			// Normalize -0 to 0 so the stream matches the JSON / value-codec
-			// round trip (JSON has no negative zero).
-			writeSmoothValue(bw, slot, v === 0 ? 0 : v);
-		}
-	}
-	// A field that left the numeric stream (sent as a literal now, or removed)
-	// drops its slot so a later numeric value first-sights. A repeat-set frame
-	// by definition has neither.
-	if (keySlots !== undefined && !plan.same) {
-		for (let i = plan.litStart; i < plan.litEnd; i++) keySlots.delete(litBuf[i]);
-		for (let i = plan.remStart; i < plan.remEnd; i++) keySlots.delete(remBuf[i]);
-	}
+	const lastNum = dict.lastNum.get(key);
+	const numeric = writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, remBuf);
+	if (lastNum === undefined) dict.lastNum.set(key, numeric);
 	// Advance the baseline only after the whole body is built - the freeze
 	// discipline the stamp and key dicts keep. Store the state reference
 	// itself: the next frame's reference-inequality reads it.
@@ -1196,18 +1252,7 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 		baseline.state = s;
 		baseline.count = plan.fieldCount;
 	}
-	if (!plan.same) {
-		let savedNum = dict.lastNum.get(key);
-		if (savedNum === undefined) {
-			savedNum = new Array(numCount);
-			for (let i = 0; i < numCount; i++) savedNum[i] = numBuf[numStart + i];
-			dict.lastNum.set(key, savedNum);
-		} else {
-			savedNum.length = numCount;
-			for (let i = 0; i < numCount; i++) savedNum[i] = numBuf[numStart + i];
-		}
-	}
-	return numCount > 0;
+	return numeric.length > 0;
 }
 
 /**
@@ -1641,59 +1686,18 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							const w = scratch ?? new ByteWriter(32);
 							writeAckHeader(w, ACK_SUB_DELTA, id, t, dict);
 							w.u8(plan.same ? 1 : 0);
-							/** @type {string[]} */
-							let numList;
-							let numStart;
-							let numCount;
-							if (plan.same) {
-								numList = /** @type {string[]} */ (dict.ackLastNum);
-								numStart = 0;
-								numCount = numList.length;
-							} else {
-								numList = numBuf;
-								numStart = plan.numStart;
-								numCount = plan.numEnd - numStart;
-								const litStart = plan.litStart;
-								const litCount = plan.litEnd - litStart;
-								const remStart = plan.remStart;
-								const remCount = plan.remEnd - remStart;
-								w.varint(numCount);
-								for (let i = 0; i < numCount; i++) dict.fields.writeKey(w, numBuf[numStart + i]);
-								w.varint(litCount);
-								for (let i = 0; i < litCount; i++) {
-									dict.fields.writeKey(w, litBuf[litStart + i]);
-									w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
-										/** @type {number[]} */ (plan.litOffsets)[i],
-										/** @type {number[]} */ (plan.litOffsets)[i + 1]
-									));
-								}
-								w.varint(remCount);
-								for (let i = 0; i < remCount; i++) dict.fields.writeKey(w, remBuf[remStart + i]);
-							}
-							const ackSlots = dict.ackSlots;
-							if (numCount > 0) {
-								const bw = bitWriterFor(scratch);
-								for (let i = 0; i < numCount; i++) {
-									const k = numList[numStart + i];
-									let slot = ackSlots[k];
-									if (slot === undefined) {
-										slot = createStreamSlot();
-										ackSlots[k] = slot;
-									}
-									const v = plan.buffer.numbers[i];
-									writeSmoothValue(bw, slot, v === 0 ? 0 : v);
-								}
-								bw.appendTo(w);
-							}
+							const bw = bitWriterFor(scratch);
+							dict.ackLastNum = writeDeltaFields(w, bw, dict, dict.ackSlots, dict.ackLastNum, plan, numBuf, litBuf, remBuf);
+							if (dict.ackLastNum.length > 0) bw.appendTo(w);
+							const values = dict.ackValues;
 							if (!plan.same) {
-								for (let i = plan.litStart; i < plan.litEnd; i++) delete ackSlots[litBuf[i]];
-								for (let i = plan.remStart; i < plan.remEnd; i++) delete ackSlots[remBuf[i]];
-								const savedNum = dict.ackLastNum ?? [];
-								savedNum.length = numCount;
-								for (let i = 0; i < numCount; i++) savedNum[i] = numBuf[numStart + i];
-								dict.ackLastNum = savedNum;
+								for (let i = plan.numStart; i < plan.numEnd; i++) values.delete(numBuf[i]);
+								for (let i = plan.remStart; i < plan.remEnd; i++) values.delete(remBuf[i]);
+								if (plan.litBytes !== null) {
+									const copies = new ByteReader(plan.litBytes);
+									for (let i = plan.litStart; i < plan.litEnd; i++) values.set(litBuf[i], readValue(copies));
+								}
 							}
-							dict.ackBaseline = { state: s, count: plan.fieldCount };
 							dict.lastAckId = id;
 							dict.lastAckT = t;
 							return w.take();
@@ -1877,6 +1881,42 @@ class StagedMap {
 	}
 }
 
+/** @param {any} dict */
+function stageDict(dict) {
+	return {
+		maxEntries: dict.maxEntries,
+		fields: dict.fields,
+		baseline: new StagedMap(dict.baseline),
+		lastNum: new StagedMap(dict.lastNum),
+		slots: new StagedMap(dict.slots, slots => new StagedMap(slots, cloneStreamSlot))
+	};
+}
+
+/** @param {ReturnType<typeof stageDict>} staged */
+function commitStage(staged) {
+	staged.baseline.commit();
+	staged.lastNum.commit();
+	staged.slots.commit();
+}
+
+/**
+ * The application owns an acknowledged state and may change it while it
+ * predicts. Hand out a copy, so the next delta still finds what was sent.
+ * @param {any} value
+ * @returns {any}
+ */
+function copyState(value) {
+	if (value === null || typeof value !== 'object') return value;
+	if (Array.isArray(value)) return value.map(copyState);
+	if (ArrayBuffer.isView(value)) return value.slice();
+	const out = { ...value };
+	for (const field in out) {
+		const item = out[field];
+		if (item !== null && typeof item === 'object') setDecodedField(out, field, copyState(item));
+	}
+	return out;
+}
+
 /**
  * Apply one decoded field-delta entry: reconstruct the state from the key's
  * baseline plus the head, pull the numeric values off `br`, and advance the
@@ -2028,40 +2068,51 @@ function readNumericBatch(r, dict, count) {
 			}
 			order.fields = fields;
 		}
-		rows[i] = { order, fields, sub };
-		updates[i] = { key, data: { ...base } };
+		const data = { ...base };
+		rows[i] = { list: order.list, fields, data, sub };
+		updates[i] = { key, data };
 	}
-	const br = new BitReader(r._buf, r.pos);
+	if (!readStreams(new BitReader(r._buf, r.pos), rows)) return null;
+	for (let i = 0; i < count; i++) {
+		const { key, data } = updates[i];
+		dict.baseline.set(key, data);
+		if (rows[i].sub === OP_STATE_DELTA) dict.lastNum.set(key, rows[i].fields);
+	}
+	return updates;
+}
+
+/**
+ * Read every number of a frame that only moves known streams, up to its
+ * exact end. A frame that fails leaves all of the streams as they were.
+ * @param {BitReader} br
+ * @param {Array<{ list: Array<ReturnType<typeof createStreamSlot>>, fields: string[], data: Record<string, any> }>} rows
+ * @returns {boolean}
+ */
+function readStreams(br, rows) {
 	const undo = spareUndo ?? [];
 	spareUndo = undefined;
 	let used = 0;
 	try {
-		for (let i = 0; i < count; i++) {
-			const { fields, order } = rows[i];
-			const data = updates[i].data;
+		for (let i = 0; i < rows.length; i++) {
+			const { fields, list, data } = rows[i];
 			for (let j = 0; j < fields.length; j++) {
 				const f = fields[j];
-				const stream = order.list[j];
+				const stream = list[j];
 				undo[used] = cloneStreamSlot(stream, undo[used]);
 				used++;
 				setDecodedField(data, f, readSmoothValue(br, stream));
 			}
 		}
-		if (!isBitReaderExactEnd(br)) return null;
-		for (let i = 0; i < count; i++) {
-			const { key, data } = updates[i];
-			dict.baseline.set(key, data);
-			if (rows[i].sub === OP_STATE_DELTA) dict.lastNum.set(key, rows[i].fields);
-		}
+		if (!isBitReaderExactEnd(br)) return false;
 		used = 0;
-		return updates;
+		return true;
 	} finally {
 		// If we leave early restore even the last partial stream. The
 		// first snapshot of a repeated field is its original state.
 		if (used) {
 			let at = 0;
 			for (let i = 0; at < used; i++) {
-				const list = rows[i].order.list;
+				const { list } = rows[i];
 				for (let j = Math.min(used - at, list.length) - 1; j >= 0; j--) cloneStreamSlot(undo[at + j], list[j]);
 				at += list.length;
 			}
@@ -2166,13 +2217,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 					return finish({ event: 'update-batch', data: { updates: numeric }, t });
 				}
 				r.pos = start;
-				const staged = {
-					maxEntries: dict.maxEntries,
-					fields: dict.fields,
-					baseline: new StagedMap(dict.baseline),
-					lastNum: new StagedMap(dict.lastNum),
-					slots: new StagedMap(dict.slots, slots => new StagedMap(slots, cloneStreamSlot))
-				};
+				const staged = stageDict(dict);
 				const remove = key => {
 					staged.baseline.delete(key);
 					staged.lastNum.delete(key);
@@ -2246,9 +2291,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKeys);
 				commitStagedKeys(dict.fields, stagedFields);
-				staged.baseline.commit();
-				staged.lastNum.commit();
-				staged.slots.commit();
+				commitStage(staged);
 				return finish({ event: 'update-batch', data: { updates }, t });
 			}
 			case OP_XY: {
@@ -2288,111 +2331,51 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				}
 				if (!Number.isSafeInteger(t) || t < 0) return null;
 
+				let state;
 				if (sub === ACK_SUB_XY) {
 					const x = r.f32();
 					const y = r.f32();
-					if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
-					dict.lastAckId = id;
-					dict.lastAckT = t;
-					return finish({ event: 'ack', data: { id, state: { x, y }, t } });
-				}
-				if (sub === ACK_SUB_JSON) {
-					const json = r.str();
-					if (!r.done) return null;
-					const stateValue = JSON.parse(json);
-					dict.lastAckId = id;
-					dict.lastAckT = t;
-					return finish({ event: 'ack', data: { id, state: stateValue, t } });
-				}
-				if (sub === ACK_SUB_VALUE) {
-					const stateValue = readValue(r);
-					if (!r.done) return null;
-					dict.lastAckId = id;
-					dict.lastAckT = t;
-					return finish({ event: 'ack', data: { id, state: stateValue, t } });
-				}
-				if (sub === ACK_SUB_BINARY) {
+					if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+					state = { x, y };
+				} else if (sub === ACK_SUB_JSON) {
+					state = JSON.parse(r.str());
+				} else if (sub === ACK_SUB_VALUE) {
+					state = readValue(r);
+				} else if (sub === ACK_SUB_BINARY) {
 					if (typeof decodeBinary !== 'function') return null;
 					const len = r.varint();
-					if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || len > r.remaining) return null;
-					const raw = r.bytes(len);
-					if (!r.done) return null;
-					const stateValue = decodeBinary(raw);
-					dict.lastAckId = id;
-					dict.lastAckT = t;
-					return finish({ event: 'ack', data: { id, state: stateValue, t } });
-				}
-				if (sub === ACK_SUB_DELTA) {
-					const deltaFlags = r.u8();
-					if (deltaFlags !== 0 && deltaFlags !== 1) return null;
-					const ackSlots = dict.ackSlots;
-					if (deltaFlags === 1) {
-						const fields = dict.ackLastNum;
-						if (fields === null || fields.length === 0 || dict.ackBaseline === undefined) return null;
-						const staged = new Array(fields.length);
-						for (let i = 0; i < fields.length; i++) {
-							const existing = ackSlots[fields[i]];
-							if (existing === undefined) return null;
-							staged[i] = cloneStreamSlot(existing);
-						}
-						const br = new BitReader(r._buf, r.pos);
-						const out = { ...dict.ackBaseline };
-						for (let i = 0; i < fields.length; i++) {
-							setDecodedField(out, fields[i], readSmoothValue(br, staged[i]));
-						}
-						if (!isBitReaderExactEnd(br)) return null;
-						for (let i = 0; i < fields.length; i++) ackSlots[fields[i]] = staged[i];
-						dict.ackBaseline = out;
-						dict.lastAckId = id;
-						dict.lastAckT = t;
-						return finish({ event: 'ack', data: { id, state: out, t } });
+					if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || len !== r.remaining) return null;
+					state = decodeBinary(r.bytes(len));
+				} else if (sub === ACK_SUB_DELTA) {
+					const same = r.u8();
+					if (same > 1) return null;
+					const { ack } = dict;
+					if (same) {
+						const fields = ack.lastNum.get('');
+						if (!fields?.length) return null;
+						const streams = ack.slots.get('');
+						const data = { ...ack.baseline.get('') };
+						if (!readStreams(new BitReader(r._buf, r.pos), [{ list: fields.map(f => streams.get(f)), fields, data }])) return null;
+						ack.baseline.set('', state = data);
+					} else {
+						const staged = stageDict(ack);
+						const stagedFields = { byId: Object.create(null), list: [], addedCount: 0 };
+						const head = readDeltaHead(r, dict, stagedFields);
+						if (head === null) return null;
+						const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
+						state = applyDeltaEntry(staged, '', head, br);
+						if (br ? !isBitReaderExactEnd(br) : !r.done) return null;
+						commitStagedKeys(dict.fields, stagedFields);
+						commitStage(staged);
 					}
-					const stagedFields = { byId: Object.create(null), list: [], addedCount: 0 };
-					const head = readDeltaHead(r, dict, stagedFields);
-					if (head === null) return null;
-					if (head.numFields.length === 0 && !r.done) return null;
-					const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-					const out = dict.ackBaseline === undefined ? {} : { ...dict.ackBaseline };
-					for (let i = 0; i < head.litPairs.length; i++) setDecodedField(out, head.litPairs[i][0], head.litPairs[i][1]);
-					for (let i = 0; i < head.remFields.length; i++) delete out[head.remFields[i]];
-					/** @type {Record<string, ReturnType<typeof createStreamSlot>>} */
-					const stagedSlots = Object.create(null);
-					let newSlotCount = 0;
-					if (head.numFields.length > 0) {
-						let existingCount = 0;
-						for (const _k in ackSlots) existingCount++;
-						const br = new BitReader(r._buf, r.pos);
-						for (let i = 0; i < head.numFields.length; i++) {
-							const f = head.numFields[i];
-							let slot = stagedSlots[f];
-							if (slot === undefined) {
-								const existing = ackSlots[f];
-								if (existing !== undefined) {
-									slot = cloneStreamSlot(existing);
-								} else {
-									if (!(existingCount + newSlotCount < maxFields)) {
-										throw new RangeError();
-									}
-									slot = createStreamSlot();
-									newSlotCount++;
-								}
-								stagedSlots[f] = slot;
-							}
-							setDecodedField(out, f, readSmoothValue(br, slot));
-						}
-						if (!isBitReaderExactEnd(br)) return null;
-					}
-					commitStagedKeys(dict.fields, stagedFields);
-					for (const f in stagedSlots) ackSlots[f] = stagedSlots[f];
-					for (let i = 0; i < head.litPairs.length; i++) delete ackSlots[head.litPairs[i][0]];
-					for (let i = 0; i < head.remFields.length; i++) delete ackSlots[head.remFields[i]];
-					dict.ackLastNum = head.numFields;
-					dict.ackBaseline = out;
-					dict.lastAckId = id;
-					dict.lastAckT = t;
-					return finish({ event: 'ack', data: { id, state: out, t } });
-				}
-				return null;
+					// The bits that follow the head were read to their exact end.
+					r.pos = r._buf.length;
+					state = copyState(state);
+				} else return null;
+				if (!r.done) return null;
+				dict.lastAckId = id;
+				dict.lastAckT = t;
+				return finish({ event: 'ack', data: { id, state, t } });
 			}
 			case OP_REMOVE: {
 				const key = dict.readKey(r);

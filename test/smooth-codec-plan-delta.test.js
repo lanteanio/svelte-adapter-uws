@@ -32,7 +32,7 @@ function assertScratchClean(dict) {
 	}
 	for (const slot of [dict._singlePlan, ...dict._planPool]) {
 		expect(slot.buffer).toBeNull();
-		expect(slot.reads).toBeUndefined();
+		expect(slot.log).toBeUndefined();
 	}
 }
 
@@ -53,7 +53,7 @@ describe('smooth codec zero-allocation planDelta', () => {
 		}
 		for (const [i, enc] of encoders.entries()) {
 			expect(send(i, 1, state)).toEqual({ hp: i + 1, label: 'item-' + (i + 1) });
-			expect((event === 'ack' ? enc.ackBaseline : enc.baseline.get('p')).state).toBe(state);
+			if (event !== 'ack') expect(enc.baseline.get('p').state).toBe(state);
 		}
 		for (const i of [0, 1]) {
 			expect(send(i, 2, { get hp() { throw new Error('unavailable'); } })).toBeNull();

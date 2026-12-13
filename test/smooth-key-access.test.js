@@ -34,13 +34,13 @@ it.each(['ack', 'cell', 'cell-batch'])('reads nested fields once during a %s JSO
 	expect(reads).toBe(6);
 });
 
-it.each(['ack', 'cell', 'cell-batch'])('keeps bytes beside a nested getter on %s', event => {
+it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('keeps byte values beside a nested getter on %s', event => {
 	let reads = 0;
 	const bytes = Uint8Array.of(1, 2, 3);
 	const state = { nested: { get hp() { return ++reads; }, bytes } };
 	const result = roundTrip(event, state);
-	expect(result.nested.bytes).toBeInstanceOf(Uint8Array);
-	expect(result.nested).toEqual({ hp: 1, bytes });
+	// Cells and acknowledgements have the value that JSON subscribers get.
+	expect(result.nested).toEqual({ hp: 1, bytes: event.startsWith('update') ? bytes : { 0: 1, 1: 2, 2: 3 } });
 	expect(reads).toBe(1);
 });
 

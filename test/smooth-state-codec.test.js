@@ -61,6 +61,38 @@ it.each(['update', 'update-batch'])('keeps the existing BigInt representation du
 	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({ nested: [null], date: new Date(0).toJSON() });
 });
 
+it.each(['update', 'update-batch'])('keeps bytes beside serialized and boxed fields in %s', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const bytes = Uint8Array.of(1, 2);
+	const when = new Date(0);
+	const read = state => {
+		const row = { key: 'p', data: state };
+		const result = decodeSmooth(encodeSmooth(event, event === 'update' ? row : { updates: [row] }, enc), dec)?.data;
+		return (event === 'update' ? result : result?.updates[0])?.data;
+	};
+	for (let hp = 1; hp < 4; hp++) {
+		expect(read({ hp, when, bytes, buffer: Buffer.from(bytes), list: [bytes, when], lives: Object(2), tag: Object('a'), on: Object(false), big: Object(3n) })).toEqual({
+			hp, when: when.toJSON(), bytes, buffer: bytes, list: [bytes, when.toJSON()], lives: 2, tag: 'a', on: false, big: null
+		});
+	}
+	// A serializer can leave its field out.
+	const none = { toJSON() {} };
+	expect(read({ hp: 5, when: none, list: [none], nested: { none } })).toEqual({ hp: 5, list: [null], nested: {} });
+});
+
+it.each(['cell', 'cell-batch', 'ack'])('delivers typed arrays in %s as JSON does', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (const data of [{ a: Uint8Array.of(7, 8) }, Uint8Array.of(9), [new Float32Array([1.5]), Uint8Array.of()], { b: Buffer.from('x') }]) {
+		const entry = { key: 'p', data };
+		const result = event === 'ack' ? decodeSmooth(encodeSmooth('ack', { id: 1, t: 1, state: data }, enc), dec).data.state
+			: event === 'cell' ? decodeCell(encodeCell('update', { ...entry, t: 1 })).data.data
+				: decodeCell(encodeCell('cell-batch', { entries: [entry], t: 1 })).data.entries[0].data;
+		expect(result).toEqual(JSON.parse(JSON.stringify(data)));
+	}
+});
+
 it.each(['update', 'update-batch'])('uses each getter once on a JSON retry in %s', event => {
 	let reads = 0;
 	const nested = { get n() { return ++reads; } };
@@ -208,7 +240,7 @@ describe('smooth.protocol:1 constants & codec factories', () => {
 		codec.state.onDetach(wsV2, st);
 		expect(st.lastAckId).toBe(-1);
 		expect(st.lastAckT).toBeNull();
-		expect(st.ackBaseline).toBeUndefined();
+		expect(st.ackSlots.size + st.ackValues.size).toBe(0);
 	});
 });
 
@@ -899,7 +931,7 @@ describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA,
 		expect(decodeSmooth(a2.subarray(0, a2.length - 1), dec, 1)).toBeNull();
 		expect(dec.lastAckId).toBe(10);
 		expect(dec.lastAckT).toBe(5000);
-		expect(dec.ackBaseline).toEqual({ x: 1, y: 2, hp: 100 });
+		expect(dec.ack.baseline.get('')).toEqual({ x: 1, y: 2, hp: 100 });
 
 		// Valid a2 still decodes cleanly after all those rejected frames!
 		expect(decodeSmooth(a2, dec, 1)).toEqual({ event: 'ack', data: { id: 11, t: 5016, state: { x: 2, y: 3, hp: 99 } } });

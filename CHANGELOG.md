@@ -109,11 +109,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the current frame. Prediction can reuse an acknowledged command slot.
 
 - Smooth updates, acknowledgements and cell batches support application
-  state bytes. Acknowledgements now compare fields by reference, just
-  like updates. Return new objects and arrays for changed fields so the
-  owner receives the new values. Cell updates can
-  share a timestamp and use numeric ids. Upgrade clients and servers
-  together when moving from an earlier 0.6 prerelease.
+  state bytes. An acknowledgement sends only the fields that changed. Cell
+  updates can share a timestamp. `createCellWireCodec` accepts
+  `numericIds: true` to send entity ids in place of keys and
+  `fullTimestamp: false` for two-byte timestamps. Upgrade clients and
+  servers together when moving from an earlier 0.6 prerelease.
 - A Smooth command binding uses an absolute first id until the preceding
   command batch is acknowledged. Use `sendAction` and `onAction` for the
   application-defined action on the version 2 command binding.
