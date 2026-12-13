@@ -329,9 +329,9 @@ export function commitStagedKeys(keyDict, staged) {
  * state, like the key dictionary, is untouched on fallback.
  * @param {import('./wire.js').ByteWriter} w
  * @param {{ timeSource: () => number, lastT: number }} dict
+ * @param {number} [t] Pre-sampled when the time source can reenter a planned encode.
  */
-export function writeDeltaStamp(w, dict) {
-	let t = dict.timeSource();
+export function writeDeltaStamp(w, dict, t = dict.timeSource()) {
 	if (typeof t !== 'number' || !Number.isFinite(t) || t < 0) t = dict.lastT < 0 ? 0 : dict.lastT;
 	t = Math.floor(t);
 	if (dict.lastT < 0) {

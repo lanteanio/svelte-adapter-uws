@@ -30,9 +30,40 @@ function assertScratchClean(dict) {
 		expect(slot.litOffsets).toBeNull();
 		expect(slot.json).toBeNull();
 	}
+	for (const slot of [dict._singlePlan, ...dict._planPool]) {
+		expect(slot.keys).toHaveLength(0);
+		expect(slot.values).toHaveLength(0);
+		expect(slot.numbers).toHaveLength(0);
+		expect(slot.reads).toBeUndefined();
+	}
 }
 
 describe('smooth codec zero-allocation planDelta', () => {
+	it.each(['ack', 'update', 'update-batch'])('shares the caller baseline and clears transient fields after %s', event => {
+		const encoders = [new SmoothEncodeDict(makeClock()), new SmoothEncodeDict(makeClock())];
+		const decoders = [new SmoothDecodeDict(), new SmoothDecodeDict()];
+		let reads = 0;
+		const state = { get hp() { return ++reads; }, get label() { return 'item-' + reads; } };
+		function send(i, id, value) {
+			const row = { key: 'p', data: value };
+			const data = event === 'ack' ? { id, t: 10, state: value } : event === 'update' ? row : { updates: [row] };
+			const frame = encodeSmooth(event, data, encoders[i]);
+			assertScratchClean(encoders[i]);
+			if (frame === null) return null;
+			const out = decodeSmooth(frame, decoders[i], 1).data;
+			return event === 'ack' ? out.state : event === 'update' ? out.data : out.updates[0].data;
+		}
+		for (const [i, enc] of encoders.entries()) {
+			expect(send(i, 1, state)).toEqual({ hp: i + 1, label: 'item-' + (i + 1) });
+			expect((event === 'ack' ? enc.ackBaseline : enc.baseline.get('p')).state).toBe(state);
+		}
+		for (const i of [0, 1]) {
+			expect(send(i, 2, { get hp() { throw new Error('unavailable'); } })).toBeNull();
+			expect(send(i, 3, { hp: 5 })).toEqual({ hp: 5 });
+		}
+		expect(reads).toBe(2);
+	});
+
 	it.each([2, 3])('uses each planned key and state once across both passes of a %i-row batch', (count) => {
 		const enc = new SmoothEncodeDict(makeClock());
 		const dec = new SmoothDecodeDict();

@@ -183,6 +183,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `refEpochMs` in the sender's clock domain.
 - A nested Smooth `drain()` skips entities already being processed and
   keeps each command's random sequence intact.
+- Smooth reads state fields once before encoding and keeps the original
+  state as its baseline. Nested sends use the latest dictionary, and new
+  numeric fields use literals while all stream slots are occupied.
 - Smooth applies large cell groups delivered as JSON when they exceed
   the binary limit of 65,536 entries.
 - Repeated Vite config evaluations in a SvelteKit build now warn once for

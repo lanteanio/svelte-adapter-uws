@@ -151,15 +151,19 @@ export function stateNeedsJSON(value) {
 	return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]' || tag === '[object BigInt]';
 }
 
+/** @typedef {{ reads?: WeakMap<object, { view: any, values: Map<string, {index: number, items: any[]}> }> }} StateReads */
+
 /**
  * Keep the envelope property name visible to an application's toJSON.
  * Remove the one-property object after serialization, or decline when
  * JSON omits the property.
  * @param {'state' | 'data'} key
  * @param {any} value
+ * @param {StateReads} [capture]
  */
-export function stringifyState(key, value) {
-	const wrapped = JSON.stringify({ [key]: value });
+export function stringifyState(key, value, capture) {
+	const reads = capture?.reads;
+	const wrapped = JSON.stringify({ [key]: value }, reads && ((_, item) => reads.get(item)?.view ?? item));
 	return wrapped === '{}' ? undefined : wrapped.slice(key.length + 4, -1);
 }
 
@@ -167,16 +171,45 @@ export function stringifyState(key, value) {
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
- * @param {boolean} [jsonState] Decline values that need the enclosing state serialized as JSON.
+ * @param {boolean | StateReads} [jsonState] Decline values that need the enclosing state serialized as JSON.
+ * @param {{keys: string[], values: any[]}} [fields] Captured top-level object fields for a possible JSON retry.
  */
-export function writeValue(w, v, jsonState = false) {
+export function writeValue(w, v, jsonState = false, fields) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, v, 0, jsonState);
+	writeNode(w, fields ?? v, 0, jsonState, fields);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState */
-function writeNode(w, v, depth, jsonState) {
+// Only cache accessors. A later sibling may require JSON, but an accessor
+// alone must not force byte slices in an otherwise compact state into JSON.
+/** @param {any} obj @param {string | number} key @param {boolean | StateReads} capture */
+function stateField(obj, key, capture) {
+	if (typeof capture !== 'object' || !Object.getOwnPropertyDescriptor(obj, key)?.get) return obj[key];
+	const reads = capture.reads ??= new WeakMap();
+	let entry = reads.get(obj);
+	if (!entry) {
+		const values = new Map();
+		// JSON.stringify visits proxies in the original property order. Leave
+		// unread fields live, including any later getters that depend on this.
+		const view = new Proxy(obj, {
+			get(target, name) {
+				const saved = values.get(name);
+				return saved && saved.index < saved.items.length ? saved.items[saved.index++] : target[name];
+			}
+		});
+		reads.set(obj, entry = { view, values });
+	}
+	const name = String(key);
+	// A repeated reference is a separate occurrence in a JSON document.
+	const item = obj[key];
+	const saved = entry.values.get(name);
+	if (saved) saved.items.push(item);
+	else entry.values.set(name, { index: 0, items: [item] });
+	return item;
+}
+
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean | StateReads} jsonState @param {{keys: string[], values: any[]}} [fields] */
+function writeNode(w, v, depth, jsonState, fields) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -236,7 +269,7 @@ function writeNode(w, v, depth, jsonState) {
 			w.u8(TAG_ARRAY);
 			w.varint(length);
 		}
-		for (let i = 0; i < length; i++) writeNode(w, v[i], depth + 1, jsonState);
+		for (let i = 0; i < length; i++) writeNode(w, stateField(v, i, jsonState), depth + 1, jsonState);
 		return;
 	}
 	if (t === 'object') {
@@ -244,7 +277,7 @@ function writeNode(w, v, depth, jsonState) {
 		// remove later keys. Start with the maximum count and patch it
 		// only if some fields were omitted, as in JSON.stringify.
 		reserveChildren(w, 0, depth);
-		const keys = Object.keys(v);
+		const keys = fields ? fields.keys : Object.keys(v);
 		w.u8(TAG_OBJECT);
 		const countAt = w.len;
 		w.varint(keys.length);
@@ -252,7 +285,7 @@ function writeNode(w, v, depth, jsonState) {
 		let kept = 0;
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
-			const val = v[key];
+			const val = fields ? fields.values[i] : stateField(v, key, jsonState);
 			const vt = typeof val;
 			if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
