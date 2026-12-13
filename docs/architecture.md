@@ -105,10 +105,8 @@ not its truthiness. A buffered or successful local write does not prove the
 remote application received or processed the event; disconnects can still
 lose accepted writes.
 
-These results are local to their implementation boundary. The native C++
-follower predicts a send result from its connection mirror before the owning
-transport executes the write, so that prediction can differ from the later
-transport result. Wire and batch methods retain their own documented return
+A send result is local to the implementation that returns it. The later
+transport outcome can differ. Wire and batch methods retain their own documented return
 contracts; no result is an aggregate receipt from every recipient or worker.
 The `delivered` label in the publish-outcome metric also classifies local
 fan-out, not remote acknowledgements.

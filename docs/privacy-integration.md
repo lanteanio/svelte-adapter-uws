@@ -32,7 +32,7 @@ or support provider may receive data and must be assessed by the deployer.
 
 **Completion rule:** Do not report erasure complete until the application has enumerated this manifest, run every applicable ecosystem and host deletion action, handled failures, and recorded evidence from external stores, sinks, replicas, and backups.
 
-A capacity limit is not a retention deadline. “No TTL”, browser persistence, and
+A capacity limit is not a retention deadline. "No TTL", browser persistence, and
 host-defined telemetry retention are called out below because eviction or eventual
 overwrite cannot support a promised deletion time.
 

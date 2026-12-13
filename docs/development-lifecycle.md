@@ -1,5 +1,7 @@
 # Development lifecycle
 
+## Reload handlers and close sockets
+
 The Vite plugin loads WebSocket hooks through the same server module graph as
 HTTP routes. A replacement waits for the old instance's shutdown and the new
 instance's initialization before accepting authentication or WebSocket upgrades.
@@ -28,6 +30,8 @@ close frames onto Node's `net.Socket` writable buffer past backpressure rather
 than dropping them, matching the backpressure-safe close delivery that the
 production runtime and `createTestServer` enforce over `uWebSockets.js`.
 
+## Handle import failures and deleted handlers
+
 An import failure keeps the loaded handler serving the connections it
 accepted, while authentication and new upgrades answer 500 until a later save
 loads. Deleting the handler file retires it: its sockets close and shutdown
@@ -38,6 +42,8 @@ behaviour and subscription checks allow; a configured handler fails closed
 until its file exists again. Creating a candidate with higher precedence than
 the discovered one, as `src/hooks.ws.js` has over `src/hooks.ws.ts`, switches
 to it, as the build would.
+
+## Retry a failed init
 
 If `init` throws or rejects, authentication and upgrades fail closed. The
 plugin calls `shutdown` on that attempt before trying again. After successful
@@ -54,6 +60,8 @@ a fresh platform, but module state can persist. Keep `init` repeatable and
 release partial setup in `shutdown`. Until initialization first succeeds,
 failures report `ADAPTER-ERR-VITE-LOAD`. Later failures report
 `ADAPTER-ERR-VITE-RELOAD`.
+
+## Keep application properties across reloads
 
 Each instance has its own platform. Built-in methods start fresh after normal
 replacement. Init, shutdown, the platforms hooks and requests receive, and
@@ -96,6 +104,8 @@ registry. New requests and HTTP routes see the current registry from their
 shared module graph. Delivery, wire subscription, and runtime `platform.setMetrics`
 registrations installed during init are reset for the next instance.
 
+## Set expectations for init and shutdown deadlines
+
 Development init and shutdown have thirty-second deadlines. A failed init still
 receives shutdown so it can release resources acquired before the failure. After
 a deadline, the replacement starts with fresh built-ins and no copied custom
@@ -110,6 +120,8 @@ because the adapter cannot cancel application promises or external resource
 operations; use I/O deadlines and keep each instance's resources separate.
 Writing through globalThis.__uws_dev_platform always reaches the current
 instance.
+
+## Understand blocked requests on Vite 5
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards
@@ -134,6 +146,8 @@ creating the file allows it to load without a restart.
 A handler whose import failed is imported again when a file is created, so
 creating a missing import it names loads it too; a repeated identical failure
 is not reported again.
+
+## Resolve Windows paths
 
 On Windows one directory can be spelled with different letter case or 8.3
 short names, and Vite can resolve its root to a spelling SvelteKit does not use

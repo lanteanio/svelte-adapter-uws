@@ -990,7 +990,7 @@ The limiter then distinguishes two kinds of scoping. **Namespace** scoping (any 
 #### Limitations
 
 - **Server-side only.** No client component needed.
-- **In-memory.** Buckets live in the process. In cluster mode, each worker has independent rate limits (acceptable for most apps - abusers hit the same worker via the acceptor).
+- **In-memory.** Each worker keeps its own buckets. A client with several connections can use the configured points once per worker. For a single budget across workers or replicas, use the Redis rate limiter in [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions).
 - **Lazy cleanup.** Expired buckets are swept when the internal map exceeds 1000 entries.
 - **Fixed-window seam burst.** Refills happen in full at each interval boundary, so up to 2x `points` can pass inside a short seam across a boundary (e.g. 9 accepted messages in ~1s at `points: 5, interval: 1000`). The adapter core's upgrade limiter uses a sliding window to avoid this; this plugin keeps the simpler fixed-window model.
 

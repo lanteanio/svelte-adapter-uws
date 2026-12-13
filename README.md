@@ -601,7 +601,7 @@ SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 node build
 | `svelte-adapter-uws/internal/native` | Native transport for generated servers | Node runtime | supported | [Native transport security](./docs/native-security.md) | none |
 | `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./docs/platform-contract.md) | none |
 | `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](#client-store-api) | none |
-| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./docs/connection-url-provider.md#rpc-only-clients) | none |
+| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](#rpc-only-clients) | none |
 | `svelte-adapter-uws/client/webtransport` | Opt-in reliable stream for the bundled client | Browser | experimental | [WebTransport client](./docs/client-webtransport.md) | none |
 | `svelte-adapter-uws/vite` | Development WebSocket and handler build plugin | Node build/dev | supported | [Development parity](#development-preview--production) | none |
 | `svelte-adapter-uws/testing` | In-process handler integration harness | Node test | supported | [Test harness](#test-harness-for-websocket-handlers) | none |
@@ -2705,6 +2705,19 @@ ws.sendQueued({ type: "important", data: "..." });
 // Permanent disconnect (won't auto-reconnect)
 ws.close();
 ```
+
+### RPC-only clients
+
+`connectCore(options)` opens the same shared socket as `connect()`. Use
+`send()`, `sendQueued()`, `sendSerialized()` and `onRequest()` without
+loading topic stores. The connection exposes status, failure, overload
+and revocation stores and a `close()` method.
+
+Import `connectCore` from `svelte-adapter-uws/client/core` to defer topic
+code until a view needs it. A later dynamic import of
+`svelte-adapter-uws/client` can subscribe on the existing connection.
+For a bundle that only uses RPC, either entry works.
+See [connection options](./docs/connection-url-provider.md).
 
 ### Automatic connection behaviors
 

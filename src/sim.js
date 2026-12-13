@@ -1239,7 +1239,7 @@ const DELIVERY_DEFAULT_REVISION = packageManifest.version;
 
 /**
  * Build a deterministic, synthetic, credential-free payload for a delivery
- * conformance action. Portable across JS, ws, bunserve, and C++ followers.
+ * conformance action. Also runs on svelte-adapter-ws and svelte-adapter-bunserve.
  *
  * @param {{
  *   frameClass?: 'application' | 'control',

@@ -366,7 +366,7 @@ describe('the dev plugin installs an edited egress tenant resolver', () => {
 	});
 
 	it('says so when the ledger evicts a live window, which is the only report dev has', async () => {
-		// Dev registers no metrics, so `egress_evicted_total` does not exist
+		// Dev registers no metrics, so `egress_window_evicted_total` does not exist
 		// here. Without a line, a ledger past its bound stopped enforcing for
 		// evicted keys and every dev surface stayed silent - enforcement
 		// disappearing quietly is worse in dev than in production, because dev
