@@ -108,6 +108,9 @@ Your app is now running on `https://localhost:3000`.
 
 ### Behind a reverse proxy (nginx, Caddy, etc.)
 
+The [proxy guide](./proxies.md) has a complete configuration for nginx, Caddy,
+Apache, HAProxy and Traefik.
+
 If your proxy terminates TLS and forwards to HTTP:
 
 ```bash

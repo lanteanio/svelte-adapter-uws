@@ -130,13 +130,14 @@ normally. You cannot verify a runtime behaviour claim without the addon.
 | `npm run verify:fast` | `npm run check`, named as a lane. |
 | `npm run verify:suite` | The doctor with `--require-uws`, packed publishing checks, then `npm test` (static gates via `pretest` plus the full suite under `REQUIRE_UWS=1`, including `test/smoke-command.test.js`). What the suite job runs, verbatim. |
 | `npm run verify:sim` | The seed swarm and golden corpus. The separate `sim-swarm` workflow runs this on matching pull requests, nightly, and on manual dispatch. |
-| `npm run verify:pr` | `verify:suite` and `verify:sim`. The strongest single local signal, but not the hosted gate - see the job list below for the seven jobs it does not cover. |
+| `npm run verify:pr` | `verify:suite` and `verify:sim`. The strongest single local signal, but not the hosted gate - see the job list below for the eight jobs it does not cover. |
 | `npm run verify:docs` | The documentation gates plus the eleven suites that execute and route documented examples. Use this for a docs-only change. |
 | `npm run drill:respawner` | The external-respawner drill. What the respawner-drill job runs, verbatim. |
 | `npm run drill:operations` | The operations-pack gate, as a named lane. |
 | `npm run verify:full` | `verify:pr` plus the Playwright run in Chromium. |
 | `npm run test:watch` | The same vitest run, watching. |
 | `npm run test:e2e` | Playwright, two projects: `dev` (`vite dev` plus the Vite plugin) and `prod` (`vite build` plus the built server through real uWS). Needs extra setup, see below. |
+| `npm run test:proxies` | Puts nginx, Caddy, Apache, HAProxy and Traefik in front of the built fixture with the configurations of `docs/proxies.md`. Needs Docker. `-- nginx` runs only the proxies whose name starts so. |
 | `npm run test:coverage` | vitest with coverage, then Playwright under `NODE_V8_COVERAGE`, then a `c8` report over the server and browser sources. A superset of the two above, so it needs their setup too. |
 | `npm run test:leak` | The standing leak lane: the real built server driven at a fixed rate over keepalive connections, its resident set sampled across a window long enough for a slope to mean something, and its settled heap plus external and live WebSocket count read again after a cooldown. Minutes per scenario by design, so it is its own command and its own nightly job rather than part of the fast suite. `--scenario http\|ws\|churn\|selfcheck\|all`, `--minutes N`. Exits 1 on a verdict failure and 2 when it could not reach a verdict it trusts - an unsettled baseline is not a clean bill of health. |
 | `npm run sim:swarm` | Deterministic simulation: many seeded interleavings of the in-memory server under the fault engine. Exits non-zero on any invariant violation, fatal, or determinism regression. |
@@ -311,10 +312,10 @@ Notes on the slow parts:
 
 ## What to run before you propose a change
 
-The `test` workflow has eight jobs. Its suite job runs `npm run verify:suite`
+The `test` workflow has nine jobs. Its suite job runs `npm run verify:suite`
 on Ubuntu and Windows, with every supported Node major covered on Ubuntu.
 `npm run verify:pr` adds `verify:sim`, which also runs in the separate
-`sim-swarm` workflow. The inventory below describes the seven additional
+`sim-swarm` workflow. The inventory below describes the eight additional
 jobs in `test`.
 
 ### Lane duration and exception map
@@ -330,11 +331,11 @@ pull request instead of treating a duration as proof.
 | `npm run verify:fast` | Seconds | Installed root dependencies | Static/generated/document gates only; appropriate for iteration, never a substitute for a runtime lane. |
 | `npm run verify:suite` | Minutes; cold fixture builds dominate | Native uWS must load; fixture dependencies installed | Required for source/runtime changes. A missing addon is a failure, not an accepted skip. |
 | `npm run verify:sim` | Minutes | Root dependencies; no browser | Required when behavior can change scheduling, delivery, recovery, or invariants; deterministic seeds are the reproducer. |
-| `npm run verify:pr` | Sum of suite and simulation lanes | Everything required by both lanes | Normal pre-PR default and the strongest single local signal, but NOT the hosted gate. Seven jobs in `test` run separately. A platform you cannot run must be named as a gap. |
+| `npm run verify:pr` | Sum of suite and simulation lanes | Everything required by both lanes | Normal pre-PR default and the strongest single local signal, but NOT the hosted gate. Eight jobs in `test` run separately. A platform you cannot run must be named as a gap. |
 | `npm run test:e2e` | Minutes after browser setup | The chosen browser, fixture dependencies, and native uWS for production | Required for socket-reachable or browser-client behavior. The hosted `browsers` job runs it in Chromium, Firefox and WebKit. |
 | `npm run test:coverage` | Longest local lane | Unit, browser, fixture, and native prerequisites | Coverage work only; it does not replace the change-specific real-runtime, simulation, or benchmark evidence. |
 
-The eight jobs in the test workflow cover these checks:
+The nine jobs in the test workflow cover these checks:
 
 - **suite** runs `npm run verify:suite`, verbatim, on Windows under the
   `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`. On the Linux
@@ -372,10 +373,14 @@ The eight jobs in the test workflow cover these checks:
   (`test/fixture/kit2-capabilities/smoke.mjs`).
 - **browsers** runs `npm run test:e2e` on Ubuntu under the `.nvmrc` baseline in
   Chromium, Firefox and WebKit, and in Edge as well in the nightly run.
+- **proxies** runs `npm run test:proxies`. It takes the configurations from
+  `docs/proxies.md`, starts each proxy in Docker with them and checks HTTPS,
+  forms, WebSockets, the visitor's address, streaming, uploads and reconnects
+  through it. The image tags move, so the nightly run meets new proxy releases.
 
 **`npm run verify:pr` is not the hosted gate.** It runs `verify:suite` and
 `verify:sim`. For failures in the respawner, promtool, audit, support-floor,
-Kit 2 development, Kit 3 or browsers job, use the job-specific instructions above.
+Kit 2 development, Kit 3, browsers or proxies job, use the job-specific instructions above.
 
 **`npm run test:e2e` and `npm run test:coverage` are local commands**, so if
 your change is covered by them you are the only person who will ever run them.

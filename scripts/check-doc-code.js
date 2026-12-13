@@ -16,7 +16,7 @@
  *   fragment  / reviewed-fragment - does not parse standalone; requires an
  *                                   explicit marker with a reason
  *   command   / manual-command    - shell commands (bash, sh, PowerShell)
- *   config    / manual-config     - configuration files (dockerfile, ini, nginx)
+ *   config    / manual-config     - configuration files (proxies, dockerfile, ini)
  *   output    / reviewed-output   - console/log output samples (plain, text)
  *
  * Reason vocabulary for blocks that cannot execute standalone:

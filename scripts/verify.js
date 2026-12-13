@@ -16,7 +16,7 @@
  *          so this lane does not spawn it a second time.
  *   sim    the seed swarm and the golden corpus - the simulation job.
  *   pr     suite + sim: the union of the suite and simulation lanes (not the
- *          other seven hosted jobs in .github/workflows/test.yml).
+ *          other eight hosted jobs in .github/workflows/test.yml).
  *   full   pr + the Playwright e2e run in Chromium. The hosted browsers job
  *          runs it in Firefox and WebKit too.
  *

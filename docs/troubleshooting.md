@@ -232,52 +232,11 @@ When you use `on('todos', 'created')`, you get the payload wrapped in `{ data }`
 
 Your reverse proxy needs to forward WebSocket upgrade requests. The uWS server expects HTTP/1.1. Its parser rejects HTTP/1.0 before routing (`400 Bad Request` on uWebSockets.js v20.70.0 and newer, `505 HTTP Version Not Supported` on v20.69.0).
 
-Set `proxy_http_version 1.1` for both the app and WebSocket locations, including on [nginx versions before 1.29.7](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_http_version), which defaulted to HTTP/1.0 upstream. Here's a complete nginx config that handles both:
+Copy the block for [nginx, Caddy, Apache, HAProxy or Traefik](./proxies.md) and
+start the app with the command at the top of that page.
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name example.com;
-
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-
-    # WebSocket - an exact match wins over the catch-all prefix
-    location = /ws {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # Everything else - your SvelteKit app
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-Then run your app with:
-
-```bash
-PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=host ADDRESS_HEADER=x-forwarded-for node build
-```
-
-For Caddy, it just works - Caddy proxies WebSocket upgrades automatically, no special config needed:
-
-```
-example.com {
-    reverse_proxy localhost:3000
-}
-```
+If the connection opens and then drops after about a minute, the proxy's idle
+timeout is shorter than the server's ping interval. The blocks set it.
 
 ## "I want to use a different WebSocket path"
 

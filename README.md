@@ -78,7 +78,7 @@ before sending private data.
 ## What you get
 
 - [HTTP](./docs/http.md) serves SvelteKit pages, endpoints and precompressed assets.
-- [HTTPS](./docs/http.md#quick-start-https) supports native TLS and reverse proxies.
+- [HTTPS](./docs/http.md#quick-start-https) supports native TLS.
 - [WebSocket](./docs/websocket.md) delivers live updates to subscribed browsers.
 - [WSS](./docs/websocket.md#quick-start-wss-tls-encrypted-websocket) shares your HTTPS listener.
 - [Server hooks](./docs/hooks.md) handle upgrades, subscriptions, messages and reconnects.
@@ -89,6 +89,7 @@ before sending private data.
 - [Adapter options](./docs/adapter-options.md) control caching, backpressure and connection limits.
 - [Environment variables](./docs/environment.md) configure the server and graceful shutdown.
 - [Clustering](./docs/clustering.md) spreads connections across CPU cores.
+- [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.
 - [Docker](./docs/docker.md) packages the built app with its native dependencies.
 - [Capacity planning](./docs/capacity/v1/README.md) helps you measure how many users your server can handle.
 - [Development](./docs/development.md) explains what runs in Vite, preview and production.
