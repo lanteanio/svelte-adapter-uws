@@ -24,7 +24,7 @@ describe('build output directory', () => {
 	it('refuses invalid paths before receiving a builder', () => {
 		for (const out of [
 			'', ' ', '\t', '.', './', '././', 'nested/..', '../', process.cwd(), path.parse(process.cwd()).root,
-			...(process.platform === 'win32' ? ['C:build', 'nested\\..', 'nested/.. /build'] : []),
+			...(process.platform === 'win32' ? ['C:build', 'Z:/', 'Q:/', 'nested\\..', 'nested/.. /build'] : []),
 			'bad\0path', null, false, 1, [], {}
 		]) {
 			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*project root/);
@@ -40,6 +40,7 @@ describe('build output directory', () => {
 			mkdirSync(project);
 			mkdirSync(outside);
 			symlinkSync(project, alias, 'junction');
+			symlinkSync(path.join(root, 'retired'), path.join(project, 'dangling'), 'junction');
 			symlinkSync(outside, path.join(project, 'link'), 'junction');
 			symlinkSync(root, path.join(project, 'parent'), 'junction');
 			writeFileSync(path.join(project, 'file'), 'keep');
@@ -58,7 +59,7 @@ describe('build output directory', () => {
 			}
 			expect(builder.rimraf).not.toHaveBeenCalled();
 			for (const out of [
-				undefined, './dist/site/', 'build/../site', '../dist/web', outside, path.join(project, 'dist'),
+				undefined, path.join(project, 'dangling'), './dist/site/', 'build/../site', '../dist/web', outside, path.join(project, 'dist'),
 				path.join(project, 'link'), path.join(project, 'link', 'build'), path.join(alias, 'dist'),
 				...(process.platform === 'win32' ? [] : ['build:site'])
 			]) {

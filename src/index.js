@@ -506,6 +506,7 @@ const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g.
 
 /** @param {string} directory @param {string} root */
 function assertSeparateOutput(directory, root) {
+	if (directory === path.parse(directory).root) throw new Error(OUTPUT_HELP);
 	const relative = path.relative(directory, root);
 	if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
 		throw new Error(OUTPUT_HELP);
@@ -538,7 +539,14 @@ function resolveOutputDirectory(root, directory) {
 	const entry = lstatSync(out, { throwIfNoEntry: false });
 	if (entry) {
 		if (!entry.isDirectory() && !entry.isSymbolicLink()) throw new Error(OUTPUT_HELP);
-		const target = realpathSync(out);
+		let target;
+		try { target = realpathSync(out); }
+		catch (error) {
+			// A retired release can leave a dangling output junction. The
+			// builder removes the link itself before creating the directory.
+			if (entry.isSymbolicLink() && error?.code === 'ENOENT') return out;
+			throw error;
+		}
 		assertSeparateOutput(target, realpathSync(process.cwd()));
 		assertSeparateOutput(target, realpathSync(root));
 	}
