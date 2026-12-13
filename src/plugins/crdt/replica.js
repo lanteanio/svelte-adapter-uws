@@ -537,13 +537,12 @@ function scanStateVector(u8) {
 
 /**
  * Canonical parent identity for an integrated Item on `doc`: distinguishes
- * every root type (`r:<key>`) and every nested type (`i:<client>:<clock>`)
+ * root types by object identity and nested types by their creating item
  * together with `parentSub`.
  * @param {Y.Item} item
- * @param {Y.Doc} doc
- * @returns {{ parentKey: string, parentSub: string | null } | null}
+ * @returns {{ parentKey: string | Y.AbstractType, parentSub: string | null } | null}
  */
-function resolveDocItemParent(item, doc) {
+function resolveDocItemParent(item) {
 	const p = item.parent;
 	if (!(p instanceof Y.AbstractType)) return null;
 	if (p._item !== null) {
@@ -552,10 +551,9 @@ function resolveDocItemParent(item, doc) {
 			parentSub: item.parentSub
 		};
 	}
-	for (const [key, value] of doc.share) {
-		if (value === p) return { parentKey: 'r:' + key, parentSub: item.parentSub };
-	}
-	return null;
+	// Yjs interns the current root type in doc.share. Comparing the object
+	// avoids searching the entire root map for every integrated anchor.
+	return { parentKey: p, parentSub: item.parentSub };
 }
 
 /**
@@ -854,13 +852,14 @@ const TEXT_INSERT_ANALYSIS = Object.freeze({
 
 /**
  * Look up an already-integrated `Y.AbstractType` container on `doc` from a
- * canonical parent key (`r:<name>` or `i:<client>:<clock>`). Returns `null`
+ * root object or an unresolved root or nested item key. Returns `null`
  * when the container is not yet present on `doc`.
- * @param {string} parentKey
+ * @param {string | Y.AbstractType} parentKey
  * @param {Y.Doc} doc
  * @returns {Y.AbstractType | null}
  */
 function resolveLiveType(parentKey, doc) {
+	if (typeof parentKey !== 'string') return parentKey;
 	if (parentKey.startsWith('r:')) {
 		return doc.share.get(parentKey.slice(2)) ?? null;
 	}
@@ -1047,7 +1046,7 @@ function analyzeUpdate(u8, doc) {
 	 *   isItem: boolean,
 	 *   isContentType: boolean,
 	 *   isDeletedContent: boolean,
-	 *   parentInfo: { parentKey: string, parentSub: string | null } | null
+	 *   parentInfo: { parentKey: string | Y.AbstractType, parentSub: string | null } | null
 	 * }>>}
 	 */
 	const virtualAdded = new Map();
@@ -1078,7 +1077,7 @@ function analyzeUpdate(u8, doc) {
 					isItem: true,
 					isContentType: st.content instanceof Y.ContentType,
 					isDeletedContent: st.content instanceof Y.ContentDeleted,
-					parentInfo: resolveDocItemParent(st, doc)
+					parentInfo: resolveDocItemParent(st)
 				};
 			}
 			return { isItem: false, isContentType: false, isDeletedContent: false, parentInfo: null };
@@ -1130,7 +1129,7 @@ function analyzeUpdate(u8, doc) {
 			return { ok: true, resolvedParent: null };
 		}
 		if (typeof s.parent === 'string') {
-			return { ok: true, resolvedParent: { parentKey: 'r:' + s.parent, parentSub: s.parentSub } };
+			return { ok: true, resolvedParent: { parentKey: doc.share.get(s.parent) ?? 'r:' + s.parent, parentSub: s.parentSub } };
 		}
 		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
 		if (!parentSt) return { ok: false, resolvedParent: null };

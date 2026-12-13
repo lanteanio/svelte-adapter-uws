@@ -510,6 +510,33 @@ describe('update merge and convergence', () => {
 	});
 	afterEach(() => auth.destroy());
 
+	it.each([false, true])('looks up edited roots without rescanning the document (out of order: %s)', delayed => {
+		const client = new Y.Doc();
+		const names = Array.from({ length: 64 }, (_, i) => 'list-' + i);
+		const lists = names.map(name => client.getArray(name));
+		client.transact(() => { for (const list of lists) list.push([0, 2]); });
+		expect(auth.applyUpdate('t', Y.encodeStateAsUpdate(client))).not.toBeNull();
+		const earlier = captureUpdate(client, () => client.getMap('meta').set('step', 1));
+		if (!delayed) auth.applyUpdate('t', earlier);
+		const next = captureUpdate(client, () => { for (const list of lists) list.insert(1, [1]); });
+		const maps = Object.getPrototypeOf(client.share);
+		const iterate = maps[Symbol.iterator];
+		let scans = 0;
+		const spy = vi.spyOn(maps, Symbol.iterator).mockImplementation(function () {
+			if (this.has(names[0])) scans++;
+			return iterate.call(this);
+		});
+		try {
+			auth.applyUpdate('t', next);
+			expect(auth.applyUpdate('t', next)).toBeNull();
+		} finally { spy.mockRestore(); }
+		expect(scans).toBeLessThan(8);
+		if (delayed) auth.applyUpdate('t', earlier);
+		const copy = new Y.Doc();
+		Y.applyUpdate(copy, auth.diff('t'));
+		for (const name of names) expect(copy.getArray(name).toArray()).toEqual([0, 1, 2]);
+	});
+
 	it('merges an inbound update and returns the normalized bytes for fan-out', () => {
 		const client = docWith({});
 		const update = captureUpdate(client, () => client.getMap('root').set('a', 1));

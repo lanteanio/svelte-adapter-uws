@@ -262,6 +262,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a configured proxy header, just like WebSocket upgrades.
 - Startup errors for a missing host pin and an incomplete TLS pair now
   include stable IDs in the [error reference](docs/errors.md).
+- CRDT updates compare root objects directly when resolving list edits.
+  This keeps work per edit independent of the number of roots.
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
 
