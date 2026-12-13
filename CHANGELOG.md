@@ -65,9 +65,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Smooth command binding uses an absolute first id until the preceding
   command batch is acknowledged. Use `sendAction` and `onAction` for the
   application-defined action on the version 2 command binding.
-  They replace `sendShoot` and `onShoot` from next.98 and next.99. The same
-  rename covers `op: 'shoot'`, `encodeSmoothShootV2`, `CMD_OP_SHOOT` and the
-  `CMD_SHOOT_FLAG_*` constants. The wire bytes are unchanged.
+- The `Shoot` names that this action had in next.98 and next.99 are removed.
+  The wire bytes are unchanged. Three uses fail without an error: an
+  `onShoot` handler logs one warning and is never called, `msg.op === 'shoot'`
+  no longer matches a decoded command, and the old constants read through
+  `import * as` are `undefined`. Replace every name:
+  - `onShoot` with `onAction`, `sendShoot` with `sendAction`
+  - `op: 'shoot'` with `op: 'action'`, when encoding and on decoded commands
+  - `encodeSmoothShootV2` with `encodeSmoothActionV2`
+  - `CMD_OP_SHOOT` with `CMD_OP_ACTION`, in `plugins/smooth` and
+    `plugins/smooth/client`
+  - `CMD_SHOOT_FLAG_ID`, `_XY`, `_ANGLE` and `_DATA` with `CMD_ACTION_FLAG_*`
+  - the types `SmoothCommandV2ShootMessage` and `SmoothCommandV2ShootOptions`
+    with `SmoothCommandV2ActionMessage` and `SmoothCommandV2ActionOptions`
 - Smooth push consumers own frame advancement while attached. Use pull mode
   to drive sampling from your own frame loop. The authority's opt-in
   `drain({ reuse: true })` lends a read-only view until the next drain.
