@@ -1,6 +1,20 @@
 import { defineConfig } from '@playwright/test';
 import { DEV_PORT, PROD_PORT } from './ports.js';
 
+// E2E_BROWSER picks the browser. Edge is Chromium under another name, so
+// Playwright takes it as a channel.
+const BROWSERS = {
+	chromium: { browserName: 'chromium' },
+	// Muted, because the tests run on desktops too.
+	firefox: { browserName: 'firefox', launchOptions: { firefoxUserPrefs: { 'media.volume_scale': '0.0' } } },
+	webkit: { browserName: 'webkit' },
+	msedge: { browserName: 'chromium', channel: 'msedge' }
+};
+const browser = process.env.E2E_BROWSER || 'chromium';
+if (!Object.hasOwn(BROWSERS, browser)) {
+	throw new Error(`E2E_BROWSER must be one of ${Object.keys(BROWSERS).join(', ')}, got "${browser}"`);
+}
+
 export default defineConfig({
 	testDir: '.',
 	timeout: 30000,
@@ -9,7 +23,8 @@ export default defineConfig({
 	globalSetup: './global-setup.js',
 	globalTeardown: './global-teardown.js',
 	use: {
-		headless: true
+		headless: true,
+		...BROWSERS[browser]
 	},
 	projects: [
 		{
@@ -19,7 +34,7 @@ export default defineConfig({
 		},
 		{
 			name: 'prod',
-			testMatch: ['prod.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
+			testMatch: ['prod.spec.js', 'connection-lifecycle.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
 			use: { baseURL: `http://localhost:${PROD_PORT}` }
 		},
 		{

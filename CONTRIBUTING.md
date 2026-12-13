@@ -130,11 +130,11 @@ normally. You cannot verify a runtime behaviour claim without the addon.
 | `npm run verify:fast` | `npm run check`, named as a lane. |
 | `npm run verify:suite` | The doctor with `--require-uws`, packed publishing checks, then `npm test` (static gates via `pretest` plus the full suite under `REQUIRE_UWS=1`, including `test/smoke-command.test.js`). What the suite job runs, verbatim. |
 | `npm run verify:sim` | The seed swarm and golden corpus. The separate `sim-swarm` workflow runs this on matching pull requests, nightly, and on manual dispatch. |
-| `npm run verify:pr` | `verify:suite` and `verify:sim`. The strongest single local signal, but not the hosted gate - see the job list below for the six jobs it does not cover. |
+| `npm run verify:pr` | `verify:suite` and `verify:sim`. The strongest single local signal, but not the hosted gate - see the job list below for the seven jobs it does not cover. |
 | `npm run verify:docs` | The documentation gates plus the eleven suites that execute and route documented examples. Use this for a docs-only change. |
 | `npm run drill:respawner` | The external-respawner drill. What the respawner-drill job runs, verbatim. |
 | `npm run drill:operations` | The operations-pack gate, as a named lane. |
-| `npm run verify:full` | `verify:pr` plus the Playwright run, which no workflow runs. |
+| `npm run verify:full` | `verify:pr` plus the Playwright run in Chromium. |
 | `npm run test:watch` | The same vitest run, watching. |
 | `npm run test:e2e` | Playwright, two projects: `dev` (`vite dev` plus the Vite plugin) and `prod` (`vite build` plus the built server through real uWS). Needs extra setup, see below. |
 | `npm run test:coverage` | vitest with coverage, then Playwright under `NODE_V8_COVERAGE`, then a `c8` report over the server and browser sources. A superset of the two above, so it needs their setup too. |
@@ -295,21 +295,26 @@ Notes on the slow parts:
   starts. On a cold tree that is one `vite build` per variant and it dominates
   the wall time. A filtered run (`npx vitest run test/utils.test.js`) pre-builds
   only the variants those files need, so single-file iteration stays fast.
-- On Linux, install Chromium and its system libraries before the first browser run.
-  The system packages may require administrator privileges.
+- Install the browsers before the first browser run. On Linux the command also
+  installs system libraries and may need administrator privileges.
   ```bash
-  npx playwright install --with-deps chromium
+  npx playwright install --with-deps chromium firefox webkit msedge
   ```
-  On Windows and macOS, `npx playwright install chromium` is enough.
+  `npm run test:e2e` uses Chromium, and only Chromium has to be installed for it.
+  `E2E_BROWSER=firefox npm run test:e2e` picks another browser: `chromium`,
+  `firefox`, `webkit` or `msedge`. WebKit is the engine of Safari, but
+  Playwright's build of it is not Safari itself. Browser tests make no sound:
+  leave the sound track out of test media, and run WebKit in a container when
+  you test on a desktop with media, because it cannot be muted from outside.
 - The `prod` e2e project boots the built server through uWS, so it needs the
   native addon. The `dev` project does not.
 
 ## What to run before you propose a change
 
-The `test` workflow has seven jobs. Its suite job runs `npm run verify:suite`
+The `test` workflow has eight jobs. Its suite job runs `npm run verify:suite`
 on Ubuntu and Windows, with every supported Node major covered on Ubuntu.
 `npm run verify:pr` adds `verify:sim`, which also runs in the separate
-`sim-swarm` workflow. The inventory below describes the six additional
+`sim-swarm` workflow. The inventory below describes the seven additional
 jobs in `test`.
 
 ### Lane duration and exception map
@@ -325,11 +330,11 @@ pull request instead of treating a duration as proof.
 | `npm run verify:fast` | Seconds | Installed root dependencies | Static/generated/document gates only; appropriate for iteration, never a substitute for a runtime lane. |
 | `npm run verify:suite` | Minutes; cold fixture builds dominate | Native uWS must load; fixture dependencies installed | Required for source/runtime changes. A missing addon is a failure, not an accepted skip. |
 | `npm run verify:sim` | Minutes | Root dependencies; no browser | Required when behavior can change scheduling, delivery, recovery, or invariants; deterministic seeds are the reproducer. |
-| `npm run verify:pr` | Sum of suite and simulation lanes | Everything required by both lanes | Normal pre-PR default and the strongest single local signal, but NOT the hosted gate. Six jobs in `test` run separately. A platform you cannot run must be named as a gap. |
-| `npm run test:e2e` | Minutes after browser setup | Chromium, fixture dependencies, and native uWS for production | Required for socket-reachable or browser-client behavior; not hosted, so omission must be explicit. |
+| `npm run verify:pr` | Sum of suite and simulation lanes | Everything required by both lanes | Normal pre-PR default and the strongest single local signal, but NOT the hosted gate. Seven jobs in `test` run separately. A platform you cannot run must be named as a gap. |
+| `npm run test:e2e` | Minutes after browser setup | The chosen browser, fixture dependencies, and native uWS for production | Required for socket-reachable or browser-client behavior. The hosted `browsers` job runs it in Chromium, Firefox and WebKit. |
 | `npm run test:coverage` | Longest local lane | Unit, browser, fixture, and native prerequisites | Coverage work only; it does not replace the change-specific real-runtime, simulation, or benchmark evidence. |
 
-The seven jobs in the test workflow cover these checks:
+The eight jobs in the test workflow cover these checks:
 
 - **suite** runs `npm run verify:suite`, verbatim, on Windows under the
   `.nvmrc` baseline and on Ubuntu on `22.x`, `24.x` and `26.x`. On the Linux
@@ -365,10 +370,12 @@ The seven jobs in the test workflow cover these checks:
   initialization, the handler lifecycle across development reloads, and the
   SvelteKit 2 builder-capability and worker-instrumentation smoke
   (`test/fixture/kit2-capabilities/smoke.mjs`).
+- **browsers** runs `npm run test:e2e` on Ubuntu under the `.nvmrc` baseline in
+  Chromium, Firefox and WebKit, and in Edge as well in the nightly run.
 
 **`npm run verify:pr` is not the hosted gate.** It runs `verify:suite` and
 `verify:sim`. For failures in the respawner, promtool, audit, support-floor,
-Kit 2 development or Kit 3 job, use the job-specific instructions above.
+Kit 2 development, Kit 3 or browsers job, use the job-specific instructions above.
 
 **`npm run test:e2e` and `npm run test:coverage` are local commands**, so if
 your change is covered by them you are the only person who will ever run them.

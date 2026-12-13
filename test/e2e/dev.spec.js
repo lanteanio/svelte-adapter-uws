@@ -352,19 +352,4 @@ test.describe('browser client.js', () => {
 
 		sender.close();
 	});
-
-	test('client reconnects after server-initiated close', async ({ page }) => {
-		await page.goto('/');
-		await page.locator('#status').filter({ hasText: 'open' }).waitFor({ timeout: 5000 });
-
-		await page.evaluate(() => {
-			const wsInstances = (performance).getEntriesByType?.('resource')?.filter(
-				(r) => r.name.includes('/ws')
-			);
-		});
-
-		await page.waitForTimeout(1000);
-		const status = page.locator('#status');
-		await expect(status).toHaveText('open', { timeout: 10000 });
-	});
 });

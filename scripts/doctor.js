@@ -286,8 +286,7 @@ async function main() {
 		? { name: 'sockets', status: 'ok', detail: 'can listen on 127.0.0.1' }
 		: { name: 'sockets', status: 'fail', detail: 'cannot bind a loopback listener', fix: 'every runtime suite drives a real socket; a sandbox that blocks listening fails all of them' });
 
-	// Not hosted anywhere, so nobody but the person running it will notice it is
-	// unavailable - which is exactly why it is reported rather than assumed.
+	// Only the default browser is looked at; the others are optional locally.
 	try {
 		const { chromium } = await import('@playwright/test');
 		const exe = chromium.executablePath();

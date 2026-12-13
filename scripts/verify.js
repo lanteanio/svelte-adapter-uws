@@ -16,9 +16,9 @@
  *          so this lane does not spawn it a second time.
  *   sim    the seed swarm and the golden corpus - the simulation job.
  *   pr     suite + sim: the union of the suite and simulation lanes (not the
- *          other six hosted jobs in .github/workflows/test.yml).
- *   full   pr + the Playwright e2e run, which no workflow runs, so whoever
- *          changes a browser-facing surface is the only person who will.
+ *          other seven hosted jobs in .github/workflows/test.yml).
+ *   full   pr + the Playwright e2e run in Chromium. The hosted browsers job
+ *          runs it in Firefox and WebKit too.
  *
  * Environment defaults are applied only where the caller set nothing, so the
  * nightly sweep's own DST_COUNT survives being run through the same lane.

@@ -490,14 +490,14 @@ Use these commands to set up and check the checkout.
 | `npm run doctor`      | Whether this machine can prove anything; `--require-uws` makes a missing addon fatal |
 | `npm run verify:fast` | The static gates                                                                     |
 | `npm run verify:pr`   | Suite and simulation checks; see CONTRIBUTING.md for the additional hosted jobs       |
-| `npm run verify:full` | `verify:pr` plus the Playwright e2e run, which no workflow runs                      |
+| `npm run verify:full` | `verify:pr` plus the Playwright e2e run in Chromium                                   |
 | `npm run check:links` | Dead anchors and dead relative links in the shipped docs                             |
 
 Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
 
 E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs two projects:
 
-- **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](../src/client.js) running in Chromium.
+- **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](../src/client.js) running in a browser.
 - **prod** - `vite build` + `node build/index.js` through uWebSockets.js. Tests the same surface against the production runtime, plus the health check endpoint and 404 handling.
 
 The coverage script collects V8 coverage from both the Playwright server processes
@@ -505,11 +505,15 @@ The coverage script collects V8 coverage from both the Playwright server process
 and the browser ([client entry](../src/client.js) via Chrome DevTools Protocol),
 then reports them alongside the vitest unit coverage.
 
-Before your first browser run on Linux, install Chromium and its system libraries.
+The run uses Chromium. Set `E2E_BROWSER` to `firefox`, `webkit` or `msedge` to
+use another browser. WebKit is the engine of Safari, but Playwright's build of
+it is not Safari itself.
+
+Install the browsers before your first run. On Linux the second command also
+installs the system libraries they need.
 
 ```bash
 npm run bootstrap
-npx playwright install --with-deps chromium
+npx playwright install --with-deps chromium firefox webkit msedge
+E2E_BROWSER=firefox npm run test:e2e
 ```
-
-On Windows and macOS, run `npm run bootstrap` and `npx playwright install chromium`.

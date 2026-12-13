@@ -1,6 +1,7 @@
 // Playwright fixture that collects V8 JS coverage from the browser.
 // Writes coverage files compatible with NODE_V8_COVERAGE format so
-// c8 can merge them with server-side coverage.
+// c8 can merge them with server-side coverage. Only Chromium has the profiler;
+// in other browsers the tests run without coverage.
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,7 @@ let counter = 0;
  * @param {import('@playwright/test').Page} page
  */
 export async function startBrowserCoverage(page) {
+	if (page.context().browser()?.browserType().name() !== 'chromium') return null;
 	const client = await page.context().newCDPSession(page);
 	await client.send('Profiler.enable');
 	await client.send('Profiler.startPreciseCoverage', {

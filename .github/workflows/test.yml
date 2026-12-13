@@ -40,6 +40,10 @@ on:
       - '.github/workflows/**'
   push:
     branches: [main, dev]
+  # Every night as well, because the Node, browser and runner versions move
+  # without a change here. The browsers job adds Edge then.
+  schedule:
+    - cron: '23 3 * * *'
 
 permissions:
   contents: read
@@ -374,3 +378,31 @@ jobs:
       - name: Check actionable SvelteKit 3 fallback import errors
         working-directory: test/fixtures/kit3
         run: npm run smoke:fallback
+
+  browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(github.event_name == 'schedule' && '["chromium","firefox","webkit","msedge"]' || '["chromium","firefox","webkit"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install the fixture application
+        working-directory: test/fixture
+        run: npm ci
+      - name: Install the browser and its system libraries
+        run: npx playwright install --with-deps "$E2E_BROWSER"
+        env:
+          E2E_BROWSER: ${{ matrix.browser }}
+      - name: Run the browser tests
+        run: npm run test:e2e
+        env:
+          E2E_BROWSER: ${{ matrix.browser }}

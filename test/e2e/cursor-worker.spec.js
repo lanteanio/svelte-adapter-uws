@@ -139,9 +139,13 @@ test('a mover at known coordinates paints in the mapped canvas region across the
 		await expect(page.locator('#mounted')).toHaveText('true');
 
 		const canvas = page.locator('#cursor-canvas');
-		await canvas.scrollIntoViewIfNeeded();
-		const box = await canvas.boundingBox();
-		expect(box, 'canvas must lay out').not.toBeNull();
+		// Page coordinates, which a full-page screenshot clips by. The canvas is
+		// wider than the narrowest rung, so the page can be scrolled sideways.
+		const box = await canvas.evaluate((node) => {
+			const rect = node.getBoundingClientRect();
+			return { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width };
+		});
+		expect(box.width, 'canvas must lay out').toBeGreaterThan(0);
 		// A region around the target and a far region that must stay blank; a
 		// cursor painted at the wrong coordinates passes a mere changed-pixels
 		// check but fails exactly one of these.
