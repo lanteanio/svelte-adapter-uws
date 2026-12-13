@@ -42,23 +42,31 @@ describe('SvelteKit platform emulation', () => {
 		const platform = await dev.platform(details);
 		expect(() => platform?.requestId).toThrow('WebSocket platform not available in dev. Add the Vite plugin.');
 		expect(() => dev.platform({ ...details, prerender: true }).publish).toThrow('uws()');
-		// A later preview can still see the old global in this process.
-		vi.stubGlobal('__uws_dev_platform', { publish: vi.fn() });
+		// A later preview in this process still sees the tracker dev left behind.
 		expect(app.emulate().platform(details)).toBeUndefined();
 		expect(adapter({ websocket: true }).emulate().platform(details)).toBeUndefined();
-		vi.stubGlobal('__uws_dev_platform', undefined);
 		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
 		expect(() => app.emulate().platform(details).publish).toThrow('uws()');
 	});
 
-	it('keeps the dev platform and gives each request its own id', () => {
+	it('takes the mode from Vite where SvelteKit installs the adapter plugin', () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const details = { config: {}, prerender: false };
+		for (const [config, hint] of [[{ command: 'serve' }, true], [{ command: 'serve', isPreview: true }, false], [{ command: 'build' }, false]]) {
+			const app = adapter({ websocket: true });
+			app.vite.plugins[0].configResolved({ root: process.cwd(), ...config });
+			vi.stubGlobal('__SVELTEKIT_TRACK__', hint ? undefined : () => {});
+			const platform = app.emulate().platform(details);
+			if (hint) expect(() => platform.publish).toThrow('uws()');
+			else expect(platform).toBeUndefined();
+		}
+	});
+
+	it('hands out the platform of the plugin and gives each request its own id', () => {
 		const dev = { publish: vi.fn() };
 		vi.stubGlobal('__uws_dev_platform', dev);
-		const app = adapter({ websocket: true });
-		// The plugin factory runs in preview too.
-		expect(app.emulate().platform({ config: {}, prerender: false })).toBeUndefined();
-		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
-		const emulator = app.emulate();
+		// Preview evaluates the plugin too and installs no tracker.
+		const emulator = adapter({ websocket: true }).emulate();
 		const a = emulator.platform({ config: {}, prerender: false });
 		const b = emulator.platform({ config: {}, prerender: false });
 		expect(a.publish).toBe(dev.publish);

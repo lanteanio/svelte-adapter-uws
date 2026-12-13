@@ -206,6 +206,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A hook that reads `event.platform?.requestId` no longer fails
+  `vite build` while prerendering, or `vite preview`, when the Vite plugin is
+  missing. The dev server still explains how to add it.
 - Text such as `"false"` now fails validation for `precompress` and
   `websocket` instead of turning them on. Every other value keeps its
   meaning: `null`, `''` and `0` are off, `1` and `"true"` are on.
@@ -216,9 +219,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A download of a static file resumes with the `ETag` it was served with. The
   uncompressed file now has a strong `ETag` instead of a weak one. Browsers
   that cached the earlier tag still revalidate with `304`.
-- Hooks can read `event.platform?.requestId` during prerendering and preview.
-  Without a running Vite plugin, the emulated platform is undefined.
-  The dev server still explains how to add a missing WebSocket plugin.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`
   results even inside nested state. The serializer sees the same property
   name in single updates, groups and JSON messages.

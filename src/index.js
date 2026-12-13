@@ -768,9 +768,15 @@ export default function (opts = {}) {
 	// its adapt() reads.
 	let viteRoot = null;
 
-	// Kit 2 and 3 install a fresh feature tracker in dev() before calling
-	// emulate(). Neither preview nor prerender installs one. Compare by
-	// identity because preview can follow a dev server in the same process.
+	// Whether Vite runs a dev server, from its own resolved configuration. Only
+	// SvelteKit 3 installs the plugin below; null leaves the question to the
+	// tracker.
+	/** @type {boolean | null} */
+	let devServer = null;
+
+	// SvelteKit 2 installs a fresh feature tracker before its dev server calls
+	// emulate(), and none for preview or prerendering. Compare by identity
+	// because preview can follow a dev server in the same process.
 	let previousDevTracker = globalThis.__SVELTEKIT_TRACK__;
 
 	const serverModules = {
@@ -785,7 +791,10 @@ export default function (opts = {}) {
 		// SvelteKit 3 places adapter plugins in the app's Vite configuration;
 		// SvelteKit 2 ignores this.
 		vite: {
-			plugins: [{ name: 'adapter-uws:root', configResolved(config) { viteRoot = config.root; } }]
+			plugins: [{ name: 'adapter-uws:root', configResolved(config) {
+				viteRoot = config.root;
+				devServer = config.command === 'serve' && config.isPreview !== true;
+			} }]
 		},
 
 		// The dev plugin reads the same environment namespace as the build.
@@ -1366,17 +1375,16 @@ export default function (opts = {}) {
 
 		emulate() {
 			const tracker = globalThis.__SVELTEKIT_TRACK__;
-			const dev = typeof tracker === 'function' && tracker !== previousDevTracker;
+			const dev = devServer ?? (typeof tracker === 'function' && tracker !== previousDevTracker);
 			previousDevTracker = tracker;
 			return {
 				platform() {
-					// Kit reports the route's prerender option in every mode.
-					// Only diagnose a missing plugin on a known dev server.
-					// Calling uws() installs a global even when evaluating a
-					// preview config. It does not imply a live WebSocket server.
-					if (!dev) return undefined;
 					if (!globalThis.__uws_dev_platform) {
-						if (!websocket) return undefined;
+						// No plugin. SvelteKit also asks while prerendering and in
+						// preview, where a hook's `event.platform?.requestId` must
+						// not fail the build: the hint is for the dev server alone,
+						// and when the mode is unclear it stays away.
+						if (!websocket || !dev) return undefined;
 						const msg = 'WebSocket platform not available in dev. Add the Vite plugin.\n' + VITE_WS_CONFIG_HINT;
 						return new Proxy(/** @type {any} */ ({}), {
 							get(_, prop) {
@@ -1386,6 +1394,8 @@ export default function (opts = {}) {
 						});
 					}
 
+					// The plugin's platform, in preview as well: it has no
+					// connections there, but a route that publishes keeps working.
 					// Kit does not pass request headers here, so only the built
 					// server can honour X-Request-ID on HTTP requests.
 					const clone = Object.create(globalThis.__uws_dev_platform);
