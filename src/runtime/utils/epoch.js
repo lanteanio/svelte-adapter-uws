@@ -204,7 +204,7 @@ export function createReplayDeliveries(retire) {
 	};
 }
 
-export const replayDeliveries = createReplayDeliveries((topic, epoch) => {
+export const replayDeliveries = /* @__PURE__ */ createReplayDeliveries((topic, epoch) => {
 	if (topicEpochValue(topic) === epoch) forgetTopicEpoch(topic);
 });
 
