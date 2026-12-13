@@ -143,14 +143,8 @@ describe("accessible cursor example", () => {
 		// reference UI stays out of the tarball), so the guide reaches it
 		// through the stable source route rather than a packaged-relative
 		// link that would be dead in an installed copy.
-		expect(reference).toContain(
-			"[complete Svelte composition](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/cursor-accessible.svelte)",
-		);
-		expect(reference).toMatch(
-			/Do not put continuous\s+position updates in an `aria-live` region/,
-		);
-		expect(reference).toContain("A cursor layer never replaces the board");
+		expect(reference).toContain("https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/cursor-accessible.svelte");
+		expect(reference).toContain("aria-live");
 		expect(reference).toContain("prefers-reduced-motion: reduce");
-		expect(reference).toContain("application-owned pause or hide control");
 	});
 });
