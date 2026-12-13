@@ -48,7 +48,7 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => {
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const clientModule = await import('../src/client.js');
-const { createSmoothChannel, SMOOTH_FRESHNESS } = await import('../src/plugins/smooth/client.js');
+const { createSmoothChannel, SMOOTH_FRESHNESS } = await import('svelte-adapter-uws/plugins/smooth/client');
 
 const drainMicrotasks = async () => {
 	for (let i = 0; i < 6; i++) await Promise.resolve();
@@ -1048,16 +1048,37 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		try {
 			await drainMicrotasks();
 			const seen = [];
-			ch.onFrame((_local, remote) => seen.push(remote.get('other').hp));
+			ch.onFrame((_local, remote) => {
+				seen.push(remote.get('other').hp);
+				expect(ch.sample().remoteCount).toBe(1);
+			});
+			expect(ch.sample().changed).toBe(false);
 			frame();
 			expect(seen).toEqual([75]);
+			const view = ch.sample();
+			const renderTime = view.renderTime;
+			expect(view.local.x).toBe(0);
 			MockWebSocket._last.emit({
 				topic: wire(t), event: 'update',
 				data: { key: 'other', data: { hp: 10 } }, t: fakeServerBase + 1
 			});
-			expect(() => ch.sample()).toThrow(/onFrame/);
+			ch.command({ dx: 4 });
+			fakeMono += 50;
+			const visited = [];
+			const visit = (key, _x, _y, state) => visited.push([key, state.hp]);
+			expect(ch.sample(visit, fakeMono)).toBe(view);
+			expect(view.renderTime).toBe(renderTime);
+			expect(view.local.x).toBe(0);
+			ch.forEachRemote(visit);
+			expect(visited).toEqual([['other', 75], ['other', 75]]);
+			expect(t.sent).toHaveLength(0);
 			frame();
 			expect(seen).toEqual([75, 10]);
+			expect(t.sent).toHaveLength(1);
+			expect(ch.sample().local.state.x).toBe(4);
+			expect(ch.sample().renderTime).toBeGreaterThan(renderTime);
+			expect(ch.sample(fakeMono, visit)).toBe(view);
+			expect(visited.at(-1)).toEqual(['other', 10]);
 		} finally {
 			globalThis.requestAnimationFrame = original;
 			ch.destroy();

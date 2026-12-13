@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Smooth client exposes `mode`, `sample()`, `forEachRemote()`,
   `SmoothRenderMode`, `SmoothRemoteVisitor`, `SmoothLocalSample` and
   `SmoothSample`. Calling `sample()` with an attached `onFrame` callback
-  throws. Prediction can reuse an acknowledged command slot.
+  reads the current frame. Prediction can reuse an acknowledged command slot.
 
 - Smooth updates, acknowledgements and cell batches support application
   state bytes. Acknowledgements now compare fields by reference, just

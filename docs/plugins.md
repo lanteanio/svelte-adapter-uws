@@ -1471,7 +1471,7 @@ channel.onEvent((e) => {
 channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on ack
 ```
 
-The default `mode: "push"` schedules frames for `onFrame`. Calling `sample()` while that consumer is attached throws, so it cannot consume a pending update before the scheduled paint.
+The default `mode: "push"` schedules frames for `onFrame`. With that consumer attached, `sample()` reads the current frame without advancing interpolation or sending commands. Both `sample(visitor)` and `forEachRemote(visitor)` visit the most recently rendered remote states. Before the first paint they visit no remotes. Treat the map and its values as read-only.
 
 For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
 

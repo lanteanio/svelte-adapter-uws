@@ -509,6 +509,8 @@ export function createSmoothChannel(options) {
 	const samplePoint = { x: 0, y: 0, fresh: 0 };
 	const frameLocal = { state: options.initial, x: NaN, y: NaN, positional: false };
 	const frameView = { local: frameLocal, changed: false, renderTime: 0, remoteCount: 0 };
+	/** @type {Map<string, any> | null} Last frame delivered to the push consumer. */
+	let pushed = null;
 	let activeRenderTime = 0;
 	let hasSampled = false;
 	let stepping = false;
@@ -516,6 +518,7 @@ export function createSmoothChannel(options) {
 	let activeVisitor = null;
 
 	function clearFrameView() {
+		pushed = null;
 		frameLocal.state = null;
 		frameLocal.x = NaN;
 		frameLocal.y = NaN;
@@ -524,6 +527,14 @@ export function createSmoothChannel(options) {
 		frameView.renderTime = 0;
 		frameView.remoteCount = 0;
 		return frameView;
+	}
+
+	function visitPushedEntry(state, key) {
+		if (state !== null && typeof state === 'object' && typeof state.x === 'number') {
+			activeVisitor(key, state.x, typeof state.y === 'number' ? state.y : NaN, state, state[SMOOTH_FRESHNESS]);
+		} else {
+			activeVisitor(key, NaN, NaN, state, undefined);
+		}
 	}
 
 	function visitRemoteEntry(state, key) {
@@ -543,7 +554,8 @@ export function createSmoothChannel(options) {
 		const prev = activeVisitor;
 		activeVisitor = visitor;
 		try {
-			merged.forEach(visitRemoteEntry);
+			if (frameCb !== null) pushed?.forEach(visitPushedEntry);
+			else merged.forEach(visitRemoteEntry);
 		} finally {
 			activeVisitor = prev;
 		}
@@ -852,6 +864,7 @@ export function createSmoothChannel(options) {
 					cellOf.clear();
 					smoother.reset();
 					hasSampled = false;
+					if (frameCb !== null) clearFrameView();
 				}
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
@@ -970,6 +983,14 @@ export function createSmoothChannel(options) {
 			const localMotion = predictor.renderInto(localPoint, mono);
 			// Retain the preceding local verdict so the settling frame is painted.
 			const changed = dirty || hadMotion || localMotion || localMotionPending;
+			const predicted = predictor.predicted;
+			frameLocal.state = predicted;
+			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
+			frameLocal.x = localPoint.x;
+			frameLocal.y = localPoint.y;
+			frameView.changed = changed;
+			frameView.renderTime = activeRenderTime;
+			frameView.remoteCount = merged.size;
 			if (changed) {
 				localMotionPending = localMotion;
 				dirty = false;
@@ -985,9 +1006,9 @@ export function createSmoothChannel(options) {
 		raf = scheduleFrame(loop);
 		if (!stepFrame(monotonicNow()) || frameCb === null) return;
 
-		const predicted = predictor.predicted;
+		const predicted = frameLocal.state;
 		let local = predicted;
-		if (predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number') {
+		if (frameLocal.positional) {
 			local = { ...predicted, x: localPoint.x, y: localPoint.y };
 		}
 		const remote = new Map();
@@ -1007,6 +1028,7 @@ export function createSmoothChannel(options) {
 				remote.set(key, state);
 			}
 		}
+		pushed = remote;
 		frameCb(local, remote);
 	}
 
@@ -1163,9 +1185,6 @@ export function createSmoothChannel(options) {
 				throw new Error('smooth: sample() cannot be called re-entrantly');
 			}
 			if (destroyed) return clearFrameView();
-			// Only the active render loop can consume pending updates and the
-			// preceding frame's motion flag.
-			if (frameCb !== null) throw new Error('smooth: sample() cannot run while onFrame is attached');
 			let visitor = null;
 			let monoNow;
 			if (typeof a === 'function') {
@@ -1177,17 +1196,12 @@ export function createSmoothChannel(options) {
 			} else {
 				monoNow = typeof a === 'number' ? a : b;
 			}
-			const mono = typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow();
-			const changed = stepFrame(mono);
-			if (destroyed) return clearFrameView();
-			const predicted = predictor.predicted;
-			frameLocal.state = predicted;
-			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
-			frameLocal.x = localPoint.x;
-			frameLocal.y = localPoint.y;
-			frameView.changed = changed;
-			frameView.renderTime = activeRenderTime;
-			frameView.remoteCount = merged.size;
+			// Reading the last push frame must not flush commands or advance
+			// interpolation before the scheduled paint.
+			if (frameCb === null) {
+				stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow());
+				if (destroyed) return clearFrameView();
+			}
 			if (visitor !== null) runRemoteVisitor(visitor);
 			return frameView;
 		},
@@ -1199,7 +1213,7 @@ export function createSmoothChannel(options) {
 		 */
 		forEachRemote(visitor) {
 			if (destroyed || typeof visitor !== 'function') return;
-			if (!hasSampled) {
+			if (!hasSampled && frameCb === null) {
 				activeRenderTime = smoother.beginFrame(monotonicNow());
 				hasSampled = true;
 			}
