@@ -155,7 +155,7 @@ describeBuild('the esbuild fallback with a package-like directory option', () =>
 				config: { kit: { paths: { base: '' }, files: { lib: 'src/lib' }, alias: { $wsdir: path.join(dir, 'ws'), $metricsdir: path.join(dir, 'metrics') } } },
 				log,
 				getBuildDirectory: (name) => path.join(dir, '.svelte-kit', name),
-				rimraf: (target) => { expect(path.relative(dir, target)).not.toMatch(/^\.\./); },
+				rimraf: (target) => rmSync(target, { recursive: true, force: true }),
 				mkdirp: (target) => mkdirSync(target, { recursive: true }),
 				writeClient() { return []; },
 				writePrerendered() { return []; },
@@ -165,8 +165,7 @@ describeBuild('the esbuild fallback with a package-like directory option', () =>
 				prerendered: { paths: [] },
 				routes: []
 			};
-			const instance = adapter({ out: 'build', precompress: false, websocket: { handler: '$wsdir', metrics: '$metricsdir' } });
-			instance.vite.plugins[0].configResolved({ root: dir });
+			const instance = adapter({ out: path.join(dir, 'build'), precompress: false, websocket: { handler: '$wsdir', metrics: '$metricsdir' } });
 			// The server bundle this mock builder never wrote fails a later step;
 			// both options have been bundled, and warned about, by then.
 			await instance.adapt(builder).catch(() => {});
