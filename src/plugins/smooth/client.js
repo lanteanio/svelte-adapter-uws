@@ -77,7 +77,6 @@ import {
 } from './codec.js';
 import {
 	CELL_CAPABILITY,
-	CELL_BATCH_MAX,
 	CELL_TOPIC_PREFIX,
 	decodeCell,
 	unwrapT16
@@ -216,7 +215,9 @@ function receiveCellEvent(frame) {
 	const updates = unified ? data.entries : Array.isArray(data.updates) ? data.updates : [];
 	const removes = !unified && Array.isArray(data.removes) ? data.removes : [];
 	const count = updates.length + removes.length;
-	if (!count || count > CELL_BATCH_MAX) return;
+	// The compact count limit only applies to binary frames. Larger
+	// groups reach this path as complete JSON arrays.
+	if (!count) return;
 	// Resolve every id before applying the first entry. A missing mapping
 	// can request a resync and abort the frame through resolveEntityKey.
 	const entries = new Array(count);

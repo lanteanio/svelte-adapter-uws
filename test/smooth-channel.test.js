@@ -183,6 +183,32 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	});
 
+	it('applies every entry when a group exceeds the compact cell limit and arrives as JSON', async () => {
+		const t = makeTransport({ cells: 1 });
+		const ch = makeChannel(t, { mode: 'pull' });
+		try {
+			await flush();
+			const rows = new Map();
+			const sample = () => {
+				rows.clear();
+				ch.sample((key, _x, _y, state) => rows.set(key, state));
+				return rows;
+			};
+			expect(sample().has('other')).toBe(true);
+			MockWebSocket._last.emit({
+				topic: '__smoothcell:' + t.name + '#0,0', event: 'cell-batch',
+				data: {
+					t: Date.now(),
+					updates: [{ key: 'p', data: { hp: 8 } }],
+					removes: [...Array(65535).fill('inactive'), 'other']
+				}
+			});
+			expect(sample()).toEqual(new Map([['p', { hp: 8 }]]));
+		} finally {
+			ch.destroy();
+		}
+	});
+
 	it('feeds the announced identity to apply as ctx.key (null before the reply)', async () => {
 		const keys = [];
 		const t = makeTransport();
