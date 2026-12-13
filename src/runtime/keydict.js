@@ -44,6 +44,10 @@
  * @module svelte-adapter-uws/src/runtime/keydict
  */
 
+function invalidKey() {
+	return new RangeError('wire: invalid key reference or stamp');
+}
+
 /** Default id-space size: 16-bit ids, evicted least-recently-used at the cap. */
 export const DEFAULT_MAX_ENTRIES = 65536;
 
@@ -245,15 +249,15 @@ export class KeyDecodeDict {
 	 */
 	readKey(r) {
 		const v = r.varint();
-		if (!Number.isSafeInteger(v)) throw new RangeError('wire: keyref varint overflow');
+		if (!Number.isSafeInteger(v)) throw invalidKey();
 		if (v === 0) {
 			const id = r.varint();
-			if (!Number.isSafeInteger(id)) throw new RangeError('wire: key id varint overflow');
-			if (!(id >= 0 && id < this.maxEntries)) throw new RangeError('wire: key id out of range');
+			if (!Number.isSafeInteger(id)) throw invalidKey();
+			if (!(id >= 0 && id < this.maxEntries)) throw invalidKey();
 			const key = r.str();
 			const prev = this.byId.get(id);
 			if (prev === undefined && !(this.byId.size < this.maxEntries)) {
-				throw new RangeError('wire: key dictionary capacity exceeded');
+				throw invalidKey();
 			}
 			this.byId.set(id, key);
 			if (prev !== undefined && prev !== key && this.onEvict) {
@@ -278,17 +282,17 @@ export class KeyDecodeDict {
  */
 export function readStagedKey(r, keyDict, staged) {
 	const v = r.varint();
-	if (!Number.isSafeInteger(v)) throw new RangeError('wire: keyref varint overflow');
+	if (!Number.isSafeInteger(v)) throw invalidKey();
 	if (v === 0) {
 		const id = r.varint();
-		if (!Number.isSafeInteger(id)) throw new RangeError('wire: key id varint overflow');
+		if (!Number.isSafeInteger(id)) throw invalidKey();
 		const maxEntries = keyDict.maxEntries ?? DEFAULT_MAX_ENTRIES;
-		if (!(id >= 0 && id < maxEntries)) throw new RangeError('wire: key id out of range');
+		if (!(id >= 0 && id < maxEntries)) throw invalidKey();
 		const key = r.str();
 		const prevStaged = staged.byId[id];
 		const prevExisting = prevStaged !== undefined ? prevStaged : keyDict.byId.get(id);
 		if (prevExisting === undefined && !(keyDict.byId.size + staged.addedCount < maxEntries)) {
-			throw new RangeError('wire: key dictionary capacity exceeded');
+			throw invalidKey();
 		}
 		if (prevExisting === undefined) staged.addedCount++;
 		else if (prevExisting !== key) staged.stageEviction?.(prevExisting);
@@ -353,13 +357,13 @@ export function writeDeltaStamp(w, dict, t = dict.timeSource()) {
  */
 export function readDeltaStamp(r, dict) {
 	const v = r.varint();
-	if (!Number.isSafeInteger(v)) throw new RangeError('wire: stamp varint overflow');
+	if (!Number.isSafeInteger(v)) throw invalidKey();
 	if (dict.lastT < 0) {
 		dict.lastT = v;
 		return v;
 	}
 	const next = dict.lastT + v;
-	if (!Number.isSafeInteger(next)) throw new RangeError('wire: stamp overflow');
+	if (!Number.isSafeInteger(next)) throw invalidKey();
 	dict.lastT = next;
 	return next;
 }

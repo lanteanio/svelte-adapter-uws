@@ -58,8 +58,6 @@ export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 const ENC = /* @__PURE__ */ new TextEncoder();
 // A leading U+FEFF is part of a length-delimited string, including a key.
 const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
-/** @type {string[]} */
-const recentText = [];
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
@@ -267,29 +265,18 @@ export class ByteReader {
 	 */
 	utf8(len) {
 		const start = this._takeRange(len);
-		const buf = this._buf;
-		const bytes = () => DEC.decode(buf.subarray(start, start + len));
-		if (len > 32) return bytes();
-		// Frames repeat the same few field names and labels. Reuse the last
-		// matching text, so a repeated name costs no new string.
-		const slot = (buf[start] * 31 + buf[start + len - 1] * 7 + len) & 255;
-		const known = recentText[slot];
-		let i = 0;
-		if (known?.length === len) {
-			while (i < len && known.charCodeAt(i) === buf[start + i]) i++;
-			if (i === len) return known;
+		// Avoid a temporary byte view and a decoder call for short ASCII
+		// field names. Decode the whole slice if any byte has its high bit set.
+		if (len <= 12) {
+			let key = '';
+			for (let i = start; i < start + len; i++) {
+				const byte = this._buf[i];
+				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
+				key += String.fromCharCode(byte);
+			}
+			return key;
 		}
-		let text = '';
-		if (len > 12) text = bytes();
-		// Avoid a temporary byte view and a decoder call for short ASCII text.
-		// Decode the whole slice if any byte has its high bit set.
-		else for (i = start; i < start + len; i++) {
-			if (buf[i] >= 128) return bytes();
-			text += String.fromCharCode(buf[i]);
-		}
-		// Only ASCII text has as many characters as bytes.
-		if (text.length === len) recentText[slot] = text;
-		return text;
+		return DEC.decode(this._buf.subarray(start, start + len));
 	}
 
 	/** @returns {string} length-prefixed UTF-8 string */

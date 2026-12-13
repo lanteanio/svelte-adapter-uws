@@ -75,6 +75,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
+import { StateReader } from './state-reader.js';
 import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
@@ -757,16 +758,14 @@ function isKeptValue(v) {
 export class SmoothEncodeDict extends KeyEncodeDict {
 	/**
 	 * @param {() => number} timeSource
-	 * @param {number | { maxEntries?: number, version?: number, encodeBinary?: ((state: any) => Uint8Array | null) | null }} [maxEntries]
-	 * @param {number} [schemaVersion]
+	 * @param {number | { maxEntries?: number, encodeBinary?: ((state: any) => Uint8Array | null) | null }} [maxEntries]
 	 */
-	constructor(timeSource, maxEntries = DEFAULT_MAX_ENTRIES, schemaVersion = SMOOTH_SCHEMA_VERSION) {
+	constructor(timeSource, maxEntries = DEFAULT_MAX_ENTRIES) {
 		const isOpts = typeof maxEntries === 'object' && maxEntries !== null;
 		const cap = isOpts ? (maxEntries.maxEntries ?? DEFAULT_MAX_ENTRIES) : maxEntries;
-		const version = isOpts ? (maxEntries.version ?? SMOOTH_SCHEMA_VERSION) : schemaVersion;
 		const encodeBinary = isOpts ? (maxEntries.encodeBinary ?? null) : null;
 		super(cap);
-		this.schemaVersion = version;
+		this.schemaVersion = SMOOTH_SCHEMA_VERSION;
 		this.timeSource = timeSource;
 		this.lastT = -1;
 		// ACK delta state (kept separate from entity keys so it can never
@@ -842,17 +841,14 @@ export class SmoothEncodeDict extends KeyEncodeDict {
  */
 export class SmoothDecodeDict extends KeyDecodeDict {
 	/**
-	 * @param {number | { maxEntries?: number, version?: number | null, decodeBinary?: ((bytes: Uint8Array) => any) | null }} [maxEntries]
-	 * @param {number | null} [schemaVersion]
+	 * @param {number | { maxEntries?: number, decodeBinary?: ((bytes: Uint8Array) => any) | null }} [maxEntries]
 	 */
-	constructor(maxEntries = DEFAULT_MAX_ENTRIES, schemaVersion = SMOOTH_SCHEMA_VERSION) {
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
 		const isOpts = typeof maxEntries === 'object' && maxEntries !== null;
 		const cap = isOpts ? (maxEntries.maxEntries ?? DEFAULT_MAX_ENTRIES) : maxEntries;
-		const version = isOpts ? (maxEntries.version !== undefined ? maxEntries.version : SMOOTH_SCHEMA_VERSION) : schemaVersion;
 		const decodeBinary = isOpts ? (maxEntries.decodeBinary ?? null) : null;
 		super(cap);
-		/** @type {number | null} */
-		this.schemaVersion = version;
+		this.schemaVersion = SMOOTH_SCHEMA_VERSION;
 		this.lastT = -1;
 		// Decode-side twin of ACK delta state.
 		this.lastAckId = -1;
@@ -2138,23 +2134,13 @@ function readStreams(br, rows) {
  * @param {{ decodeBinary?: ((bytes: Uint8Array) => any) | null }} [options]
  * @returns {{ event: string, data: any, t?: number } | null}
  */
-export function decodeSmooth(payload, state, schemaVersion, options) {
+export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSION, options) {
+	if (schemaVersion !== SMOOTH_SCHEMA_VERSION) return null;
 	const dict = state != null && state.byId instanceof Map ? state : null;
 	if (!dict) return null;
-	const version = schemaVersion !== undefined
-		? schemaVersion
-		: (typeof dict.schemaVersion === 'number' ? dict.schemaVersion : SMOOTH_SCHEMA_VERSION);
-	if (version !== SMOOTH_SCHEMA_VERSION) return null;
-	if (dict.schemaVersion !== undefined && dict.schemaVersion !== null && dict.schemaVersion !== version) return null;
 	const decodeBinary = options?.decodeBinary !== undefined ? options.decodeBinary : dict.decodeBinary;
-	const pinVersion = dict.schemaVersion === null;
-	/** @param {{ event: string, data: any, t?: number }} res */
-	const finish = (res) => {
-		if (pinVersion) dict.schemaVersion = version;
-		return res;
-	};
 	try {
-		const r = new ByteReader(payload);
+		const r = new StateReader(payload);
 		const op = r.u8();
 		switch (op) {
 			case OP_STATE: {
@@ -2162,7 +2148,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				const key = dict.readKey(r);
 				if (key === null) return null;
 				const data = JSON.parse(r.str());
-				return finish({ event: 'update', data: { key, data }, t });
+				return { event: 'update', data: { key, data }, t };
 			}
 			case OP_STATE_BINARY: {
 				if (typeof decodeBinary !== 'function') return null;
@@ -2179,7 +2165,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				const data = decodeBinary(raw);
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKey);
-				return finish({ event: 'update', data: { key, data }, t });
+				return { event: 'update', data: { key, data }, t };
 			}
 			case OP_STATE_DELTA: {
 				const t = readDeltaStamp(r, dict);
@@ -2189,7 +2175,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				if (head === null) return null;
 				const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
 				const out = applyDeltaEntry(dict, key, head, br);
-				return finish({ event: 'update', data: { key, data: out }, t });
+				return { event: 'update', data: { key, data: out }, t };
 			}
 			case OP_STATE_DELTA_SAME: {
 				const t = readDeltaStamp(r, dict);
@@ -2197,7 +2183,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				if (key === null) return null;
 				const out = applySameEntry(dict, key, new BitReader(r._buf, r.pos));
 				if (out === null) return null;
-				return finish({ event: 'update', data: { key, data: out }, t });
+				return { event: 'update', data: { key, data: out }, t };
 			}
 			case OP_UPDATE_BATCH: {
 
@@ -2214,7 +2200,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				if (numeric === null) return null;
 				if (numeric !== undefined) {
 					dict.lastT = t;
-					return finish({ event: 'update-batch', data: { updates: numeric }, t });
+					return { event: 'update-batch', data: { updates: numeric }, t };
 				}
 				r.pos = start;
 				const staged = stageDict(dict);
@@ -2292,7 +2278,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				commitStagedKeys(dict, stagedKeys);
 				commitStagedKeys(dict.fields, stagedFields);
 				commitStage(staged);
-				return finish({ event: 'update-batch', data: { updates }, t });
+				return { event: 'update-batch', data: { updates }, t };
 			}
 			case OP_XY: {
 				const t = readDeltaStamp(r, dict);
@@ -2300,7 +2286,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				if (key === null) return null;
 				const x = r.f32();
 				const y = r.f32();
-				return finish({ event: 'update', data: { key, data: { x, y } }, t });
+				return { event: 'update', data: { key, data: { x, y } }, t };
 			}
 			case OP_ACK: {
 				// OP_ACK: `[OP_ACK][ackFlags][id][t][payload...]`.
@@ -2375,7 +2361,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				if (!r.done) return null;
 				dict.lastAckId = id;
 				dict.lastAckT = t;
-				return finish({ event: 'ack', data: { id, state, t } });
+				return { event: 'ack', data: { id, state, t } };
 			}
 			case OP_REMOVE: {
 				const key = dict.readKey(r);
@@ -2383,7 +2369,7 @@ export function decodeSmooth(payload, state, schemaVersion, options) {
 				dict.baseline.delete(key);
 				dict.slots.delete(key);
 				dict.lastNum.delete(key);
-				return finish({ event: 'remove', data: { key } });
+				return { event: 'remove', data: { key } };
 			}
 			default:
 				return null;

@@ -1,4 +1,4 @@
-import { ByteReader } from '../../runtime/wire.js';
+import { StateReader } from './state-reader.js';
 import { readValue } from '../../runtime/wire-value.js';
 
 /**
@@ -95,41 +95,45 @@ export function unwrapT16(t16, refEpochMs) {
 	return out;
 }
 
-/**
- * Read a cell timestamp (2-byte big-endian `t16` unwrapped against
- * `refEpochMs`, or a full `varint` when `CELL_FLAG_FULL_T` is set).
- * @param {ByteReader} r
- * @param {number} flags
- * @param {number | undefined} refEpochMs
- * @returns {number | null}
- */
-function readCellStamp(r, flags, refEpochMs) {
-	if ((flags & CELL_FLAG_FULL_T) !== 0) {
-		const t = r.varint();
-		return Number.isSafeInteger(t) && t >= 0 ? t : null;
-	}
-	if (refEpochMs === undefined) return null;
-	const hi = r.u8();
-	const lo = r.u8();
-	const t = unwrapT16((hi << 8) | lo, refEpochMs);
-	return Number.isSafeInteger(t) && t >= 0 ? t : null;
-}
+/** The entry kind that holds the same state as each single-entity opcode. */
+const KIND_OF_OP = [-1, CELL_ENTRY_JSON, CELL_ENTRY_XY, CELL_ENTRY_REMOVE, -1, CELL_ENTRY_BINARY, CELL_ENTRY_VALUE];
 
 /**
- * Read a cell entity identifier (numeric `entityId:varint` or `key:str`).
- * @param {ByteReader} r
+ * Read an entity and the state or removal that follows it into `row`.
+ * Returns null for a payload the caller must drop.
+ * @param {StateReader} r
+ * @param {any} row
+ * @param {number} kind
  * @param {boolean} isNumeric
- * @param {((entityId: number) => string | null | undefined) | null | undefined} resolveEntityKey
- * @returns {{ key: string, entityId?: number } | null}
+ * @param {{
+ *   decodeBinary?: ((bytes: Uint8Array) => any) | null,
+ *   resolveEntityKey?: ((entityId: number) => string | null | undefined) | null
+ * } | undefined} options
  */
-function readCellIdentity(r, isNumeric, resolveEntityKey) {
+function readEntry(r, row, kind, isNumeric, options) {
 	if (isNumeric) {
 		const entityId = r.varint();
-		if (!Number.isSafeInteger(entityId)) return null;
-		const resolved = typeof resolveEntityKey === 'function' ? resolveEntityKey(entityId) : null;
-		return { key: typeof resolved === 'string' ? resolved : String(entityId), entityId };
-	}
-	return { key: r.str() };
+		const resolved = options?.resolveEntityKey?.(entityId);
+		row.key = typeof resolved === 'string' ? resolved : String(entityId);
+		row.entityId = entityId;
+	} else row.key = r.str();
+	if (kind === CELL_ENTRY_XY) {
+		const x = r.f32();
+		const y = r.f32();
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+		row.data = { x, y };
+	} else if (kind === CELL_ENTRY_VALUE) {
+		row.data = readValue(r);
+	} else if (kind === CELL_ENTRY_JSON) {
+		row.data = JSON.parse(r.str());
+	} else if (kind === CELL_ENTRY_BINARY) {
+		const decodeBinary = options?.decodeBinary;
+		if (typeof decodeBinary !== 'function') return null;
+		const len = r.varint();
+		if (len === 0 || len > CELL_MAX_BINARY_BYTES) return null;
+		row.data = decodeBinary(r.bytes(len));
+	} else if (kind !== CELL_ENTRY_REMOVE) return null;
+	return row;
 }
 
 /**
@@ -153,141 +157,39 @@ function readCellIdentity(r, isNumeric, resolveEntityKey) {
 export function decodeCell(payload, schemaVersion = CELL_SCHEMA_VERSION, options) {
 	if (schemaVersion !== CELL_SCHEMA_VERSION) return null;
 	try {
-		const r = new ByteReader(payload);
+		const r = new StateReader(payload);
 		const op = r.u8();
-		const decodeBinary = options?.decodeBinary ?? null;
-		const resolveEntityKey = options?.resolveEntityKey ?? null;
-		const refEpochMs = options?.refEpochMs;
-
-		switch (op) {
-			case OP_CELL_XY: {
-				const flags = r.u8();
-				if ((flags & 0xfc) !== 0) return null;
-				const t = readCellStamp(r, flags, refEpochMs);
-				if (t === null) return null;
-				const ident = readCellIdentity(r, (flags & CELL_FLAG_NUMERIC_ID) !== 0, resolveEntityKey);
-				if (ident === null) return null;
-				const x = r.f32();
-				const y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
-				const outData = ident.entityId !== undefined
-					? { key: ident.key, entityId: ident.entityId, data: { x, y } }
-					: { key: ident.key, data: { x, y } };
-				return { event: 'update', data: outData, t };
-			}
-			case OP_CELL_VALUE: {
-				const flags = r.u8();
-				if ((flags & 0xfc) !== 0) return null;
-				const t = readCellStamp(r, flags, refEpochMs);
-				if (t === null) return null;
-				const ident = readCellIdentity(r, (flags & CELL_FLAG_NUMERIC_ID) !== 0, resolveEntityKey);
-				if (ident === null) return null;
-				const value = readValue(r);
-				if (!r.done) return null;
-				const outData = ident.entityId !== undefined
-					? { key: ident.key, entityId: ident.entityId, data: value }
-					: { key: ident.key, data: value };
-				return { event: 'update', data: outData, t };
-			}
-			case OP_CELL_BINARY: {
-				if (typeof decodeBinary !== 'function') return null;
-				const flags = r.u8();
-				if ((flags & 0xfc) !== 0) return null;
-				const t = readCellStamp(r, flags, refEpochMs);
-				if (t === null) return null;
-				const ident = readCellIdentity(r, (flags & CELL_FLAG_NUMERIC_ID) !== 0, resolveEntityKey);
-				if (ident === null) return null;
-				const len = r.varint();
-				if (!Number.isSafeInteger(len) || len === 0 || len > CELL_MAX_BINARY_BYTES || len > r.remaining) return null;
-				const raw = r.bytes(len);
-				if (!r.done) return null;
-				const decoded = decodeBinary(raw);
-				const outData = ident.entityId !== undefined
-					? { key: ident.key, entityId: ident.entityId, data: decoded }
-					: { key: ident.key, data: decoded };
-				return { event: 'update', data: outData, t };
-			}
-			case OP_CELL_STATE: {
-				const flags = r.u8();
-				if ((flags & 0xfc) !== 0) return null;
-				const t = readCellStamp(r, flags, refEpochMs);
-				if (t === null) return null;
-				const ident = readCellIdentity(r, (flags & CELL_FLAG_NUMERIC_ID) !== 0, resolveEntityKey);
-				if (ident === null) return null;
-				const json = r.str();
-				if (!r.done) return null;
-				const value = JSON.parse(json);
-				const outData = ident.entityId !== undefined
-					? { key: ident.key, entityId: ident.entityId, data: value }
-					: { key: ident.key, data: value };
-				return { event: 'update', data: outData, t };
-			}
-			case OP_CELL_REMOVE: {
-				const flags = r.u8();
-				if ((flags & 0xfe) !== 0) return null;
-				const ident = readCellIdentity(r, (flags & CELL_FLAG_NUMERIC_ID) !== 0, resolveEntityKey);
-				if (ident === null || !r.done) return null;
-				const outData = ident.entityId !== undefined
-					? { key: ident.key, entityId: ident.entityId }
-					: { key: ident.key };
-				return { event: 'remove', data: outData };
-			}
-			case OP_CELL_BATCH: {
-				const flags = r.u8();
-				if ((flags & 0xfd) !== 0) return null;
-				const t = readCellStamp(r, flags, refEpochMs);
-				if (t === null) return null;
-				const count = r.varint();
-				// Minimum per-entry bytes: 1-byte entryKind + 1-byte key/id.
-				if (!Number.isSafeInteger(count) || count === 0 || count > CELL_BATCH_MAX || count > r.remaining / 2) return null;
-				const entries = new Array(count);
-				for (let i = 0; i < count; i++) {
-					const entryKind = r.u8();
-					if ((entryKind & 0x78) !== 0) return null;
-					const isNumeric = (entryKind & CELL_ENTRY_NUMERIC_ID) !== 0;
-					const kind = entryKind & 0x07;
-					const ident = readCellIdentity(r, isNumeric, resolveEntityKey);
-					if (ident === null) return null;
-					if (kind === CELL_ENTRY_XY) {
-						const x = r.f32();
-						const y = r.f32();
-						if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-						entries[i] = ident.entityId !== undefined
-							? { event: 'update', key: ident.key, entityId: ident.entityId, data: { x, y } }
-							: { event: 'update', key: ident.key, data: { x, y } };
-					} else if (kind === CELL_ENTRY_VALUE) {
-						const value = readValue(r);
-						entries[i] = ident.entityId !== undefined
-							? { event: 'update', key: ident.key, entityId: ident.entityId, data: value }
-							: { event: 'update', key: ident.key, data: value };
-					} else if (kind === CELL_ENTRY_BINARY) {
-						if (typeof decodeBinary !== 'function') return null;
-						const len = r.varint();
-						if (!Number.isSafeInteger(len) || len === 0 || len > CELL_MAX_BINARY_BYTES || len > r.remaining) return null;
-						const raw = r.bytes(len);
-						const decoded = decodeBinary(raw);
-						entries[i] = ident.entityId !== undefined
-							? { event: 'update', key: ident.key, entityId: ident.entityId, data: decoded }
-							: { event: 'update', key: ident.key, data: decoded };
-					} else if (kind === CELL_ENTRY_REMOVE) {
-						entries[i] = ident.entityId !== undefined
-							? { event: 'remove', key: ident.key, entityId: ident.entityId }
-							: { event: 'remove', key: ident.key };
-					} else if (kind === CELL_ENTRY_JSON) {
-						const value = JSON.parse(r.str());
-						entries[i] = ident.entityId !== undefined
-							? { event: 'update', key: ident.key, entityId: ident.entityId, data: value }
-							: { event: 'update', key: ident.key, data: value };
-					} else {
-						return null;
-					}
-				}
-				if (!r.done) return null;
-				return { event: 'cell-batch', data: { entries }, t };
-			}
-			default:
-				return null;
+		const flags = r.u8();
+		const batch = op === OP_CELL_BATCH;
+		const remove = op === OP_CELL_REMOVE;
+		// A batch marks ids per entry and a removal has no timestamp.
+		if (flags & ~(batch ? CELL_FLAG_FULL_T : remove ? CELL_FLAG_NUMERIC_ID : CELL_FLAG_FULL_T | CELL_FLAG_NUMERIC_ID)) return null;
+		let t;
+		if (flags & CELL_FLAG_FULL_T) t = r.varint();
+		else if (!remove) {
+			// Short stamps throw without a valid reference.
+			const high = r.u8();
+			t = unwrapT16((high << 8) | r.u8(), options?.refEpochMs);
 		}
+		let out;
+		if (batch) {
+			const count = r.varint();
+			// Minimum per-entry bytes: 1-byte entryKind + 1-byte key/id.
+			if (count === 0 || count > CELL_BATCH_MAX || count > r.remaining / 2) return null;
+			const entries = new Array(count);
+			for (let i = 0; i < count; i++) {
+				const kind = r.u8();
+				const row = { event: (kind & 0x7f) === CELL_ENTRY_REMOVE ? 'remove' : 'update' };
+				if (readEntry(r, row, kind & 0x7f, kind > 0x7f, options) === null) return null;
+				entries[i] = row;
+			}
+			out = { event: 'cell-batch', data: { entries }, t };
+		} else {
+			const data = readEntry(r, {}, KIND_OF_OP[op] ?? -1, (flags & CELL_FLAG_NUMERIC_ID) !== 0, options);
+			if (data === null) return null;
+			out = remove ? { event: 'remove', data } : { event: 'update', data, t };
+		}
+		return r.done ? out : null;
 	} catch {
 		return null;
 	}
