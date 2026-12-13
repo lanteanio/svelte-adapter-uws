@@ -1049,7 +1049,7 @@ it('matches the published schema 1 acknowledgement and cell payload vectors', as
 	const decoded = [];
 	for (const { event, data, hex } of vectors.cellsnap) {
 		const bytes = Buffer.from(hex, 'hex');
-		expect(Buffer.from(encodeCell(event, data, { encodeBinary }))).toEqual(bytes);
+		expect(Buffer.from(encodeCell(event, data, { encodeBinary, fullTimestamp: false }))).toEqual(bytes);
 		decoded.push(decodeCell(bytes, 1, { decodeBinary, refEpochMs: 65535 }));
 	}
 	expect(decoded).toEqual([

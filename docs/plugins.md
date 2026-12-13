@@ -1530,11 +1530,18 @@ assets together when moving from an earlier prerelease.
   `resolveEntityKey(id)` so they match the sync roster and the owner's
   key. Unmapped ids use their decimal string. Release departed keys and
   avoid reusing ids while late frames can arrive.
-- The short cell timestamp uses the nearest millisecond in the server's
-  clock estimate modulo 65536. For delays or clock error of 32768 ms or
-  more, or a synthetic clock without a matching reference, configure
-  `fullTimestamp: true`. Direct callers of `decodeCell` can set
-  `refEpochMs` explicitly.
+- `encodeCell` stores the full timestamp by default. You can decode a
+  recording or a room clock with `decodeCell(payload, 1)` at any time.
+  For live delivery, `createCellWireCodec()` uses short timestamps when
+  they save bytes. `createSmoothChannel` uses the server clock estimate
+  from sync to unwrap them. For custom clocks, include `t` in sync replies.
+  For recordings, or when delay plus clock error can reach 32768 ms,
+  use `createCellWireCodec({ fullTimestamp: true })`.
+- To request short stamps directly, pass `{ fullTimestamp: false }` to
+  `encodeCell` and decode with `decodeCell(payload, 1, { refEpochMs })`.
+  The original timestamp must be within -32768 to +32767 milliseconds
+  of that reference. A short stamp without a valid reference returns
+  `null`. An out-of-window reference can select the wrong 65536 ms cycle.
 
 #### Binary command batches
 

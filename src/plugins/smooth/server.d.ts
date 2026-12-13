@@ -667,7 +667,7 @@ export interface CellWireCodecOptions {
 	encodeBinary?: ((state: unknown) => Uint8Array | null) | null;
 	/** Optional shared-topic prefix override (defaults to `CELL_TOPIC_PREFIX`). */
 	sharedPrefix?: string;
-	/** Force full `varint` timestamps instead of 2-byte wrapping `t16`. */
+	/** Use full timestamps for recordings or custom clocks without a synchronized client. Live frames default to short stamps. */
 	fullTimestamp?: boolean;
 }
 
@@ -675,7 +675,7 @@ export interface CellWireCodecOptions {
 export interface CellDecodeOptions {
 	/** Optional raw binary state decoder (`Uint8Array -> state`). */
 	decodeBinary?: ((bytes: Uint8Array) => unknown) | null;
-	/** Reference epoch-ms timestamp used to unwrap 16-bit relative `t16` stamps (defaults to `Date.now()`). */
+	/** Reference in the sender's clock domain. Required to unwrap short stamps. */
 	refEpochMs?: number;
 	/** Optional resolver mapping numeric `entityId` back to its string entity key. */
 	resolveEntityKey?: ((entityId: number) => string | null | undefined) | null;
@@ -709,7 +709,7 @@ export function createCellWireCodec(options?: CellWireCodecOptions): {
 	sharedPrefix: string;
 } | null;
 
-/** Encode a cell-snapshot payload. */
+/** Encode a standalone cell frame. Timestamps are absolute unless `fullTimestamp: false` requests short stamps. */
 export function encodeCell(
 	event: string,
 	data: any,
@@ -726,7 +726,7 @@ export function unwrapT16(t16: number, refEpochMs: number): number;
  * Decode a cell-snapshot codec payload back into `{ event, data, t? }` - the same
  * shape the smooth codec decodes to, so the client ingests cell frames through the
  * same path. Stateless (no per-connection dictionary). Returns null on an unknown
- * opcode / schema version or a malformed frame.
+ * opcode / schema version, malformed frame or short stamp without a valid reference.
  */
 export function decodeCell(
 	payload: Uint8Array,

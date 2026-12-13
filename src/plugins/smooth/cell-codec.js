@@ -248,7 +248,9 @@ let spareWriter;
  */
 function encodeCellInternal(event, data, options, w) {
 	const encodeBinary = options?.encodeBinary ?? null;
-	const defaultFullT = options?.fullTimestamp === true;
+	// Standalone frames may be recorded or use a room clock. Only the
+	// live codec opts into wrapping timestamps by default.
+	const defaultFullT = options?.fullTimestamp !== false;
 	switch (event) {
 		case 'update': {
 			const ident = resolveCellIdentity(data);

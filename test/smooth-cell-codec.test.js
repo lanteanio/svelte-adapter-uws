@@ -63,7 +63,7 @@ describe('cell-snapshot codec encode/decode', () => {
 	});
 
 	it('unwraps the stamp using the receiver clock', () => {
-		const payload = encodeCell('update', { key: 'e1', data: { x: 1.5, y: -2.5 }, t: 1700000001234 });
+		const payload = encodeCell('update', { key: 'e1', data: { x: 1.5, y: -2.5 }, t: 1700000001234 }, { fullTimestamp: false });
 		expect(decodeCell(payload, CELL_SCHEMA_VERSION, { refEpochMs: 1700000001200 })).toEqual({
 			event: 'update',
 			data: { key: 'e1', data: { x: 1.5, y: -2.5 } },

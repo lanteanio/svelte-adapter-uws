@@ -100,7 +100,7 @@ export function unwrapT16(t16, refEpochMs) {
  * `refEpochMs`, or a full `varint` when `CELL_FLAG_FULL_T` is set).
  * @param {ByteReader} r
  * @param {number} flags
- * @param {number} refEpochMs
+ * @param {number | undefined} refEpochMs
  * @returns {number | null}
  */
 function readCellStamp(r, flags, refEpochMs) {
@@ -108,6 +108,7 @@ function readCellStamp(r, flags, refEpochMs) {
 		const t = r.varint();
 		return Number.isSafeInteger(t) && t >= 0 ? t : null;
 	}
+	if (refEpochMs === undefined) return null;
 	const hi = r.u8();
 	const lo = r.u8();
 	const t = unwrapT16((hi << 8) | lo, refEpochMs);
@@ -156,10 +157,7 @@ export function decodeCell(payload, schemaVersion = CELL_SCHEMA_VERSION, options
 		const op = r.u8();
 		const decodeBinary = options?.decodeBinary ?? null;
 		const resolveEntityKey = options?.resolveEntityKey ?? null;
-		const rawRef = options?.refEpochMs;
-		const refEpochMs = typeof rawRef === 'number' && Number.isFinite(rawRef) && rawRef >= 0 && Number.isSafeInteger(Math.trunc(rawRef))
-			? rawRef
-			: Date.now(); // determinism-allow: fallback wall clock when caller omits refEpochMs
+		const refEpochMs = options?.refEpochMs;
 
 		switch (op) {
 			case OP_CELL_XY: {
