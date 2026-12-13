@@ -43,7 +43,7 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { assertStampableSeq, captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
@@ -1452,7 +1452,7 @@ export default function uws(options = {}) {
 	 */
 	function send(ws, topic, event, data, options) {
 		const target = wsWrappers.get(ws) || ws;
-		assertSendSocket(target);
+		if (!hasSendMethod(target, wsWrappers)) return 2;
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -1581,7 +1581,7 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function sendTo(filter, topic, event, data) {
-		assertSendFilter(filter);
+		if (!checkSendFilter(filter, wsWrappers)) return 0;
 		const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
 		// Filter pass first, sends after: the dev-live egress decision is
 		// pre-hoc over the whole recipient set, as production.
@@ -2059,7 +2059,7 @@ export default function uws(options = {}) {
 			// surface in parity (see the contract above) without dead machinery.
 			registerWireCodec(_wireOrPrefix, _maybeWire) {},
 			batch(messages, options) {
-				const { entries, onCommit } = snapshotBatchEntries(messages, options);
+				const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsWrappers);
 				if (deliveryAuthorization.deciding) {
 					const captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));

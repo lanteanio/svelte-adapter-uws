@@ -70,6 +70,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` |
 | [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete) | `tls.config.incomplete` | `Incomplete TLS config: both ` |
 | [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin) | `origin.host-pin.missing` | `WebSocket upgrade is configured with allowedOrigins: 'same-origin' but no host pin is in place: ` |
+| [ADAPTER-ERR-PLATFORM-ARGUMENT](#adapter-err-platform-argument) | `platform.argument.invalid` | `[svelte-adapter-uws] Invalid platform argument. ` |
 | [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-uws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-uws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
@@ -192,6 +193,7 @@ the stable ID tag on the line):
 - `[svelte-adapter-uws] CLUSTER_MODE=reuseport requires Linux (SO_REUSEPORT is not reliable on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
 - `tls.config.incomplete` - [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete)
 - `origin.host-pin.missing` - [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin)
+- `[svelte-adapter-uws] Invalid platform argument. ` - [ADAPTER-ERR-PLATFORM-ARGUMENT](#adapter-err-platform-argument)
 - `[svelte-adapter-uws] Invalid TLS files: ` - [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files)
 - `[svelte-adapter-uws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
@@ -917,6 +919,19 @@ searchable log prefix is:
 - **Operator shortlink:** `https://svti.me/adapter-trouble`
 - **Runtime help:** `docs/errors.md#adapter-err-origin-host-pin`
 - **Runtime sources:** [src/runtime/utils/origin.js](../src/runtime/utils/origin.js)
+
+<a id="adapter-err-platform-argument"></a>
+## `ADAPTER-ERR-PLATFORM-ARGUMENT`
+
+- **Code/event:** `platform.argument.invalid`
+- **Message prefix:** `[svelte-adapter-uws] Invalid platform argument. `
+- **Cause:** A send or batch call received an unsupported argument.
+- **Consequence:** A missing socket drops the message. An empty recipient set returns zero. Array-like input publishes its indexed entries.
+- **Automatic recovery:** Each method warns once. Later calls with valid arguments work normally.
+- **Next action:** Check the socket lookup, pass a synchronous filter to sendTo and supply an array of messages to batch.
+- **Operator shortlink:** `https://svti.me/adapter-platform`
+- **Runtime help:** `docs/errors.md#adapter-err-platform-argument`
+- **Runtime sources:** [src/runtime/utils/publish-options.js](../src/runtime/utils/publish-options.js)
 
 <a id="adapter-err-tls-files"></a>
 ## `ADAPTER-ERR-TLS-FILES`

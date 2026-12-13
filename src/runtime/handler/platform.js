@@ -1,6 +1,6 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WS_OPTIONS */
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
@@ -626,7 +626,7 @@ export const platform = {
 	 * shared state, and that invariant is load-bearing.
 	 */
 	send(ws, topic, event, data, options) {
-		if (!wsConnections.has(ws)) assertSendSocket(ws);
+		if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -2093,7 +2093,7 @@ export const platform = {
 	 * Returns the number of connections the message was sent to.
 	 */
 	sendTo(filter, topic, event, data, options) {
-		assertSendFilter(filter);
+		if (!checkSendFilter(filter, wsConnections)) return 0;
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		// Opt-in compression (default off): sendTo frames target a filtered
 		// recipient set and are often one-off, so the safe default is
@@ -3013,7 +3013,7 @@ export const platform = {
 	 * @returns {boolean[]} publish result for each message (false = no subscribers)
 	 */
 	batch(messages, options) {
-		const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);
+		const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority, wsConnections);
 		const results = [];
 		if (deliveryAuthorization.deciding) {
 			const captured = entries.map(({ topic, event, message, options }) => {

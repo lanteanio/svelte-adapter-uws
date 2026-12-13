@@ -42,9 +42,18 @@ for (const surface of ['built', 'testing', 'vite']) {
 		afterAll(async () => { await server?.stop(); });
 
 		it('explains how to wrap one message and accepts empty and single-entry arrays', () => {
-			for (const bad of [undefined, null, 'private-value', {}, { topic, event }, { length: 1, 0: { topic, event } }]) {
+			for (const bad of [undefined, null]) {
 				expectArgumentError(() => platform.batch(bad, { get onCommit() { throw new Error('read options too early'); } }), /^platform\.batch.*messages.*array.*topic.*event/i);
 			}
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				for (const value of [{}, { topic, event }, { length: 0 }, new Set(), (function* () {})()]) {
+					expect(platform.batch(value)).toEqual([]);
+				}
+				expect(platform.batch({ length: 1, 0: { topic, event } })).toEqual([false]);
+				expect(warn.mock.calls.flat().join(' ')).toMatch(/platform\.batch.*messages.*array/);
+				expect(warn).toHaveBeenCalledOnce();
+			} finally { warn.mockRestore(); }
 			expect(platform.batch([])).toEqual([]);
 			expect(platform.batch([{ topic, event }])).toEqual([false]);
 		});
@@ -66,21 +75,30 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(reads).toBe(0);
 		});
 
-		it('rejects invalid filters before inspecting payloads even without peers', () => {
+		it('warns about invalid filters without inspecting payloads with no peers', () => {
 			expect(platform.connections).toBe(0);
-			for (const bad of ['everyone', null, undefined, {}]) {
-				expectArgumentError(() => platform.sendTo(bad, topic, event), /^platform\.sendTo.*filter.*function/i);
-			}
-			const payload = { toJSON() { throw new Error('serialized too early'); } };
-			expectArgumentError(() => platform.sendTo(false, topic, event, payload), /platform\.sendTo.*filter/);
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				const payload = { toJSON() { throw new Error('serialized too early'); } };
+				for (const bad of ['everyone', null, undefined, {}, false]) {
+					expect(platform.sendTo(bad, topic, event, payload)).toBe(0);
+				}
+				expect(warn.mock.calls.flat().join(' ')).toMatch(/platform\.sendTo.*filter.*function/);
+				expect(warn).toHaveBeenCalledOnce();
+			} finally { warn.mockRestore(); }
 			expect(platform.sendTo(() => true, topic, event)).toBe(0);
 		});
 
-		it('distinguishes invalid sockets from refused writes', () => {
+		it('warns once and returns DROPPED for a missing socket', () => {
 			const before = platform.closedWsAborts;
-			for (const bad of [null, undefined, {}, false, { send: 'private-value' }, Object.create(null)]) {
-				expectArgumentError(() => platform.send(bad, topic, event, {}, { seq: 1 }), /^platform\.send\b.*ws.*WebSocket/);
-			}
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				for (const bad of [null, undefined, {}, false, { send: 'private-value' }, Object.create(null)]) {
+					expect(platform.send(bad, topic, event, {}, { seq: 1 })).toBe(2);
+				}
+				expect(warn.mock.calls.flat().join(' ')).toMatch(/platform\.send\b.*ws.*WebSocket/);
+				expect(warn).toHaveBeenCalledOnce();
+			} finally { warn.mockRestore(); }
 			expect(platform.closedWsAborts).toBe(before);
 			let reads = 0;
 			const scripted = {

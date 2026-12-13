@@ -3665,6 +3665,8 @@ export interface Platform {
 
 	/**
 	 * Publish multiple messages, returning per-message delivery results.
+	 * Use an array. Array-like arguments work with a warning. Each entry must
+	 * supply a string topic and event before publishing starts.
 	 *
 	 * **NOT wire-level batching.** Under the hood this is a `for` loop
 	 * calling the built-in `publish()` once per message, so N submitted messages still
@@ -3826,6 +3828,7 @@ export interface Platform {
 
 	/**
 	 * Send a message to a single WebSocket connection.
+	 * A missing socket returns `2` (DROPPED) and warns once.
 	 * Wraps in the same `{ topic, event, data }` envelope as `publish()`.
 	 *
 	 * Returns the uWS send result: `0` = BACKPRESSURE (accepted into the
@@ -3981,6 +3984,8 @@ export interface Platform {
 	 * Returns the number of connections the message was sent to.
 	 *
 	 * The filter receives each connection's userData (whatever `upgrade()` returned).
+	 * If the filter is not callable, an empty server warns and returns zero.
+	 * With connections present, an invalid filter throws a TypeError.
 	 *
 	 * **Performance note:** `sendTo()` iterates every open connection on the local
 	 * worker to evaluate the filter. For broadcasting to large groups, prefer

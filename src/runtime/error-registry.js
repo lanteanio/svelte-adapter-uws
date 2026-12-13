@@ -78,6 +78,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CLUSTER_CONFIG_PORT: 'ADAPTER-ERR-CLUSTER-CONFIG-PORT',
 	TLS_INCOMPLETE: 'ADAPTER-ERR-TLS-INCOMPLETE',
 	ORIGIN_HOST_PIN: 'ADAPTER-ERR-ORIGIN-HOST-PIN',
+	PLATFORM_ARGUMENT: 'ADAPTER-ERR-PLATFORM-ARGUMENT',
 	TLS_FILES: 'ADAPTER-ERR-TLS-FILES',
 	TLS_CIPHER_POLICY: 'ADAPTER-ERR-TLS-CIPHER-POLICY',
 	TLS_PRIMARY_BOOT_READ: 'ADAPTER-ERR-TLS-PRIMARY-BOOT-READ',
@@ -1089,6 +1090,24 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		anchor: 'adapter-err-origin-host-pin',
 		help: 'docs/errors.md#adapter-err-origin-host-pin',
 		link: 'https://svti.me/adapter-trouble'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.PLATFORM_ARGUMENT,
+		code: null,
+		event: 'platform.argument.invalid',
+		component: null,
+		severity: 'warn',
+		emission: 'console',
+		problemPrefix: null,
+		messagePrefix: '[svelte-adapter-uws] Invalid platform argument. ',
+		cause: 'A send or batch call received an unsupported argument.',
+		consequence: 'A missing socket drops the message. An empty recipient set returns zero. Array-like input publishes its indexed entries.',
+		automaticRecovery: 'Each method warns once. Later calls with valid arguments work normally.',
+		nextAction: 'Check the socket lookup, pass a synchronous filter to sendTo and supply an array of messages to batch.',
+		sources: Object.freeze(['src/runtime/utils/publish-options.js']),
+		anchor: 'adapter-err-platform-argument',
+		help: 'docs/errors.md#adapter-err-platform-argument',
+		link: 'https://svti.me/adapter-platform'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.TLS_FILES,

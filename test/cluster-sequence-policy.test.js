@@ -402,7 +402,7 @@ describe('cluster sequence authority policy', () => {
 		// batch() snapshots each message's option fields once and judges the
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
-		const capture = 'const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);';
+		const capture = 'const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority, wsConnections);';
 		expectStatement(loopBatch, capture, 'batch supplies the cluster guard to the shared pre-pass');
 		for (const call of ['entries.map(', 'deliveryAuthorization.begin(', 'builtinPublish.call(platform,']) {
 			expect(codeLineIndex(loopBatch, capture), 'batch must vet every entry before ' + call)

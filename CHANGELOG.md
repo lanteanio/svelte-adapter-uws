@@ -162,12 +162,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address and port and preserve the original error as `cause`.
 - A socket excluded from `publishWire` or `publishWireBatch` also skips that
   event during resume. Per-entry exclusions override the batch default.
-- `platform.batch` checks the array and the type of each topic and event
-  before publishing.
-  `platform.sendTo` rejects a non-function filter even with no connections.
-  `platform.send` distinguishes a missing socket from a closed one, which
-  still returns `2` (DROPPED). Production, Vite dev and `createTestServer`
-  give the same argument errors.
+- `platform.batch` checks each topic and event before publishing. Array-like
+  input still works with a warning. A missing socket returns `2` (DROPPED),
+  and an invalid `sendTo` filter with no peers returns zero. Each method
+  warns once about an invalid argument.
 - Smooth command frames keep the configured `maxBatch` limit even when
   a send callback queues more commands.
 - Smooth acknowledgements for arrays, primitives and null now use the

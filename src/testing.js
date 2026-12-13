@@ -7,7 +7,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -2243,7 +2243,7 @@ export async function createTestServer(input = {}) {
 			}
 		},
 		send(ws, topic, event, data, options) {
-			if (!wsConnections.has(ws)) assertSendSocket(ws);
+			if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
 			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -3144,7 +3144,7 @@ export async function createTestServer(input = {}) {
 			return true;
 		},
 		sendTo(filter, topic, event, data, options) {
-			assertSendFilter(filter);
+			if (!checkSendFilter(filter, wsConnections)) return 0;
 			void options; // Platform-shape parity; the test server configures no compressor.
 			const msg = envelope(topic, event, data);
 			// Filter pass first, sends after: the egress decision is pre-hoc
@@ -3496,7 +3496,7 @@ export async function createTestServer(input = {}) {
 			return publishGameToRoom(senderWs, topic, event, data, id, null);
 		},
 		batch(messages, options) {
-			const { entries, onCommit } = snapshotBatchEntries(messages, options);
+			const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsConnections);
 			if (deliveryAuthorization.deciding) {
 				const captured = entries.map(({ topic, event, message, options }) => {
 					let snap = options;
