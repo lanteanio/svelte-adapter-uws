@@ -218,10 +218,11 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxRootTypes?: number;
 	/**
-	 * Maximum concurrent inserts targeting the same YATA insertion anchor
-	 * (within a frame or across an existing sibling conflict chain). Blunts
-	 * O(K^2) same-position insert bombs. Positive safe integer, or `Infinity`
-	 * to opt out. Default 256.
+	 * Maximum concurrent inserts targeting the same YATA insertion anchor on
+	 * client updates (`source: 'client'`), within a frame or across an existing
+	 * sibling conflict chain. Blunts O(K^2) same-position insert bombs without
+	 * rejecting trusted `source: 'cluster'` or `persist.load` historical syncs.
+	 * Positive safe integer, or `Infinity` to opt out. Default 256.
 	 */
 	maxSamePositionInserts?: number;
 	/**

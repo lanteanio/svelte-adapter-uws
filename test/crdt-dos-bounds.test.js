@@ -303,6 +303,157 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	it('blocks ContentDeleted same-position bombs, BOM root-name bypasses, and multi-rightOrigin amplification', async () => {
+		// 1. Leading UTF-8 BOM root names must not collide with non-BOM roots to double maxRootTypes.
+		const bomAuth = createCrdtAuthority({ maxRootTypes: 4 });
+		await bomAuth.acquire('doc');
+		try {
+			const plain = buildRootTypesUpdate(4, 0, 1);
+			expect(bomAuth.admitUpdate('doc', plain)).toMatchObject({ ok: true, applied: true });
+
+			const bomDoc = new Y.Doc();
+			bomDoc.clientID = 2;
+			bomDoc.getText('\uFEFFr-0').insert(0, 'x');
+			const bomBytes = Y.encodeStateAsUpdate(bomDoc);
+			bomDoc.destroy();
+			expect(bomAuth.admitUpdate('doc', bomBytes)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 4,
+				actual: 5
+			});
+		} finally {
+			bomAuth.destroy();
+		}
+
+		// 2. ContentDeleted (tag === 1) same-position bomb (single-frame and multi-frame) is blocked.
+		const delAuth = createCrdtAuthority({ maxSamePositionInserts: 16 });
+		await delAuth.acquire('doc');
+		try {
+			const buildDeletedBomb = (count, startClient) => {
+				const updates = [];
+				for (let i = 0; i < count; i++) {
+					const peer = new Y.Doc();
+					peer.clientID = startClient + i;
+					const t = peer.getText('d');
+					t.insert(0, 'x');
+					t.delete(0, 1);
+					updates.push(Y.encodeStateAsUpdate(peer));
+					peer.destroy();
+				}
+				return Y.mergeUpdates(updates);
+			};
+			expect(delAuth.admitUpdate('doc', buildDeletedBomb(20, 1))).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 16
+			});
+			// Multi-frame ContentDeleted: 16 succeed, 17th refused.
+			for (let i = 0; i < 16; i++) {
+				expect(delAuth.admitUpdate('doc', buildDeletedBomb(1, 100 + i))).toMatchObject({ ok: true, applied: true });
+			}
+			expect(delAuth.admitUpdate('doc', buildDeletedBomb(1, 200))).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 16,
+				actual: 17
+			});
+		} finally {
+			delAuth.destroy();
+		}
+
+		// 3. Interleaved multi-rightOrigin single-frame bomb at origin=null is tightly capped at maxSamePositionInserts.
+		const interleaveAuth = createCrdtAuthority({ maxSamePositionInserts: 16 });
+		await interleaveAuth.acquire('doc');
+		try {
+			const baseDoc = new Y.Doc();
+			baseDoc.clientID = 1;
+			const anchors = [];
+			for (let i = 0; i < 4; i++) {
+				const peer = new Y.Doc();
+				peer.clientID = 10 + i;
+				peer.getText('t').insert(0, String(i));
+				const u = Y.encodeStateAsUpdate(peer);
+				anchors.push(u);
+				Y.applyUpdate(baseDoc, u);
+				peer.destroy();
+			}
+			const baseSnap = Y.encodeStateAsUpdate(baseDoc);
+			baseDoc.destroy();
+			expect(interleaveAuth.admitUpdate('doc', baseSnap)).toMatchObject({ ok: true, applied: true });
+
+			// Craft 20 items in one frame (5 per distinct rightOrigin, all with origin=null).
+			const parts = [];
+			let cid = 1000;
+			for (let r = 0; r < 4; r++) {
+				for (let k = 0; k < 5; k++) {
+					const p = new Y.Doc();
+					p.clientID = cid++;
+					Y.applyUpdate(p, anchors[r]);
+					parts.push(captureUpdate(p, () => { p.getText('t').insert(0, 'x'); }));
+					p.destroy();
+				}
+			}
+			const interleaved = Y.mergeUpdates(parts);
+			expect(interleaveAuth.admitUpdate('doc', interleaved)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 16
+			});
+		} finally {
+			interleaveAuth.destroy();
+		}
+	});
+
+	it('admits multi-struct batch pastes, batch prepends, and gc:false map overwrites without false positives', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 16, gc: false });
+		await auth.acquire('doc');
+		try {
+			const editor = new Y.Doc({ gc: false });
+			editor.clientID = 1;
+			const arr = editor.getArray('items');
+			const seedArr = captureUpdate(editor, () => {
+				for (let i = 0; i < 500; i++) arr.push([new Y.Map()]);
+			});
+			expect(auth.admitUpdate('doc', seedArr)).toMatchObject({ ok: true, applied: true });
+
+			// Paste 25 non-merging Y.Map structs in ONE transaction into a 500-item Y.Array.
+			const batchPaste = captureUpdate(editor, () => {
+				for (let i = 0; i < 25; i++) arr.push([new Y.Map()]);
+			});
+			expect(auth.admitUpdate('doc', batchPaste)).toMatchObject({ ok: true, applied: true });
+
+			// Seed 500-item Y.Text and batch-prepend 25 chars in ONE transaction.
+			const text = editor.getText('text');
+			const seedText = captureUpdate(editor, () => {
+				for (let i = 0; i < 500; i++) text.insert(0, 'a');
+			});
+			expect(auth.admitUpdate('doc', seedText)).toMatchObject({ ok: true, applied: true });
+			const batchPrepend = captureUpdate(editor, () => {
+				for (let i = 0; i < 25; i++) text.insert(0, 'p');
+			});
+			expect(auth.admitUpdate('doc', batchPrepend)).toMatchObject({ ok: true, applied: true });
+
+			// Seed 200 historical gc:false Y.Map overwrites, then overwrite 50 times in ONE transaction.
+			const map = editor.getMap('m');
+			const seedMap = captureUpdate(editor, () => {
+				for (let i = 0; i < 200; i++) map.set('k', i);
+			});
+			expect(auth.admitUpdate('doc', seedMap)).toMatchObject({ ok: true, applied: true });
+			const batchOverwrite = captureUpdate(editor, () => {
+				for (let i = 0; i < 50; i++) map.set('k', 200 + i);
+			});
+			expect(auth.admitUpdate('doc', batchOverwrite)).toMatchObject({ ok: true, applied: true });
+			editor.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');

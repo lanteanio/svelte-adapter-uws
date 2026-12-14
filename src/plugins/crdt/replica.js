@@ -115,7 +115,9 @@ export class CrdtAuthorityError extends Error {
  */
 const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
 const MAX_CACHED_NOOP_BYTES = 256;
-const UTF8_DECODER = new TextDecoder();
+// Match lib0/string.utf8TextDecoder (`ignoreBOM: true`) so leading U+FEFF bytes
+// are preserved verbatim instead of stripped into colliding root names.
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 const ALLOWED_CONTENT_DOC_OPTS = new Set(['gc', 'autoLoad', 'shouldLoad', 'meta']);
 const MAX_ANY_DEPTH = 512;
 
@@ -486,8 +488,10 @@ function scanUpdateV1(u8, limits = undefined) {
 					if (parentInfo === 1) {
 						const nameLen = readStrictVarUint(u8, state);
 						if (nameLen < 0 || state.pos + nameLen > u8.length) return { ok: false };
+						const nameSlice = u8.subarray(state.pos, state.pos + nameLen);
+						if (!isUtf8(nameSlice)) return { ok: false };
 						if (trackRoots || checkSlotCap) {
-							rootName = UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + nameLen));
+							rootName = UTF8_DECODER.decode(nameSlice);
 						}
 						state.pos += nameLen;
 						if (trackRoots && rootName !== null && !knownRoots.has(rootName)) {
@@ -508,13 +512,15 @@ function scanUpdateV1(u8, limits = undefined) {
 					if ((info & 32) !== 0) {
 						const subLen = readStrictVarUint(u8, state);
 						if (subLen < 0 || state.pos + subLen > u8.length) return { ok: false };
+						const subSlice = u8.subarray(state.pos, state.pos + subLen);
+						if (!isUtf8(subSlice)) return { ok: false };
 						if (checkSlotCap) {
-							parentSub = UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + subLen));
+							parentSub = UTF8_DECODER.decode(subSlice);
 						}
 						state.pos += subLen;
 					}
 				}
-				if (checkSlotCap && tag >= 2 && (baseClock === 0 || clock >= baseClock)) {
+				if (checkSlotCap && tag >= 1 && (baseClock === 0 || clock >= baseClock)) {
 					let slotKey;
 					if (hasOrigin || hasRightOrigin) {
 						slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
@@ -553,8 +559,17 @@ function scanUpdateV1(u8, limits = undefined) {
 					case 4: { // ContentString
 						const byteLen = readStrictVarUint(u8, state);
 						if (byteLen <= 0 || state.pos + byteLen > u8.length) return { ok: false };
-						state.pos += byteLen;
-						// Exact UTF-16 length overflow is checked after decoding.
+						const start = state.pos;
+						const end = start + byteLen;
+						if (!isUtf8(u8.subarray(start, end))) return { ok: false };
+						let utf16Len = 0;
+						for (let p = start; p < end; p++) {
+							const b = u8[p];
+							if ((b & 0xc0) !== 0x80) utf16Len += b >= 0xf0 ? 2 : 1;
+						}
+						if (utf16Len <= 0 || !Number.isSafeInteger(clock + utf16Len)) return { ok: false };
+						state.pos = end;
+						clock += utf16Len;
 						break;
 					}
 					case 6: // ContentFormat
@@ -1483,6 +1498,10 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 	const seenKeyedByParent = new Map();
 	/** @type {Map<string, number> | null} */
 	let frameAnchorCounts = null;
+	/** @type {Map<string, number> | null} */
+	let nonAdjacentOriginCounts = null;
+	/** @type {Map<string, number> | null} */
+	let maxSameOriginCounts = null;
 	/** @type {Map<any, number> | null} */
 	let parentIds = null;
 	let nextParentId = 1;
@@ -1830,7 +1849,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 								if (!vCheckYataAnchors(effOrigin, stackHead.rightOrigin, addedMap)) {
 									return { ok: false, restByClient };
 								}
-								if (checkSamePos && !stackHead.isDeletedContent) {
+								if (checkSamePos) {
 									const pTag = anchorParentTag(res.resolvedParent.parentKey);
 									const subTag = res.resolvedParent.parentSub !== null ? '\0' + res.resolvedParent.parentSub : '';
 									const oTag = effOrigin !== null ? effOrigin.client + ':' + effOrigin.clock : '';
@@ -1846,64 +1865,105 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 									const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
 									if (liveType !== null) {
 										const oDoc = effOrigin !== null ? getDocItem(doc, effOrigin) : null;
-										const rDoc = stackHead.rightOrigin !== null ? getDocItem(doc, stackHead.rightOrigin) : null;
-										const sub = res.resolvedParent.parentSub;
-										if (sub === null) {
-											const isAdjacent = oDoc !== null
-												? ((rDoc === oDoc && stackHead.rightOrigin !== null && effOrigin.clock + 1 === stackHead.rightOrigin.clock) ||
-													(effOrigin.clock === oDoc.id.clock + oDoc.length - 1 && oDoc.right === rDoc))
-												: (rDoc === null ? liveType._start === null : (rDoc.left === null && stackHead.rightOrigin.clock === rDoc.id.clock));
-											if (!isAdjacent) {
-												// Walk the exact conflict window Yjs Item.integrate() scans:
-												// count siblings sharing `effOrigin` and total conflict steps.
-												let cur = oDoc !== null ? oDoc.right : liveType._start;
-												let sameOrigin = 0;
-												while (cur !== null && cur !== rDoc) {
-													if (++frameConflictSteps > maxConflictSteps) {
-														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
-														return { ok: false, restByClient };
-													}
-													if (sameId(cur.origin, effOrigin)) {
-														sameOrigin++;
-														if (sameOrigin + slotCount > maxSamePos) {
-															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + slotCount };
-															return { ok: false, restByClient };
-														}
-													}
-													cur = cur.right;
+										// If effOrigin was created earlier in this same frame (not yet in doc),
+										// no pre-existing doc item can share effOrigin; skip the doc walk.
+										if (effOrigin === null || oDoc !== null) {
+											let rDoc = stackHead.rightOrigin !== null ? getDocItem(doc, stackHead.rightOrigin) : null;
+											let rClock = stackHead.rightOrigin !== null ? stackHead.rightOrigin.clock : -1;
+											if (effOrigin === null && stackHead.rightOrigin !== null && rDoc === null) {
+												const rEntry = vLookupStruct(stackHead.rightOrigin.client, stackHead.rightOrigin.clock, addedMap);
+												if (rEntry && rEntry.rightDoc !== null) {
+													rDoc = rEntry.rightDoc.item;
+													rClock = rEntry.rightDoc.clock;
 												}
 											}
-										} else {
-											const mapTail = liveType._map.get(sub) ?? null;
-											const isAdjacent = (oDoc === null && mapTail === null) || (oDoc !== null && oDoc === mapTail && rDoc === null);
-											if (!isAdjacent && mapTail !== null) {
-												let cur;
-												if (oDoc !== null) {
-													cur = oDoc.right;
-												} else {
-													cur = mapTail;
-													while (cur.left !== null) {
-														if (++frameConflictSteps > maxConflictSteps) {
-															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
-															return { ok: false, restByClient };
-														}
-														cur = cur.left;
-													}
-												}
-												let sameOrigin = 0;
-												while (cur !== null && cur !== rDoc) {
-													if (++frameConflictSteps > maxConflictSteps) {
-														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
+											const sub = res.resolvedParent.parentSub;
+											const originKey = pTag + subTag + '|' + oTag;
+											if (sub === null) {
+												const isAdjacent = oDoc !== null
+													? ((rDoc === oDoc && rClock === effOrigin.clock + 1) ||
+														(effOrigin.clock === oDoc.id.clock + oDoc.length - 1 && oDoc.right === rDoc))
+													: (rDoc === null ? liveType._start === null : (rDoc.left === null && rClock === rDoc.id.clock));
+												if (!isAdjacent || slotCount > 1) {
+													if (nonAdjacentOriginCounts === null) nonAdjacentOriginCounts = new Map();
+													const nonAdjCount = (nonAdjacentOriginCounts.get(originKey) ?? 0) + 1;
+													nonAdjacentOriginCounts.set(originKey, nonAdjCount);
+													const priorMaxSame = maxSameOriginCounts?.get(originKey) ?? 0;
+													if (priorMaxSame + nonAdjCount > maxSamePos) {
+														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: priorMaxSame + nonAdjCount };
 														return { ok: false, restByClient };
 													}
-													if (sameId(cur.origin, effOrigin)) {
-														sameOrigin++;
-														if (sameOrigin + slotCount > maxSamePos) {
-															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + slotCount };
-															return { ok: false, restByClient };
+													if (!isAdjacent) {
+														// Walk the exact conflict window Yjs Item.integrate() scans:
+														// count siblings sharing `effOrigin` and total conflict steps.
+														let cur = oDoc !== null ? oDoc.right : liveType._start;
+														let sameOrigin = 0;
+														while (cur !== null && cur !== rDoc) {
+															if (++frameConflictSteps > maxConflictSteps) {
+																complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
+																return { ok: false, restByClient };
+															}
+															if (sameId(cur.origin, effOrigin)) {
+																sameOrigin++;
+																if (sameOrigin + nonAdjCount > maxSamePos) {
+																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + nonAdjCount };
+																	return { ok: false, restByClient };
+																}
+															}
+															cur = cur.right;
+														}
+														if (sameOrigin > priorMaxSame) {
+															if (maxSameOriginCounts === null) maxSameOriginCounts = new Map();
+															maxSameOriginCounts.set(originKey, sameOrigin);
 														}
 													}
-													cur = cur.right;
+												}
+											} else {
+												const mapTail = liveType._map.get(sub) ?? null;
+												const isAdjacent = (oDoc === null && mapTail === null) || (oDoc !== null && oDoc === mapTail && rDoc === null);
+												if ((!isAdjacent || slotCount > 1) && mapTail !== null) {
+													if (nonAdjacentOriginCounts === null) nonAdjacentOriginCounts = new Map();
+													const nonAdjCount = (nonAdjacentOriginCounts.get(originKey) ?? 0) + 1;
+													nonAdjacentOriginCounts.set(originKey, nonAdjCount);
+													const priorMaxSame = maxSameOriginCounts?.get(originKey) ?? 0;
+													if (priorMaxSame + nonAdjCount > maxSamePos) {
+														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: priorMaxSame + nonAdjCount };
+														return { ok: false, restByClient };
+													}
+													if (!isAdjacent) {
+														let cur;
+														if (oDoc !== null) {
+															cur = oDoc.right;
+														} else {
+															cur = mapTail;
+															while (cur.left !== null) {
+																if (++frameConflictSteps > maxConflictSteps) {
+																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
+																	return { ok: false, restByClient };
+																}
+																cur = cur.left;
+															}
+														}
+														let sameOrigin = 0;
+														while (cur !== null && cur !== rDoc) {
+															if (++frameConflictSteps > maxConflictSteps) {
+																complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
+																return { ok: false, restByClient };
+															}
+															if (sameId(cur.origin, effOrigin)) {
+																sameOrigin++;
+																if (sameOrigin + nonAdjCount > maxSamePos) {
+																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + nonAdjCount };
+																	return { ok: false, restByClient };
+																}
+															}
+															cur = cur.right;
+														}
+														if (sameOrigin > priorMaxSame) {
+															if (maxSameOriginCounts === null) maxSameOriginCounts = new Map();
+															maxSameOriginCounts.set(originKey, sameOrigin);
+														}
+													}
 												}
 											}
 										}
@@ -2376,6 +2436,9 @@ function readApplySource(options) {
  *   maxUpdateBytes?: number,
  *   maxDocumentBytes?: number,
  *   maxClusterUpdateBytes?: number,
+ *   maxRootTypes?: number,
+ *   maxSamePositionInserts?: number,
+ *   maxUpdateStructs?: number,
  *   onError?: (err: unknown, info: { topic: string, op: 'load' | 'store' }) => void
  * }} [options]
  */
@@ -2453,6 +2516,8 @@ export function createCrdtAuthority(options = {}) {
 	 *   pendingBaseExact: boolean,
 	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
+	 *   parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null,
+	 *   knownRootTypes: Set<string>,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
 	 *   loaded: boolean,
@@ -3200,7 +3265,7 @@ export function createCrdtAuthority(options = {}) {
 	 * @returns {
 	 *   { ok: true, applied: true, bytes: Uint8Array, code: null, documentBytes: number } |
 	 *   { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: number } |
-	 *   { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_LARGE' | 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE' | 'UNLOADED' | 'DESTROYED', limit?: number, actual?: number, documentBytes?: number }
+	 *   { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_LARGE' | 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE' | 'UNLOADED' | 'DESTROYED', limit?: number, actual?: number, documentBytes?: number }
 	 * }
 	 */
 	function admitUpdate(topic, bytes, options) {
@@ -3237,7 +3302,7 @@ export function createCrdtAuthority(options = {}) {
 		const analysis = analyzeUpdate(u8, rec.doc, rec, {
 			knownRoots: rec.knownRootTypes,
 			maxRootTypes,
-			maxSamePositionInserts,
+			maxSamePositionInserts: source === 'client' ? maxSamePositionInserts : Infinity,
 			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity
 		});
 		if (!analysis.valid) {
