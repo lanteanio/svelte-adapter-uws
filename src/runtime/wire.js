@@ -762,13 +762,19 @@ export function hoistedBatchParts(eventEnvelopes, topic, event = null) {
  * Per-entry-point live capability accounting: how many connections have
  * advertised each capability token. Lets the binary publish path skip the
  * per-subscriber walk entirely when no connected client wants binary for a
- * codec (a JSON-only deployment pays nothing).
+ * codec (a JSON-only deployment pays nothing). Tracks unknown-capability
+ * cardinality so `hello.caps` filtering can bound untrusted capability keys
+ * without penalizing known or server-registered codecs.
  *
- * @returns {{ has(cap: string): boolean, count(cap: string): number, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
+ * @param {ReadonlySet<string>} [knownCapabilities]
+ * @returns {{ has(cap: string): boolean, count(cap: string): number, readonly unknownSize: number, markKnown(cap: string): void, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
  */
-export function createCapCounts() {
+export function createCapCounts(knownCapabilities) {
 	/** @type {Map<string, number>} */
 	const counts = new Map();
+	/** @type {Set<string>} */
+	const known = new Set(knownCapabilities || []);
+	let unknownCount = 0;
 	return {
 		has(cap) {
 			return (counts.get(cap) || 0) > 0;
@@ -776,16 +782,32 @@ export function createCapCounts() {
 		count(cap) {
 			return counts.get(cap) || 0;
 		},
+		get unknownSize() {
+			return unknownCount;
+		},
+		markKnown(cap) {
+			if (typeof cap !== 'string' || known.has(cap)) return;
+			known.add(cap);
+			if ((counts.get(cap) || 0) > 0 && unknownCount > 0) unknownCount--;
+		},
 		adjust(prev, next) {
 			if (prev) {
 				for (const c of prev) {
-					const n = (counts.get(c) || 0) - 1;
-					if (n > 0) counts.set(c, n);
-					else counts.delete(c);
+					const cur = counts.get(c) || 0;
+					if (cur <= 1) {
+						if (cur === 1 && !known.has(c) && unknownCount > 0) unknownCount--;
+						counts.delete(c);
+					} else {
+						counts.set(c, cur - 1);
+					}
 				}
 			}
 			if (next) {
-				for (const c of next) counts.set(c, (counts.get(c) || 0) + 1);
+				for (const c of next) {
+					const cur = counts.get(c) || 0;
+					if (cur === 0 && !known.has(c)) unknownCount++;
+					counts.set(c, cur + 1);
+				}
 			}
 		}
 	};

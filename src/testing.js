@@ -19,6 +19,7 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
+import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
@@ -1301,7 +1302,7 @@ export async function createTestServer(input = {}) {
 	// Binary wire (0x03) capability accounting + topic-id assignment, mirroring
 	// production handler.js so the cap-gated binary publish path is exercised
 	// by createTestServer-based suites. Shared primitives live in ./src/runtime/wire.js.
-	const capCountsT = createCapCounts();
+	const capCountsT = createCapCounts(KNOWN_CAPABILITIES);
 	const gameFanoutSocketsT = new Set();
 
 	// Per-server wire-codec registry (capability -> codec), the in-process mirror of
@@ -3206,7 +3207,10 @@ export async function createTestServer(input = {}) {
 			} else {
 				wire = wireOrPrefix;
 			}
-			if (wire && typeof wire.capability === 'string') byCapabilityT.set(wire.capability, wire);
+			if (wire && typeof wire.capability === 'string') {
+				byCapabilityT.set(wire.capability, wire);
+				capCountsT.markKnown(wire.capability);
+			}
 			registerSharedCodecPrefixes(sharedTopicPrefixesT, wire, prefix);
 		},
 		relayPublishWire(topic, event, data, capability, seq, compress, epoch = null) {
@@ -5152,11 +5156,9 @@ export async function createTestServer(input = {}) {
 									ws.end(1008, 'Incompatible wire revision');
 									return;
 								}
-								const caps = new Set();
-								for (let i = 0; i < msg.caps.length; i++) {
-									if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
-								}
 								const helloUd = ws.getUserData();
+								if (!allowHelloFrame(helloUd, monotonicNow())) return;
+								const caps = filterHelloCaps(msg.caps, capCountsT, (c) => byCapabilityT.has(c), helloUd[WS_CAPS]);
 								capCountsT.adjust(helloUd[WS_CAPS], caps);
 								if (caps.has(GAME_FANOUT_CAP)) gameFanoutSocketsT.add(ws);
 								else gameFanoutSocketsT.delete(ws);

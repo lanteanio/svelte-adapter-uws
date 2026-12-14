@@ -1769,6 +1769,12 @@ export const WS_PLATFORM = Symbol.for('adapter-uws.ws.platform');
 export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 
 /**
+ * Per-connection hello-frame rate/lifetime budget slot. Prevents repeated
+ * `hello` renegotiations from thrashing process-global `capCounts`.
+ */
+export const WS_HELLO_RATE = Symbol.for('adapter-uws.ws.hello-rate');
+
+/**
  * Per-connection binary wire-id allocation for `0x03` topic frames.
  * The slot has `byName`, `next`, and an optional `hasGameDrop` flag. Each
  * `byName` value is a numeric wire id or `{ id, gameJson: true, firstDrop }`
@@ -1916,7 +1922,8 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_CONNECTION_PERMIT,
 	WS_INGRESS_BINDINGS,
 	WS_LEASE,
-	WS_CONTROL_BUDGET
+	WS_CONTROL_BUDGET,
+	WS_HELLO_RATE
 ]);
 
 const connectionSlotSet = new Set(CONNECTION_SLOTS);

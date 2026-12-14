@@ -7,6 +7,7 @@
 
 import { createSubscriberIndex } from './subscriber-index.js';
 import { createCapCounts } from '../wire.js';
+import { KNOWN_CAPABILITIES } from '../utils/hello-caps.js';
 import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
@@ -1051,7 +1052,7 @@ export const publishRateListeners = new Set();
 export const lastPublishWarnAt = new Map();
 
 /** Binary-wire (0x03) capability accounting + topic-id space, shared with the test/dev platforms via wire.js. */
-export const capCounts = createCapCounts();
+export const capCounts = createCapCounts(KNOWN_CAPABILITIES);
 
 /** Sockets currently advertising `game.fanout:1`, maintained beside `capCounts` so room checks scan only compact peers. @type {Set<any>} */
 export const gameFanoutSockets = new Set();

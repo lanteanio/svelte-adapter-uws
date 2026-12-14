@@ -280,6 +280,7 @@
 		"./src/runtime/utils/close-frame.js",
 		"./src/runtime/utils/delivery-authorization.js",
 		"./src/runtime/utils/egress-account.js",
+		"./src/runtime/utils/hello-caps.js",
 		"./src/runtime/utils/hook-boundary.js",
 		"./src/runtime/utils/hook-failure-diagnostic.js",
 		"./src/runtime/utils/memory-wall.js",

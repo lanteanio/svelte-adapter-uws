@@ -29,6 +29,7 @@ import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
+import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
@@ -5527,6 +5528,8 @@ export default function uws(options = {}) {
 						if (close === null) return;
 						res.statusCode = 401;
 						res.setHeader('content-type', 'text/plain');
+						const serializedCookies = cookies._serialize();
+						if (serializedCookies.length > 0) res.setHeader('set-cookie', serializedCookies);
 						closeBehind(close);
 						res.end('Unauthorized');
 						return;
@@ -6381,10 +6384,8 @@ export default function uws(options = {}) {
 									}
 									const ud = /** @type {any} */ (ws).__userData;
 									if (ud) {
-										const caps = new Set();
-										for (let i = 0; i < msg.caps.length; i++) {
-											if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
-										}
+										if (!allowHelloFrame(ud, monotonicNow())) return;
+										const caps = filterHelloCaps(msg.caps, null, null, ud[WS_CAPS]);
 										ud[WS_CAPS] = caps;
 										// Opt-in arm for internal flow control, mirroring
 										// the production handler. Only the first hello

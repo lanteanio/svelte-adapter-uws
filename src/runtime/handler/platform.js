@@ -2037,6 +2037,7 @@ export const platform = {
 			wire = wireOrPrefix;
 		}
 		_registerWireCodec(wire);
+		if (wire && typeof wire.capability === 'string') capCounts.markKnown(wire.capability);
 		registerSharedCodecPrefixes(sharedTopicPrefixes, wire, prefix);
 	},
 
