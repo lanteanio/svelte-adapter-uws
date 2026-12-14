@@ -1150,7 +1150,9 @@ export default function (opts = {}) {
 				},
 				external: [
 					// dependencies could have deep exports, so we need a regex
-					...Object.keys(pkg.dependencies || {}).map((d) => new RegExp(`^${d}(\\/.*)?$`)),
+					...Object.keys(pkg.dependencies || {}).map((d) =>
+						d.length === 0 ? /(?!)/ : new RegExp(`^${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\/.*)?$`)
+					),
 					// uWebSockets.js must stay external - it's a native addon
 					/^uWebSockets\.js$/,
 					/^svelte-adapter-uws\/internal\/native$/

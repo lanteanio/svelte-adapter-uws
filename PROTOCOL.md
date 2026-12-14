@@ -1025,7 +1025,7 @@ table is the formal registry of core and plugin ingress kinds:
 |---|---|---|---|
 | `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
 | `smooth.command:2` | 2 | string or `{key}` by default | Command batches, center updates, center clears and application-defined actions (section 6.5). |
-| `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
+| `game:1` | 1 | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
 | `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
 | `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
 

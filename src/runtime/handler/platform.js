@@ -299,10 +299,13 @@ function admitBatchEgress(messages, sharedRecipients) {
  * @param {string} topic
  * @param {string} envelope
  * @param {boolean} compress
+ * @param {ReturnType<typeof deliveryAuthorization.cache>} [cache]
  * @returns {boolean}
  */
-export function publishJsonFanout(topic, envelope, compress) {
-	return deliveryAuthorization.publish(app, wsConnections, topic, envelope, false, compress);
+export function publishJsonFanout(topic, envelope, compress, cache = null) {
+	return deliveryAuthorization.publish(
+		app, topicSubscribers.members(topic), topic, envelope, false, compress, topic, cache, wsConnections
+	);
 }
 
 function requestSocket(ws, event, data, options, topic) {
@@ -516,7 +519,9 @@ export const platform = {
 			}
 			// Serialize before stamping: a refused value must not consume a sequence
 			// number or raise the recovery watermark for a frame that never existed.
-			const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+			const preparedBody = preparedBatchBody(options);
+			const authSnap = preparedBody === undefined ? deliveryAuthorization.snapshot(data) : null;
+			const body = preparedBody ?? (envelopePrefix(topic, event) + envelopeData(data));
 			counters.publishCountWindow++;
 			const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 			if (seq !== null) {
@@ -530,7 +535,7 @@ export const platform = {
 			chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-			const result = publishJsonFanout(topic, envelope, compress);
+			const result = publishJsonFanout(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			counters.publishOutcomeHook?.(result);
 			let relayAdmitted = false;
 			if (relayed) {
@@ -588,7 +593,9 @@ export const platform = {
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+			const preparedBody = preparedBatchBody(options);
+			const authSnap = preparedBody === undefined ? deliveryAuthorization.snapshot(data) : null;
+			const body = preparedBody ?? (envelopePrefix(topic, event) + envelopeData(data));
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			if (wireOption != null) {
 				if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
@@ -601,7 +608,7 @@ export const platform = {
 			fatal(envelope.length > 0, 'envelope.empty', null);
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-			const result = publishJsonFanout(topic, envelope, compress);
+			const result = publishJsonFanout(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			counters.publishOutcomeHook?.(result);
 			if (wsDebug) {
 				console.log('[ws] deliverReceived topicRef=%s eventRef=%s bytes=%d delivered=%s',
@@ -824,7 +831,7 @@ export const platform = {
 						warnedLarge = true;
 						warnLargeBatchFrame(frame.length);
 					}
-					if (deliveryAuthorization.publish(app, wsConnections, fanoutTopic, frame, false, compressBatch)) result = true;
+					if (deliveryAuthorization.publish(app, topicSubscribers.members(fanoutTopic), fanoutTopic, frame, false, compressBatch, fanoutTopic, null, wsConnections)) result = true;
 				}
 				counters.publishOutcomeHook?.(result);
 			}
@@ -1051,6 +1058,7 @@ export const platform = {
 					}
 				}
 			}
+			const authSnap = preparedBody == null ? deliveryAuthorization.snapshot(data) : null;
 			// Serialize before stamping when the JSON form is needed: a value
 			// with no JSON form must not consume a seq, raise the recovery
 			// watermark or count as a publish.
@@ -1137,7 +1145,7 @@ export const platform = {
 					return false;
 				}
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, jsonEnv.length, chargeableBytes(jsonEnv, recipients));
-				const result = publishJsonFanout(topic, jsonEnv, compress);
+				const result = publishJsonFanout(topic, jsonEnv, compress, deliveryAuthorization.cache(jsonEnv, topic, event, authSnap));
 				counters.publishOutcomeHook?.(result);
 				let relayAdmitted = false;
 				if (relayed) {
@@ -1159,7 +1167,7 @@ export const platform = {
 					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
-					cache: deliveryAuthorization.cache()
+					cache: deliveryAuthorization.cache(envelope, topic, event, authSnap)
 				});
 				let relayAdmitted = false;
 				if (relayed) {
@@ -1187,7 +1195,7 @@ export const platform = {
 				let delivered = false;
 				const sendJsonFallback = (ws) => {
 					if (envelope === null && fallbackEnvelope() === null) return;
-					const jsonCache = envelopeCache ??= deliveryAuthorization.cache();
+					const jsonCache = envelopeCache ??= deliveryAuthorization.cache(envelope, topic, event, authSnap);
 					try { deliveryAuthorization.send(ws, envelope, false, compress, null, jsonCache); delivered = true; } catch { counters.closedWsAborts++; }
 				};
 				for (const ws of topicSubscribers.members(topic)) {
@@ -1356,7 +1364,7 @@ export const platform = {
 					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
-					cache: deliveryAuthorization.cache()
+					cache: deliveryAuthorization.cache(envelope, topic, event, authSnap)
 				});
 
 				let relayAdmitted = false;
@@ -1388,16 +1396,20 @@ export const platform = {
 						envelope !== null ? envelope.length : frameBytes,
 						frameBytes * binCount + jsonBytes);
 				}
+				const roomMembers = topicSubscribers.members(topic);
 				let binaryResult = false;
 				if (id !== undefined) {
 					const binFrame = epoch !== null
 						? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, payload)
 						: buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload);
-					binaryResult = deliveryAuthorization.publish(app, wsConnections, bin, binFrame, true, compress, topic);
+					binaryResult = deliveryAuthorization.publish(app, roomMembers, bin, binFrame, true, compress, topic, null, wsConnections);
 					counters.publishOutcomeHook?.(binaryResult);
 				}
+				const jsonCache = hasJsonCohort && envelope !== null
+					? deliveryAuthorization.cache(envelope, topic, event, authSnap)
+					: null;
 				const jsonResult = hasJsonCohort && envelope !== null
-					&& deliveryAuthorization.publish(app, wsConnections, json, envelope, false, compress);
+					&& deliveryAuthorization.publish(app, roomMembers, json, envelope, false, compress, topic, jsonCache, wsConnections);
 				counters.publishOutcomeHook?.(jsonResult);
 
 				let relayAdmitted = false;
@@ -1424,7 +1436,7 @@ export const platform = {
 				seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 				ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 				poison: poisonWireState, compress, counters,
-				cache: deliveryAuthorization.cache()
+				cache: envelope !== null ? deliveryAuthorization.cache(envelope, topic, event, authSnap) : deliveryAuthorization.cache()
 			});
 
 			let relayAdmitted = false;
@@ -2360,6 +2372,7 @@ export const platform = {
 	 */
 	sendTo(filter, topic, event, data, options) {
 		if (!checkSendFilter(filter, wsConnections)) return 0;
+		const authSnap = deliveryAuthorization.snapshot(data);
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		// Opt-in compression (default off): sendTo frames target a filtered
 		// recipient set and are often one-off, so the safe default is
@@ -2402,7 +2415,7 @@ export const platform = {
 			if (!admitPublishEgress(topic, egressTenant, 1, targets.length)) return 0;
 		}
 		let count = 0;
-		const envelopeCache = deliveryAuthorization.cache();
+		const envelopeCache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
 		const fanout = deliveryAuthorization.begin();
 		try {
 			for (const ws of targets) {
@@ -3166,6 +3179,7 @@ export const platform = {
 		}
 		// Serialized before the stamp: a value with no JSON form must not
 		// consume this room's seq.
+		const authSnap = deliveryAuthorization.snapshot(data);
 		const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
 		counters.publishCountWindow++;
 		const seq = stampSeqValue(undefined, topicSeqs, topic, seqBound);
@@ -3182,7 +3196,7 @@ export const platform = {
 		}
 
 		let delivered = 0;
-		const envelopeCache = deliveryAuthorization.cache();
+		const envelopeCache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
 		const fanout = deliveryAuthorization.begin();
 		try {
 			for (const ws of topicSubscribers.members(topic)) {
@@ -3605,7 +3619,7 @@ export const platform = {
 						warnedLarge = true;
 						warnLargeBatchFrame(frame.length);
 					}
-					if (deliveryAuthorization.publish(app, wsConnections, fanoutTopic, frame, false, compressBatch)) result = true;
+					if (deliveryAuthorization.publish(app, topicSubscribers.members(fanoutTopic), fanoutTopic, frame, false, compressBatch, fanoutTopic, null, wsConnections)) result = true;
 				}
 				counters.publishOutcomeHook?.(result);
 			}
@@ -3962,6 +3976,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	// before the stamp: if a compact recipient exists, stop early, encode once,
 	// and deliver in a direct live walk; if none exists, reuse the collected
 	// JSON targets so a JSON-only room never walks the membership twice.
+	const authSnap = captured === null ? deliveryAuthorization.snapshot(data) : null;
 	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
 	const members = topicSubscribers.members(topic);
 	const indexedMembers = Array.isArray(members);
@@ -4048,7 +4063,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 		let firstFrameId = -1;
 		let firstFrame = null;
 		let delivered = 0;
-		const envelopeCache = deliveryAuthorization.cache();
+		const envelopeCache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
 		const fanout = deliveryAuthorization.begin();
 		try {
 			if (jsonTargets !== null) {

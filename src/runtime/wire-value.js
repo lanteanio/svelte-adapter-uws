@@ -516,3 +516,16 @@ export function encodeValue(v) {
 export function decodeValue(bytes) {
 	return readValue(new ByteReader(bytes));
 }
+
+/**
+ * Decode a single value that must consume the entire byte buffer.
+ * Throws RangeError when unread trailing bytes remain.
+ * @param {Uint8Array} bytes
+ * @returns {any}
+ */
+export function decodeValueExact(bytes) {
+	const r = new ByteReader(bytes);
+	const v = readValue(r);
+	if (!r.done) throw new RangeError('wire-value: trailing bytes');
+	return v;
+}

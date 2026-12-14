@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-import { buildBinaryFrame, wireIdAnnounce } from '../src/runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, wireIdAnnounce } from '../src/runtime/wire.js';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
 import { isLivenessProbe, LIVENESS_CAP } from '../src/runtime/handler/liveness.js';
@@ -176,8 +176,9 @@ describe('client wire-id.cap dispatch and welcome metadata', () => {
 
 		// 1. Explicit cap 'game.fanout:1' bypasses prefix codec and decodes as compact game fan-out.
 		sock.deliver(wireIdAnnounce('__fe_explicit:room-game', 101, 'game.fanout:1'));
-		sock.deliver(binaryBuffer(0, 101, 1, encodeValue(['move', { x: 3 }])));
-		expect(gameEvents).toEqual([{ topic: '__fe_explicit:room-game', event: 'move', data: { x: 3 }, seq: 1 }]);
+		const gameFrame = buildBinaryGenerationFrame(1, 101, 1, 1, encodeValue(['move', { x: 3 }]));
+		sock.deliver(gameFrame.buffer.slice(gameFrame.byteOffset, gameFrame.byteOffset + gameFrame.byteLength));
+		expect(gameEvents).toEqual([{ topic: '__fe_explicit:room-game', event: 'move', data: { x: 3 }, seq: 1, epoch: 1 }]);
 		expect(codecSeen).toHaveLength(0);
 
 		// 2. Explicit cap matching secondary capabilities token routes to codec even without matching prefix.

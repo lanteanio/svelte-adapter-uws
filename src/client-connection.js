@@ -9,7 +9,7 @@
 import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
-import { decodeValue } from './runtime/wire-value.js';
+import { decodeValueExact } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -356,20 +356,21 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		return;
 	}
 	if (entry.dropUnknownCap) return;
-	// Compact game fan-out (PROTOCOL.md 6.7): a 0x04 frame for a
-	// known topic with NO prefix codec is the game lane's egress
-	// twin - the client advertised game.fanout:1 and the server
-	// sends binary only for negotiated caps, so by elimination
-	// this is a value-codec [event, data, id?] relay. Decode it
-	// and dispatch the same event, data and optional id as JSON.
+	// Compact game fan-out (PROTOCOL.md 6.7): must be a 0x04 frame (epoch present)
+	// with schemaVersion 1 carrying an exact value-codec [event, data] or [event, data, id] tuple.
+	if (parsed.epoch === undefined || parsed.schemaVersion !== 1) return;
 	let value;
-	try { value = decodeValue(parsed.payload); } catch { value = null; }
-	if (Array.isArray(value) && typeof value[0] === 'string') {
+	try { value = decodeValueExact(parsed.payload); } catch { value = null; }
+	if (Array.isArray(value) && (value.length === 2 || value.length === 3) && typeof value[0] === 'string' && value[0].length > 0) {
 		const out = { topic: entry.topic, event: value[0], data: value[1] };
-		if (value.length === 3) out.id = value[2];
+		if (value.length === 3) {
+			const id = value[2];
+			if (typeof id !== 'string' && !(typeof id === 'number' && Number.isFinite(id))) return;
+			out.id = id;
+		}
 		if (parsed.seq > 0) {
 			out.seq = parsed.seq;
-			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+			out.epoch = parsed.epoch;
 		}
 		deliver(out);
 	}

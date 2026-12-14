@@ -104,6 +104,7 @@ or look up an error in [Troubleshooting](./docs/troubleshooting.md).
 Use Node 22, 24 or 26 on a [supported platform](./docs/installation.md#adding-the-adapter).
 For the quick start use Node 22.17 or later on 22.x, or Node 24 or 26.
 The adapter supports SvelteKit 2 and 3, Svelte 5 and [Svelte 4](./docs/svelte-4.md).
+The browser client works in current Chromium, Firefox and WebKit browsers.
 
 ## Upgrading
 

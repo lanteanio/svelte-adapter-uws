@@ -30,6 +30,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
+import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
@@ -5105,6 +5106,9 @@ export default function uws(options = {}) {
 			registerGameIngress();
 			registerCursorMoveIngress();
 
+			/** @type {WeakMap<object, string>} */
+			const pendingUpgradeRequestIds = new WeakMap();
+
 			wss = new WebSocketServer({
 				noServer: true,
 				maxPayload: MAX_PAYLOAD_LENGTH_V,
@@ -5496,8 +5500,7 @@ export default function uws(options = {}) {
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
 				// Its prototype is the accepting instance's platform, which is how
 				// subscription checks through it find their owner.
-				const authPlatform = Object.create(authHandlers.instance?.platform ?? platform);
-				authPlatform.requestId = authRequestId;
+				const authPlatform = clonePlatform(authHandlers.instance?.platform ?? platform, authRequestId);
 				const event = {
 					request,
 					headers,
@@ -5955,7 +5958,7 @@ export default function uws(options = {}) {
 							|| req.socket?.remoteAddress
 							|| '';
 						const merged = { remoteAddress, .../** @type {any} */ (userData) };
-						merged[CARRY_REQUEST_ID] = wsRequestId;
+						pendingUpgradeRequestIds.set(ws, wsRequestId);
 						/** @type {any} */ (ws).__userData = merged;
 						wss.emit('connection', ws, req, upgradeHandlers.instance);
 					});
@@ -5977,7 +5980,11 @@ export default function uws(options = {}) {
 				});
 
 				const userData = /** @type {any} */ (ws).__userData || {};
-				const carriedRequestId = userData[CARRY_REQUEST_ID];
+				const carriedFromUpgrade = pendingUpgradeRequestIds.get(ws);
+				if (carriedFromUpgrade !== undefined) pendingUpgradeRequestIds.delete(ws);
+				const carriedRequestId = carriedFromUpgrade !== undefined
+					? carriedFromUpgrade
+					: (Object.hasOwn(userData, CARRY_REQUEST_ID) ? userData[CARRY_REQUEST_ID] : undefined);
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 				/** @type {ReturnType<typeof wrapWebSocket>} */
 				let wrapped;
@@ -5994,10 +6001,13 @@ export default function uws(options = {}) {
 					// so an accessor on the prototype chain cannot swallow the write.
 					declareConnectionSlots(userData);
 					userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-					// Promote the upgrade-time requestId into a per-connection
-					// platform clone (parity with the production handler).
+					// Promote the upgrade-time requestId into a monomorphic
+					// per-connection platform clone (parity with production).
 					// The accepting instance's platform as prototype names its owner.
-					const wsPlatform = Object.create(accepting?.platform ?? platform);
+					const wsPlatform = clonePlatform(
+						accepting?.platform ?? platform,
+						typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID()
+					);
 					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 						if (ws.readyState !== 1) return null;
 						subscriptions.get(ws)?.delete(topic);
@@ -6005,9 +6015,10 @@ export default function uws(options = {}) {
 					};
 					wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
 						dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
-					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
 					userData[WS_PLATFORM] = wsPlatform;
-					delete userData[CARRY_REQUEST_ID];
+					if (carriedFromUpgrade === undefined && Object.hasOwn(userData, CARRY_REQUEST_ID)) {
+						delete userData[CARRY_REQUEST_ID];
+					}
 					// Attribution parity with the production handler: resolved once,
 					// before the app open hook, fail-closed. Dev must refuse exactly the
 					// resolver production refuses, or the failure ships unseen.

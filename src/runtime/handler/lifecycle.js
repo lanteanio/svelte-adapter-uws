@@ -971,7 +971,7 @@ export function relayPublishBatched(events, compress) {
 	try {
 		let delivered = false;
 		for (const frame of frames) {
-			if (deliveryAuthorization.publish(app, wsConnections, fanoutTopic, frame, false, compressBatch)) delivered = true;
+			if (deliveryAuthorization.publish(app, topicSubscribers.members(fanoutTopic), fanoutTopic, frame, false, compressBatch, fanoutTopic, null, wsConnections)) delivered = true;
 		}
 		counters.publishOutcomeHook?.(delivered);
 	} finally {

@@ -15,6 +15,7 @@ import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
+import { clonePlatform } from '../utils/platform-clone.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
@@ -734,11 +735,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 
 		// Per-request platform: same surface as the shared platform (publish,
 		// pressure, connections, etc.) plus a unique requestId for structured
-		// logging. Object.create keeps the live-getters intact via the
-		// prototype chain - a flat spread would freeze `connections` and
-		// `pressure` to their snapshot value at clone time.
-		const requestPlatform = Object.create(platform);
-		requestPlatform.requestId = requestId;
+		// logging. Cached constructor clones share one V8 hidden class while
+		// keeping live-getters intact via the prototype chain.
+		const requestPlatform = clonePlatform(platform, requestId);
 
 		// Dedup: concurrent uncredentialed GETs for the same key may share one
 		// render. A request leads a render others may wait for only when a

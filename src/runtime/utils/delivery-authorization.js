@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
@@ -111,6 +112,54 @@ function reportFailed(ws, reason, error, closeCode) {
 			error: failureDetail(reason, error)
 		}
 	});
+}
+
+const UNSNAPSHOTTABLE = Symbol('delivery-auth-unsnapshottable');
+const MAX_SNAPSHOT_DEPTH = 8;
+const MAX_SNAPSHOT_KEYS = 32;
+
+class AuthSnapshot {
+	/** @param {unknown} value */
+	constructor(value) {
+		this.value = value;
+	}
+}
+
+/**
+ * Snapshot a plain JSON-safe value into a detached copy before serialization so
+ * authorized text fan-outs can skip `JSON.parse(payload)` without TOCTOU or
+ * `toJSON`/getter/Proxy divergence. Anything outside the fast plain-value set
+ * returns `UNSNAPSHOTTABLE` and falls back to `JSON.parse(payload)` once.
+ * @param {unknown} value
+ * @param {number} depth
+ * @returns {unknown}
+ */
+function snapshotValue(value, depth) {
+	if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (typeof value !== 'object' || depth >= MAX_SNAPSHOT_DEPTH) return UNSNAPSHOTTABLE;
+	if (Array.isArray(value) || types.isProxy(value)) return UNSNAPSHOTTABLE;
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return UNSNAPSHOTTABLE;
+	if (proto === Object.prototype && Object.prototype.toJSON !== undefined) return UNSNAPSHOTTABLE;
+	const keys = Object.keys(value);
+	if (keys.length > MAX_SNAPSHOT_KEYS) return UNSNAPSHOTTABLE;
+	/** @type {Record<string, unknown>} */
+	const out = {};
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		if (k === '__proto__' || k === 'toJSON') return UNSNAPSHOTTABLE;
+		const desc = Object.getOwnPropertyDescriptor(value, k);
+		if (!desc || !('value' in desc)) return UNSNAPSHOTTABLE;
+		const raw = desc.value;
+		if (raw === undefined || typeof raw === 'function' || typeof raw === 'symbol' || typeof raw === 'bigint') {
+			return UNSNAPSHOTTABLE;
+		}
+		const snap = snapshotValue(raw, depth + 1);
+		if (snap === UNSNAPSHOTTABLE) return UNSNAPSHOTTABLE;
+		out[k] = snap;
+	}
+	return out;
 }
 
 // One logical message as the policy sees it, frozen: the same object is shown
@@ -632,20 +681,37 @@ export function createDeliveryAuthorization(surface = {}) {
 
 	// Each local subscriber admitted separately, corked, sharing one parse. Like
 	// the native publish, the answer is whether the topic had a subscriber,
-	// whatever each send returned.
-	function walk(connections, topic, payload, binary, compress, logicalTopic) {
-		const cache = { payload: undefined, messages: null };
+	// whatever each send returned. When `connections` is a room-indexed list and
+	// fewer sockets matched than `expectedCount` (e.g. a raw native `ws.subscribe`
+	// bypassed the logical index), scan `fallbackConnections` once for any
+	// unvisited subscribers without double-delivering.
+	function walk(connections, topic, payload, binary, compress, logicalTopic, initCache, expectedCount, fallbackConnections) {
+		const cache = initCache ?? { payload: undefined, messages: null };
 		const deliver = (ws) => admit(ws, APPLICATION, payload, binary, compress, logicalTopic, cache, null);
 		let accepted = false;
+		let matched = 0;
 		for (const socket of connections) {
 			if (isClosePending(socket)) continue;
 			try {
 				// A closed socket throws here, as it would from the native publish walk.
 				if (!socket.isSubscribed(topic)) continue;
+				matched++;
 				if (typeof socket.cork === 'function') socket.cork(() => { deliver(socket); });
 				else deliver(socket);
 				accepted = true;
 			} catch {}
+		}
+		if (fallbackConnections !== null && fallbackConnections !== connections && matched < expectedCount) {
+			const visited = new Set(connections);
+			for (const socket of fallbackConnections) {
+				if (visited.has(socket) || isClosePending(socket)) continue;
+				try {
+					if (!socket.isSubscribed(topic)) continue;
+					if (typeof socket.cork === 'function') socket.cork(() => { deliver(socket); });
+					else deliver(socket);
+					accepted = true;
+				} catch {}
+			}
 		}
 		return accepted;
 	}
@@ -765,11 +831,32 @@ export function createDeliveryAuthorization(surface = {}) {
 		},
 
 		/**
-		 * A parse cache for one payload sent to many sockets, or null without a
-		 * policy. Pass the same cache with every send of that payload.
+		 * Capture a detached snapshot of `data` before serialization so a
+		 * pre-populated `cache()` can skip `JSON.parse(payload)` on authorized
+		 * text deliveries. Single-branch no-op when no policy is installed.
 		 */
-		cache() {
-			return authorize === null ? null : { payload: undefined, messages: null };
+		snapshot(data) {
+			if (authorize === null) return null;
+			const root = data === undefined ? null : data;
+			const snap = snapshotValue(root, 0);
+			return snap === UNSNAPSHOTTABLE ? null : new AuthSnapshot(snap);
+		},
+
+		/**
+		 * A parse cache for one payload sent to many sockets, or null without a
+		 * policy. Pass the same cache with every send of that payload. When
+		 * given `(payload, topic, event, snap)` from `snapshot()`, pre-populates
+		 * the parsed delivery message so `JSON.parse(payload)` is skipped.
+		 */
+		cache(payload, topic, event, snap) {
+			if (authorize === null) return null;
+			if (payload !== undefined && typeof topic === 'string' && snap instanceof AuthSnapshot) {
+				return {
+					payload,
+					messages: Object.freeze([message(topic, event ?? null, snap.value, false)])
+				};
+			}
+			return { payload: undefined, messages: null };
 		},
 
 		/**
@@ -866,18 +953,26 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * Publish one frame to a native topic. With a policy each local
 		 * subscriber is admitted separately, corked, sharing one parse;
 		 * `logicalTopic` names a binary frame's application topic when the
-		 * native topic is internal. A publish a policy issues runs after the
-		 * operation being decided.
+		 * native topic is internal. An optional pre-populated `cache` skips
+		 * `JSON.parse(payload)`, and `fallbackConnections` catches raw native
+		 * subscriptions if `connections` is a room-indexed list whose matches
+		 * fall short of `app.numSubscribers(topic)`. A publish a policy issues
+		 * runs after the operation being decided.
 		 */
-		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic) {
+		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null, fallbackConnections = null) {
 			if (authorize === null) return app.publish(topic, payload, binary, compress);
-			if (app.numSubscribers(topic) === 0) return false;
+			const expected = app.numSubscribers(topic);
+			if (expected === 0) return false;
 			if (inPolicy > 0) {
-				defer(() => walk(connections, topic, payload, binary, compress, logicalTopic));
+				defer(() => {
+					const liveExpected = app.numSubscribers(topic);
+					if (liveExpected === 0) return;
+					walk(fallbackConnections ?? connections, topic, payload, binary, compress, logicalTopic, cache, liveExpected, null);
+				});
 				return true;
 			}
 			enter();
-			try { return walk(connections, topic, payload, binary, compress, logicalTopic); }
+			try { return walk(connections, topic, payload, binary, compress, logicalTopic, cache, expected, fallbackConnections); }
 			finally { leave(); }
 		},
 

@@ -1,0 +1,330 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import WebSocket from 'ws';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { encodeValue, decodeValueExact } from '../src/runtime/wire-value.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame } from '../src/runtime/wire.js';
+import { decodeGameFrame, GAME_INGRESS_SCHEMA_VERSION } from '../src/runtime/handler/game-ingress.js';
+import { readBinaryFrame } from '../src/client-connection.js';
+import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
+import { clonePlatform } from '../src/runtime/utils/platform-clone.js';
+import { createMessageAdmission } from '../src/runtime/utils/message-admission.js';
+import {
+	CARRY_REQUEST_ID,
+	CARRY_TRACE_CONTEXT,
+	observeSubscriptionRemovals,
+	accountClosedLogicalSubscriptions,
+	WS_SUBSCRIPTIONS
+} from '../src/runtime/utils/ws-symbols.js';
+import { createTestServer } from '../src/testing.js';
+
+describe('protocol, delivery authorization, V8 hidden classes, and packaging', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	describe('strict game:1 and game.fanout:1 framing', () => {
+		it('decodeValueExact rejects trailing bytes and accepts exact values', () => {
+			const exact = encodeValue(['move', { x: 1 }]);
+			expect(decodeValueExact(exact)).toEqual(['move', { x: 1 }]);
+			const withTrailing = new Uint8Array(exact.length + 1);
+			withTrailing.set(exact);
+			withTrailing[exact.length] = 0x00;
+			expect(() => decodeValueExact(withTrailing)).toThrow(RangeError);
+		});
+
+		it('decodeGameFrame enforces schemaVersion 1, exact bytes, and 2/3-tuple arity', () => {
+			const pair = encodeValue(['move', { x: 1 }]);
+			const triple = encodeValue(['move', { x: 1 }, 7]);
+			expect(decodeGameFrame(pair, 1)).toEqual({ event: 'move', data: { x: 1 }, id: undefined });
+			expect(decodeGameFrame(triple, 1)).toEqual({ event: 'move', data: { x: 1 }, id: 7 });
+
+			// Wrong schemaVersion or trailing bytes -> silent drop (null).
+			expect(decodeGameFrame(pair, 0)).toBeNull();
+			expect(decodeGameFrame(pair, 2)).toBeNull();
+			const trailing = new Uint8Array(pair.length + 1);
+			trailing.set(pair);
+			expect(decodeGameFrame(trailing, 1)).toBeNull();
+
+			// Wrong tuple arity -> event: undefined so routeGameFrame sends INVALID / FORBIDDEN.
+			expect(decodeGameFrame(encodeValue(['only-one']), 1)).toEqual({
+				event: undefined,
+				data: undefined,
+				id: undefined
+			});
+			expect(decodeGameFrame(encodeValue(['a', 1, 2, 3]), 1)).toEqual({
+				event: undefined,
+				data: undefined,
+				id: undefined
+			});
+		});
+
+		it('routes game:1 ingress wrong arity to INVALID/FORBIDDEN and silently drops wrong schemaVersion or trailing bytes', async () => {
+			const srv = await createTestServer({
+				handler: {
+					message(ws, { msg, platform }) {
+						if (msg?.type === 'grant') platform.grantPublish(ws, 'arena:1');
+						if (msg?.type === 'revoke') platform.revokePublish(ws);
+					}
+				},
+				authorizeWireSubscribe: false
+			});
+			try {
+				const ws = new WebSocket(srv.wsUrl);
+				const msgs = [];
+				ws.on('message', (data, isBinary) => {
+					if (!isBinary) msgs.push(JSON.parse(data.toString()));
+				});
+				await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+				ws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));
+				ws.send(JSON.stringify({ type: 'ingress-bind', id: 1, kind: 'game:1' }));
+				await new Promise((r) => setTimeout(r, 40));
+
+				// Ungranted wrong-arity tuple -> FORBIDDEN.
+				ws.send(Buffer.from(buildBinaryFrame(GAME_INGRESS_SCHEMA_VERSION, 1, 1, encodeValue(['solo']))));
+				await new Promise((r) => setTimeout(r, 30));
+				expect(msgs.some((m) => m.type === 'game-denied' && m.reason === 'FORBIDDEN')).toBe(true);
+
+				// Granted wrong-arity tuple -> INVALID; wrong schemaVersion and trailing bytes -> silent drop.
+				msgs.length = 0;
+				ws.send(JSON.stringify({ type: 'grant' }));
+				await new Promise((r) => setTimeout(r, 30));
+
+				const validPayload = encodeValue(['step', 1]);
+				const trailingPayload = new Uint8Array(validPayload.length + 1);
+				trailingPayload.set(validPayload);
+				ws.send(Buffer.from(buildBinaryFrame(2, 1, 2, validPayload)));
+				ws.send(Buffer.from(buildBinaryFrame(1, 1, 3, trailingPayload)));
+				await new Promise((r) => setTimeout(r, 30));
+				expect(msgs.filter((m) => m.type === 'game-denied')).toHaveLength(0);
+
+				ws.send(Buffer.from(buildBinaryFrame(1, 1, 4, encodeValue(['a', 1, 2, 3]))));
+				await new Promise((r) => setTimeout(r, 30));
+				expect(msgs.some((m) => m.type === 'game-denied' && m.reason === 'INVALID')).toBe(true);
+				ws.close();
+			} finally {
+				await srv.close();
+			}
+		});
+
+		it('readBinaryFrame enforces 0x04 epoch, schemaVersion 1, exact bytes, arity, and id validity for game.fanout:1', () => {
+			const wireIds = new Map([[7, { topic: 'arena:1', cap: 'game.fanout:1', codecVersion: -1, match: null, dropUnknownCap: false }]]);
+			const delivered = [];
+			const toBuf = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+			const deliver = (ev) => delivered.push(ev);
+			const codecFrame = () => {};
+
+			// Valid 0x04 schemaVersion 1 2-tuple and 3-tuple.
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 1, 42, encodeValue(['move', { x: 1 }]))), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 2, 42, encodeValue(['move', { x: 2 }, 'id-2']))), false, deliver, codecFrame);
+			expect(delivered).toEqual([
+				{ topic: 'arena:1', event: 'move', data: { x: 1 }, seq: 1, epoch: 42 },
+				{ topic: 'arena:1', event: 'move', data: { x: 2 }, id: 'id-2', seq: 2, epoch: 42 }
+			]);
+
+			delivered.length = 0;
+			const good = encodeValue(['move', { x: 3 }]);
+			const trailing = new Uint8Array(good.length + 1);
+			trailing.set(good);
+
+			// Rejected: 0x03 (no epoch), schemaVersion 0 / 2, trailing bytes, arity 1 / 4, empty event, invalid id.
+			readBinaryFrame(wireIds, toBuf(buildBinaryFrame(1, 7, 3, good)), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(0, 7, 3, 42, good)), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(2, 7, 3, 42, good)), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 3, 42, trailing)), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 3, 42, encodeValue(['only']))), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 3, 42, encodeValue(['a', 1, 2, 3]))), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 3, 42, encodeValue(['', 1]))), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 3, 42, encodeValue(['move', 1, { bad: true }]))), false, deliver, codecFrame);
+			expect(delivered).toHaveLength(0);
+		});
+	});
+
+	describe('delivery authorization room-indexed broadcast and snapshot cache', () => {
+		function fakeSocket(id, topics) {
+			let subChecks = 0;
+			const sent = [];
+			return {
+				id,
+				get subChecks() { return subChecks; },
+				sent,
+				isSubscribed(t) { subChecks++; return topics.has(t); },
+				getBufferedAmount() { return 0; },
+				cork(fn) { fn(); },
+				send(payload) { sent.push(payload); return 1; },
+				end() {}
+			};
+		}
+
+		it('scans only indexed room members when matched === numSubscribers and falls back cleanly for raw native subscribers', () => {
+			const gate = createDeliveryAuthorization();
+			gate.configure(() => true);
+			const roomA = fakeSocket('a', new Set(['room:1']));
+			const bystander = fakeSocket('b', new Set(['room:2']));
+			const rawNative = fakeSocket('raw', new Set(['room:1']));
+			const allSockets = new Set([roomA, bystander, rawNative]);
+			const indexedRoom = [roomA];
+			const env = JSON.stringify({ topic: 'room:1', event: 'msg', data: { n: 1 } });
+
+			// Case 1: numSubscribers matches indexed count -> bystander is never probed.
+			const appExact = { numSubscribers: () => 1, publish: () => true };
+			expect(gate.publish(appExact, indexedRoom, 'room:1', env, false, false, 'room:1', null, allSockets)).toBe(true);
+			expect(roomA.subChecks).toBe(1);
+			expect(bystander.subChecks).toBe(0);
+			expect(roomA.sent).toHaveLength(1);
+
+			// Case 2: raw native subscriber bypassed index (numSubscribers = 2 > matched 1) -> fallback delivers once without double-sending roomA.
+			const appWithRaw = { numSubscribers: () => 2, publish: () => true };
+			expect(gate.publish(appWithRaw, indexedRoom, 'room:1', env, false, false, 'room:1', null, allSockets)).toBe(true);
+			expect(roomA.sent).toHaveLength(2);
+			expect(rawNative.sent).toHaveLength(1);
+			expect(bystander.sent).toHaveLength(0);
+		});
+
+		it('skips JSON.parse with pre-populated snapshot cache while detaching mutations and falling back on exotic values', () => {
+			const gate = createDeliveryAuthorization();
+			const seen = [];
+			gate.configure((_ws, delivery) => { seen.push(delivery.data); return true; });
+			const ws = fakeSocket('s1', new Set(['room:1']));
+			const app = { numSubscribers: () => 1, publish: () => true };
+
+			const parseSpy = vi.spyOn(JSON, 'parse');
+			const plain = { count: 1, nested: { ok: true } };
+			const snap = gate.snapshot(plain);
+			const env = JSON.stringify({ topic: 'room:1', event: 'inc', data: plain });
+			// Mutate caller object after snapshot: policy must still see snapshot value.
+			plain.count = 999;
+			plain.nested.ok = false;
+			const cache = gate.cache(env, 'room:1', 'inc', snap);
+			gate.publish(app, [ws], 'room:1', env, false, false, 'room:1', cache, null);
+			expect(parseSpy).toHaveBeenCalledTimes(0);
+			expect(seen[0]).toEqual({ count: 1, nested: { ok: true } });
+
+			// Exotic values (toJSON, getters, Proxies, arrays, Date) bail out to JSON.parse once.
+			expect(gate.snapshot({ toJSON() { return 1; } })).toBeNull();
+			expect(gate.snapshot({ get x() { return 1; } })).toBeNull();
+			expect(gate.snapshot(new Proxy({ a: 1 }, {}))).toBeNull();
+			expect(gate.snapshot([1, 2])).toBeNull();
+			expect(gate.snapshot(new Date())).toBeNull();
+
+			const toJsonObj = { toJSON() { return { serialized: true }; } };
+			const env2 = JSON.stringify({ topic: 'room:1', event: 'exotic', data: toJsonObj });
+			const cache2 = gate.cache(env2, 'room:1', 'exotic', gate.snapshot(toJsonObj));
+			gate.publish(app, [ws], 'room:1', env2, false, false, 'room:1', cache2, null);
+			expect(parseSpy).toHaveBeenCalledTimes(1);
+			expect(seen[1]).toEqual({ serialized: true });
+		});
+	});
+
+	describe('V8 hidden classes, fast userData, and monomorphic message admission', () => {
+		it('clonePlatform preserves prototype live getters, requestId, non-enumerable connectionTraceContext, and one shared V8 Map', () => {
+			let liveCount = 1;
+			const base = {
+				get connections() { return liveCount; },
+				publish() { return true; }
+			};
+			const c1 = clonePlatform(base, 'req-1');
+			const c2 = clonePlatform(base, 'req-2');
+			const c3 = clonePlatform(base, 'req-3', { traceparent: '00-aaa-bbb-01' });
+
+			expect(Object.getPrototypeOf(c1)).toBe(base);
+			expect(c1.constructor).toBe(c2.constructor);
+			expect(c1.requestId).toBe('req-1');
+			expect(c2.requestId).toBe('req-2');
+			liveCount = 5;
+			expect(c1.connections).toBe(5);
+			expect(c1.connectionTraceContext).toBeNull();
+			expect(c3.connectionTraceContext).toEqual({ traceparent: '00-aaa-bbb-01' });
+			expect(Object.keys(c1)).toEqual(['requestId']);
+			expect(Object.keys(c3)).toEqual(['requestId']);
+		});
+
+		it('keeps userData free of carry symbols on live upgrades and verifies V8 fast properties + monomorphic maps', async () => {
+			let openedUserData = null;
+			const srv = await createTestServer({
+				handler: {
+					open(ws) { openedUserData = ws.getUserData(); }
+				},
+				upgradeAdmission: { maxConnections: 10 },
+				authorizeWireSubscribe: false
+			});
+			try {
+				const ws = new WebSocket(srv.wsUrl);
+				await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+				await new Promise((r) => setTimeout(r, 30));
+				expect(openedUserData).not.toBeNull();
+				const syms = Object.getOwnPropertySymbols(openedUserData);
+				expect(syms).not.toContain(CARRY_REQUEST_ID);
+				expect(syms).not.toContain(CARRY_TRACE_CONTEXT);
+				ws.close();
+			} finally {
+				await srv.close();
+			}
+
+			// Verify with V8 native intrinsics that clonePlatform, AdmissionDecision, and
+			// LogicalSubscriptionSet after observer cleanup keep fast properties and shared Maps.
+			const probe = `
+				import { clonePlatform } from './src/runtime/utils/platform-clone.js';
+				import { createMessageAdmission } from './src/runtime/utils/message-admission.js';
+				import { observeSubscriptionRemovals, accountClosedLogicalSubscriptions, WS_SUBSCRIPTIONS } from './src/runtime/utils/ws-symbols.js';
+				import { LogicalSubscriptionSet } from './src/runtime/utils/subscription-topics.js';
+
+				const base = { a: 1 };
+				const p1 = clonePlatform(base, 'r1');
+				const p2 = clonePlatform(base, 'r2');
+				if (!%HaveSameMap(p1, p2) || !%HasFastProperties(p1)) process.exit(2);
+
+				const gate = createMessageAdmission({ perConnectionRate: 2, perConnectionConcurrent: 1, maxQueue: 2 }, () => 1000);
+				const sock = {};
+				const d1 = gate.enter(sock);
+				const d2 = gate.enter(sock);
+				const d3 = gate.enter(sock);
+				if (!%HaveSameMap(d1, d2) || !%HaveSameMap(d1, d3)) process.exit(3);
+				d1.release();
+
+				const subs = new LogicalSubscriptionSet();
+				const ws = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }) };
+				const stop = observeSubscriptionRemovals(ws, () => {});
+				stop();
+				if (!%HasFastProperties(subs)) process.exit(4);
+				accountClosedLogicalSubscriptions(subs);
+				if (!%HasFastProperties(subs)) process.exit(5);
+			`;
+			execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe], {
+				cwd: new URL('..', import.meta.url),
+				stdio: 'pipe'
+			});
+		});
+
+		it('messageAdmission release() is idempotent and refills buckets in place', () => {
+			let t = 1000;
+			const gate = createMessageAdmission({ perConnectionRate: 2, rateWindowMs: 1000 }, () => t);
+			const ws = {};
+			const d1 = gate.enter(ws);
+			expect(d1.ok).toBe(true);
+			d1.release();
+			d1.release(); // idempotent
+			expect(gate.active).toBe(0);
+			const d2 = gate.enter(ws);
+			expect(d2.ok).toBe(true);
+			d2.release();
+			const d3 = gate.enter(ws);
+			expect(d3.ok).toBe(false);
+			expect(d3.reason).toBe('rate_limit');
+			t += 600;
+			const d4 = gate.enter(ws);
+			expect(d4.ok).toBe(true);
+			d4.release();
+		});
+	});
+
+	describe('packaging hygiene and README browser support note', () => {
+		it('removes orphaned peerDependenciesMeta["uWebSockets.js"] and documents browser support in README', () => {
+			const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+			expect(pkg.peerDependenciesMeta?.['uWebSockets.js']).toBeUndefined();
+			const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+			expect(readme).toContain('Chromium, Firefox and WebKit');
+			expect(readme).not.toMatch(/tested in Safari/i);
+		});
+	});
+});

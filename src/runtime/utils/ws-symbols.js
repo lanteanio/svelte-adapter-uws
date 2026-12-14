@@ -770,7 +770,7 @@ function attachSubscriptionRemovalListener(subscriptions, listener) {
 		stopped = true;
 		listeners.delete(entry);
 		if (!listeners.size && Object.hasOwn(subscriptions, REMOVAL_LISTENERS) && subscriptions[REMOVAL_LISTENERS] === listeners) {
-			delete subscriptions[REMOVAL_LISTENERS];
+			subscriptions[REMOVAL_LISTENERS] = undefined;
 		}
 	};
 }
@@ -887,7 +887,7 @@ export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
 		}
 	} else {
 		if (early.t0 !== undefined && !checkOne(early.t0, early.r0)) {
-			delete subs[EARLY_WIRE];
+			subs[EARLY_WIRE] = undefined;
 			return;
 		}
 		if (early.map !== null) {
@@ -898,7 +898,7 @@ export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
 			checkOne(early.t1, early.r1);
 		}
 	}
-	delete subs[EARLY_WIRE];
+	subs[EARLY_WIRE] = undefined;
 }
 
 /**
@@ -1007,7 +1007,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set) {
-		delete subscriptions[REMOVAL_LISTENERS];
+		subscriptions[REMOVAL_LISTENERS] = undefined;
 		for (const listener of [...listeners]) {
 			if (!listeners.has(listener)) continue;
 			try { listener(null); } catch { /* listener failure must not abort close teardown or siblings */ }

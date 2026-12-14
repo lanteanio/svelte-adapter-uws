@@ -79,24 +79,68 @@ export function normalizeMessageAdmission(input, prefix = 'messageAdmission') {
 	return Object.freeze(normalized);
 }
 
-function refill(bucket, capacity, windowMs, at) {
-	if (bucket === null) return { tokens: capacity, updatedAt: at };
+function computeRefilledTokens(bucket, capacity, windowMs, at) {
+	if (bucket === null) return capacity;
 	const elapsed = Math.max(0, at - bucket.updatedAt);
-	return {
-		tokens: Math.min(capacity, bucket.tokens + elapsed * capacity / windowMs),
-		updatedAt: at
-	};
+	return Math.min(capacity, bucket.tokens + elapsed * capacity / windowMs);
 }
 
-function rateRejection(scope, bucket, capacity, windowMs, cost = 1) {
+function commitBucket(bucket, tokens, at) {
+	if (bucket === null) return { tokens, updatedAt: at };
+	bucket.tokens = tokens;
+	bucket.updatedAt = at;
+	return bucket;
+}
+
+class AdmissionDecision {
+	/**
+	 * @param {boolean | null} ok
+	 * @param {string | undefined} reason
+	 * @param {string | undefined} scope
+	 * @param {number | undefined} retryAfterMs
+	 * @param {boolean | undefined} queued
+	 * @param {Promise<AdmissionDecision> | undefined} wait
+	 * @param {any} state
+	 * @param {((state: any) => void) | undefined} onRelease
+	 */
+	constructor(ok, reason, scope, retryAfterMs, queued, wait, state, onRelease) {
+		this.ok = ok;
+		this.reason = reason;
+		this.scope = scope;
+		this.retryAfterMs = retryAfterMs;
+		this.queued = queued;
+		this.wait = wait;
+		this._state = state;
+		this._onRelease = onRelease;
+	}
+
+	release() {
+		const fn = this._onRelease;
+		if (fn === undefined) return;
+		this._onRelease = undefined;
+		const state = this._state;
+		this._state = undefined;
+		fn(state);
+	}
+}
+
+function rateRejection(scope, tokens, capacity, windowMs, cost = 1) {
 	// A cost above the whole capacity can never be afforded; the delay until
 	// the bucket is FULL is the honest floor of "not before then".
-	return {
-		ok: false,
-		reason: 'rate_limit',
+	return new AdmissionDecision(
+		false,
+		'rate_limit',
 		scope,
-		retryAfterMs: Math.max(1, Math.ceil((Math.min(cost, capacity) - bucket.tokens) * windowMs / capacity))
-	};
+		Math.max(1, Math.ceil((Math.min(cost, capacity) - tokens) * windowMs / capacity)),
+		undefined,
+		undefined,
+		undefined,
+		undefined
+	);
+}
+
+function rejectDecision(reason, scope) {
+	return new AdmissionDecision(false, reason, scope, undefined, undefined, undefined, undefined, undefined);
 }
 
 /**
@@ -134,20 +178,15 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 	const canStart = (state) =>
 		(config.globalConcurrent === 0 || active < config.globalConcurrent) &&
 		(config.perConnectionConcurrent === 0 || state.active < config.perConnectionConcurrent);
+	const releaseState = (state) => {
+		active--;
+		state.active--;
+		drain();
+	};
 	const permit = (state) => {
 		active++;
 		state.active++;
-		let released = false;
-		return {
-			ok: true,
-			release() {
-				if (released) return;
-				released = true;
-				active--;
-				state.active--;
-				drain();
-			}
-		};
+		return new AdmissionDecision(true, undefined, undefined, undefined, undefined, undefined, state, releaseState);
 	};
 	const blockedScope = (state) =>
 		config.perConnectionConcurrent > 0 && state.active >= config.perConnectionConcurrent
@@ -183,72 +222,60 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 		enter(ws, bytes = 0) {
 			if (!enabled) return permit(stateFor(ws));
 			const state = stateFor(ws);
-			if (state.closed) return { ok: false, reason: 'connection_closed', scope: 'connection' };
+			if (state.closed) return rejectDecision('connection_closed', 'connection');
 
 			const at = clock();
 			const cost = bytes > 0 ? bytes : 0;
 			// Every rate lane is CHECKED before any is CHARGED, so a frame refused
 			// by a later lane leaves the earlier buckets untouched.
-			let nextConnectionBucket = null;
-			let nextGlobalBucket = null;
-			let nextConnectionBytes = null;
-			let nextGlobalBytes = null;
+			let connTokens = -1;
+			let globalTokens = -1;
+			let connBytesTokens = -1;
+			let globalBytesTokens = -1;
 			if (config.perConnectionRate > 0) {
-				nextConnectionBucket = refill(state.rate, config.perConnectionRate, config.rateWindowMs, at);
-				if (nextConnectionBucket.tokens < 1) {
-					state.rate = nextConnectionBucket;
-					return rateRejection('connection', nextConnectionBucket, config.perConnectionRate, config.rateWindowMs);
+				connTokens = computeRefilledTokens(state.rate, config.perConnectionRate, config.rateWindowMs, at);
+				if (connTokens < 1) {
+					state.rate = commitBucket(state.rate, connTokens, at);
+					return rateRejection('connection', connTokens, config.perConnectionRate, config.rateWindowMs);
 				}
 			}
 			if (config.globalRate > 0) {
-				nextGlobalBucket = refill(globalBucket, config.globalRate, config.rateWindowMs, at);
-				if (nextGlobalBucket.tokens < 1) {
-					globalBucket = nextGlobalBucket;
-					return rateRejection('global', nextGlobalBucket, config.globalRate, config.rateWindowMs);
+				globalTokens = computeRefilledTokens(globalBucket, config.globalRate, config.rateWindowMs, at);
+				if (globalTokens < 1) {
+					globalBucket = commitBucket(globalBucket, globalTokens, at);
+					return rateRejection('global', globalTokens, config.globalRate, config.rateWindowMs);
 				}
 			}
 			if (cost > 0 && config.perConnectionBytesRate > 0) {
-				nextConnectionBytes = refill(state.bytes, config.perConnectionBytesRate, config.rateWindowMs, at);
-				if (nextConnectionBytes.tokens < cost) {
-					state.bytes = nextConnectionBytes;
-					return rateRejection('connection', nextConnectionBytes, config.perConnectionBytesRate, config.rateWindowMs, cost);
+				connBytesTokens = computeRefilledTokens(state.bytes, config.perConnectionBytesRate, config.rateWindowMs, at);
+				if (connBytesTokens < cost) {
+					state.bytes = commitBucket(state.bytes, connBytesTokens, at);
+					return rateRejection('connection', connBytesTokens, config.perConnectionBytesRate, config.rateWindowMs, cost);
 				}
 			}
 			if (cost > 0 && config.globalBytesRate > 0) {
-				nextGlobalBytes = refill(globalBytesBucket, config.globalBytesRate, config.rateWindowMs, at);
-				if (nextGlobalBytes.tokens < cost) {
-					globalBytesBucket = nextGlobalBytes;
-					return rateRejection('global', nextGlobalBytes, config.globalBytesRate, config.rateWindowMs, cost);
+				globalBytesTokens = computeRefilledTokens(globalBytesBucket, config.globalBytesRate, config.rateWindowMs, at);
+				if (globalBytesTokens < cost) {
+					globalBytesBucket = commitBucket(globalBytesBucket, globalBytesTokens, at);
+					return rateRejection('global', globalBytesTokens, config.globalBytesRate, config.rateWindowMs, cost);
 				}
 			}
-			if (nextConnectionBucket !== null) {
-				nextConnectionBucket.tokens--;
-				state.rate = nextConnectionBucket;
-			}
-			if (nextGlobalBucket !== null) {
-				nextGlobalBucket.tokens--;
-				globalBucket = nextGlobalBucket;
-			}
-			if (nextConnectionBytes !== null) {
-				nextConnectionBytes.tokens -= cost;
-				state.bytes = nextConnectionBytes;
-			}
-			if (nextGlobalBytes !== null) {
-				nextGlobalBytes.tokens -= cost;
-				globalBytesBucket = nextGlobalBytes;
-			}
+			if (connTokens >= 0) state.rate = commitBucket(state.rate, connTokens - 1, at);
+			if (globalTokens >= 0) globalBucket = commitBucket(globalBucket, globalTokens - 1, at);
+			if (connBytesTokens >= 0) state.bytes = commitBucket(state.bytes, connBytesTokens - cost, at);
+			if (globalBytesTokens >= 0) globalBytesBucket = commitBucket(globalBytesBucket, globalBytesTokens - cost, at);
 
 			if (canStart(state)) return permit(state);
 			const scope = blockedScope(state);
-			if (config.maxQueue === 0) return { ok: false, reason: 'concurrency_limit', scope };
+			if (config.maxQueue === 0) return rejectDecision('concurrency_limit', scope);
 			if (queue.length >= config.maxQueue || state.queued >= config.maxQueue) {
-				return { ok: false, reason: 'queue_full', scope: queue.length >= config.maxQueue ? 'global' : 'connection' };
+				return rejectDecision('queue_full', queue.length >= config.maxQueue ? 'global' : 'connection');
 			}
 			state.queued++;
 			let resolve;
 			const wait = new Promise((settle) => { resolve = settle; });
 			queue.push({ ws, state, resolve });
-			return { ok: null, queued: true, wait };
+			return new AdmissionDecision(null, undefined, undefined, undefined, true, wait, undefined, undefined);
 		},
 		/** Cancel queued work when its connection closes. Active work releases normally. @param {object} ws */
 		close(ws) {
@@ -260,7 +287,7 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 				if (entry.ws !== ws) continue;
 				queue.splice(i, 1);
 				state.queued--;
-				entry.resolve({ ok: false, reason: 'connection_closed', scope: 'connection' });
+				entry.resolve(rejectDecision('connection_closed', 'connection'));
 			}
 			drain();
 		}

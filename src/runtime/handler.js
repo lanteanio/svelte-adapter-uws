@@ -26,6 +26,7 @@ import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, d
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
+import { clonePlatform } from './utils/platform-clone.js';
 import { getWireCodec } from './handler/codec-registry.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
@@ -872,6 +873,8 @@ if (WS_ENABLED) {
 	// factory closure.
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
+	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean } | null} */
+	let pendingUpgradeCarry = null;
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
 	// A native open with admission enabled already owns its upgrade permit.
@@ -1838,8 +1841,7 @@ if (WS_ENABLED) {
 			}
 
 			const authRequestId = resolveRequestId(authHeaders['x-request-id']) || randomUuid();
-			const authPlatform = Object.create(platform);
-			authPlatform.requestId = authRequestId;
+			const authPlatform = clonePlatform(platform, authRequestId);
 
 			const event = {
 				request,
@@ -2316,21 +2318,25 @@ if (WS_ENABLED) {
 			const secKey = req.getHeader('sec-websocket-key');
 			const secProtocol = req.getHeader('sec-websocket-protocol');
 			const secExtensions = req.getHeader('sec-websocket-extensions');
-			const upgradeWithConnectionPermit = (userData) => {
-				let carrier = null;
+			const upgradeWithConnectionPermit = (userData, carry) => {
+				let permitTransferred = false;
 				if (connectionPermitHeld) {
-					carrier = connectionPermitCarrier.install(userData);
+					carry.permit = true;
 					connectionPermitTransferred = true;
+					permitTransferred = true;
 				}
+				const prevCarry = pendingUpgradeCarry;
+				pendingUpgradeCarry = carry;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
 				} catch (error) {
-					if (connectionPermitTransferred) {
+					if (permitTransferred && pendingUpgradeCarry === carry) {
 						connectionPermitTransferred = false;
-						connectionPermitCarrier.rollback(userData, carrier);
+						releaseConnectionPermit();
 					}
-					releaseConnectionPermit();
 					throw error;
+				} finally {
+					pendingUpgradeCarry = prevCarry;
 				}
 			};
 
@@ -2393,15 +2399,15 @@ if (WS_ENABLED) {
 					try {
 						const acceptUpgrade = () => {
 							const connectionTraceContext = activeTraceContext() ?? wsTraceParent;
-							/** @type {Record<string | symbol, unknown>} */
-							const fastUserData = {
-								remoteAddress: clientIp,
-								[CARRY_REQUEST_ID]: wsRequestId,
-								[CARRY_TRACE_CONTEXT]: connectionTraceContext
+							const fastUserData = { remoteAddress: clientIp };
+							const carry = {
+								requestId: wsRequestId,
+								traceContext: connectionTraceContext,
+								upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: fastPathDeferred } : undefined,
+								permit: false
 							};
-							if (wsDebug) fastUserData[CARRY_UPGRADE_DEBUG] = { scope: debugClientScope(clientIp), deferred: fastPathDeferred };
 							res.cork(() => {
-								upgradeWithConnectionPermit(fastUserData);
+								upgradeWithConnectionPermit(fastUserData, carry);
 							});
 						};
 						if (tracingEnabled) {
@@ -2568,8 +2574,6 @@ if (WS_ENABLED) {
 					}
 					const ud = copyUpgradeUserData(userData);
 					if (!ud.remoteAddress) ud.remoteAddress = clientIp;
-					ud[CARRY_REQUEST_ID] = wsRequestId;
-					ud[CARRY_TRACE_CONTEXT] = connectionTraceContext;
 					// Headers actually written to the 101. This is a SNAPSHOT, not the
 					// app's object, and the snapshot is what gets validated and what
 					// gets written. The object belongs to the app and stays mutable,
@@ -2607,8 +2611,13 @@ if (WS_ENABLED) {
 										}
 									}
 								}
-								if (wsDebug) ud[CARRY_UPGRADE_DEBUG] = { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' };
-								upgradeWithConnectionPermit(ud);
+								const carry = {
+									requestId: wsRequestId,
+									traceContext: connectionTraceContext,
+									upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' } : undefined,
+									permit: false
+								};
+								upgradeWithConnectionPermit(ud, carry);
 							});
 							mUpgradeAdmitted?.inc();
 						} finally {
@@ -2656,6 +2665,8 @@ if (WS_ENABLED) {
 		},
 
 		open: (ws) => {
+			const carry = pendingUpgradeCarry;
+			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
 			let userData;
 			let openContext;
@@ -2670,7 +2681,13 @@ if (WS_ENABLED) {
 				return;
 			}
 			if (admission.maxConnections > 0) {
-				const permitRestored = connectionPermitCarrier.restore(userData);
+				let permitRestored = false;
+				if (carry?.permit === true) {
+					userData[WS_CONNECTION_PERMIT] = true;
+					permitRestored = true;
+				} else {
+					permitRestored = connectionPermitCarrier.restore(userData);
+				}
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
@@ -2678,30 +2695,37 @@ if (WS_ENABLED) {
 			// corruption: a re-entrant or duplicate open on the same handle. Continuing
 			// would overwrite live per-connection state, so escalate to the hard tier.
 			fatal(!userData[WS_PLATFORM], 'ws.platform-double-init', null);
-			const carriedRequestId = userData[CARRY_REQUEST_ID];
-			// Only a uWS that stopped copying Symbol keys would lose it; say so
-			// rather than let the minted id hide it. Outside the setup containment
-			// below, so a violation is not reported as a setup failure.
+			const carriedRequestId = carry !== null
+				? carry.requestId
+				: (Object.hasOwn(userData, CARRY_REQUEST_ID) ? userData[CARRY_REQUEST_ID] : undefined);
+			// Only a uWS that broke synchronous upgrade->open handoff would lose it;
+			// say so rather than let the minted id hide it. Outside the setup
+			// containment below, so a violation is not reported as a setup failure.
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 			try {
 				const subscriptions = topicSubscribers.createRegistry();
 				userData[WS_SUBSCRIPTIONS] = subscriptions;
-				// Promote the upgrade-time requestId and trace context (carried across
-				// the upgrade on keys only this module can name - see CARRY_REQUEST_ID)
-				// into a per-connection platform clone, then drop the carry slots so
-				// userData stays clean for hook code. A request id that did not arrive
-				// is minted rather than left undefined: every log line for the
-				// connection correlates on it.
-				const wsPlatform = Object.create(platform);
-				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-				Object.defineProperty(wsPlatform, 'connectionTraceContext', {
-					value: userData[CARRY_TRACE_CONTEXT] ?? null
-				});
+				// Promote the upgrade-time requestId and trace context (carried out of
+				// band across synchronous res.upgrade -> open so carry symbols never
+				// touch userData and userData stays in V8 fast-property mode) into a
+				// monomorphic per-connection platform clone.
+				const carriedTraceContext = carry !== null
+					? (carry.traceContext ?? null)
+					: (Object.hasOwn(userData, CARRY_TRACE_CONTEXT) ? (userData[CARRY_TRACE_CONTEXT] ?? null) : null);
+				const wsPlatform = clonePlatform(
+					platform,
+					typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid(),
+					carriedTraceContext
+				);
 				userData[WS_PLATFORM] = wsPlatform;
-				delete userData[CARRY_REQUEST_ID];
-				delete userData[CARRY_TRACE_CONTEXT];
-				const upgradeDebug = wsDebug ? userData[CARRY_UPGRADE_DEBUG] : undefined;
-				if (wsDebug) delete userData[CARRY_UPGRADE_DEBUG];
+				const upgradeDebug = wsDebug
+					? (carry !== null ? carry.upgradeDebug : (Object.hasOwn(userData, CARRY_UPGRADE_DEBUG) ? userData[CARRY_UPGRADE_DEBUG] : undefined))
+					: undefined;
+				if (carry === null) {
+					if (Object.hasOwn(userData, CARRY_REQUEST_ID)) delete userData[CARRY_REQUEST_ID];
+					if (Object.hasOwn(userData, CARRY_TRACE_CONTEXT)) delete userData[CARRY_TRACE_CONTEXT];
+					if (wsDebug && Object.hasOwn(userData, CARRY_UPGRADE_DEBUG)) delete userData[CARRY_UPGRADE_DEBUG];
+				}
 				assert(userData[CARRY_REQUEST_ID] === undefined, 'ws.request-id-leak', null);
 				// Server-trusted attribution, resolved exactly once per connection and
 				// BEFORE the app open hook, so open/message hooks and every bundled

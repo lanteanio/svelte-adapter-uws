@@ -23,7 +23,7 @@
 
 import { retireWireId } from '../wire.js';
 import { registerCoreGameIngress } from './ingress.js';
-import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
+import { CompactValueLimitError, decodeValueExact, encodeValue } from '../wire-value.js';
 import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS } from '../utils.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { envelopeData } from '../utils/epoch.js';
@@ -102,18 +102,24 @@ export function encodeGameFanoutPayload(event, data, id) {
 
 /**
  * Decode a `game:1` payload into `{ event, data, id }`. The payload is a single
- * value-codec value: `[event, data]` or `[event, data, id]`. A truncated /
- * malformed buffer (`decodeValue` throws) drops the frame (returns `null`); a
- * decoded non-array surfaces as `event: undefined` so the route answers a granted
- * connection `game-denied INVALID` rather than dropping it silently.
+ * value-codec value: `[event, data]` or `[event, data, id]` with schemaVersion
+ * `1` and no trailing bytes. An unsupported schemaVersion or a truncated /
+ * malformed / trailing-byte buffer drops the frame (returns `null`); a decoded
+ * non-array or wrong-arity array surfaces as `event: undefined` so the route
+ * answers a granted connection `game-denied INVALID` (or `FORBIDDEN` without a
+ * grant) rather than dropping it silently.
  *
  * @param {Uint8Array} payload
+ * @param {number} [schemaVersion]
  * @returns {{ event: unknown, data: unknown, id: number | string | undefined } | null}
  */
-export function decodeGameFrame(payload) {
+export function decodeGameFrame(payload, schemaVersion = GAME_INGRESS_SCHEMA_VERSION) {
+	if (schemaVersion !== GAME_INGRESS_SCHEMA_VERSION) return null;
 	let v;
-	try { v = decodeValue(payload); } catch { return null; }
-	if (Array.isArray(v)) return { event: v[0], data: v[1], id: v.length > 2 ? v[2] : undefined };
+	try { v = decodeValueExact(payload); } catch { return null; }
+	if (Array.isArray(v) && (v.length === 2 || v.length === 3)) {
+		return { event: v[0], data: v[1], id: v.length === 3 ? v[2] : undefined };
+	}
 	return { event: undefined, data: undefined, id: undefined };
 }
 
@@ -268,5 +274,8 @@ export function gameDenial(clusterSafe, grantTopic, event, id) {
  * game frames as `0x03`. Cost is zero for a connection that never binds it.
  */
 export function registerGameIngress() {
-	registerCoreGameIngress({ decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
+	registerCoreGameIngress({
+		decode: (payload, schemaVersion) => decodeGameFrame(payload, schemaVersion),
+		route: routeGameFrame
+	});
 }

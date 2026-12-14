@@ -20,6 +20,7 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
+import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
@@ -414,6 +415,8 @@ export async function createTestServer(input = {}) {
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
+	/** @type {{ requestId: string, permit: boolean } | null} */
+	let pendingUpgradeCarry = null;
 	const FAILED_OPEN_CLOSE_ATTEMPTS = 3;
 	const failedOpenCloseRetryMs = Math.min(closeDrainTimeoutMs, Math.floor(MAX_TIMER_INTERVAL_MS / (FAILED_OPEN_CLOSE_ATTEMPTS + 1)));
 	const failedOpenConnections = new WeakSet();
@@ -4572,21 +4575,25 @@ export async function createTestServer(input = {}) {
 			const secProtocol = req.getHeader('sec-websocket-protocol');
 			const secExtensions = req.getHeader('sec-websocket-extensions');
 
-			const upgradeWithConnectionPermit = (userData) => {
-				let carrier = null;
+			const upgradeWithConnectionPermit = (userData, carry) => {
+				let permitTransferred = false;
 				if (connectionPermitHeld) {
-					carrier = connectionPermitCarrier.install(userData);
+					carry.permit = true;
 					connectionPermitTransferred = true;
+					permitTransferred = true;
 				}
+				const prevCarry = pendingUpgradeCarry;
+				pendingUpgradeCarry = carry;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
 				} catch (error) {
-					if (connectionPermitTransferred) {
+					if (permitTransferred && pendingUpgradeCarry === carry) {
 						connectionPermitTransferred = false;
-						connectionPermitCarrier.rollback(userData, carrier);
+						releaseConnectionPermit();
 					}
-					releaseConnectionPermit();
 					throw error;
+				} finally {
+					pendingUpgradeCarry = prevCarry;
 				}
 			};
 			const query = req.getQuery();
@@ -4607,7 +4614,7 @@ export async function createTestServer(input = {}) {
 					if (refuseDrainingUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
-							upgradeWithConnectionPermit({ remoteAddress: clientIp, [CARRY_REQUEST_ID]: wsRequestId });
+							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, permit: false });
 						});
 						mUpgradeAdmittedT?.inc();
 					} finally {
@@ -4684,7 +4691,6 @@ export async function createTestServer(input = {}) {
 					}
 					userData = copyUpgradeUserData(userData);
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
-					userData[CARRY_REQUEST_ID] = wsRequestId;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }
 						if (refuseDrainingUpgrade(releaseInFlight)) return;
@@ -4707,7 +4713,7 @@ export async function createTestServer(input = {}) {
 										}
 									}
 								}
-								upgradeWithConnectionPermit(userData);
+								upgradeWithConnectionPermit(userData, { requestId: wsRequestId, permit: false });
 							});
 							mUpgradeAdmittedT?.inc();
 						} finally {
@@ -4752,6 +4758,8 @@ export async function createTestServer(input = {}) {
 		},
 
 		open(ws) {
+			const carry = pendingUpgradeCarry;
+			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
 			let userData;
 			let openContext;
@@ -4765,11 +4773,19 @@ export async function createTestServer(input = {}) {
 				return;
 			}
 			if (admission.maxConnections > 0) {
-				const permitRestored = connectionPermitCarrier.restore(userData);
+				let permitRestored = false;
+				if (carry?.permit === true) {
+					userData[WS_CONNECTION_PERMIT] = true;
+					permitRestored = true;
+				} else {
+					permitRestored = connectionPermitCarrier.restore(userData);
+				}
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
-			const carriedRequestId = userData[CARRY_REQUEST_ID];
+			const carriedRequestId = carry !== null
+				? carry.requestId
+				: (Object.hasOwn(userData, CARRY_REQUEST_ID) ? userData[CARRY_REQUEST_ID] : undefined);
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 			// Same containment as the production handler: an internal setup step
 			// that throws after the handshake completed closes only this
@@ -4777,12 +4793,16 @@ export async function createTestServer(input = {}) {
 			// neither app hook for it.
 			try {
 				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-				// Promote the upgrade-time requestId into a per-connection platform
-				// clone and drop the carry slot, as the production handler does.
-				const wsPlatform = Object.create(platform);
-				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				// Promote the upgrade-time requestId into a monomorphic per-connection
+				// platform clone without touching userData with carry symbols.
+				const wsPlatform = clonePlatform(
+					platform,
+					typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid()
+				);
 				userData[WS_PLATFORM] = wsPlatform;
-				delete userData[CARRY_REQUEST_ID];
+				if (carry === null && Object.hasOwn(userData, CARRY_REQUEST_ID)) {
+					delete userData[CARRY_REQUEST_ID];
+				}
 				// Attribution parity with the production handler: resolved once, before
 				// the app open hook, fail-closed. A test server that admitted what
 				// production refuses would certify a resolver production closes on.

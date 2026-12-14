@@ -290,6 +290,7 @@
 		"./src/runtime/utils/observability-privacy.js",
 		"./src/runtime/utils/operational-diagnostic.js",
 		"./src/runtime/utils/os-pressure.js",
+		"./src/runtime/utils/platform-clone.js",
 		"./src/runtime/utils/posture-export.js",
 		"./src/runtime/utils/pressure.js",
 		"./src/runtime/utils/recover-hook-diagnostic.js",
@@ -376,9 +377,6 @@
 		"ws": "^8.0.0"
 	},
 	"peerDependenciesMeta": {
-		"uWebSockets.js": {
-			"optional": true
-		},
 		"ws": {
 			"optional": true
 		}

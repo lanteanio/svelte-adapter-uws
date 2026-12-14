@@ -319,7 +319,7 @@ describe('authorizeReplay', () => {
 			{ ws, topic: '__replay:room', event: 'msg', data: { reqId: 30, seq: 2, event: 'b', data: 2 } },
 			{ ws, topic: '__replay:room', event: 'end', data: { reqId: 30 } }
 		]);
-		expect(Object.hasOwn(subscriptions, REMOVAL_LISTENERS)).toBe(false);
+		expect(subscriptions[REMOVAL_LISTENERS]).toBeUndefined();
 	});
 
 	it('refuses history when an unsubscribe lands while the store read is in flight', async () => {
@@ -487,7 +487,7 @@ describe('authorizeReplay', () => {
 		await expect(authorizeReplay(ws, 'room', platform, 36, async () => {
 			throw new Error('store down');
 		})).rejects.toThrow('store down');
-		expect(Object.hasOwn(subscriptions, REMOVAL_LISTENERS)).toBe(false);
+		expect(subscriptions[REMOVAL_LISTENERS]).toBeUndefined();
 	});
 
 	it('matches createReplay().handleReplay() admission outcomes side by side', async () => {
