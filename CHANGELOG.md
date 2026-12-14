@@ -82,19 +82,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 5828 |
-  | connect | 12415 | 12890 |
-  | connectCore | 7187 | 7312 |
-  | on | 11045 | 11391 |
-  | crud | 11700 | 12024 |
-  | namespace connect + status | 12617 | 13055 |
-  | full client | 14806 | 15249 |
-  | presence/client | 12009 | 12402 |
-  | replay/client | 11831 | 12216 |
-  | crdt/client | 6685 | 7057 |
-  | crdt/channel | 36845 | 37209 |
-  | cursor/client (eager) | 18962 | 19946 |
-  | smooth/client | 24761 | 29495 |
+  | status | 5800 | 6111 |
+  | connect | 12415 | 13166 |
+  | connectCore | 7187 | 7604 |
+  | on | 11045 | 11704 |
+  | crud | 11700 | 12304 |
+  | namespace connect + status | 12617 | 13297 |
+  | full client | 14806 | 15516 |
+  | presence/client | 12009 | 12685 |
+  | replay/client | 11831 | 12471 |
+  | crdt/client | 6685 | 7008 |
+  | crdt/channel | 36845 | 37571 |
+  | cursor/client (eager) | 18962 | 20203 |
+  | smooth/client | 24761 | 29385 |
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
