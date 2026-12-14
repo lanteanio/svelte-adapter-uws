@@ -252,22 +252,31 @@ describe('runAdmittedMessageWork synchronous fast paths', () => {
 		expect(admission.queued).toBe(0);
 	});
 
-	it('runAdmittedMessageHook avoids Promise allocation when hook is absent or immediately rejected', async () => {
+	it('runAdmittedMessageHook avoids Promise allocation for absent, sync, or immediately rejected hooks', async () => {
 		const disabled = createMessageAdmission(undefined);
 		const ws = fakeSocket();
 		const absent = runAdmittedMessageHook(disabled, undefined, ws, { data: new ArrayBuffer(4) }, () => {});
 		expect(absent).toBeUndefined();
 		expect(isThenable(absent)).toBe(false);
 
-		const strict = createMessageAdmission({ perConnectionRate: 1, rateWindowMs: 60_000 }, () => 0);
+		const syncDisabled = runAdmittedMessageHook(disabled, () => {}, ws, { data: new ArrayBuffer(4) }, () => {});
+		expect(syncDisabled).toBeUndefined();
+		expect(isThenable(syncDisabled)).toBe(false);
+
+		const strict = createMessageAdmission({ perConnectionRate: 2, rateWindowMs: 60_000 }, () => 0);
 		const overloads = [];
 		const first = runAdmittedMessageHook(strict, () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
-		expect(isThenable(first)).toBe(true);
-		const second = runAdmittedMessageHook(strict, () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
-		expect(second).toBeUndefined();
-		expect(isThenable(second)).toBe(false);
+		expect(first).toBeUndefined();
+		expect(isThenable(first)).toBe(false);
+		expect(strict.active).toBe(0);
+		const second = runAdmittedMessageHook(strict, async () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
+		expect(isThenable(second)).toBe(true);
+		const third = runAdmittedMessageHook(strict, () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
+		expect(third).toBeUndefined();
+		expect(isThenable(third)).toBe(false);
 		expect(overloads).toHaveLength(1);
-		await first;
+		await second;
+		expect(strict.active).toBe(0);
 	});
 });
 

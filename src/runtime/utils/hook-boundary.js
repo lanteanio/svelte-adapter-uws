@@ -15,21 +15,42 @@ const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
 const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
 const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
 
+function handleMessageHookError(ws, err, span) {
+	recordTraceException(span, err);
+	// Reporting must not prevent the close when a host replaces its logger.
+	try { reportMessageHook(err); }
+	catch { /* logger unavailable */ }
+	try {
+		if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
+		else if (typeof ws.close === 'function') ws.close(1011, 'Message handler error');
+	} catch {
+		// The socket may have closed while the hook was awaiting. There is
+		// nothing left to contain once this connection is already gone.
+	}
+}
+
+function containMessageHookThenable(ws, result, then) {
+	const onRejected = (err) => { handleMessageHookError(ws, err, null); };
+	if (then === Promise.prototype.then) {
+		try {
+			if (result.constructor === Promise) {
+				return Promise.prototype.then.call(result, undefined, onRejected);
+			}
+		} catch (error) {
+			handleMessageHookError(ws, error, null);
+			return;
+		}
+	}
+	return new Promise((resolve, reject) => {
+		then.call(result, resolve, reject);
+	}).then(undefined, onRejected);
+}
+
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);
 	} catch (err) {
-		recordTraceException(span, err);
-		// Reporting must not prevent the close when a host replaces its logger.
-		try { reportMessageHook(err); }
-		catch { /* logger unavailable */ }
-		try {
-			if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
-			else if (typeof ws.close === 'function') ws.close(1011, 'Message handler error');
-		} catch {
-			// The socket may have closed while the hook was awaiting. There is
-			// nothing left to contain once this connection is already gone.
-		}
+		handleMessageHookError(ws, err, span);
 	}
 }
 
@@ -42,15 +63,32 @@ async function invokeMessageHook(hook, ws, context, span) {
  * default policy, terminates the worker. A bad frame or plugin bug must take
  * down only the connection that triggered it.
  *
+ * Returns synchronously without allocating a Promise when tracing is off and
+ * the hook completes synchronously.
+ *
  * @param {unknown} hook
  * @param {any} ws
  * @param {any} context
- * @returns {Promise<void>}
+ * @returns {Promise<void> | void}
  */
-export async function runMessageHook(hook, ws, context) {
+export function runMessageHook(hook, ws, context) {
 	if (typeof hook !== 'function') return;
-	if (!tracingEnabled) return invokeMessageHook(hook, ws, context, null);
-	await traceOperation('adapter.websocket.message', {
+	if (!tracingEnabled) {
+		try {
+			const result = hook(ws, context);
+			if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+				const then = /** @type {any} */ (result).then;
+				if (typeof then === 'function') {
+					return containMessageHookThenable(ws, result, then);
+				}
+			}
+			return;
+		} catch (err) {
+			handleMessageHookError(ws, err, null);
+			return;
+		}
+	}
+	return traceOperation('adapter.websocket.message', {
 		kind: 'server',
 		parent: context?.platform?.traceContext,
 		attributes: { 'network.protocol.name': 'websocket' }
@@ -164,15 +202,19 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
  */
 export function copyTransientArrayBuffer(value) {
 	if (value instanceof ArrayBuffer) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(new Uint8Array(value)).buffer;
 	}
 	if (ArrayBuffer.isView(value)) {
 		return value.byteLength === 0
 			? new ArrayBuffer(0)
-			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+			: new Uint8Array(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)).buffer;
 	}
 	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(new Uint8Array(value)).buffer;
 	}
 	return value;
 }

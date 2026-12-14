@@ -303,10 +303,15 @@ function retainedContext(context) {
 	return { ...context, data: retained };
 }
 
-function retainedHookContext(context) {
+function retainedHookContext(context, ownContext = false) {
 	const data = context?.data;
 	const retained = copyTransientArrayBuffer(data);
-	return retained === data ? context : { ...context, data: retained };
+	if (retained === data) return context;
+	if (ownContext) {
+		context.data = retained;
+		return context;
+	}
+	return { ...context, data: retained };
 }
 
 async function runQueuedAdmittedWork(wait, ws, queuedContext, work, onOverload) {
@@ -495,15 +500,16 @@ async function runQueuedAdmittedHook(wait, hook, ws, queuedContext, onOverload) 
  * @param {object} ws
  * @param {any} context
  * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
+ * @param {boolean} [ownContext=false]
  */
-export function runAdmittedMessageHook(admission, hook, ws, context, onOverload) {
+export function runAdmittedMessageHook(admission, hook, ws, context, onOverload, ownContext = false) {
 	if (typeof hook !== 'function') return;
-	if (!admission.enabled) return runMessageHook(hook, ws, retainedHookContext(context));
+	if (!admission.enabled) return runMessageHook(hook, ws, retainedHookContext(context, ownContext));
 	const decision = admission.enter(ws, contextBytes(context));
 	if (decision.ok === null) {
 		let queuedContext;
 		try {
-			queuedContext = retainedHookContext(context);
+			queuedContext = retainedHookContext(context, ownContext);
 		} catch (err) {
 			decision.wait.then((result) => {
 				if (result && result.ok) result.release();
@@ -520,10 +526,20 @@ export function runAdmittedMessageHook(admission, hook, ws, context, onOverload)
 	}
 	let ownedContext;
 	try {
-		ownedContext = retainedHookContext(context);
+		ownedContext = retainedHookContext(context, ownContext);
 	} catch (err) {
 		decision.release();
 		throw err;
 	}
-	return runMessageHook(hook, ws, ownedContext).finally(() => { decision.release(); });
+	let asyncHook = false;
+	try {
+		const result = runMessageHook(hook, ws, ownedContext);
+		if (result !== undefined && result !== null && typeof result.then === 'function') {
+			asyncHook = true;
+			return result.finally(() => { decision.release(); });
+		}
+		return result;
+	} finally {
+		if (!asyncHook) decision.release();
+	}
 }

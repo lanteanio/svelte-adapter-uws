@@ -6698,7 +6698,7 @@ export default function uws(options = {}) {
 						// type matched; otherwise undefined.
 						await (handlersSettled ? handlerReady : waitForHandlers());
 						if (ws.readyState !== 1) return;
-						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
+						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV, true);
 					} catch (error) {
 						containMessageWorkFailure(wrapped, error);
 					}

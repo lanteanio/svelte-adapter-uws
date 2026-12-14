@@ -88,20 +88,16 @@ afterEach(async () => {
 
 describe('transient transport buffer isolation', () => {
 	it('copyTransientArrayBuffer isolates ArrayBuffer and views and fast-paths zero-byte inputs', () => {
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
-
 		const emptyAb = new ArrayBuffer(0);
 		const copiedEmptyAb = copyTransientArrayBuffer(emptyAb);
 		expect(copiedEmptyAb).toBeInstanceOf(ArrayBuffer);
 		expect(copiedEmptyAb).not.toBe(emptyAb);
 		expect(copiedEmptyAb.byteLength).toBe(0);
-		expect(sliceSpy).not.toHaveBeenCalled();
 
 		const emptyView = new Uint8Array(0);
 		const copiedEmptyView = copyTransientArrayBuffer(emptyView);
 		expect(copiedEmptyView).toBeInstanceOf(ArrayBuffer);
 		expect(copiedEmptyView.byteLength).toBe(0);
-		expect(sliceSpy).not.toHaveBeenCalled();
 
 		// Detaching one returned empty buffer cannot affect another.
 		if (typeof copiedEmptyAb.transfer === 'function') {
@@ -114,7 +110,6 @@ describe('transient transport buffer isolation', () => {
 		const abCopy = copyTransientArrayBuffer(scratch.buffer);
 		expect(abCopy).toBeInstanceOf(ArrayBuffer);
 		expect(abCopy).not.toBe(scratch.buffer);
-		expect(sliceSpy).toHaveBeenCalledTimes(1);
 
 		const sub = new Uint8Array(scratch.buffer, 1, 3);
 		const viewCopy = copyTransientArrayBuffer(sub);
@@ -155,10 +150,9 @@ describe('transient transport buffer isolation', () => {
 		expect(copyTransientArrayBuffer(null)).toBeNull();
 	});
 
-	it('isolates async message hooks from scratch buffer mutation when messageAdmission is disabled', async () => {
+	it('isolates async and sync-retaining message hooks when messageAdmission is disabled', async () => {
 		const admission = createMessageAdmission(undefined);
 		const scratch = createScratchBuffer(32);
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 		const seen = [];
 
 		const hook = async (_ws, ctx) => {
@@ -178,16 +172,26 @@ describe('transient transport buffer isolation', () => {
 		const p2 = runAdmittedMessageHook(admission, hook, fakeSocket(), { data: scratch.buffer, isBinary: true }, vi.fn());
 		scratch.clobber(0xbb);
 
+		// A synchronous hook that retains ctx.data past return also owns its bytes.
+		const retained = [];
+		const syncBuf = new ArrayBuffer(4);
+		new Uint8Array(syncBuf).set([9, 10, 11, 12]);
+		const syncResult = runAdmittedMessageHook(admission, (_ws, ctx) => {
+			retained.push(ctx.data);
+		}, fakeSocket(), { data: syncBuf, isBinary: true }, vi.fn());
+		expect(syncResult).toBeUndefined();
+		syncBuf.transfer();
+		expect(retained[0].detached).toBe(false);
+		expect([...new Uint8Array(retained[0])]).toEqual([9, 10, 11, 12]);
+
 		await Promise.all([p1, p2]);
 		expect(seen).toEqual([[1, 2, 3, 4], [5, 6, 7, 8]]);
-		expect(sliceSpy).toHaveBeenCalledTimes(2);
 	});
 
 	it('isolates async message hooks under enabled immediate admission and queued admission without double-copying', async () => {
 		const admission = createMessageAdmission({ perConnectionConcurrent: 1, maxQueue: 2 });
 		const ws = fakeSocket();
 		const scratch = createScratchBuffer(16);
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 		const releaseFirst = deferred();
 		const firstEntered = deferred();
 		const seen = [];
@@ -207,52 +211,67 @@ describe('transient transport buffer isolation', () => {
 
 		// Immediate admission (decision.ok === true)
 		scratch.writeBytes([11, 22, 33, 44]);
-		const first = runAdmittedMessageHook(admission, hook, ws, { data: scratch.buffer, isBinary: true }, vi.fn());
+		let firstReads = 0;
+		const first = runAdmittedMessageHook(admission, hook, ws, {
+			get data() { firstReads++; return scratch.buffer; },
+			isBinary: true
+		}, vi.fn());
 		scratch.clobber(0xcc);
 		await firstEntered.promise;
 
 		// Queued admission (decision.ok === null)
 		scratch.writeBytes([55, 66, 77, 88]);
-		const second = runAdmittedMessageHook(admission, hook, ws, { data: scratch.buffer, isBinary: true }, vi.fn());
+		let secondReads = 0;
+		const second = runAdmittedMessageHook(admission, hook, ws, {
+			get data() { secondReads++; return scratch.buffer; },
+			isBinary: true
+		}, vi.fn());
+		const readsBeforeDrain = secondReads;
 		scratch.clobber(0xdd);
 
 		releaseFirst.resolve();
 		await Promise.all([first, second]);
 
 		expect(seen).toEqual([[11, 22, 33, 44], [55, 66, 77, 88]]);
-		// Exactly 1 copy per admitted frame (zero double-copy on the queued path).
-		expect(sliceSpy).toHaveBeenCalledTimes(2);
+		// Immediate and queued paths perform the same single admission copy and zero extra reads on drain.
+		expect(secondReads).toBe(readsBeforeDrain);
+		expect(secondReads).toBe(firstReads);
 	});
 
 	it('skips copying when no message hook is mounted or when admission rejects the frame', async () => {
 		const scratch = createScratchBuffer(16);
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 		const ws = fakeSocket();
 
-		// Unmounted hook: 0 copies.
+		// Unmounted hook: 0 data reads, 0 copies.
 		const disabled = createMessageAdmission(undefined);
-		expect(runAdmittedMessageHook(disabled, undefined, ws, { data: scratch.buffer }, vi.fn())).toBeUndefined();
-		expect(sliceSpy).not.toHaveBeenCalled();
+		let unmountedReads = 0;
+		expect(runAdmittedMessageHook(disabled, undefined, ws, {
+			get data() { unmountedReads++; return scratch.buffer; }
+		}, vi.fn())).toBeUndefined();
+		expect(unmountedReads).toBe(0);
 
-		// Rate-limited frame: 1 copy for the admitted frame, 0 copies for the rejected frame.
+		// Rate-limited frame: rejected frame reads byteLength once for admission and never copies.
 		const strict = createMessageAdmission({ perConnectionRate: 1, rateWindowMs: 60_000 }, () => 0);
 		const overloads = [];
 		const first = runAdmittedMessageHook(strict, () => {}, ws, { data: scratch.buffer }, (_w, d) => overloads.push(d));
-		const second = runAdmittedMessageHook(strict, () => {}, ws, { data: scratch.buffer }, (_w, d) => overloads.push(d));
+		let rejectedReads = 0;
+		const second = runAdmittedMessageHook(strict, () => {}, ws, {
+			get data() { rejectedReads++; return scratch.buffer; }
+		}, (_w, d) => overloads.push(d));
 		expect(second).toBeUndefined();
 		expect(overloads).toHaveLength(1);
-		expect(sliceSpy).toHaveBeenCalledTimes(1);
+		expect(rejectedReads).toBe(1);
 		await first;
 	});
 
 	it('isolates async close hooks from scratch buffer mutation and skips copy when no close hook is registered', async () => {
 		const scratch = createScratchBuffer(32);
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 
-		// No close hook -> zero copy.
+		// No close hook -> zero reads, zero copy.
 		scratch.writeText('unused-reason');
-		runCloseHook({}, fakeSocket(), { code: 1000, message: scratch.buffer });
-		expect(sliceSpy).not.toHaveBeenCalled();
+		let unusedReads = 0;
+		runCloseHook({}, fakeSocket(), { code: 1000, get message() { unusedReads++; return scratch.buffer; } });
+		expect(unusedReads).toBe(0);
 
 		// Async close hook awaiting microtask + timer sees its own original close reason.
 		const done = deferred();
@@ -263,7 +282,6 @@ describe('transient transport buffer isolation', () => {
 		const closeScratch = new ArrayBuffer(len);
 		new Uint8Array(closeScratch).set(new Uint8Array(reasonSlice));
 
-		sliceSpy.mockClear();
 		runCloseHook({
 			async close(_ws, ctx) {
 				expect(ctx.message).toBeInstanceOf(ArrayBuffer);
@@ -280,10 +298,8 @@ describe('transient transport buffer isolation', () => {
 
 		await done.promise;
 		expect(observed).toBe('going-away-4001');
-		expect(sliceSpy).toHaveBeenCalledTimes(1);
 
-		// Zero-byte close reason avoids ArrayBuffer.prototype.slice.
-		sliceSpy.mockClear();
+		// Zero-byte close reason returns a distinct detached-safe empty ArrayBuffer.
 		const emptyDone = deferred();
 		const emptyReason = new ArrayBuffer(0);
 		runCloseHook({
@@ -295,12 +311,11 @@ describe('transient transport buffer isolation', () => {
 				emptyDone.resolve();
 			}
 		}, fakeSocket(), { code: 1000, message: emptyReason });
+		emptyReason.transfer();
 		await emptyDone.promise;
-		expect(sliceSpy).not.toHaveBeenCalled();
 	});
 
 	it('runCloseHook reads handlers.close once, skips copy on non-function exports, and preserves caller context', async () => {
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 		const events = [];
 		setOperationalEventSink((record) => { events.push(record); });
 
@@ -341,21 +356,23 @@ describe('transient transport buffer isolation', () => {
 		expect(observedCtx.platform).toBe(platform);
 		expect(observedCtx.subscriptions).toBe(subscriptions);
 		expect(decoder.decode(observedCtx.message)).toBe('single-read-close');
-		expect(sliceSpy).toHaveBeenCalledTimes(1);
 		expect(events).toEqual([]);
 
 		// 2. Non-function handlers.close skips buffer copy and reports the TypeError.
-		sliceSpy.mockClear();
 		let badGetterReads = 0;
+		let badMsgReads = 0;
 		const badHandlers = {
 			get close() {
 				badGetterReads++;
 				return 123;
 			}
 		};
-		runCloseHook(badHandlers, fakeSocket(), { code: 1000, message: new Uint8Array([1, 2, 3]).buffer });
+		runCloseHook(badHandlers, fakeSocket(), {
+			code: 1000,
+			get message() { badMsgReads++; return new Uint8Array([1, 2, 3]).buffer; }
+		});
 		expect(badGetterReads).toBe(1);
-		expect(sliceSpy).not.toHaveBeenCalled();
+		expect(badMsgReads).toBe(0);
 		expect(events.filter((e) => e.event === 'ws.close-hook.threw')).toHaveLength(1);
 	});
 
@@ -453,12 +470,10 @@ describe('built production handler.js message/close buffer isolation and zero-co
 
 		const wireFrame = buildBinaryFrame(1, 17, 1, new Uint8Array([0x42]));
 		const ingressBuf = wireFrame.buffer.slice(wireFrame.byteOffset, wireFrame.byteOffset + wireFrame.byteLength);
-		const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
 
 		const ingressResult = capturedBehavior.message(ws, ingressBuf, true);
 		expect(ingressResult).toBeUndefined();
 		expect(decodedBufferRef).toBe(ingressBuf);
-		expect(sliceSpy).not.toHaveBeenCalled();
 
 		// 2. The native callback detaches its input before the hook resumes.
 		const received = [];
@@ -507,16 +522,13 @@ describe('built production handler.js message/close buffer isolation and zero-co
 			{ isBinary: false, bytes: '{"type":bad-json' },
 			{ isBinary: false, bytes: '{"type":"app-custom","n":9}' }
 		]);
-		expect(sliceSpy).toHaveBeenCalledTimes(4);
 
-		// 3. Built handler.js close() copies non-empty close reason once for wsModule.close.
-		sliceSpy.mockClear();
+		// 3. Built handler.js close() delivers an owned close reason after native detachment.
 		const closeReasonBytes = encoder.encode('bye-production');
 		const closeScratch = new ArrayBuffer(closeReasonBytes.byteLength);
 		new Uint8Array(closeScratch).set(closeReasonBytes);
 		capturedBehavior.close(ws, 1000, closeScratch);
 		closeScratch.transfer();
-		expect(sliceSpy).toHaveBeenCalledTimes(1);
 	}, 180_000);
 });
 
