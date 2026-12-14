@@ -49,7 +49,6 @@ import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscripti
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readTestServerOptions, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
@@ -414,11 +413,8 @@ export async function createTestServer(input = {}) {
 	// the actual `res.upgrade()` call. The pacing queue is finite even when
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
-	const connectionPermitCarrier = createConnectionPermitCarrier();
 	/** @type {{ requestId: string, permit: boolean } | null} */
 	let pendingUpgradeCarry = null;
-	/** @type {WeakMap<object, { requestId: string, permit: boolean }>} */
-	const deferredUpgradeCarry = new WeakMap();
 	const FAILED_OPEN_CLOSE_ATTEMPTS = 3;
 	const failedOpenCloseRetryMs = Math.min(closeDrainTimeoutMs, Math.floor(MAX_TIMER_INTERVAL_MS / (FAILED_OPEN_CLOSE_ATTEMPTS + 1)));
 	const failedOpenConnections = new WeakSet();
@@ -4586,24 +4582,14 @@ export async function createTestServer(input = {}) {
 				}
 				const prevCarry = pendingUpgradeCarry;
 				pendingUpgradeCarry = carry;
-				let threw = false;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
-				} catch (err) {
-					threw = true;
-					throw err;
 				} finally {
 					const unconsumed = pendingUpgradeCarry === carry;
 					pendingUpgradeCarry = prevCarry;
-					if (unconsumed) {
-						if (threw) {
-							if (permitTransferred) {
-								connectionPermitTransferred = false;
-								releaseConnectionPermit();
-							}
-						} else if (userData && typeof userData === 'object') {
-							deferredUpgradeCarry.set(userData, carry);
-						}
+					if (permitTransferred && unconsumed) {
+						connectionPermitTransferred = false;
+						releaseConnectionPermit();
 					}
 				}
 			};
@@ -4769,7 +4755,7 @@ export async function createTestServer(input = {}) {
 		},
 
 		open(ws) {
-			let carry = pendingUpgradeCarry;
+			const carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
 			let userData;
@@ -4778,23 +4764,14 @@ export async function createTestServer(input = {}) {
 				guardCloseFrames(ws, closeGuardConfigT);
 				guardSocketTopics(ws);
 				userData = ws.getUserData();
-				if (carry === null && userData && typeof userData === 'object') {
-					carry = deferredUpgradeCarry.get(userData) ?? null;
-					if (carry !== null) deferredUpgradeCarry.delete(userData);
-				}
 				declareConnectionSlots(userData);
 			} catch (err) {
 				failOpen(ws, err, undefined, admission.maxConnections > 0);
 				return;
 			}
 			if (admission.maxConnections > 0) {
-				let permitRestored = false;
-				if (carry?.permit === true) {
-					userData[WS_CONNECTION_PERMIT] = true;
-					permitRestored = true;
-				} else {
-					permitRestored = connectionPermitCarrier.restore(userData);
-				}
+				const permitRestored = carry?.permit === true;
+				if (permitRestored) userData[WS_CONNECTION_PERMIT] = true;
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}

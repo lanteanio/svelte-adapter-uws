@@ -102,7 +102,7 @@ function makeFakeUpgradeReqRes(opts = {}) {
 		onAborted(fn) { state.abortFn = fn; return this; },
 		getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
 		getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
-		upgrade(userData) { state.upgraded = true; state.userData = userData; }
+		upgrade(userData) { state.upgraded = true; state.userData = userData; opts.onUpgrade?.(userData); }
 	};
 	return { req, res, state };
 }
@@ -460,7 +460,24 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		expect(sharedRegistry.get('upgrade_rejected_total', { reason: 'ip_rate_limit' })).toBe(1);
 
 		// 5. In-flight capacity (503 over_capacity): park one async ?hold=1 upgrade (maxConcurrent=1).
-		const held = makeFakeUpgradeReqRes({ origin: 'http://allowed.test', query: 'hold=1', ip: '198.51.100.3' });
+		let liveWs = null;
+		const held = makeFakeUpgradeReqRes({
+			origin: 'http://allowed.test',
+			query: 'hold=1',
+			ip: '198.51.100.3',
+			onUpgrade(ud) {
+				liveWs = new (class MockWs {
+					getUserData() { return ud; }
+					send() { return 1; }
+					end() {}
+					close() {}
+					getBufferedAmount() { return 0; }
+					getTopics() { return []; }
+					unsubscribe() { return true; }
+				})();
+				capturedWsBehavior.open(liveWs);
+			}
+		});
 		capturedWsBehavior.upgrade(held.res, held.req, {});
 		const overCap = makeFakeUpgradeReqRes({ origin: 'http://allowed.test', ip: '198.51.100.4' });
 		capturedWsBehavior.upgrade(overCap.res, overCap.req, {});
@@ -475,6 +492,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		expect(releaseRes.status).toBe(200);
 		await new Promise((r) => setImmediate(r));
 		expect(held.state.upgraded).toBe(true);
+		expect(liveWs).not.toBeNull();
 		expect(sharedRegistry.get('upgrade_admitted_total')).toBe(1);
 
 		// 6. Connection capacity (503 connection_capacity): held upgrade holds the 1 maxConnections permit.
@@ -483,39 +501,35 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		expect(connCap.state.status).toBe('503 Service Unavailable');
 		expect(sharedRegistry.get('upgrade_rejected_total', { reason: 'connection_capacity' })).toBe(1);
 
-		// Simulate open + close of the held connection to release its permit.
-		class MockWs {
-			getUserData() { return held.state.userData; }
-			send() { return 1; }
-			end() {}
-			close() {}
-			getBufferedAmount() { return 0; }
-			getTopics() { return []; }
-			unsubscribe() { return true; }
-		}
-		const liveWs = new MockWs();
-		capturedWsBehavior.open(liveWs);
+		// Close the held connection to release its permit.
 		capturedWsBehavior.close(liveWs, 1000, new ArrayBuffer(0));
 
 		// 7. Deferred overflow (503 deferred_overflow): admit one upgrade in this tick
 		// (consuming perTickBudget=1), release it, then attempt a second upgrade in the
 		// SAME tick while maxDeferred=0 -> deferred_overflow!
 		await new Promise((r) => setTimeout(r, 10));
-		const firstInTick = makeFakeUpgradeReqRes({ origin: 'http://allowed.test', ip: '198.51.100.6' });
+		let firstWs = null;
+		const firstInTick = makeFakeUpgradeReqRes({
+			origin: 'http://allowed.test',
+			ip: '198.51.100.6',
+			onUpgrade(ud) {
+				firstWs = new (class {
+					getUserData() { return ud; }
+					send() { return 1; }
+					end() {}
+					close() {}
+					getBufferedAmount() { return 0; }
+					getTopics() { return []; }
+					unsubscribe() { return true; }
+				})();
+				capturedWsBehavior.open(firstWs);
+			}
+		});
 		capturedWsBehavior.upgrade(firstInTick.res, firstInTick.req, {});
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(firstInTick.state.upgraded).toBe(true);
-		const firstWs = new (class {
-			getUserData() { return firstInTick.state.userData; }
-			send() { return 1; }
-			end() {}
-			close() {}
-			getBufferedAmount() { return 0; }
-			getTopics() { return []; }
-			unsubscribe() { return true; }
-		})();
-		capturedWsBehavior.open(firstWs);
+		expect(firstWs).not.toBeNull();
 		capturedWsBehavior.close(firstWs, 1000, new ArrayBuffer(0));
 
 		const overflow = makeFakeUpgradeReqRes({ origin: 'http://allowed.test', ip: '198.51.100.7' });

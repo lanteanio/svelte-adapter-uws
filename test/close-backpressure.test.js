@@ -101,10 +101,9 @@ function installApplicationEndShadow(ws) {
 
 function openWithEarlySetupFailure(ws, open) {
 	const original = Object.defineProperty;
-	const userData = ws.getUserData();
 
 	Object.defineProperty = function (target, key, descriptor) {
-		if (target === userData && key === WS_SUBSCRIPTIONS) {
+		if (target === ws.getUserData() && key === WS_SUBSCRIPTIONS) {
 			Object.defineProperty = original;
 			throw new Error('forced early setup failure');
 		}
@@ -675,7 +674,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 				return n;
 			},
 			driveUpgrade(probe) { wsBehavior.upgrade(probe.res, probe.req, {}); },
-			connectProto({ simulateNativeClose = false, autoOpen = true, nativeCloseDelayMs = 0, nativeCloseFailures = 0, nativeEndFailures = 0, nativeCloseThrowAfterCallback = false, nativeEndCloseBeforeThrow = false } = {}) {
+			connectProto({ simulateNativeClose = false, autoOpen = true, preUpgrade = false, nativeCloseDelayMs = 0, nativeCloseFailures = 0, nativeEndFailures = 0, nativeCloseThrowAfterCallback = false, nativeEndCloseBeforeThrow = false } = {}) {
 				const headers = {
 					host: '127.0.0.1:3000',
 					upgrade: 'websocket',
@@ -686,31 +685,14 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 				};
 				const ipBytes = Buffer.from('127.0.0.1');
 				let upgradedUd = null;
-				const req = {
-					getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
-					forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
-					getUrl: () => '/ws',
-					getQuery: () => '',
-					getMethod: () => 'get'
-				};
-				const res = {
-					cork(fn) { fn(); return this; },
-					writeStatus() { return this; },
-					writeHeader() { return this; },
-					end() { return this; },
-					onAborted() { return this; },
-					getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
-					getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
-					upgrade(ud) { upgradedUd = ud; }
-				};
-				wsBehavior.upgrade(res, req, {});
+				let openOnUpgrade = autoOpen;
 				const deadlineIntents = [];
 				const closeCallbackCodes = [];
 				let completeNativeClose;
 				const nativeCloseCompleted = new Promise((resolve) => { completeNativeClose = resolve; });
 				const sock = createProtoSocket({
 					buffered: 0,
-					userData: upgradedUd,
+					userData: null,
 					onNativeEnd: nativeEndFailures > 0 ? () => {
 						nativeEndFailures--;
 						if (nativeEndCloseBeforeThrow) {
@@ -747,13 +729,40 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 					wsBehavior.close(sock.ws, code, new ArrayBuffer(0));
 					completeNativeClose(code);
 				}
+				sock.FakeUwsSocket.prototype.getUserData = function getUserData() { return upgradedUd; };
 				sock.FakeUwsSocket.prototype.isSubscribed = function isSubscribed(t) { return sock.topicSet.has(t); };
 				sock.FakeUwsSocket.prototype.cork = function cork(fn) { return fn(); };
 				sock.FakeUwsSocket.prototype.getRemoteAddressAsText = function getRemoteAddressAsText() {
 					return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength);
 				};
+				const req = {
+					getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
+					forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
+					getUrl: () => '/ws',
+					getQuery: () => '',
+					getMethod: () => 'get'
+				};
+				const res = {
+					cork(fn) { fn(); return this; },
+					writeStatus() { return this; },
+					writeHeader() { return this; },
+					end() { return this; },
+					onAborted() { return this; },
+					getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
+					getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
+					upgrade(ud) {
+						upgradedUd = ud;
+						if (openOnUpgrade) wsBehavior.open(sock.ws);
+					}
+				};
 				sockets.add(sock.ws);
-				const open = () => wsBehavior.open(sock.ws);
+				if (preUpgrade) wsBehavior.upgrade(res, req, {});
+				const open = preUpgrade
+					? () => wsBehavior.open(sock.ws)
+					: () => {
+						openOnUpgrade = true;
+						wsBehavior.upgrade(res, req, {});
+					};
 				if (autoOpen) open();
 				return {
 					...sock,
@@ -1283,7 +1292,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 				}
 			}
 		});
-		const conn = app.connectProto({ autoOpen: false, simulateNativeClose: true, nativeCloseDelayMs: 10 });
+		const conn = app.connectProto({ autoOpen: false, preUpgrade: true, simulateNativeClose: true, nativeCloseDelayMs: 10 });
 		installApplicationEndShadow(conn.ws);
 		conn.ws._buffered = 8192;
 		const closing = server.close();
@@ -1755,7 +1764,7 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 		expect(capturedWsBehavior).not.toBeNull();
 	}, 400000);
 
-	function runUpgrade() {
+	function runUpgrade(onUpgrade) {
 		const headers = {
 			host: '127.0.0.1:3000',
 			upgrade: 'websocket',
@@ -1781,16 +1790,26 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 			onAborted() { return this; },
 			getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
 			getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
-			upgrade(ud) { upgradedUd = ud; }
+			upgrade(ud) { upgradedUd = ud; onUpgrade?.(ud); }
 		};
 		capturedWsBehavior.upgrade(res, req, {});
 		expect(upgradedUd).not.toBeNull();
 		return upgradedUd;
 	}
 
+	function openUpgradedSocket(opts = {}, beforeOpen) {
+		let sock = null;
+		runUpgrade((ud) => {
+			beforeOpen?.(ud);
+			sock = createProtoSocket({ buffered: 0, ...opts, userData: ud });
+			capturedWsBehavior.open(sock.ws);
+		});
+		expect(sock).not.toBeNull();
+		return sock;
+	}
+
 	function readHookCalls(id) {
-		const observer = createProtoSocket({ buffered: 0, userData: runUpgrade() });
-		capturedWsBehavior.open(observer.ws);
+		const observer = openUpgradedSocket();
 		const status = new TextEncoder().encode(JSON.stringify({ type: 'status', id }));
 		capturedWsBehavior.message(observer.ws, status.buffer, false);
 		const reply = observer.events.filter((event) => event.op === 'send').map((event) => {
@@ -1807,9 +1826,7 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 			[4403, 'session_revoked'],
 			[1013, 'try again later']
 		]) {
-			const ud = runUpgrade();
-			const { ws, events, topicSet } = createProtoSocket({ buffered: 0, topics: ['bp:test'], userData: ud });
-			capturedWsBehavior.open(ws);
+			const { ws, events, topicSet } = openUpgradedSocket({ topics: ['bp:test'] });
 
 			// Simulate saturated outbound buffer over maxBackpressure (65536).
 			ws._buffered = 131072;
@@ -1837,20 +1854,14 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 		}
 
 		// Never-draining peer escalates to forceful native close after 400ms.
-		const stalledUd = runUpgrade();
-		stalledUd.bpId = 'deadline-test';
-		const stalled = createProtoSocket({
-			buffered: 0,
-			userData: stalledUd,
+		const stalled = openUpgradedSocket({
 			onNativeClose: (ws) => capturedWsBehavior.close(ws, 1006, new ArrayBuffer(0))
-		});
-		capturedWsBehavior.open(stalled.ws);
+		}, (ud) => { ud.bpId = 'deadline-test'; });
 		stalled.ws._buffered = 131072;
 		stalled.ws.end(4429, 'stalled');
 		expect(stalled.events.filter((e) => e.op === 'close')).toHaveLength(0);
 
-		const disconnected = createProtoSocket({ buffered: 0, userData: runUpgrade() });
-		capturedWsBehavior.open(disconnected.ws);
+		const disconnected = openUpgradedSocket();
 		disconnected.ws._buffered = 131072;
 		disconnected.ws.end(4403, 'session_revoked');
 		capturedWsBehavior.close(disconnected.ws, 1006, new ArrayBuffer(0));
@@ -1859,8 +1870,7 @@ describeUWS('built production handler backpressure-safe close wiring (in-process
 		expect(disconnected.events.filter((e) => e.op === 'close')).toHaveLength(0);
 		expect(stalled.events.filter((e) => e.op === 'end')).toHaveLength(0);
 		expect(stalled.events.filter((e) => e.op === 'close')).toHaveLength(1);
-		const observer = createProtoSocket({ buffered: 0, userData: runUpgrade() });
-		capturedWsBehavior.open(observer.ws);
+		const observer = openUpgradedSocket();
 		const status = new TextEncoder().encode(JSON.stringify({ type: 'status', id: 'deadline-test' }));
 		capturedWsBehavior.message(observer.ws, status.buffer, false);
 		const reply = observer.events.filter((event) => event.op === 'send').map((event) => {

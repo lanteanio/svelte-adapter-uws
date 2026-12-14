@@ -357,6 +357,90 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			expect(d4.ok).toBe(true);
 			d4.release();
 		});
+
+		it('rolls back maxConnections permit when res.upgrade returns without invoking open', async () => {
+			let wsBehavior = null;
+			const fakeApp = {
+				ws(_pattern, behavior) { wsBehavior = behavior; return this; },
+				any() { return this; },
+				get() { return this; },
+				head() { return this; },
+				post() { return this; },
+				listen(...args) { args.at(-1)({ port: 12345 }); return this; },
+				publish() { return false; },
+				numSubscribers() { return 0; }
+			};
+			const fakeUws = {
+				us_listen_socket_close() {},
+				us_socket_local_port() { return 12345; }
+			};
+			const server = await createTestServer({
+				__app: fakeApp,
+				__uws: fakeUws,
+				upgradeAdmission: { maxConnections: 1 }
+			});
+			try {
+				const headers = {
+					host: '127.0.0.1:3000',
+					upgrade: 'websocket',
+					connection: 'Upgrade',
+					'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+					'sec-websocket-version': '13',
+					origin: 'http://127.0.0.1:3000'
+				};
+				const ipBytes = Buffer.from('127.0.0.1');
+				const makeReqRes = (onUpgrade) => {
+					let status = null;
+					return {
+						get status() { return status; },
+						req: {
+							getHeader: (k) => headers[String(k).toLowerCase()] ?? '',
+							forEach: (fn) => { for (const [k, v] of Object.entries(headers)) fn(k, v); },
+							getUrl: () => '/ws',
+							getQuery: () => '',
+							getMethod: () => 'get'
+						},
+						res: {
+							cork(fn) { fn(); return this; },
+							writeStatus(s) { status = s; return this; },
+							writeHeader() { return this; },
+							end() { return this; },
+							onAborted() { return this; },
+							getRemoteAddressAsText() { return ipBytes.buffer.slice(ipBytes.byteOffset, ipBytes.byteOffset + ipBytes.byteLength); },
+							getProxiedRemoteAddressAsText() { return new ArrayBuffer(0); },
+							upgrade(ud) { onUpgrade?.(ud); }
+						}
+					};
+				};
+
+				// Attempt 1: native res.upgrade returns normally without calling open(ws).
+				const silentDrop = makeReqRes(null);
+				wsBehavior.upgrade(silentDrop.res, silentDrop.req, {});
+				expect(silentDrop.status).toBeNull();
+
+				// Attempt 2: permit must NOT be leaked; upgrade succeeds and opens cleanly.
+				let opened = false;
+				const next = makeReqRes((ud) => {
+					const mockWs = new (class {
+						getUserData() { return ud; }
+						send() { return 1; }
+						end() {}
+						close() {}
+						getBufferedAmount() { return 0; }
+						getTopics() { return []; }
+						unsubscribe() { return true; }
+					})();
+					wsBehavior.open(mockWs);
+					opened = true;
+					wsBehavior.close(mockWs, 1000, new ArrayBuffer(0));
+				});
+				wsBehavior.upgrade(next.res, next.req, {});
+				expect(next.status).toBeNull();
+				expect(opened).toBe(true);
+			} finally {
+				await server.close();
+			}
+		});
 	});
 
 	describe('packaging hygiene and README browser support note', () => {

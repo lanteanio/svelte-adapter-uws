@@ -292,6 +292,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 	async function openConnectedWs() {
 		hooks.upgrade = () => ({ userId: 'u1' });
 		let upgradedUd = null;
+		let conn = null;
 		const headers = {
 			host: '127.0.0.1:3000',
 			upgrade: 'websocket',
@@ -315,13 +316,16 @@ describeUWS('built production runtime crash-safety invariants', () => {
 			onAborted() { return this; },
 			getRemoteAddressAsText: () => Buffer.from('127.0.0.1'),
 			getProxiedRemoteAddressAsText: () => Buffer.alloc(0),
-			upgrade(ud) { upgradedUd = ud; }
+			upgrade(ud) {
+				upgradedUd = ud;
+				conn = createFakeWs(ud);
+				capturedWsBehavior.open(conn.ws);
+			}
 		};
 		capturedWsBehavior.upgrade(res, req, {});
 		await flushAsync();
 		expect(upgradedUd).not.toBeNull();
-		const conn = createFakeWs(upgradedUd);
-		capturedWsBehavior.open(conn.ws);
+		expect(conn).not.toBeNull();
 		conn.sendSpy.mockClear();
 		conn.subscribeSpy.mockClear();
 		conn.unsubscribeSpy.mockClear();
