@@ -417,6 +417,8 @@ export async function createTestServer(input = {}) {
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	/** @type {{ requestId: string, permit: boolean } | null} */
 	let pendingUpgradeCarry = null;
+	/** @type {WeakMap<object, { requestId: string, permit: boolean }>} */
+	const deferredUpgradeCarry = new WeakMap();
 	const FAILED_OPEN_CLOSE_ATTEMPTS = 3;
 	const failedOpenCloseRetryMs = Math.min(closeDrainTimeoutMs, Math.floor(MAX_TIMER_INTERVAL_MS / (FAILED_OPEN_CLOSE_ATTEMPTS + 1)));
 	const failedOpenConnections = new WeakSet();
@@ -4584,14 +4586,24 @@ export async function createTestServer(input = {}) {
 				}
 				const prevCarry = pendingUpgradeCarry;
 				pendingUpgradeCarry = carry;
+				let threw = false;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
+				} catch (err) {
+					threw = true;
+					throw err;
 				} finally {
 					const unconsumed = pendingUpgradeCarry === carry;
 					pendingUpgradeCarry = prevCarry;
-					if (permitTransferred && unconsumed) {
-						connectionPermitTransferred = false;
-						releaseConnectionPermit();
+					if (unconsumed) {
+						if (threw) {
+							if (permitTransferred) {
+								connectionPermitTransferred = false;
+								releaseConnectionPermit();
+							}
+						} else if (userData && typeof userData === 'object') {
+							deferredUpgradeCarry.set(userData, carry);
+						}
 					}
 				}
 			};
@@ -4757,7 +4769,7 @@ export async function createTestServer(input = {}) {
 		},
 
 		open(ws) {
-			const carry = pendingUpgradeCarry;
+			let carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
 			let userData;
@@ -4766,6 +4778,10 @@ export async function createTestServer(input = {}) {
 				guardCloseFrames(ws, closeGuardConfigT);
 				guardSocketTopics(ws);
 				userData = ws.getUserData();
+				if (carry === null && userData && typeof userData === 'object') {
+					carry = deferredUpgradeCarry.get(userData) ?? null;
+					if (carry !== null) deferredUpgradeCarry.delete(userData);
+				}
 				declareConnectionSlots(userData);
 			} catch (err) {
 				failOpen(ws, err, undefined, admission.maxConnections > 0);

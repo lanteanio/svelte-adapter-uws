@@ -138,6 +138,60 @@ export function createSubscriberIndex(connections) {
 			return Array.isArray(room) ? room : room.read();
 		},
 
+		/**
+		 * Iterable of local candidate sockets for an authorized publish on
+		 * `nativeTopic`. Iterates the room-indexed `logicalTopic` subscribers in
+		 * O(room_size) and only falls back to scanning unvisited `connections` if
+		 * fewer indexed sockets are natively subscribed than `app.numSubscribers`
+		 * reports (for example when a socket called raw `ws.subscribe`).
+		 * @param {{ numSubscribers: (topic: string) => number }} app
+		 * @param {string} nativeTopic
+		 * @param {string} [logicalTopic]
+		 */
+		candidates(app, nativeTopic, logicalTopic = nativeTopic) {
+			if (attached !== connections.size) return connections;
+			const initial = rooms.get(logicalTopic);
+			if (initial === undefined) return connections;
+			return {
+				[Symbol.iterator]() {
+					if (attached !== connections.size) return connections[Symbol.iterator]();
+					const room = rooms.get(logicalTopic);
+					if (room === undefined) return connections[Symbol.iterator]();
+					const list = Array.isArray(room) ? room : room.read();
+					const expected = app.numSubscribers(nativeTopic);
+					let index = 0;
+					let matched = 0;
+					/** @type {Set<any> | null} */
+					let visited = null;
+					/** @type {Iterator<any> | null} */
+					let fallbackIter = null;
+					return {
+						next() {
+							if (fallbackIter === null) {
+								while (index < list.length) {
+									const ws = list[index++];
+									let sub = false;
+									try { sub = ws.isSubscribed(nativeTopic); } catch {}
+									if (sub) {
+										matched++;
+										return { value: ws, done: false };
+									}
+								}
+								if (matched >= expected) return { value: undefined, done: true };
+								visited = new Set(list);
+								fallbackIter = connections[Symbol.iterator]();
+							}
+							for (;;) {
+								const step = fallbackIter.next();
+								if (step.done) return step;
+								if (!visited.has(step.value)) return step;
+							}
+						}
+					};
+				}
+			};
+		},
+
 		any(topics) {
 			if (attached !== connections.size) return connections;
 			const result = new Set();

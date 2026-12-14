@@ -43,7 +43,7 @@ const frame = (sock, value) => sock.onmessage({ data: JSON.stringify(value) });
 const { buildBinaryGenerationFrame } = await import(url('runtime/wire.js'));
 const { encodeValue } = await import(url('runtime/wire-value.js'));
 const binary = (sock, id, seq, value) => {
-	const bytes = buildBinaryGenerationFrame(0, id, seq, 7, encodeValue(value));
+	const bytes = buildBinaryGenerationFrame(1, id, seq, 7, encodeValue(value));
 	sock.onmessage({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
 };
 const sent = (sock) => sock.sent.filter((m) => typeof m === 'string').map((m) => JSON.parse(m));
@@ -82,7 +82,7 @@ client.on('room').subscribe((value) => { if (value) events.push(value.data); });
 await tick();
 for (const topic of ['t1', 't2', 't3']) { client.on(topic).subscribe(() => {}); await tick(); }
 let degraded = null;
-connection._onLeaseDegraded((value) => { degraded = value; });
+connection._onLeaseDegraded((value) => { degraded = value; })();
 binary(sock, 4, 3, ['message', 'late-binary']);
 frame(sock, { topic: 'room', event: 'message', data: 'late-json', seq: 4, epoch: 7 });
 for (const topic of ['other', 'a', 'b', 'c', 'd', 'e']) client.on(topic).subscribe(() => {});

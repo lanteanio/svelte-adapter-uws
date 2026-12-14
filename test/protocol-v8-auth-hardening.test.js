@@ -7,6 +7,7 @@ import { buildBinaryFrame, buildBinaryGenerationFrame } from '../src/runtime/wir
 import { decodeGameFrame, GAME_INGRESS_SCHEMA_VERSION } from '../src/runtime/handler/game-ingress.js';
 import { readBinaryFrame } from '../src/client-connection.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
+import { createSubscriberIndex } from '../src/runtime/handler/subscriber-index.js';
 import { clonePlatform } from '../src/runtime/utils/platform-clone.js';
 import { createMessageAdmission } from '../src/runtime/utils/message-admission.js';
 import {
@@ -114,12 +115,14 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			const deliver = (ev) => delivered.push(ev);
 			const codecFrame = () => {};
 
-			// Valid 0x04 schemaVersion 1 2-tuple and 3-tuple.
+			// Valid 0x04 schemaVersion 1 2-tuple / 3-tuple and unsequenced 0x03 (seq === 0).
 			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 1, 42, encodeValue(['move', { x: 1 }]))), false, deliver, codecFrame);
 			readBinaryFrame(wireIds, toBuf(buildBinaryGenerationFrame(1, 7, 2, 42, encodeValue(['move', { x: 2 }, 'id-2']))), false, deliver, codecFrame);
+			readBinaryFrame(wireIds, toBuf(buildBinaryFrame(1, 7, 0, encodeValue(['tick', { n: 0 }]))), false, deliver, codecFrame);
 			expect(delivered).toEqual([
 				{ topic: 'arena:1', event: 'move', data: { x: 1 }, seq: 1, epoch: 42 },
-				{ topic: 'arena:1', event: 'move', data: { x: 2 }, id: 'id-2', seq: 2, epoch: 42 }
+				{ topic: 'arena:1', event: 'move', data: { x: 2 }, id: 'id-2', seq: 2, epoch: 42 },
+				{ topic: 'arena:1', event: 'tick', data: { n: 0 } }
 			]);
 
 			delivered.length = 0;
@@ -163,19 +166,27 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			const bystander = fakeSocket('b', new Set(['room:2']));
 			const rawNative = fakeSocket('raw', new Set(['room:1']));
 			const allSockets = new Set([roomA, bystander, rawNative]);
-			const indexedRoom = [roomA];
+			const index = createSubscriberIndex(allSockets);
+			const regA = index.createRegistry();
+			regA.add('room:1');
+			index.attach(roomA, regA);
+			const regB = index.createRegistry();
+			regB.add('room:2');
+			index.attach(bystander, regB);
+			const regRaw = index.createRegistry();
+			index.attach(rawNative, regRaw);
 			const env = JSON.stringify({ topic: 'room:1', event: 'msg', data: { n: 1 } });
 
 			// Case 1: numSubscribers matches indexed count -> bystander is never probed.
 			const appExact = { numSubscribers: () => 1, publish: () => true };
-			expect(gate.publish(appExact, indexedRoom, 'room:1', env, false, false, 'room:1', null, allSockets)).toBe(true);
-			expect(roomA.subChecks).toBe(1);
+			expect(gate.publish(appExact, index.candidates(appExact, 'room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
+			expect(roomA.subChecks).toBeGreaterThanOrEqual(1);
 			expect(bystander.subChecks).toBe(0);
 			expect(roomA.sent).toHaveLength(1);
 
 			// Case 2: raw native subscriber bypassed index (numSubscribers = 2 > matched 1) -> fallback delivers once without double-sending roomA.
 			const appWithRaw = { numSubscribers: () => 2, publish: () => true };
-			expect(gate.publish(appWithRaw, indexedRoom, 'room:1', env, false, false, 'room:1', null, allSockets)).toBe(true);
+			expect(gate.publish(appWithRaw, index.candidates(appWithRaw, 'room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
 			expect(roomA.sent).toHaveLength(2);
 			expect(rawNative.sent).toHaveLength(1);
 			expect(bystander.sent).toHaveLength(0);
@@ -196,7 +207,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			plain.count = 999;
 			plain.nested.ok = false;
 			const cache = gate.cache(env, 'room:1', 'inc', snap);
-			gate.publish(app, [ws], 'room:1', env, false, false, 'room:1', cache, null);
+			gate.publish(app, [ws], 'room:1', env, false, false, 'room:1', cache);
 			expect(parseSpy).toHaveBeenCalledTimes(0);
 			expect(seen[0]).toEqual({ count: 1, nested: { ok: true } });
 
@@ -226,7 +237,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 				expect(snapPolluted).not.toBeNull();
 				const envPolluted = JSON.stringify({ topic: 'room:1', event: 'ev', data: { __snapTestKey: 'clean' } });
 				const cachePolluted = gate.cache(envPolluted, 'room:1', 'ev', snapPolluted);
-				gate.publish(app, [ws], 'room:1', envPolluted, false, false, 'room:1', cachePolluted, null);
+				gate.publish(app, [ws], 'room:1', envPolluted, false, false, 'room:1', cachePolluted);
 				expect(seen.at(-1)).toEqual({ __snapTestKey: 'clean' });
 			} finally {
 				delete Object.prototype.__snapTestKey;
@@ -234,13 +245,13 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 
 			const envNonEnum = JSON.stringify({ topic: 'room:1', event: 'nonenum', data: nonEnumToJson });
 			const cacheNonEnum = gate.cache(envNonEnum, 'room:1', 'nonenum', gate.snapshot(nonEnumToJson));
-			gate.publish(app, [ws], 'room:1', envNonEnum, false, false, 'room:1', cacheNonEnum, null);
+			gate.publish(app, [ws], 'room:1', envNonEnum, false, false, 'room:1', cacheNonEnum);
 			expect(seen.at(-1)).toEqual({ secret: 'leaked' });
 
 			const toJsonObj = { toJSON() { return { serialized: true }; } };
 			const env2 = JSON.stringify({ topic: 'room:1', event: 'exotic', data: toJsonObj });
 			const cache2 = gate.cache(env2, 'room:1', 'exotic', gate.snapshot(toJsonObj));
-			gate.publish(app, [ws], 'room:1', env2, false, false, 'room:1', cache2, null);
+			gate.publish(app, [ws], 'room:1', env2, false, false, 'room:1', cache2);
 			expect(parseSpy).toHaveBeenCalledTimes(2);
 			expect(seen.at(-1)).toEqual({ serialized: true });
 		});

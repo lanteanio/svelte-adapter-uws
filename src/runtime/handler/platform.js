@@ -303,8 +303,11 @@ function admitBatchEgress(messages, sharedRecipients) {
  * @returns {boolean}
  */
 export function publishJsonFanout(topic, envelope, compress, cache = null) {
+	const targets = deliveryAuthorization.armed
+		? topicSubscribers.candidates(app, topic)
+		: wsConnections;
 	return deliveryAuthorization.publish(
-		app, topicSubscribers.members(topic), topic, envelope, false, compress, topic, cache, wsConnections
+		app, targets, topic, envelope, false, compress, topic, cache
 	);
 }
 
@@ -831,7 +834,10 @@ export const platform = {
 						warnedLarge = true;
 						warnLargeBatchFrame(frame.length);
 					}
-					if (deliveryAuthorization.publish(app, topicSubscribers.members(fanoutTopic), fanoutTopic, frame, false, compressBatch, fanoutTopic, null, wsConnections)) result = true;
+					const targets = deliveryAuthorization.armed
+						? topicSubscribers.candidates(app, fanoutTopic)
+						: wsConnections;
+					if (deliveryAuthorization.publish(app, targets, fanoutTopic, frame, false, compressBatch, fanoutTopic, null)) result = true;
 				}
 				counters.publishOutcomeHook?.(result);
 			}
@@ -1405,20 +1411,25 @@ export const platform = {
 						envelope !== null ? envelope.length : frameBytes,
 						frameBytes * binCount + jsonBytes);
 				}
-				const roomMembers = topicSubscribers.members(topic);
 				let binaryResult = false;
 				if (id !== undefined) {
 					const binFrame = epoch !== null
 						? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, payload)
 						: buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload);
-					binaryResult = deliveryAuthorization.publish(app, roomMembers, bin, binFrame, true, compress, topic, null, wsConnections);
+					const binTargets = deliveryAuthorization.armed
+						? topicSubscribers.candidates(app, bin, topic)
+						: wsConnections;
+					binaryResult = deliveryAuthorization.publish(app, binTargets, bin, binFrame, true, compress, topic, null);
 					counters.publishOutcomeHook?.(binaryResult);
 				}
 				const jsonCache = hasJsonCohort && envelope !== null
 					? deliveryAuthorization.cache(envelope, topic, event, authSnap)
 					: null;
+				const jsonTargets = deliveryAuthorization.armed
+					? topicSubscribers.candidates(app, json, topic)
+					: wsConnections;
 				const jsonResult = hasJsonCohort && envelope !== null
-					&& deliveryAuthorization.publish(app, roomMembers, json, envelope, false, compress, topic, jsonCache, wsConnections);
+					&& deliveryAuthorization.publish(app, jsonTargets, json, envelope, false, compress, topic, jsonCache);
 				counters.publishOutcomeHook?.(jsonResult);
 
 				let relayAdmitted = false;
@@ -3628,7 +3639,10 @@ export const platform = {
 						warnedLarge = true;
 						warnLargeBatchFrame(frame.length);
 					}
-					if (deliveryAuthorization.publish(app, topicSubscribers.members(fanoutTopic), fanoutTopic, frame, false, compressBatch, fanoutTopic, null, wsConnections)) result = true;
+					const targets = deliveryAuthorization.armed
+						? topicSubscribers.candidates(app, fanoutTopic)
+						: wsConnections;
+					if (deliveryAuthorization.publish(app, targets, fanoutTopic, frame, false, compressBatch, fanoutTopic, null)) result = true;
 				}
 				counters.publishOutcomeHook?.(result);
 			}

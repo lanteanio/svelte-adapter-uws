@@ -3,7 +3,7 @@
 // work on the client hot path.
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame } from '../src/runtime/wire.js';
 import { encodeValue } from '../src/runtime/wire-value.js';
 import { encodeCell, CELL_SCHEMA_VERSION, CELL_TOPIC_PREFIX } from '../src/plugins/smooth/cell-codec.js';
 
@@ -53,6 +53,11 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 function binaryBuffer(schemaVersion, topicId, seq, payload) {
 	const frame = buildBinaryFrame(schemaVersion, topicId, seq, payload);
+	return frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength);
+}
+
+function binaryGenBuffer(schemaVersion, topicId, seq, epoch, payload) {
+	const frame = buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload);
 	return frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength);
 }
 
@@ -114,8 +119,8 @@ describe('per-wireId codec match and parseTopic cache', () => {
 
 		// Announced before any codec matches this prefix: routes via compact game fan-out.
 		mock.deliver(JSON.stringify({ type: 'wire-id', topic, id: 21 }));
-		mock.deliver(binaryBuffer(0, 21, 1, encodeValue(['update', { n: 1 }])));
-		expect(fallbackSeen).toEqual([{ topic, event: 'update', data: { n: 1 }, seq: 1 }]);
+		mock.deliver(binaryGenBuffer(1, 21, 1, 7, encodeValue(['update', { n: 1 }])));
+		expect(fallbackSeen).toEqual([{ topic, event: 'update', data: { n: 1 }, seq: 1, epoch: 7 }]);
 
 		// Register a matching codec after the wire-id was already cached.
 		let lateParseCalls = 0;

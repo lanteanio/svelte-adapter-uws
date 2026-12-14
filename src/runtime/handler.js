@@ -875,6 +875,8 @@ if (WS_ENABLED) {
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean } | null} */
 	let pendingUpgradeCarry = null;
+	/** @type {WeakMap<object, { requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean }>} */
+	const deferredUpgradeCarry = new WeakMap();
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
 	// A native open with admission enabled already owns its upgrade permit.
@@ -2327,14 +2329,24 @@ if (WS_ENABLED) {
 				}
 				const prevCarry = pendingUpgradeCarry;
 				pendingUpgradeCarry = carry;
+				let threw = false;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
+				} catch (err) {
+					threw = true;
+					throw err;
 				} finally {
 					const unconsumed = pendingUpgradeCarry === carry;
 					pendingUpgradeCarry = prevCarry;
-					if (permitTransferred && unconsumed) {
-						connectionPermitTransferred = false;
-						releaseConnectionPermit();
+					if (unconsumed) {
+						if (threw) {
+							if (permitTransferred) {
+								connectionPermitTransferred = false;
+								releaseConnectionPermit();
+							}
+						} else if (userData && typeof userData === 'object') {
+							deferredUpgradeCarry.set(userData, carry);
+						}
 					}
 				}
 			};
@@ -2664,7 +2676,7 @@ if (WS_ENABLED) {
 		},
 
 		open: (ws) => {
-			const carry = pendingUpgradeCarry;
+			let carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
 			let userData;
@@ -2674,6 +2686,10 @@ if (WS_ENABLED) {
 				guardCloseFrames(ws, closeGuardConfig);
 				guardSocketTopics(ws);
 				userData = ws.getUserData();
+				if (carry === null && userData && typeof userData === 'object') {
+					carry = deferredUpgradeCarry.get(userData) ?? null;
+					if (carry !== null) deferredUpgradeCarry.delete(userData);
+				}
 				declareConnectionSlots(userData);
 			} catch (err) {
 				failOpen(ws, err, undefined, admission.maxConnections > 0);

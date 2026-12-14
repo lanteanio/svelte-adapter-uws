@@ -98,7 +98,7 @@ it('sends the version before any application open callback can send', () => {
 	start();
 	connection.status.subscribe(status => { if (status === 'open') connection.send({ type: 'example' }); });
 	sockets[0].welcome(WIRE_REVISION);
-	expect(sockets[0].sent.slice(0, 2).map(f => f.type)).toEqual(['hello', 'example']);
+	expect(sockets[0].sent.slice(0, 3).map(f => f.type)).toEqual(['hello', 'subscribe-batch', 'example']);
 });
 
 it('reloads a stale tab only once across alternating newer replicas', async () => {

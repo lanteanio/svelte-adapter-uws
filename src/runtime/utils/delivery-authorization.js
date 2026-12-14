@@ -681,37 +681,20 @@ export function createDeliveryAuthorization(surface = {}) {
 
 	// Each local subscriber admitted separately, corked, sharing one parse. Like
 	// the native publish, the answer is whether the topic had a subscriber,
-	// whatever each send returned. When `connections` is a room-indexed list and
-	// fewer sockets matched than `expectedCount` (e.g. a raw native `ws.subscribe`
-	// bypassed the logical index), scan `fallbackConnections` once for any
-	// unvisited subscribers without double-delivering.
-	function walk(connections, topic, payload, binary, compress, logicalTopic, initCache, expectedCount, fallbackConnections) {
+	// whatever each send returned.
+	function walk(connections, topic, payload, binary, compress, logicalTopic, initCache) {
 		const cache = initCache ?? { payload: undefined, messages: null };
 		const deliver = (ws) => admit(ws, APPLICATION, payload, binary, compress, logicalTopic, cache, null);
 		let accepted = false;
-		let matched = 0;
 		for (const socket of connections) {
 			if (isClosePending(socket)) continue;
 			try {
 				// A closed socket throws here, as it would from the native publish walk.
 				if (!socket.isSubscribed(topic)) continue;
-				matched++;
 				if (typeof socket.cork === 'function') socket.cork(() => { deliver(socket); });
 				else deliver(socket);
 				accepted = true;
 			} catch {}
-		}
-		if (fallbackConnections !== null && fallbackConnections !== connections && matched < expectedCount) {
-			const visited = new Set(connections);
-			for (const socket of fallbackConnections) {
-				if (visited.has(socket) || isClosePending(socket)) continue;
-				try {
-					if (!socket.isSubscribed(topic)) continue;
-					if (typeof socket.cork === 'function') socket.cork(() => { deliver(socket); });
-					else deliver(socket);
-					accepted = true;
-				} catch {}
-			}
 		}
 		return accepted;
 	}
@@ -954,25 +937,21 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * subscriber is admitted separately, corked, sharing one parse;
 		 * `logicalTopic` names a binary frame's application topic when the
 		 * native topic is internal. An optional pre-populated `cache` skips
-		 * `JSON.parse(payload)`, and `fallbackConnections` catches raw native
-		 * subscriptions if `connections` is a room-indexed list whose matches
-		 * fall short of `app.numSubscribers(topic)`. A publish a policy issues
-		 * runs after the operation being decided.
+		 * `JSON.parse(payload)`. A publish a policy issues runs after the
+		 * operation being decided.
 		 */
-		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null, fallbackConnections = null) {
+		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null) {
 			if (authorize === null) return app.publish(topic, payload, binary, compress);
-			const expected = app.numSubscribers(topic);
-			if (expected === 0) return false;
+			if (app.numSubscribers(topic) === 0) return false;
 			if (inPolicy > 0) {
 				defer(() => {
-					const liveExpected = app.numSubscribers(topic);
-					if (liveExpected === 0) return;
-					walk(fallbackConnections ?? connections, topic, payload, binary, compress, logicalTopic, cache, liveExpected, null);
+					if (app.numSubscribers(topic) === 0) return;
+					walk(connections, topic, payload, binary, compress, logicalTopic, cache);
 				});
 				return true;
 			}
 			enter();
-			try { return walk(connections, topic, payload, binary, compress, logicalTopic, cache, expected, fallbackConnections); }
+			try { return walk(connections, topic, payload, binary, compress, logicalTopic, cache); }
 			finally { leave(); }
 		},
 

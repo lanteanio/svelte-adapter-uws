@@ -14,13 +14,13 @@ export function upgrade({ headers }) {
 			return original(target, key, descriptor);
 		};
 	} else if (failure === 'platform') {
-		const original = Object.create;
-		Object.create = function (prototype, properties) {
-			if (prototype === basePlatform) {
-				Object.create = original;
+		const original = WeakMap.prototype.get;
+		WeakMap.prototype.get = function (key) {
+			if (key === basePlatform) {
+				WeakMap.prototype.get = original;
 				throw new Error('fixture platform allocation failed');
 			}
-			return original(prototype, properties);
+			return original.call(this, key);
 		};
 	} else if (failure === 'welcome') {
 		// Native setup registers the socket as a key. Dev registers its

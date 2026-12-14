@@ -356,9 +356,11 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		return;
 	}
 	if (entry.dropUnknownCap) return;
-	// Compact game fan-out (PROTOCOL.md 6.7): must be a 0x04 frame (epoch present)
-	// with schemaVersion 1 carrying an exact value-codec [event, data] or [event, data, id] tuple.
-	if (parsed.epoch === undefined || parsed.schemaVersion !== 1) return;
+	// Compact game fan-out (PROTOCOL.md 6.7): schemaVersion must be 1, and
+	// sequenced frames (seq > 0) must use 0x04 (epoch present); unsequenced
+	// frames (seq === 0) may use 0x03. Payload must be an exact value-codec
+	// [event, data] or [event, data, id] tuple.
+	if (parsed.schemaVersion !== 1 || (parsed.epoch === undefined && parsed.seq !== 0)) return;
 	let value;
 	try { value = decodeValueExact(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && (value.length === 2 || value.length === 3) && typeof value[0] === 'string' && value[0].length > 0) {
