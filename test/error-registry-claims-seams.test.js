@@ -643,7 +643,9 @@ describe('ADAPTER-ERR-MESSAGE-HOOK', () => {
 			const boom = new Error('private message hook failure');
 			const ws = { end: vi.fn() };
 			const hook = asyncHook ? async () => { throw boom; } : () => { throw boom; };
-			await expect(runMessageHook(hook, ws, {})).resolves.toBeUndefined();
+			const outcome = runMessageHook(hook, ws, {});
+			if (asyncHook) await expect(outcome).resolves.toBeUndefined();
+			else expect(outcome).toBeUndefined();
 			expect(ws.end).toHaveBeenCalledTimes(1);
 			expect(ws.end).toHaveBeenCalledWith(1011, 'Message handler error');
 			expectHookFailure(errSpy, ADAPTER_ERROR_IDS.MESSAGE_HOOK, boom.message);

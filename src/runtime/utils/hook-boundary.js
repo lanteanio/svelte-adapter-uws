@@ -34,7 +34,7 @@ function containMessageHookThenable(ws, result, then) {
 	if (then === Promise.prototype.then) {
 		try {
 			if (result.constructor === Promise) {
-				return Promise.prototype.then.call(result, undefined, onRejected);
+				return Promise.prototype.then.call(result, ignoreFulfilled, onRejected);
 			}
 		} catch (error) {
 			handleMessageHookError(ws, error, null);
@@ -43,7 +43,7 @@ function containMessageHookThenable(ws, result, then) {
 	}
 	return new Promise((resolve, reject) => {
 		then.call(result, resolve, reject);
-	}).then(undefined, onRejected);
+	}).then(ignoreFulfilled, onRejected);
 }
 
 async function invokeMessageHook(hook, ws, context, span) {
