@@ -433,6 +433,9 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 					if (policy) policy.check(val, vt, capture);
 					continue;
 				}
+				if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
+					throw new CompactValueLimitError('wire-value: node limit exceeded');
+				}
 				keptKeys.push(key);
 				keptVals.push(val);
 			}

@@ -251,7 +251,7 @@ function walk(rootDir, fn) {
  * Immutable assets carry no validator at all.
  *
  * @param {string} baseEtag - the identity ETag, '' for immutable assets
- * @param {'br' | 'gzip'} encoding
+ * @param {'zstd' | 'br' | 'gzip'} encoding
  * @returns {string}
  */
 function representationEtag(baseEtag, encoding) {
@@ -270,7 +270,7 @@ function representationEtag(baseEtag, encoding) {
  *
  * @param {[string, string][]} base - identity tuples, already merged with staticHeaders
  * @param {string} variantEtag - this coding's validator, '' for immutable assets
- * @param {'br' | 'gzip'} encoding
+ * @param {'zstd' | 'br' | 'gzip'} encoding
  * @returns {[string, string][]}
  */
 function variantHeaders(base, variantEtag, encoding) {

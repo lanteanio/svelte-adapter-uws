@@ -30,6 +30,7 @@ if (_refresher && _refresher.unref) _refresher.unref();
 // compares an instant ACROSS worker threads must use `processMonotonic` below.
 const _processStartEpoch = Date.now() - performance.now();
 const _nativeSetTimeout = setTimeout;
+const _nativeDateNow = Date.now;
 
 // One frozen environment object, one stable hidden class. In production
 // `current === defaultEnv` for the whole process lifetime (no override ever
@@ -38,7 +39,7 @@ const _nativeSetTimeout = setTimeout;
 const defaultEnv = Object.freeze({
 	clock: Object.freeze({
 		now: () => cachedNow,                                   // wall, ~1s precision, cheap
-		monotonic: () => (setTimeout === _nativeSetTimeout ? _processStartEpoch + performance.now() : Date.now()), // strictly-forward duration math
+		monotonic: () => (setTimeout !== _nativeSetTimeout && Date.now !== _nativeDateNow ? Date.now() : _processStartEpoch + performance.now()), // strictly-forward duration math
 		processMonotonic: () => performance.now(),              // one timeline shared by every worker thread
 		wallEpoch: () => Date.now()                             // exact wall clock; process-identity baseline
 	}),

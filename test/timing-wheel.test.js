@@ -4,6 +4,7 @@ import {
 	createDeadlineQueue,
 	createCoarseTimingWheel
 } from '../src/runtime/utils/timing-wheel.js';
+import { monotonicNow, setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { throttle, debounce } from '../src/plugins/throttle/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { guardCloseFrames, clearPendingClose } from '../src/runtime/utils/close-frame.js';
@@ -196,6 +197,136 @@ describe('createCoarseTimingWheel', () => {
 		expect(vi.getTimerCount()).toBe(0);
 		vi.advanceTimersByTime(10000);
 		expect(called).toBe(false);
+	});
+
+	it('handles re-entrant schedule() during a multi-step stall without firing early', () => {
+		let now = 0;
+		/** @type {Array<() => void>} */
+		const cbs = [];
+		setRuntimeEnv({
+			clock: { monotonic: () => now },
+			timers: {
+				set: (cb) => { cbs.push(cb); return cbs.length; },
+				clear: () => {}
+			}
+		});
+		try {
+			const wheel = createCoarseTimingWheel({ tickMs: 250, slots: 16, exactThresholdMs: 500 });
+			const fired = [];
+			wheel.schedule(500, () => {
+				fired.push(['A', now]);
+				wheel.schedule(500, () => fired.push(['B', now]));
+			});
+			// Simulate a 1000ms stall before the first tick runs.
+			now = 1000;
+			cbs.shift()();
+			expect(fired).toEqual([['A', 1000]]);
+			expect(wheel.size).toBe(1);
+
+			// Advance one tick (250ms) -> B is not due yet.
+			now = 1250;
+			cbs.shift()();
+			expect(fired).toEqual([['A', 1000]]);
+
+			// Advance second tick (500ms after scheduling B) -> B fires now.
+			now = 1500;
+			cbs.shift()();
+			expect(fired).toEqual([['A', 1000], ['B', 1500]]);
+			expect(wheel.size).toBe(0);
+		} finally {
+			resetRuntimeEnv();
+		}
+	});
+
+	it('handles re-entrant clear() + schedule() and re-entrant cancel() within the same bucket', () => {
+		vi.useFakeTimers();
+		const wheel = createCoarseTimingWheel({ tickMs: 250, slots: 32, exactThresholdMs: 500 });
+		const fired = [];
+
+		// Scenario A: H1 calls clear() and schedules H3; H2 in same bucket must not fire.
+		wheel.schedule(500, () => {
+			fired.push('H1');
+			wheel.clear();
+			wheel.schedule(500, () => fired.push('H3'));
+		});
+		wheel.schedule(500, () => fired.push('H2'));
+
+		vi.advanceTimersByTime(500);
+		expect(fired).toEqual(['H1']);
+		expect(wheel.size).toBe(1);
+		expect(vi.getTimerCount()).toBe(1);
+
+		vi.advanceTimersByTime(500);
+		expect(fired).toEqual(['H1', 'H3']);
+		expect(wheel.size).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+
+		// Scenario B: K1 cancels sibling K2 in the same bucket.
+		let k2Handle = null;
+		wheel.schedule(500, () => {
+			fired.push('K1');
+			expect(wheel.cancel(k2Handle)).toBe(true);
+		});
+		k2Handle = wheel.schedule(500, () => fired.push('K2'));
+
+		vi.advanceTimersByTime(500);
+		expect(fired).toEqual(['H1', 'H3', 'K1']);
+		expect(wheel.size).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('does not advance slots on premature sub-tick wakeups', () => {
+		let now = 0;
+		/** @type {Array<{ cb: () => void, ms: number }>} */
+		const timers = [];
+		setRuntimeEnv({
+			clock: { monotonic: () => now },
+			timers: {
+				set: (cb, ms) => { const t = { cb, ms }; timers.push(t); return t; },
+				clear: () => {}
+			}
+		});
+		try {
+			const wheel = createCoarseTimingWheel({ tickMs: 250, slots: 16, exactThresholdMs: 500 });
+			let firedAt = -1;
+			wheel.schedule(500, () => { firedAt = now; });
+
+			// Premature wakeup 1ms early (249ms): must re-arm for 1ms without advancing cursor.
+			now = 249;
+			timers.shift().cb();
+			expect(firedAt).toBe(-1);
+			expect(timers[0].ms).toBe(1);
+
+			// Real 250ms boundary: tick 1 completes, still 250ms left.
+			now = 250;
+			timers.shift().cb();
+			expect(firedAt).toBe(-1);
+
+			// Premature wakeup at 499ms: still must not fire early.
+			now = 499;
+			timers.shift().cb();
+			expect(firedAt).toBe(-1);
+			expect(timers[0].ms).toBe(1);
+
+			// Exact 500ms boundary: fires now.
+			now = 500;
+			timers.shift().cb();
+			expect(firedAt).toBe(500);
+		} finally {
+			resetRuntimeEnv();
+		}
+	});
+
+	it('keeps monotonicNow() monotonic when only setTimeout is wrapped by instrumentation', () => {
+		const origSetTimeout = globalThis.setTimeout;
+		try {
+			globalThis.setTimeout = (...args) => origSetTimeout(...args);
+			const t1 = monotonicNow();
+			const t2 = monotonicNow();
+			expect(t2).toBeGreaterThanOrEqual(t1);
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+		}
 	});
 });
 

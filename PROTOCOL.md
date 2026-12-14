@@ -1222,7 +1222,10 @@ Encoder selection rules:
   by `[count:varint]` and the encoded elements.
 - **Objects** - plain objects omit own-enumerable keys whose value is
   `undefined`, a function, or a symbol (matching `JSON.stringify`), then emit
-  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair.
+  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair. When
+  opt-in shape interning is enabled, non-empty objects emit `TAG_SHAPE_DEF` on
+  first occurrence of a key tuple (up to 256 shapes per value) and
+  `TAG_SHAPE_REF` on subsequent occurrences.
 
 Decoder requirements and resource bounds:
 
@@ -1239,13 +1242,14 @@ Decoder requirements and resource bounds:
   roots, containers, and element/property values; object keys are raw `str`
   primitives outside the node count), and at most **1,048,576** bytes (`1 MiB`)
   for any single `TAG_BYTES` slice. Before allocating a container (`TAG_ARRAY`,
-  `INLINE_ARR`, or `TAG_OBJECT`), the decoder MUST verify that the nesting depth
-  is below 64, that `count` fits in the remaining frame bytes (at least 1 byte
-  per array element and 2 bytes per object pair), and that `count` fits in the
-  remaining per-frame node budget. Before copying a `TAG_BYTES` slice, the
-  decoder MUST verify that `len <= 1048576` and `len` does not exceed the
-  remaining frame bytes, and MUST return an owned copy so decoded values do not
-  pin the incoming frame buffer.
+  `INLINE_ARR`, `TAG_OBJECT`, `TAG_SHAPE_DEF`, or `TAG_SHAPE_REF`), the decoder
+  MUST verify that the nesting depth is below 64, that `count` fits in the
+  remaining frame bytes (at least 1 byte per array element or `TAG_SHAPE_REF`
+  value, and 2 bytes per `TAG_OBJECT` or `TAG_SHAPE_DEF` pair), and that
+  `count` fits in the remaining per-frame node budget. Before copying a
+  `TAG_BYTES` slice, the decoder MUST verify that `len <= 1048576` and `len`
+  does not exceed the remaining frame bytes, and MUST return an owned copy so
+  decoded values do not pin the incoming frame buffer.
 - **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
   enumerable data property on the decoded object (matching `JSON.parse`), never
   invoking a prototype setter.

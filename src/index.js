@@ -882,11 +882,11 @@ export default function (opts = {}) {
 							// Mirror SvelteKit's compressibility selection: write `.zst` beside
 							// assets that builder.compress() already deemed worth compressing.
 							if (!existsSync(full + '.br') && !existsSync(full + '.gz')) continue;
-							if (existsSync(full + '.zst')) continue;
+							if (lstatSync(full + '.zst', { throwIfNoEntry: false })) continue;
 							const raw = readFileSync(full);
 							const compressed = zlib.zstdCompressSync(raw, zstdOpts);
 							if (compressed.byteLength < raw.byteLength) {
-								writeFileSync(full + '.zst', compressed);
+								writeFileSync(full + '.zst', compressed, { flag: 'wx' });
 							}
 						}
 					};

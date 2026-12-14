@@ -130,7 +130,9 @@ const guardConfigs = new WeakMap();
  *   neededBytes: number,
  *   maxBackpressure: number,
  *   recovery: boolean,
- *   timer: any
+ *   proto: any,
+ *   timeoutMs: number,
+ *   queue: ReturnType<typeof createFixedDelayQueue> | null
  * }>}
  */
 const PENDING_CLOSES_SLOT = Symbol.for('adapter-uws.ws.pending-closes');
@@ -198,17 +200,11 @@ function closeFrameWireBytes(code, sent) {
 	return 4 + (typeof sent === 'string' ? Buffer.byteLength(sent) : sent.byteLength);
 }
 
-/**
- * Mark a backpressured socket as closing and wait for `drain` (bounded by
- * `closeDrainTimeoutMs`) before issuing native `end(code, reason)`.
- *
- * @param {any} ws
- * @param {any} proto
- * @param {CloseGuardConfig} cfg
- * @param {number | undefined} code
- * @param {string | Uint8Array | undefined} sent
+const CLOSE_DEADLINE_QUEUES_SLOT = Symbol.for('adapter-uws.ws.close-deadline-queues');
 /** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */
-const closeDeadlineQueues = new Map();
+const closeDeadlineQueues = /** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */ (
+	/** @type {any} */ (globalThis)[CLOSE_DEADLINE_QUEUES_SLOT] ??= new Map()
+);
 
 /**
  * Drop an empty per-timeout queue so distinct test timeouts do not accumulate.
@@ -256,6 +252,9 @@ function getCloseDeadlineQueue(timeoutMs) {
 }
 
 /**
+ * Mark a backpressured socket as closing and wait for `drain` (bounded by
+ * `closeDrainTimeoutMs`) before issuing native `end(code, reason)`.
+ *
  * @param {object} ws
  * @param {any} proto
  * @param {CloseGuardConfig} cfg

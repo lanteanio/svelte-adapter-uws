@@ -755,8 +755,8 @@ export function createPresence(options = {}) {
 	 * `fieldsBytes` is the running serialized size of `fields`, enforced against
 	 * the `maxTotalFieldsBytes` budget by `update()` (meaningful only once
 	 * `fields` is allocated).
-	 * `held` is the grace timer while a member with no connection left waits for
-	 * a reconnect (count 0), otherwise null.
+	 * `held` is `true` while a member with no connection left waits in
+	 * `holdQueue` for a reconnect (count 0), otherwise null.
 	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number, held?: any }>>}
 	 */
 	const topicPresence = new Map();

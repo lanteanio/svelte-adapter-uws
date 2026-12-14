@@ -370,6 +370,7 @@ export function createCoarseTimingWheel(options = {}) {
 	let cursor = 0;
 	let wheelCount = 0;
 	let lastTickAt = 0;
+	let clearEpoch = 0;
 	/** @type {any} */
 	let timer = null;
 	let ticking = false;
@@ -387,22 +388,18 @@ export function createCoarseTimingWheel(options = {}) {
 		ticking = true;
 		let firstError;
 		let hasError = false;
-		const runCallback = (/** @type {() => void} */ cb) => {
-			try {
-				cb();
-			} catch (err) {
-				if (!hasError) {
-					firstError = err;
-					hasError = true;
-				}
-			}
-		};
+		/** @type {Array<{ exact: false, slot: number, rounds: number, callback: () => void, cancelled: boolean, inWheel: boolean, epoch: number }>} */
+		const due = [];
 
 		try {
 			const now = monotonicNow();
 			const elapsed = now - lastTickAt;
-			let steps = Math.max(1, Math.floor(elapsed / tickMs));
+			let steps = Math.floor(elapsed / tickMs);
+			if (steps <= 0) return;
 
+			// First advance all wheel state (cursor, rounds, lastTickAt) and
+			// collect due entries BEFORE running any callback so re-entrant
+			// schedule() / cancel() / clear() always observe consistent state.
 			if (steps > slots) {
 				const fullRevs = Math.floor((steps - 1) / slots);
 				if (fullRevs > 0) {
@@ -421,9 +418,9 @@ export function createCoarseTimingWheel(options = {}) {
 								}
 								target.add(entry);
 							} else {
-								entry.cancelled = true;
+								entry.inWheel = false;
 								wheelCount--;
-								runCallback(entry.callback);
+								due.push(entry);
 							}
 						}
 					}
@@ -449,9 +446,34 @@ export function createCoarseTimingWheel(options = {}) {
 						}
 						target.add(entry);
 					} else {
-						entry.cancelled = true;
+						entry.inWheel = false;
 						wheelCount--;
-						runCallback(entry.callback);
+						due.push(entry);
+					}
+				}
+			}
+
+			// If the wheel drained mid-stall, finish advancing lastTickAt to the
+			// latest elapsed tick boundary so callbacks scheduling new work anchor
+			// at current time rather than the stale earlier tick.
+			if (wheelCount === 0 && lastTickAt + tickMs <= now) {
+				const remainingSteps = Math.floor((now - lastTickAt) / tickMs);
+				cursor = (cursor + remainingSteps) & mask;
+				lastTickAt += remainingSteps * tickMs;
+			}
+
+			// Invoke collected callbacks after wheel state settles, skipping
+			// any cancelled or invalidated by a re-entrant cancel() or clear().
+			for (let i = 0; i < due.length; i++) {
+				const entry = due[i];
+				if (entry.cancelled || entry.epoch !== clearEpoch) continue;
+				entry.cancelled = true;
+				try {
+					entry.callback();
+				} catch (err) {
+					if (!hasError) {
+						firstError = err;
+						hasError = true;
 					}
 				}
 			}
@@ -488,14 +510,14 @@ export function createCoarseTimingWheel(options = {}) {
 			}
 
 			const now = monotonicNow();
-			if (wheelCount === 0 && timer === null) {
+			if (wheelCount === 0 && timer === null && !ticking) {
 				lastTickAt = now;
 			}
-			const due = now + delay;
-			const ticks = Math.max(1, Math.ceil((due - lastTickAt) / tickMs));
+			const dueAt = now + delay;
+			const ticks = Math.max(1, Math.ceil((dueAt - lastTickAt) / tickMs));
 			const slot = (cursor + ticks) & mask;
 			const rounds = Math.floor((ticks - 1) / slots);
-			const handle = { exact: false, slot, rounds, callback, cancelled: false };
+			const handle = { exact: false, slot, rounds, callback, cancelled: false, inWheel: true, epoch: clearEpoch };
 			let bucket = buckets[slot];
 			if (bucket === null) {
 				bucket = new Set();
@@ -523,20 +545,24 @@ export function createCoarseTimingWheel(options = {}) {
 				}
 				return true;
 			}
-			const bucket = buckets[handle.slot];
-			if (bucket !== null && bucket.delete(handle) && bucket.size === 0) {
-				buckets[handle.slot] = null;
-			}
-			wheelCount--;
-			if (wheelCount === 0 && timer !== null) {
-				clearTimer(timer);
-				timer = null;
+			if (handle.inWheel) {
+				handle.inWheel = false;
+				const bucket = buckets[handle.slot];
+				if (bucket !== null && bucket.delete(handle) && bucket.size === 0) {
+					buckets[handle.slot] = null;
+				}
+				wheelCount--;
+				if (wheelCount === 0 && timer !== null) {
+					clearTimer(timer);
+					timer = null;
+				}
 			}
 			return true;
 		},
 
 		/** Cancel all scheduled callbacks and stop the wheel. */
 		clear() {
+			clearEpoch++;
 			for (const h of exactHandles) {
 				h.cancelled = true;
 				if (h.timer !== null) {
@@ -548,7 +574,10 @@ export function createCoarseTimingWheel(options = {}) {
 			for (let i = 0; i < slots; i++) {
 				const bucket = buckets[i];
 				if (bucket !== null) {
-					for (const entry of bucket) entry.cancelled = true;
+					for (const entry of bucket) {
+						entry.cancelled = true;
+						entry.inWheel = false;
+					}
 					buckets[i] = null;
 				}
 			}

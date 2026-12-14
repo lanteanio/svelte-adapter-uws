@@ -1443,9 +1443,6 @@ export function createCursor(options = {}) {
 			// (no usable coordinate) always passes through.
 			let pos = null;
 			if (minMove > 0) {
-				// Re-arm point for the debounced settle: clear any pending timer; a
-				// drop below re-arms it, a real broadcast leaves it cleared.
-				if (entry.settleTimer) { settleQueue.cancel(entry); entry.settleTimer = null; }
 				pos = finitePosition(data);
 				if (
 					pos && entry.lastSentPos &&
@@ -1454,17 +1451,22 @@ export function createCursor(options = {}) {
 					entry.data = data; // keep latest for a real move later + snapshot
 					jitterDropped++;
 					// Deliver the settled position once movement quiesces (debounced:
-					// each drop re-armed the timer above). Skipped while a trailing
-					// throttle broadcast is pending - that already sends the latest
-					// entry.data at the window end. On fire, send only if the rest
-					// position differs from the last broadcast, so an exact repeat
-					// (minMove: 1) stays dropped.
+					// each drop refreshes the shared queue entry in place). Skipped
+					// while a trailing throttle broadcast is pending - that already
+					// sends the latest entry.data at the window end. On fire, send
+					// only if the rest position differs from the last broadcast, so
+					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {
 						entry.settleTimer = true;
 						settleQueue.schedule(entry, { topic, topicMap, key: state.key, platform });
+					} else if (entry.settleTimer) {
+						settleQueue.cancel(entry);
+						entry.settleTimer = null;
 					}
 					return;
 				}
+				// A real broadcast clears any pending settle timer.
+				if (entry.settleTimer) { settleQueue.cancel(entry); entry.settleTimer = null; }
 			}
 
 			// Always store latest data
