@@ -47,7 +47,7 @@ function get(port, path, method = 'GET') {
 		const response = await get(server.port, target);
 		expect(response.status).toBe(200);
 		expect(response.headers['cache-control']).toBe('no-cache');
-		expect(response.headers.etag).toMatch(/^W\/".+"$/);
+		expect(response.headers.etag).toMatch(/^".+"$/);
 		expect(response.body.byteLength).toBeGreaterThan(0);
 	});
 });

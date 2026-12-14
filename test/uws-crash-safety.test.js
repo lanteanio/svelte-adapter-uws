@@ -357,7 +357,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 				controller.close();
 			}
 		});
-		const done = writeResponse(res, new Response(stream, { headers: { 'content-length': '12' } }), state);
+		const done = writeResponse(res, new Response(stream, { headers: { 'content-type': 'text/event-stream', 'content-length': '12' } }), state);
 		await new Promise((resolve) => setImmediate(resolve));
 		const beforeDrain = attempts.slice();
 		expect(writable(2)).toBe(true);
@@ -458,8 +458,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 			});
 
 			const done = writeResponse(res, new Response(stream, { status: 200 }), state);
-			await Promise.resolve();
-			await Promise.resolve();
+			await vi.advanceTimersByTimeAsync(1);
 			pushThird();
 			await done;
 
@@ -493,7 +492,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 					controller.close();
 				}
 			});
-			await writeResponse(res, new Response(stream, { status: 200 }), state);
+			await writeResponse(res, new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }), state);
 			expect(write).toHaveBeenCalledTimes(1);
 			expect(onWritable).not.toHaveBeenCalled();
 		});

@@ -104,11 +104,13 @@ export async function POST({ request, url }) {
 		return answer(new Response('stopped'));
 	}
 	if (url.searchParams.has('streamedstopped')) {
-		// Locks the body without reading it and streams a short response.
+		// Locks the body without reading it and streams a short response across
+		// turns so it enters chunked streaming rather than completing synchronously.
 		state.reader = request.body.getReader();
 		let sent = 0;
 		return new Response(new ReadableStream({
-			pull(controller) {
+			async pull(controller) {
+				if (sent > 0) await new Promise(resolve => setTimeout(resolve, 15));
 				if (sent++ === 2) { state.answered = true; controller.close(); return; }
 				controller.enqueue(new TextEncoder().encode('part;'));
 			}

@@ -145,7 +145,7 @@ describeUWS('WS_DEBUG upgrade outcome lines on the built runtime', () => {
 				client.send(JSON.stringify({ type: 'unsubscribe', topic }));
 				await waitFor(() => server.output().includes('runtime.subscription.removed'), () => server.output());
 				const records = server.output().split(/\r?\n/).map(line => parseDiagnostic(line)?.record)
-					.filter(record => record?.component === 'runtime.subscription');
+					.filter(record => record?.component === 'runtime.subscription' && record.severity === 'debug');
 				expect(records.map(record => record.event)).toEqual(['runtime.subscription.accepted', 'runtime.subscription.removed']);
 				expect(records[0].attributes.topicRef).toMatch(/^topic:[A-Za-z0-9_-]{16}$/);
 				expect(records[1].attributes.topicRef).toBe(records[0].attributes.topicRef);

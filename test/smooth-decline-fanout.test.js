@@ -139,9 +139,11 @@ function createInstrumentedSmoothCodec(base = createSmoothWireCodec({ timeSource
 	return { codec, counts };
 }
 
-function makeFakeSubscribedWs(topic, caps = [SMOOTH_CAPABILITY]) {
+function makeFakeSubscribedWs(topic, caps = [SMOOTH_CAPABILITY], registry = null) {
+	const subs = registry ? registry() : new Set();
+	subs.add(topic);
 	const ud = {
-		[WS_SUBSCRIPTIONS]: new Set([topic]),
+		[WS_SUBSCRIPTIONS]: subs,
 		[WS_CAPS]: new Set(caps)
 	};
 	const stats = { getUserDataCalls: 0, sendCalls: 0, sent: [] };
@@ -219,9 +221,10 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 
 		function measureAt(extraSockets) {
 			while (fakes.length < extraSockets) {
-				const f = makeFakeSubscribedWs(topic, [SMOOTH_CAPABILITY]);
+				const f = makeFakeSubscribedWs(topic, [SMOOTH_CAPABILITY], () => state.topicSubscribers.createRegistry());
 				fakes.push(f);
 				state.wsConnections.add(f.ws);
+				state.topicSubscribers.attach(f.ws, f.ud[WS_SUBSCRIPTIONS]);
 				state.capCounts.adjust(null, f.ud[WS_CAPS]);
 			}
 			const { codec, counts } = createInstrumentedSmoothCodec();
@@ -274,6 +277,7 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 			expect(realPeer.binaryFrames).toHaveLength(0);
 		} finally {
 			for (const f of fakes) {
+				state.topicSubscribers.detach(f.ws);
 				state.wsConnections.delete(f.ws);
 				state.capCounts.adjust(f.ud[WS_CAPS], null);
 			}

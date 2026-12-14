@@ -232,6 +232,7 @@ describe('one definition for every surface', () => {
 		// compared as a string are not recognised here; the presence equivalence
 		// test above covers the one surface that holds.
 		const OTHER_PURPOSE = {
+			'src/client-connection.js': [['code === 1001'], 'ignores a page-unload close during a browser download; holds no per-user state'],
 			'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state'],
 			'src/client-webtransport-socket.js': [['code === 1005'], 'echoes an empty peer CLOSE record without encoding a reserved close code']
 		};

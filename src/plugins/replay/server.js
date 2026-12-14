@@ -161,7 +161,12 @@ function sameReservationScope(pending, authority, platform) {
 	}
 	if (platform != null && pending.platform === platform) return true;
 	if (authority === fallbackAuthority && pending.authority === fallbackAuthority) {
-		return platform == null || pending.platform == null || pending.platform === platform;
+		if (platform == null || pending.platform == null || pending.platform === platform) return true;
+		try {
+			return typeof platform.topicEpoch === 'function' && pending.platform.topicEpoch === platform.topicEpoch;
+		} catch {
+			return false;
+		}
 	}
 	return false;
 }

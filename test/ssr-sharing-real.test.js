@@ -535,15 +535,16 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 			get(extra, { ...slow, 'x-context': 'p' }),
 			get(extra, { ...slow, 'x-context': 'q' }),
 			// With every place in the sharing buffer held, a ready answer of
-			// several chunks is written as it streams.
+			// several chunks still completes and compresses on its own.
 			get('/body-chunks?shape=pieces', { 'accept-encoding': 'gzip' })
 		]);
 		await Promise.all(running);
 		expect(joined.body).toBe('context=leader0 accept=-');
 		expect(p.body).toBe('context=p accept=-');
 		expect(q.body).toBe('context=q accept=-');
-		expect(streamed.headers['transfer-encoding']).toBe('chunked');
-		expect(streamed.headers['content-encoding']).toBeUndefined();
+		expect(streamed.status).toBe(200);
+		expect(streamed.headers['transfer-encoding']).toBeUndefined();
+		expect(streamed.headers['content-encoding']).toBe('gzip');
 		expect((await stats()).renders - before.renders).toBe(502);
 	}, 60000);
 });

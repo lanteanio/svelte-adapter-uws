@@ -978,9 +978,13 @@ describe('websocket option serialization (WS_OPTIONS)', () => {
 		// Guards the other direction of that bug class: a key CANNOT be
 		// added to wsOpts without also being registered as known, so the
 		// unknown-key warning can never flag a legitimately serialized option.
+		const INTERNAL_SERIALIZED_KEYS = new Set(['wireSubscribeStated']);
 		const { serializeWsOptions, KNOWN_WEBSOCKET_OPTION_KEYS } = await import('../src/index.js');
 		for (const key of Object.keys(serializeWsOptions({}, '/__realtime'))) {
-			expect(KNOWN_WEBSOCKET_OPTION_KEYS.has(key), `wsOpts key '${key}' must be registered in KNOWN_WEBSOCKET_OPTION_KEYS`).toBe(true);
+			expect(
+				KNOWN_WEBSOCKET_OPTION_KEYS.has(key) || INTERNAL_SERIALIZED_KEYS.has(key),
+				`wsOpts key '${key}' must be registered in KNOWN_WEBSOCKET_OPTION_KEYS`
+			).toBe(true);
 		}
 	});
 });

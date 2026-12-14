@@ -59,7 +59,7 @@ describe('relay ring attach gate', () => {
 		expect(ringForward, 'the ring forward loop no longer matches its known shape').not.toBeNull();
 		expect(ringForward[1], 'the ring lane must consult the attach-aware predicate').toBe('relayRingEligible');
 
-		const postMessageForwards = [...INDEX_SOURCE.matchAll(/if \(w !== worker && ([A-Za-z]+)\(m\)\) w\.postMessage/g)];
+		const postMessageForwards = [...INDEX_SOURCE.matchAll(/if \(w !== worker && ([A-Za-z]+)\(m\)\)\s*(?:\{\s*try\s*\{\s*)?w\.postMessage/g)];
 		expect(postMessageForwards.length, 'expected the three postMessage relay forwards').toBe(3);
 		for (const forward of postMessageForwards) {
 			expect(forward[1], 'a postMessage forward must NOT be attach-gated').toBe('relayEligible');

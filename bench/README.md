@@ -97,6 +97,7 @@ command; if you change them, the changed command is the profile identity.
 | Duplex request body | `node bench/streamed-request-body.mjs` | Native | Median milliseconds for a 64 KiB upload echoed in two chunks over one keep-alive connection. The second chunk is sent after the first response bytes arrive. |
 | Fatal-guard success path | `node bench/micro-assert-fatal-hotpath.mjs` | JS | alternating median/stddev and slowdown; success branch only. |
 | Subscribe-batch landing policy | `node bench/micro-batch-landing-policy-ab.mjs` | JS | ns/frame for inline versus routed checks; armed/no-denial path only. |
+| Subscription index churn | `node bench/44-subscription-churn-ab.mjs` | JS | ops/s and allocation deltas for single-member and shared-room subscribe/unsubscribe churn against a matched baseline. |
 | CRDT apply/diff/compaction | `node bench/micro-crdt-apply.mjs` | JS | ns/op, bytes, and gates; synthetic Yjs corpus. |
 | Cursor feed boundary | `node bench/micro-cursor-feed-boundary.mjs` | JS | feed-boundary cost/reduction reported by the script; local synthetic scheduling. |
 | Cursor microtask defer | `node bench/micro-cursor-microtask-defer.mjs` | JS | update fragmentation and bulk sizes; Promise turns model uWS dispatch but are not uWS. |

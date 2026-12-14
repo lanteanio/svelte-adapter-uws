@@ -41,7 +41,13 @@ const handlerTree = walk(parse(readFileSync(path.join(ROOT, 'src/runtime/handler
 function registeredMetric(identifier) {
 	const declarations = handlerTree.filter(node => node.type === 'VariableDeclarator' && node.id.name === identifier);
 	expect(declarations, identifier).toHaveLength(1);
-	const factory = walk(declarations[0].init).find(node => node.type === 'CallExpression' &&
+	let init = declarations[0].init;
+	if (!init) {
+		const assignments = handlerTree.filter(node => node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && node.left.name === identifier);
+		expect(assignments.length, `${identifier} assigned once`).toBeGreaterThanOrEqual(1);
+		init = assignments[0].right;
+	}
+	const factory = walk(init).find(node => node.type === 'CallExpression' &&
 		node.callee.type === 'MemberExpression' && FACTORIES.has(node.callee.property.name));
 	expect(factory?.arguments[0]?.type, `${identifier} registers a literal metric name`).toBe('Literal');
 	return factory.arguments[0].value;

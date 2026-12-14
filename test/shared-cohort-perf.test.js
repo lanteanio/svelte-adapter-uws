@@ -14,11 +14,13 @@ import { createTestServer } from '../src/testing.js';
 const describeUWS = hasUWS ? describe : describe.skip;
 const CAP = 'perf.shared:1';
 
-function makeFakeSocket({ caps = [CAP], subs = [], sendResult = 1 } = {}) {
+function makeFakeSocket({ caps = [CAP], subs = [], sendResult = 1, registry = null } = {}) {
+	const subSet = registry ? registry() : new Set();
+	for (const s of subs) subSet.add(s);
 	const ud = {
 		[WS_CAPS]: new Set(caps),
 		[WS_STATS]: { messagesIn: 0, bytesIn: 0, messagesOut: 0, bytesOut: 0 },
-		[WS_SUBSCRIPTIONS]: new Set(subs)
+		[WS_SUBSCRIPTIONS]: subSet
 	};
 	const sent = [];
 	const topics = new Set(subs);
@@ -289,7 +291,8 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 
 	it('direct send / walk paths reuse held userData via bumpOutUserData (1 getUserData() per socket)', () => {
 		const topic = 'perf:userdata-reuse';
-		const sock = makeFakeSocket({ caps: [], subs: [topic] });
+		const reg = () => state.topicSubscribers.createRegistry();
+		const sock = makeFakeSocket({ caps: [], subs: [topic], registry: reg });
 		const wire = { capability: 'perf.wire:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
 
 		sock.resetGetUserDataCalls();
@@ -306,9 +309,11 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		reqPromise.catch(() => {});
 
 		// Native JSON fan-out must never walk connections to choose an epoch layout.
-		const batchSock = makeFakeSocket({ caps: ['batch'], subs: [topic] });
+		const batchSock = makeFakeSocket({ caps: ['batch'], subs: [topic], registry: reg });
 		state.wsConnections.add(sock.ws);
+		state.topicSubscribers.attach(sock.ws, sock.ud[WS_SUBSCRIPTIONS]);
 		state.wsConnections.add(batchSock.ws);
+		state.topicSubscribers.attach(batchSock.ws, batchSock.ud[WS_SUBSCRIPTIONS]);
 		state.capCounts.adjust(null, batchSock.ud[WS_CAPS]);
 		try {
 			sock.resetGetUserDataCalls();
@@ -322,8 +327,9 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 			expect(batchSock.getUserDataCalls).toBe(0);
 
 			// signalRelayGaps walk touches ws.getUserData() once per socket.
-			const resyncSock = makeFakeSocket({ caps: [lifecycle.RELAY_RESYNC_CAP], subs: [topic] });
+			const resyncSock = makeFakeSocket({ caps: [lifecycle.RELAY_RESYNC_CAP], subs: [topic], registry: reg });
 			state.wsConnections.add(resyncSock.ws);
+			state.topicSubscribers.attach(resyncSock.ws, resyncSock.ud[WS_SUBSCRIPTIONS]);
 			state.maxSeenSeq.set(topic, 5);
 			try {
 				resyncSock.resetGetUserDataCalls();
@@ -331,11 +337,14 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 				expect(outcomes.get(topic)?.signalled).toBe(1);
 				expect(resyncSock.getUserDataCalls).toBe(1);
 			} finally {
+				state.topicSubscribers.detach(resyncSock.ws);
 				state.wsConnections.delete(resyncSock.ws);
 				state.maxSeenSeq.delete(topic);
 			}
 		} finally {
 			state.capCounts.adjust(batchSock.ud[WS_CAPS], null);
+			state.topicSubscribers.detach(sock.ws);
+			state.topicSubscribers.detach(batchSock.ws);
 			state.wsConnections.delete(sock.ws);
 			state.wsConnections.delete(batchSock.ws);
 		}
