@@ -149,26 +149,16 @@ function releaseDelivery(current) {
 
 /**
  * Whether an in-flight reservation shares an epoch scope with `(authority, platform)`.
- * Built-in servers each own a distinct authority; custom or plain platforms
- * only coordinate within the same platform instance.
+ * Built-in servers each own a distinct authority; custom platforms using the
+ * shared fallback authority coordinate within that fallback authority, and
+ * plain platforms without an authority coordinate only by object identity.
  * @param {Reservation} pending
  * @param {Authority | null} authority
  * @param {any} platform
  */
 function sameReservationScope(pending, authority, platform) {
-	if (authority !== null && authority !== fallbackAuthority) {
-		if (pending.authority === authority) return true;
-	}
-	if (platform != null && pending.platform === platform) return true;
-	if (authority === fallbackAuthority && pending.authority === fallbackAuthority) {
-		if (platform == null || pending.platform == null || pending.platform === platform) return true;
-		try {
-			return typeof platform.topicEpoch === 'function' && pending.platform.topicEpoch === platform.topicEpoch;
-		} catch {
-			return false;
-		}
-	}
-	return false;
+	if (authority !== null && pending.authority === authority) return true;
+	return platform != null && pending.platform === platform;
 }
 
 /**

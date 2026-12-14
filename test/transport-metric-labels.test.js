@@ -41,14 +41,17 @@ const handlerTree = walk(parse(readFileSync(path.join(ROOT, 'src/runtime/handler
 function registeredMetric(identifier) {
 	const declarations = handlerTree.filter(node => node.type === 'VariableDeclarator' && node.id.name === identifier);
 	expect(declarations, identifier).toHaveLength(1);
-	let init = declarations[0].init;
-	if (!init) {
-		const assignments = handlerTree.filter(node => node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && node.left.name === identifier);
-		expect(assignments.length, `${identifier} assigned once`).toBeGreaterThanOrEqual(1);
-		init = assignments[0].right;
-	}
-	const factory = walk(init).find(node => node.type === 'CallExpression' &&
+	const findFactory = (rootNode) => walk(rootNode).find(node => node.type === 'CallExpression' &&
 		node.callee.type === 'MemberExpression' && FACTORIES.has(node.callee.property.name));
+	let factory = declarations[0].init ? findFactory(declarations[0].init) : undefined;
+	if (!factory) {
+		const factories = handlerTree
+			.filter(node => node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && node.left.name === identifier)
+			.map(node => findFactory(node.right))
+			.filter(Boolean);
+		expect(factories, `${identifier} registers once`).toHaveLength(1);
+		factory = factories[0];
+	}
 	expect(factory?.arguments[0]?.type, `${identifier} registers a literal metric name`).toBe('Literal');
 	return factory.arguments[0].value;
 }

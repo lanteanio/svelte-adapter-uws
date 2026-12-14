@@ -396,11 +396,13 @@ describeUWS('built production runtime crash-safety invariants', () => {
 			vi.useFakeTimers();
 			const state = { aborted: false, responseStarted: false, closedByServer: false, cancelResponse: null };
 			const onWritable = vi.fn();
+			let tryEndCalls = 0;
 			const res = {
 				cork(fn) { fn(); return this; },
 				writeStatus() { return this; },
 				writeHeader() { return this; },
 				tryEnd() {
+					tryEndCalls++;
 					state.aborted = true;
 					state.cancelResponse?.();
 					return [false, false];
@@ -417,7 +419,8 @@ describeUWS('built production runtime crash-safety invariants', () => {
 					controller.close();
 				}
 			});
-			await writeResponse(res, new Response(stream, { status: 200, headers: { 'content-length': '12' } }), state);
+			await writeResponse(res, new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream', 'content-length': '12' } }), state);
+			expect(tryEndCalls).toBe(1);
 			expect(onWritable).not.toHaveBeenCalled();
 			expect(vi.getTimerCount()).toBe(0);
 		});
@@ -991,6 +994,8 @@ describeUWS('built production runtime crash-safety invariants', () => {
 				expect(published[0].topic).toBe('relay:room');
 				expect(published[0].msg).toContain('"event":"msg"');
 			} finally {
+				stateMod.wsConnections.delete(staleWs);
+				stateMod.wsConnections.delete(healthyWs);
 				appRef.publish = origPublish;
 			}
 		});
