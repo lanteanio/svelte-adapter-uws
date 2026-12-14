@@ -200,19 +200,49 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			expect(parseSpy).toHaveBeenCalledTimes(0);
 			expect(seen[0]).toEqual({ count: 1, nested: { ok: true } });
 
-			// Exotic values (toJSON, getters, Proxies, arrays, Date) bail out to JSON.parse once.
+			// Exotic values (enumerable & non-enumerable toJSON, getters, Proxies, arrays, Date) bail out to JSON.parse once.
 			expect(gate.snapshot({ toJSON() { return 1; } })).toBeNull();
+			const nonEnumToJson = { safe: true };
+			Object.defineProperty(nonEnumToJson, 'toJSON', {
+				value() { return { secret: 'leaked' }; },
+				enumerable: false
+			});
+			expect(gate.snapshot(nonEnumToJson)).toBeNull();
 			expect(gate.snapshot({ get x() { return 1; } })).toBeNull();
 			expect(gate.snapshot(new Proxy({ a: 1 }, {}))).toBeNull();
 			expect(gate.snapshot([1, 2])).toBeNull();
 			expect(gate.snapshot(new Date())).toBeNull();
 
+			// Object.prototype setter on a payload key must not intercept snapshotValue own property creation.
+			let setterHit = false;
+			Object.defineProperty(Object.prototype, '__snapTestKey', {
+				configurable: true,
+				set() { setterHit = true; },
+				get() { return 'polluted'; }
+			});
+			try {
+				const snapPolluted = gate.snapshot({ __snapTestKey: 'clean' });
+				expect(setterHit).toBe(false);
+				expect(snapPolluted).not.toBeNull();
+				const envPolluted = JSON.stringify({ topic: 'room:1', event: 'ev', data: { __snapTestKey: 'clean' } });
+				const cachePolluted = gate.cache(envPolluted, 'room:1', 'ev', snapPolluted);
+				gate.publish(app, [ws], 'room:1', envPolluted, false, false, 'room:1', cachePolluted, null);
+				expect(seen.at(-1)).toEqual({ __snapTestKey: 'clean' });
+			} finally {
+				delete Object.prototype.__snapTestKey;
+			}
+
+			const envNonEnum = JSON.stringify({ topic: 'room:1', event: 'nonenum', data: nonEnumToJson });
+			const cacheNonEnum = gate.cache(envNonEnum, 'room:1', 'nonenum', gate.snapshot(nonEnumToJson));
+			gate.publish(app, [ws], 'room:1', envNonEnum, false, false, 'room:1', cacheNonEnum, null);
+			expect(seen.at(-1)).toEqual({ secret: 'leaked' });
+
 			const toJsonObj = { toJSON() { return { serialized: true }; } };
 			const env2 = JSON.stringify({ topic: 'room:1', event: 'exotic', data: toJsonObj });
 			const cache2 = gate.cache(env2, 'room:1', 'exotic', gate.snapshot(toJsonObj));
 			gate.publish(app, [ws], 'room:1', env2, false, false, 'room:1', cache2, null);
-			expect(parseSpy).toHaveBeenCalledTimes(1);
-			expect(seen[1]).toEqual({ serialized: true });
+			expect(parseSpy).toHaveBeenCalledTimes(2);
+			expect(seen.at(-1)).toEqual({ serialized: true });
 		});
 	});
 

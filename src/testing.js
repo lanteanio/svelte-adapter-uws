@@ -2432,14 +2432,14 @@ export async function createTestServer(input = {}) {
 						if (wantsHoist) {
 							if (hoistedEnv === null) {
 								hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent);
-								hoistedCache = hoistedEnv.map(deliveryAuthorization.cache);
+								hoistedCache = hoistedEnv.map(() => deliveryAuthorization.cache());
 							}
 							frame = hoistedEnv;
 							cache = hoistedCache;
 						} else {
 							if (batchEnv === null) {
 								batchEnv = wrapBatchEnvelopes(targetSlice);
-								batchCache = batchEnv.map(deliveryAuthorization.cache);
+								batchCache = batchEnv.map(() => deliveryAuthorization.cache());
 							}
 							frame = batchEnv;
 							cache = batchCache;
@@ -3980,14 +3980,14 @@ export async function createTestServer(input = {}) {
 						if (wantsHoist) {
 							if (hoistedEnv === null) {
 								hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent);
-								hoistedCache = hoistedEnv.map(deliveryAuthorization.cache);
+								hoistedCache = hoistedEnv.map(() => deliveryAuthorization.cache());
 							}
 							frame = hoistedEnv;
 							cache = hoistedCache;
 						} else {
 							if (batchEnv === null) {
 								batchEnv = wrapBatchEnvelopes(targetSlice);
-								batchCache = batchEnv.map(deliveryAuthorization.cache);
+								batchCache = batchEnv.map(() => deliveryAuthorization.cache());
 							}
 							frame = batchEnv;
 							cache = batchCache;
@@ -4352,14 +4352,14 @@ export async function createTestServer(input = {}) {
 							if (wantsHoist) {
 								if (hoistedEnv === null) {
 									hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, null);
-									hoistedCache = hoistedEnv.map(deliveryAuthorization.cache);
+									hoistedCache = hoistedEnv.map(() => deliveryAuthorization.cache());
 								}
 								frame = hoistedEnv;
 								cache = hoistedCache;
 							} else {
 								if (batchEnv === null) {
 									batchEnv = wrapBatchEnvelopes(targetSlice);
-									batchCache = batchEnv.map(deliveryAuthorization.cache);
+									batchCache = batchEnv.map(() => deliveryAuthorization.cache());
 								}
 								frame = batchEnv;
 								cache = batchCache;
@@ -4586,14 +4586,13 @@ export async function createTestServer(input = {}) {
 				pendingUpgradeCarry = carry;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
-				} catch (error) {
-					if (permitTransferred && pendingUpgradeCarry === carry) {
+				} finally {
+					const unconsumed = pendingUpgradeCarry === carry;
+					pendingUpgradeCarry = prevCarry;
+					if (permitTransferred && unconsumed) {
 						connectionPermitTransferred = false;
 						releaseConnectionPermit();
 					}
-					throw error;
-				} finally {
-					pendingUpgradeCarry = prevCarry;
 				}
 			};
 			const query = req.getQuery();

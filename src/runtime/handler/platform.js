@@ -791,8 +791,8 @@ export const platform = {
 			if (mixedHoist) {
 				const regular = wrapBatchEnvelopes(slice);
 				const hoisted = wrapBatchEnvelopes(slice, firstTopic, hoistedEvent);
-				const regularCache = regular.map(deliveryAuthorization.cache);
-				const hoistedCache = hoisted.map(deliveryAuthorization.cache);
+				const regularCache = regular.map(() => deliveryAuthorization.cache());
+				const hoistedCache = hoisted.map(() => deliveryAuthorization.cache());
 				let warnedLarge = false;
 				for (const ws of wsConnections) {
 					if (isClosePending(ws)) continue;
@@ -1026,6 +1026,10 @@ export const platform = {
 			// the batch stamped anything.
 			let statefulJson = null;
 			let needEnvelope = true;
+			// Capture the authorization snapshot BEFORE statefulWireData(data) or
+			// envelopeData(data) so a self-mutating toJSON/getter cannot diverge
+			// between serialization and snapshot capture.
+			let authSnap = (prepared === null && preparedBody == null) ? deliveryAuthorization.snapshot(data) : null;
 			if (prepared !== null) {
 				needEnvelope = false;
 			} else if (preparedBody == null && !relayed && resumeBuffers.size === 0) {
@@ -1058,7 +1062,6 @@ export const platform = {
 					}
 				}
 			}
-			const authSnap = preparedBody == null ? deliveryAuthorization.snapshot(data) : null;
 			// Serialize before stamping when the JSON form is needed: a value
 			// with no JSON form must not consume a seq, raise the recovery
 			// watermark or count as a publish.
@@ -1095,6 +1098,12 @@ export const platform = {
 			let envelopeMissing = false;
 			const lateEnvelope = () => {
 				if (envelope === null && !envelopeMissing) {
+					if (statefulJson === null) {
+						// Post-walk serialization may observe data mutated during
+						// wire.encode or cohort callbacks; drop the pre-walk
+						// snapshot so authorizeDelivery parses the exact bytes sent.
+						authSnap = null;
+					}
 					try {
 						envelope = completeSerializedEnvelope(prefix + (statefulJson ?? envelopeData(data)), seq, null, epoch);
 					} catch {
@@ -1167,7 +1176,7 @@ export const platform = {
 					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
-					cache: deliveryAuthorization.cache(envelope, topic, event, authSnap)
+					cache: envelope !== null ? deliveryAuthorization.cache(envelope, topic, event, authSnap) : deliveryAuthorization.cache()
 				});
 				let relayAdmitted = false;
 				if (relayed) {
@@ -1364,7 +1373,7 @@ export const platform = {
 					seq: seqOnWire, excludeWs, connections: topicSubscribers.members(topic),
 					ensureId: ensureWireId, isPoisoned: wireStatePoisoned,
 					poison: poisonWireState, compress, counters,
-					cache: deliveryAuthorization.cache(envelope, topic, event, authSnap)
+					cache: envelope !== null ? deliveryAuthorization.cache(envelope, topic, event, authSnap) : deliveryAuthorization.cache()
 				});
 
 				let relayAdmitted = false;
@@ -3577,8 +3586,8 @@ export const platform = {
 			if (mixedHoist) {
 				const regular = wrapBatchEnvelopes(slice);
 				const hoisted = wrapBatchEnvelopes(slice, firstTopic, hoistedEvent);
-				const regularCache = regular.map(deliveryAuthorization.cache);
-				const hoistedCache = hoisted.map(deliveryAuthorization.cache);
+				const regularCache = regular.map(() => deliveryAuthorization.cache());
+				const hoistedCache = hoisted.map(() => deliveryAuthorization.cache());
 				let warnedLarge = false;
 				// This path mirrors native app.publish and includes direct
 				// ws.subscribe calls outside the logical subscription registry.

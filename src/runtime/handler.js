@@ -2329,14 +2329,13 @@ if (WS_ENABLED) {
 				pendingUpgradeCarry = carry;
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
-				} catch (error) {
-					if (permitTransferred && pendingUpgradeCarry === carry) {
+				} finally {
+					const unconsumed = pendingUpgradeCarry === carry;
+					pendingUpgradeCarry = prevCarry;
+					if (permitTransferred && unconsumed) {
 						connectionPermitTransferred = false;
 						releaseConnectionPermit();
 					}
-					throw error;
-				} finally {
-					pendingUpgradeCarry = prevCarry;
 				}
 			};
 

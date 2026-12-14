@@ -141,14 +141,14 @@ function snapshotValue(value, depth) {
 	if (Array.isArray(value) || types.isProxy(value)) return UNSNAPSHOTTABLE;
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return UNSNAPSHOTTABLE;
-	if (proto === Object.prototype && Object.prototype.toJSON !== undefined) return UNSNAPSHOTTABLE;
+	if ('toJSON' in value) return UNSNAPSHOTTABLE;
 	const keys = Object.keys(value);
 	if (keys.length > MAX_SNAPSHOT_KEYS) return UNSNAPSHOTTABLE;
 	/** @type {Record<string, unknown>} */
 	const out = {};
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
-		if (k === '__proto__' || k === 'toJSON') return UNSNAPSHOTTABLE;
+		if (k === '__proto__') return UNSNAPSHOTTABLE;
 		const desc = Object.getOwnPropertyDescriptor(value, k);
 		if (!desc || !('value' in desc)) return UNSNAPSHOTTABLE;
 		const raw = desc.value;
@@ -157,7 +157,7 @@ function snapshotValue(value, depth) {
 		}
 		const snap = snapshotValue(raw, depth + 1);
 		if (snap === UNSNAPSHOTTABLE) return UNSNAPSHOTTABLE;
-		out[k] = snap;
+		Object.defineProperty(out, k, { value: snap, writable: true, enumerable: true, configurable: true });
 	}
 	return out;
 }

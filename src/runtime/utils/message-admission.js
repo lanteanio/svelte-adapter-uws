@@ -88,7 +88,7 @@ function computeRefilledTokens(bucket, capacity, windowMs, at) {
 function commitBucket(bucket, tokens, at) {
 	if (bucket === null) return { tokens, updatedAt: at };
 	bucket.tokens = tokens;
-	bucket.updatedAt = at;
+	bucket.updatedAt = Math.max(bucket.updatedAt, at);
 	return bucket;
 }
 
