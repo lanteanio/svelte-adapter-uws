@@ -130,8 +130,9 @@ function overSpeed(dx, dy, span, perMs) {
  */
 
 /** One entity's position history on the server time axis. */
-export class SampleRing {
-	constructor() {
+export const SampleRing = /* @__PURE__ */ (() => {
+	class SampleRing {
+		constructor() {
 		this.t = new Float64Array(RING_CAP);
 		this.x = new Float64Array(RING_CAP);
 		this.y = new Float64Array(RING_CAP);
@@ -375,7 +376,22 @@ export class SampleRing {
 		out.fresh = FRESH_LIVE;
 		return SAMPLE_ACTIVE;
 	}
-}
+	}
+	// Pre-transition scalar double fields once on the shared shape so writing
+	// floating-point speeds, offsets, or positions never deprecates the map.
+	const warm = new SampleRing();
+	warm.lastV2 = 0.5;
+	warm.offX = 0.5;
+	warm.offY = 0.5;
+	warm.offAt = 0.5;
+	warm.offMs = 0.5;
+	warm.easeFromX = 0.5;
+	warm.easeFromY = 0.5;
+	warm.easeMaxPerMs = 0.5;
+	warm.lastX = 0.5;
+	warm.lastY = 0.5;
+	return SampleRing;
+})();
 
 /**
  * The per-topic smoothing controller: sample rings keyed by entity, the

@@ -175,13 +175,13 @@ export function decodeCell(payload, schemaVersion = CELL_SCHEMA_VERSION, options
 		if (batch) {
 			const count = r.varint();
 			// Minimum per-entry bytes: 1-byte entryKind + 1-byte key/id.
-			if (count === 0 || count > CELL_BATCH_MAX || count > r.remaining / 2) return null;
-			const entries = new Array(count);
+			if (count === 0 || count > CELL_BATCH_MAX || count * 2 > r.remaining) return null;
+			const entries = [];
 			for (let i = 0; i < count; i++) {
 				const kind = r.u8();
 				const row = { event: (kind & 0x7f) === CELL_ENTRY_REMOVE ? 'remove' : 'update' };
 				if (readEntry(r, row, kind & 0x7f, kind > 0x7f, options) === null) return null;
-				entries[i] = row;
+				entries.push(row);
 			}
 			out = { event: 'cell-batch', data: { entries }, t };
 		} else {

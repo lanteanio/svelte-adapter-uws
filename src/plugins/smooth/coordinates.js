@@ -6,7 +6,7 @@
  * @returns {{x: number, y: number} | {fallback: {x: any, y: any}} | null}
  */
 export function readXY(value, out) {
-	if (value === null || typeof value !== 'object' || !('x' in value) || !('y' in value) || 'toJSON' in value) return null;
+	if (value === null || typeof value !== 'object') return null;
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return null;
 	let count = 0;
@@ -16,7 +16,7 @@ export function readXY(value, out) {
 		if (!count) first = key;
 		count++;
 	}
-	if (count !== 2) return null;
+	if (count !== 2 || 'toJSON' in value) return null;
 	// A two-field object can still be ordinary data. Read its properties
 	// in enumeration order and pass the same pair to either encoder.
 	const a = first === 'x' ? value.x : value.y;

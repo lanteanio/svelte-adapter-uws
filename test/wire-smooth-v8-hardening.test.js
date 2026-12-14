@@ -1,0 +1,293 @@
+import { execFileSync } from 'node:child_process';
+import { describe, it, expect } from 'vitest';
+import {
+	ByteWriter,
+	ByteReader,
+	borrowFrameWriter,
+	acquireScratchWriter,
+	releaseScratchWriter
+} from '../src/runtime/wire.js';
+import { BitWriter, BitReader } from '../src/runtime/wire-bits.js';
+import { decodeValue, writeValue } from '../src/runtime/wire-value.js';
+import {
+	SmoothEncodeDict,
+	SmoothDecodeDict,
+	encodeSmooth,
+	encodeSmoothInto,
+	decodeSmooth
+} from '../src/plugins/smooth/codec.js';
+import { createEntityIdRegistry, encodeCell } from '../src/plugins/smooth/cell-codec.js';
+import { decodeCell, OP_CELL_BATCH } from '../src/plugins/smooth/cell-decode.js';
+import { readXY } from '../src/plugins/smooth/coordinates.js';
+import {
+	CursorStreamEncodeDict,
+	CursorDecodeDict,
+	encodeCursorInto,
+	decodeCursor
+} from '../src/plugins/cursor/codec.js';
+
+describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
+	it('maintains monomorphic V8 maps and fast properties across ByteWriter, StreamSlot, SampleRing, and delta objects', () => {
+		const probe = `
+			import {
+				ByteWriter,
+				borrowFrameWriter,
+				acquireScratchWriter,
+				releaseScratchWriter
+			} from './src/runtime/wire.js';
+			import { createStreamSlot, cloneStreamSlot, writeSmoothValue } from './src/runtime/wire-stream.js';
+			import { BitWriter } from './src/runtime/wire-bits.js';
+			import {
+				SmoothEncodeDict,
+				SmoothDecodeDict,
+				encodeSmooth,
+				decodeSmooth
+			} from './src/plugins/smooth/codec.js';
+			import { createSmoother } from './src/plugins/smooth/interpolate.js';
+
+			const direct = new ByteWriter(64);
+			const framed = borrowFrameWriter();
+			if (!framed || !%HaveSameMap(direct, framed) || !%HasFastProperties(framed)) process.exit(2);
+			framed.bits = new BitWriter();
+			direct.bits = new BitWriter();
+			if (!%HaveSameMap(direct, framed)) process.exit(3);
+			framed.release();
+
+			const scratch = acquireScratchWriter(64);
+			if (!%HaveSameMap(new ByteWriter(64), scratch)) process.exit(4);
+			releaseScratchWriter(scratch);
+
+			const s1 = createStreamSlot();
+			const s2 = createStreamSlot();
+			if (!%HaveSameMap(s1, s2) || !%HasFastProperties(s1)) process.exit(5);
+			const bw = new BitWriter();
+			writeSmoothValue(bw, s1, -12.75);
+			writeSmoothValue(bw, s1, -11.25);
+			const s3 = cloneStreamSlot(s1);
+			if (!%HaveSameMap(s1, s2) || !%HaveSameMap(s1, s3) || !%HasFastProperties(s3)) process.exit(6);
+
+			const smoother = createSmoother({ delayMs: 32, extrapolateMs: 100, snapGapMs: 500 });
+			smoother.ingest({ event: 'update', data: { key: 'a', data: { x: 1.5, y: -2.25 } }, t: 100 }, 1000);
+			smoother.ingest({ event: 'update', data: { key: 'a', data: { x: 3.75, y: -0.5 } }, t: 116 }, 1016);
+			smoother.ingest({ event: 'update', data: { key: 'b', data: { x: 0, y: 0 } }, t: 100 }, 1000);
+			const out = { x: 0, y: 0, fresh: 0 };
+			const renderTime = smoother.beginFrame(1040);
+			smoother.sampleInto('a', renderTime, out);
+			smoother.sampleInto('b', renderTime, out);
+			if (!Number.isFinite(out.x) || !Number.isFinite(out.y)) process.exit(7);
+
+			const enc = new SmoothEncodeDict(() => 1000);
+			const dec = new SmoothDecodeDict();
+			const f1 = encodeSmooth('update', { key: 'hero', data: { x: 1, y: 2, tag: 'a', extra: 'drop' } }, enc);
+			const d1 = decodeSmooth(f1, dec);
+			const f2 = encodeSmooth('update', { key: 'hero', data: { x: 2, y: 3, tag: 'b' } }, enc);
+			const d2 = decodeSmooth(f2, dec);
+			if (!d1 || !d2 || !%HasFastProperties(d2.data.data)) process.exit(8);
+			if ('extra' in d2.data.data || d2.data.data.x !== 2 || d2.data.data.tag !== 'b') process.exit(9);
+		`;
+		execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe], {
+			cwd: new URL('..', import.meta.url),
+			stdio: 'pipe'
+		});
+	});
+
+	it('preserves own-data __proto__ during delta removal and enforces remFields precedence over litPairs', () => {
+		const enc = new SmoothEncodeDict(() => 1000);
+		const dec = new SmoothDecodeDict();
+
+		const baseState = Object.defineProperty({ x: 1, dropMe: 'bye' }, '__proto__', {
+			value: { safe: true },
+			enumerable: true,
+			writable: true,
+			configurable: true
+		});
+		const f1 = encodeSmooth('update', { key: 'p1', data: baseState }, enc);
+		const d1 = decodeSmooth(f1, dec);
+		expect(d1?.data.data.x).toBe(1);
+		expect(Object.getPrototypeOf(d1?.data.data)).toBe(Object.prototype);
+		expect(Object.getOwnPropertyDescriptor(d1?.data.data, '__proto__')?.value).toEqual({ safe: true });
+
+		// Drop dropMe while keeping own-data __proto__.
+		const nextState = Object.defineProperty({ x: 2 }, '__proto__', {
+			value: { safe: true },
+			enumerable: true,
+			writable: true,
+			configurable: true
+		});
+		const f2 = encodeSmooth('update', { key: 'p1', data: nextState }, enc);
+		const d2 = decodeSmooth(f2, dec);
+		expect(d2?.data.data.x).toBe(2);
+		expect('dropMe' in d2.data.data).toBe(false);
+		expect(Object.getPrototypeOf(d2?.data.data)).toBe(Object.prototype);
+		expect(Object.getOwnPropertyDescriptor(d2?.data.data, '__proto__')?.value).toEqual({ safe: true });
+
+		// Drop own-data __proto__ itself without affecting Object.prototype.
+		const f3 = encodeSmooth('update', { key: 'p1', data: { x: 3 } }, enc);
+		const d3 = decodeSmooth(f3, dec);
+		expect(d3?.data.data).toEqual({ x: 3 });
+		expect(Object.hasOwn(d3?.data.data, '__proto__')).toBe(false);
+		expect(Object.getPrototypeOf(d3?.data.data)).toBe(Object.prototype);
+
+		// Hand-crafted OP_STATE_DELTA listing the same field in both litPairs and remFields:
+		// remFields must win over litPairs (matching literal-apply then remove order).
+		const dec2 = new SmoothDecodeDict();
+		const w = new ByteWriter(64);
+		w.u8(5); // OP_STATE_DELTA
+		w.varint(1000); // delta stamp
+		w.u8(0); // KEY_ASSIGN for entity key
+		w.varint(1);
+		w.str('e1');
+		w.varint(0); // 0 numeric fields
+		w.varint(1); // 1 literal field: 'gone' = 'val'
+		w.u8(0); // KEY_ASSIGN for field 'gone'
+		w.varint(1);
+		w.str('gone');
+		writeValue(w, 'val');
+		w.varint(1); // 1 removed field: 'gone' (id 1 -> KEY_REF = 1 + 2 = 3)
+		w.varint(3);
+		const dCrafted = decodeSmooth(w.take(), dec2);
+		expect(dCrafted?.data.data).toEqual({});
+		expect(Object.hasOwn(dCrafted?.data.data, 'gone')).toBe(false);
+	});
+
+	it('isolates re-entrant scratch writers and handles null scratch and oversized release safely', () => {
+		const encOuter = new SmoothEncodeDict(() => 1000);
+		const encInner = new SmoothEncodeDict(() => 1000);
+		const decOuter = new SmoothDecodeDict();
+		const decInner = new SmoothDecodeDict();
+		let innerFrame = null;
+		const reentrantState = {
+			x: 10,
+			get label() {
+				innerFrame = encodeSmooth('update', { key: 'inner', data: { y: 42, tag: 'nested' } }, encInner);
+				return 'outer';
+			}
+		};
+		const outerFrame = encodeSmoothInto('update', { key: 'outer', data: reentrantState }, encOuter, null);
+		expect(outerFrame).toBeInstanceOf(Uint8Array);
+		expect(innerFrame).toBeInstanceOf(Uint8Array);
+		expect(decodeSmooth(outerFrame, decOuter)?.data.data).toEqual({ x: 10, label: 'outer' });
+		expect(decodeSmooth(innerFrame, decInner)?.data.data).toEqual({ y: 42, tag: 'nested' });
+
+		// Cursor null scratch safety
+		const cEnc = new CursorStreamEncodeDict(() => 1000);
+		const cDec = new CursorDecodeDict();
+		const cFrame = encodeCursorInto('update', { key: 'u1', data: { x: 10, y: 20 } }, cEnc, null);
+		expect(cFrame).toBeInstanceOf(Uint8Array);
+		expect(decodeCursor(cFrame, cDec, 4)).toMatchObject({ event: 'update', data: { key: 'u1', data: { x: 10, y: 20 } } });
+
+		// Cell codec scratch isolation + entity id registry churn
+		const ids = createEntityIdRegistry();
+		const aId = ids.getOrAssign('a');
+		const bId = ids.getOrAssign('b');
+		expect(aId).not.toBe(bId);
+		ids.release('a');
+		expect(ids.getId('a')).toBeUndefined();
+		const cellFrame = encodeCell('update', { key: 'b', t: 1000, data: { x: 1, y: 2 } });
+		expect(cellFrame).toBeInstanceOf(Uint8Array);
+		const decodedCell = decodeCell(cellFrame);
+		expect(decodedCell?.event).toBe('update');
+		expect(decodedCell?.data).toEqual({ key: 'b', data: { x: 1, y: 2 } });
+
+		// Busy borrowFrameWriter returns null; oversized scratch writer is dropped from pool
+		const borrowed = borrowFrameWriter();
+		expect(borrowed).not.toBeNull();
+		expect(borrowFrameWriter()).toBeNull();
+		borrowed.release();
+
+		const big = acquireScratchWriter(128);
+		big.bytes(new Uint8Array(70000));
+		releaseScratchWriter(big);
+		const fresh = acquireScratchWriter(128);
+		expect(fresh._buf.length).toBeLessThanOrEqual(65536);
+		releaseScratchWriter(fresh);
+	});
+
+	it('round-trips short ASCII, 127-char 3-byte UTF-8, long strings, and 53-bit varints in ByteWriter', () => {
+		const cases = [
+			'',
+			'a',
+			'x'.repeat(127),
+			'y'.repeat(128),
+			'\u20ac'.repeat(127), // 127 code units -> 381 UTF-8 bytes -> 2-byte varint length
+			'hello \u{1F680} world',
+			'\u20ac'.repeat(300)
+		];
+		const w = new ByteWriter(16);
+		for (const s of cases) w.str(s);
+		const varints = [0, 1, 127, 128, 16383, 16384, 0x7fffffff, 0x80000000, 2 ** 32, 2 ** 40 + 12345, Number.MAX_SAFE_INTEGER];
+		for (const n of varints) w.varint(n);
+
+		const r = new ByteReader(w.take());
+		for (const s of cases) expect(r.str()).toBe(s);
+		for (const n of varints) expect(r.varint()).toBe(n);
+		expect(r.remaining).toBe(0);
+	});
+
+	it('round-trips unaligned 0..32-bit values in BitWriter and BitReader', () => {
+		const entries = [
+			[0, 0],
+			[1, 1],
+			[2, 3],
+			[3, 5],
+			[5, 29],
+			[7, 99],
+			[8, 0xa5],
+			[9, 0x155],
+			[13, 0x1abc],
+			[16, 0xdead],
+			[17, 0x15555],
+			[24, 0xabcdef],
+			[31, 0x7fffffff],
+			[32, 0xf0e1d2c3],
+			[1, 0],
+			[32, 0xffffffff],
+			[3, 6]
+		];
+		const bw = new BitWriter();
+		for (const [bits, val] of entries) bw.writeBits(val, bits);
+		const bytes = bw.finish();
+		const br = new BitReader(bytes);
+		for (const [bits, val] of entries) {
+			expect(br.readBits(bits)).toBe(val >>> 0);
+		}
+	});
+
+	it('rejects huge varint element counts safely without oversized allocations', () => {
+		// Wire-value array tag (0x07) with huge count
+		const wArr = new ByteWriter(16);
+		wArr.u8(0x07);
+		wArr.varint(Number.MAX_SAFE_INTEGER);
+		expect(() => decodeValue(wArr.take())).toThrow(RangeError);
+
+		// Wire-value object tag (0x08) with huge count
+		const wObj = new ByteWriter(16);
+		wObj.u8(0x08);
+		wObj.varint(0x7fffffff);
+		expect(() => decodeValue(wObj.take())).toThrow(RangeError);
+
+		// Cell batch with huge entry count
+		const wCell = new ByteWriter(16);
+		wCell.u8(OP_CELL_BATCH);
+		wCell.u8(0x02); // full timestamp
+		wCell.varint(1000);
+		wCell.varint(0x7fffffff);
+		expect(decodeCell(wCell.take())).toBeNull();
+	});
+
+	it('fast-paths plain x/y objects in readXY while respecting non-plain prototypes and toJSON', () => {
+		expect(readXY({ x: 3.5, y: -4.25 })).toEqual({ x: 3.5, y: -4.25 });
+		const withToJson = { x: 1, y: 2 };
+		Object.defineProperty(withToJson, 'toJSON', {
+			value() { return { custom: true }; },
+			enumerable: false
+		});
+		expect(readXY(withToJson)).toBeNull();
+
+		class Point {
+			constructor(x, y) { this.x = x; this.y = y; }
+			toJSON() { return { p: [this.x, this.y] }; }
+		}
+		expect(readXY(new Point(1, 2))).toBeNull();
+	});
+});

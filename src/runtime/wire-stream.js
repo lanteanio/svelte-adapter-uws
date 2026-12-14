@@ -55,22 +55,55 @@ function ctz32(x) {
 	return 31 - Math.clz32(x & -x);
 }
 
+const StreamSlot = /* @__PURE__ */ (() => {
+	class StreamSlot {
+		constructor() {
+			this.has = false; // a previous sample exists
+			this.prev = 0; // previous value
+			this.prevDelta = 0; // previous first-difference (the dod chain)
+			this.hasWindow = false; // a float64 XOR window is established
+			this.wLead = 0; // window leading-zero count
+			this.wLen = 64; // window meaningful-bit length
+			/** @type {'int' | 'f32' | 'f64' | null} */
+			this.mode = null; // Smooth number lane
+			this.prevF32Bits = 0; // previous finite f32 bit pattern (u32)
+			this.hasF32Window = false; // an f32 XOR window is established
+			this.f32Lead = 0; // f32 window leading-zero count (0..31)
+			this.f32Trail = 0; // f32 window trailing-zero count (0..31)
+		}
+	}
+	// Pre-transition double-valued fields once on the shared shape so writing
+	// floating-point values or high-bit u32 patterns never deprecates the map.
+	const warm = new StreamSlot();
+	warm.prev = 0.5;
+	warm.prevDelta = 0.5;
+	warm.prevF32Bits = 0xbf800000;
+	return StreamSlot;
+})();
+
 /** Fresh per-series temporal state. Reset on reconnect / on the series ending. */
 export function createStreamSlot() {
-	return {
-		has: false, // a previous sample exists
-		prev: 0, // previous value
-		prevDelta: 0, // previous first-difference (the dod chain)
-		hasWindow: false, // a float64 XOR window is established
-		wLead: 0, // window leading-zero count
-		wLen: 64, // window meaningful-bit length
-		/** @type {'int' | 'f32' | 'f64' | null} */
-		mode: null, // Smooth number lane
-		prevF32Bits: 0, // previous finite f32 bit pattern (u32)
-		hasF32Window: false, // an f32 XOR window is established
-		f32Lead: 0, // f32 window leading-zero count (0..31)
-		f32Trail: 0 // f32 window trailing-zero count (0..31)
-	};
+	return new StreamSlot();
+}
+
+/**
+ * Shallow-copy a stream slot onto the same monomorphic StreamSlot shape.
+ * @param {ReturnType<typeof createStreamSlot>} slot
+ */
+export function cloneStreamSlot(slot) {
+	const copy = new StreamSlot();
+	copy.has = slot.has;
+	copy.prev = slot.prev;
+	copy.prevDelta = slot.prevDelta;
+	copy.hasWindow = slot.hasWindow;
+	copy.wLead = slot.wLead;
+	copy.wLen = slot.wLen;
+	copy.mode = slot.mode;
+	copy.prevF32Bits = slot.prevF32Bits;
+	copy.hasF32Window = slot.hasF32Window;
+	copy.f32Lead = slot.f32Lead;
+	copy.f32Trail = slot.f32Trail;
+	return copy;
 }
 
 // Destructure the words before performing any user-observable read or write.

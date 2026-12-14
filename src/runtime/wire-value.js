@@ -98,7 +98,7 @@ export class CompactValueLimitError extends RangeError {}
  */
 function reserveReadCount(r, count, depth, minimumBytes) {
 	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
-	if (!Number.isSafeInteger(count) || count > r.remaining / minimumBytes) {
+	if (!Number.isSafeInteger(count) || count > r.remaining || count * minimumBytes > r.remaining) {
 		throw new RangeError('wire-value: container count exceeds remaining input');
 	}
 	if (count > MAX_VALUE_NODES - r.valueNodes) throw new RangeError('wire-value: node limit exceeded');

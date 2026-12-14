@@ -29,7 +29,7 @@
  * @module svelte-adapter-uws/plugins/smooth/cell-codec
  */
 
-import { ByteWriter } from '../../runtime/wire.js';
+import { ByteWriter, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { writeStateValue, writeStateName, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
@@ -92,8 +92,8 @@ const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['binary', 'encodeBinary', 'sha
  * cell frame for a departed entity can never alias a newly spawned entity.
  */
 export function createEntityIdRegistry() {
-	/** @type {Record<string, number>} */
-	const keyToId = Object.create(null);
+	/** @type {Map<string, number>} */
+	const keyToId = new Map();
 	/** @type {Map<number, string>} */
 	const idToKey = new Map();
 	let nextId = 0;
@@ -105,11 +105,11 @@ export function createEntityIdRegistry() {
 		 */
 		getOrAssign(key) {
 			if (typeof key !== 'string') throw new TypeError('smooth cells: entity key must be a string');
-			const existing = keyToId[key];
+			const existing = keyToId.get(key);
 			if (existing !== undefined) return existing;
 			const id = nextId++;
-			keyToId[key] = id;
-			Map.prototype.set.call(idToKey, id, key);
+			keyToId.set(key, id);
+			idToKey.set(id, key);
 			return id;
 		},
 		/**
@@ -118,7 +118,7 @@ export function createEntityIdRegistry() {
 		 * @returns {number | undefined}
 		 */
 		getId(key) {
-			return typeof key === 'string' ? keyToId[key] : undefined;
+			return typeof key === 'string' ? keyToId.get(key) : undefined;
 		},
 		/**
 		 * Look up the string key for a numeric `id`, or `undefined` if absent/released.
@@ -136,15 +136,15 @@ export function createEntityIdRegistry() {
 		 */
 		release(key) {
 			if (typeof key !== 'string') return false;
-			const id = keyToId[key];
+			const id = keyToId.get(key);
 			if (id === undefined) return false;
-			delete keyToId[key];
+			keyToId.delete(key);
 			idToKey.delete(id);
 			return true;
 		},
 		/** Reset all assignments and the monotonic counter. */
 		clear() {
-			for (const k in keyToId) delete keyToId[k];
+			keyToId.clear();
 			idToKey.clear();
 			nextId = 0;
 		},
@@ -208,8 +208,6 @@ function writeCellIdentity(w, ident) {
 	if (ident.numeric) w.varint(ident.id);
 	else writeStateName(w, ident.key);
 }
-
-let spareWriter;
 
 // Read the fields once, in wire order. They may turn out to be a position,
 // or a nested serializer may require JSON after others were written.
@@ -281,14 +279,14 @@ function encodeCellInternal(event, data, options, w) {
 					if (bin.byteLength > CELL_MAX_BINARY_BYTES) return null;
 					if (bin.byteLength > 0) {
 						const capacity = 24 + ident.key.length + bin.byteLength;
-						if (capacity > 65536) w = new ByteWriter(capacity);
-						w.u8(OP_CELL_BINARY);
-						w.u8(flags);
-						writeCellStamp(w, t, fullT);
-						writeCellIdentity(w, ident);
-						w.varint(bin.byteLength);
-						w.bytes(bin);
-						return w.take();
+						const out = capacity > 65536 ? new ByteWriter(capacity) : w;
+						out.u8(OP_CELL_BINARY);
+						out.u8(flags);
+						writeCellStamp(out, t, fullT);
+						writeCellIdentity(out, ident);
+						out.varint(bin.byteLength);
+						out.bytes(bin);
+						return out.take();
 					}
 				}
 			}
@@ -456,8 +454,7 @@ function encodeCellInternal(event, data, options, w) {
 export function encodeCell(event, data, options) {
 	// A getter or application codec can reenter. Only the current call owns
 	// this writer, and take() copies the exact result before we reuse it.
-	const w = spareWriter ?? new ByteWriter(128);
-	spareWriter = undefined;
+	const w = acquireScratchWriter(128);
 	try {
 		return encodeCellInternal(event, data, options, w);
 	} catch {
@@ -465,11 +462,7 @@ export function encodeCell(event, data, options) {
 		// throwing into publish.
 		return null;
 	} finally {
-		if (w._buf.length <= 65536) {
-			w.len = 0;
-			w.valueNodes = 0;
-			spareWriter = w;
-		}
+		releaseScratchWriter(w);
 	}
 }
 

@@ -277,32 +277,35 @@ export class KeyDecodeDict {
  * surrounding frame finishes validating.
  * @param {import('./wire.js').ByteReader} r
  * @param {KeyDecodeDict} keyDict
- * @param {{ byId: Record<number, string>, list: Array<number | string>, addedCount: number, stageEviction?: (key: string) => void }} staged
+ * @param {{ byId: Map<number, string> | Record<number, string>, list: Array<number | string>, addedCount: number, stageEviction?: (key: string) => void }} staged
  * @returns {string | null}
  */
 export function readStagedKey(r, keyDict, staged) {
 	const v = r.varint();
 	if (!Number.isSafeInteger(v)) throw invalidKey();
+	const byId = staged.byId;
+	const isMap = byId instanceof Map;
 	if (v === 0) {
 		const id = r.varint();
 		if (!Number.isSafeInteger(id)) throw invalidKey();
 		const maxEntries = keyDict.maxEntries ?? DEFAULT_MAX_ENTRIES;
 		if (!(id >= 0 && id < maxEntries)) throw invalidKey();
 		const key = r.str();
-		const prevStaged = staged.byId[id];
+		const prevStaged = isMap ? byId.get(id) : byId[id];
 		const prevExisting = prevStaged !== undefined ? prevStaged : keyDict.byId.get(id);
 		if (prevExisting === undefined && !(keyDict.byId.size + staged.addedCount < maxEntries)) {
 			throw invalidKey();
 		}
 		if (prevExisting === undefined) staged.addedCount++;
 		else if (prevExisting !== key) staged.stageEviction?.(prevExisting);
-		staged.byId[id] = key;
+		if (isMap) byId.set(id, key);
+		else byId[id] = key;
 		staged.list.push(id, key);
 		return key;
 	}
 	if (v === 1) return r.str();
 	const refId = v - 2;
-	const stagedVal = staged.byId[refId];
+	const stagedVal = isMap ? byId.get(refId) : byId[refId];
 	if (stagedVal !== undefined) return stagedVal;
 	const key = keyDict.byId.get(refId);
 	return key === undefined ? null : key;

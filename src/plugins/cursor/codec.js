@@ -92,9 +92,9 @@
  * @module svelte-adapter-uws/plugins/cursor/codec
  */
 
-import { ByteWriter, ByteReader } from '../../runtime/wire.js';
+import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
-import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
+import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
 import {
 	KeyEncodeDict,
 	KeyDecodeDict,
@@ -350,7 +350,8 @@ class CursorDecodeFrame {
 	constructor(dict) {
 		this.dict = dict;
 		this.lastT = dict.lastT;
-		this.byId = Object.create(null);
+		/** @type {Map<number, string>} */
+		this.byId = new Map();
 		/** @type {Array<number | string>} */
 		this.list = [];
 		this.addedCount = 0;
@@ -378,7 +379,7 @@ class CursorDecodeFrame {
 			throw new RangeError();
 		}
 		const pair = prev
-			? { x: { ...prev.x }, y: { ...prev.y } }
+			? { x: cloneStreamSlot(prev.x), y: cloneStreamSlot(prev.y) }
 			: { x: createStreamSlot(), y: createStreamSlot() };
 		streams.set(key, pair);
 		return pair;
@@ -448,6 +449,8 @@ export function encodeCursorInto(event, data, state, scratch) {
 	const dict = (sv === CURSOR_SCHEMA_VERSION_DICT || sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM) ? state : null;
 	const stamped = sv === CURSOR_SCHEMA_VERSION_TIME || sv === CURSOR_SCHEMA_VERSION_STREAM;
 	const streamed = sv === CURSOR_SCHEMA_VERSION_STREAM;
+	const ownedScratch = scratch == null;
+	const w = ownedScratch ? acquireScratchWriter(64) : scratch;
 	try {
 		// Advance the per-frame clock before any key is interned so eviction can
 		// distinguish ids assigned this frame from older ones.
@@ -457,7 +460,6 @@ export function encodeCursorInto(event, data, state, scratch) {
 				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
-				const w = scratch ?? new ByteWriter(dict ? 24 : 26);
 				w.u8(OP_UPDATE);
 				if (stamped) writeStamp(w, dict);
 				writeKeyRef(w, data.key, dict);
@@ -465,7 +467,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 					// The streamed value is the float32-narrowed position, so the
 					// decoded value is exactly what the f32 wire would deliver.
 					const s = slotsFor(dict, data.key);
-					const bw = bitWriterFor(scratch);
+					const bw = bitWriterFor(w);
 					writeStreamValue(bw, s.x, Math.fround(data.data.x));
 					writeStreamValue(bw, s.y, Math.fround(data.data.y));
 					bw.appendTo(w);
@@ -490,7 +492,6 @@ export function encodeCursorInto(event, data, state, scratch) {
 						if (!(distinct.size <= dict.maxEntries)) return null;
 					}
 				}
-				const w = scratch ?? new ByteWriter(16 + data.length * (dict ? 16 : 25));
 				w.u8(OP_BULK);
 				if (stamped) writeStamp(w, dict);
 				w.varint(data.length);
@@ -498,7 +499,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 					// Byte-aligned keyrefs first, then every position in entry order
 					// as one trailing bit block.
 					for (let i = 0; i < data.length; i++) writeKeyRef(w, data[i].key, dict);
-					const bw = bitWriterFor(scratch);
+					const bw = bitWriterFor(w);
 					for (let i = 0; i < data.length; i++) {
 						const e = data[i];
 						const s = slotsFor(dict, e.key);
@@ -518,7 +519,6 @@ export function encodeCursorInto(event, data, state, scratch) {
 			}
 			case 'remove': {
 				if (!data || typeof data.key !== 'string') return null;
-				const w = scratch ?? new ByteWriter(dict ? 16 : 18);
 				w.u8(OP_REMOVE);
 				writeKeyRef(w, data.key, dict);
 				// A departed cursor leaves the value-stream chain: a re-appearing
@@ -533,7 +533,6 @@ export function encodeCursorInto(event, data, state, scratch) {
 				// Serialize before interning the key so a non-serializable `user`
 				// returns null without having mutated the dict.
 				const userJson = JSON.stringify(data.user ?? null);
-				const w = scratch ?? new ByteWriter(32);
 				w.u8(OP_JOIN);
 				writeKeyRef(w, data.key, dict);
 				w.str(userJson);
@@ -544,13 +543,12 @@ export function encodeCursorInto(event, data, state, scratch) {
 				if (data.some(entry => entry?.renew === true)) return null;
 				// Validate + pre-serialize every entry before interning any key,
 				// for the same dict-stays-untouched-on-fallback reason as bulk.
-				const userJsons = new Array(data.length);
+				const userJsons = [];
 				for (let i = 0; i < data.length; i++) {
 					const e = data[i];
 					if (!e || typeof e.key !== 'string') return null;
-					userJsons[i] = JSON.stringify(e.user ?? null);
+					userJsons.push(JSON.stringify(e.user ?? null));
 				}
-				const w = scratch ?? new ByteWriter(16 + data.length * 24);
 				w.u8(OP_CATALOG);
 				w.varint(data.length);
 				for (let i = 0; i < data.length; i++) {
@@ -566,6 +564,8 @@ export function encodeCursorInto(event, data, state, scratch) {
 		// Any encode failure (e.g. a `user` value that will not JSON-serialize)
 		// falls back to JSON for this frame rather than throwing into publish.
 		return null;
+	} finally {
+		if (ownedScratch) releaseScratchWriter(w);
 	}
 }
 
@@ -664,12 +664,12 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			// on streamed frames (1.5 bytes per entry across the trailing bits).
 			const count = readBoundedCount(r, streamed ? 1.5 : 9);
 			if (count === null) return null;
-			const arr = new Array(count);
+			const arr = [];
 			if (streamed) {
 				for (let i = 0; i < count; i++) {
 					const key = readKeyRef(r, frame);
 					if (key === null) return null;
-					arr[i] = { key, data: null };
+					arr.push({ key, data: null });
 				}
 				const br = new BitReader(r.rest());
 				for (let i = 0; i < count; i++) {
@@ -687,7 +687,7 @@ function readCursorFrame(r, frame, stamped, streamed) {
 				if (key === null) return null;
 				const x = r.f32();
 				const y = r.f32();
-				arr[i] = { key, data: { x, y } };
+				arr.push({ key, data: { x, y } });
 			}
 			const out = { event: 'bulk', data: arr };
 			if (t !== undefined) out.t = t;
@@ -709,12 +709,12 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			// varint + at least 1 byte of valid JSON text.
 			const count = readBoundedCount(r, 3);
 			if (count === null) return null;
-			const arr = new Array(count);
+			const arr = [];
 			for (let i = 0; i < count; i++) {
 				const key = readKeyRef(r, frame);
 				if (key === null) return null;
 				const user = JSON.parse(r.str());
-				arr[i] = { key, user };
+				arr.push({ key, user });
 			}
 			return { event: 'catalog', data: arr };
 		}
