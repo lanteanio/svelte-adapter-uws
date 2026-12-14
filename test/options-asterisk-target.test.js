@@ -264,10 +264,8 @@ describeUWS('real production runtime raw-socket OPTIONS * refusal', () => {
 			server.port,
 			`OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nConnection: close\r\n\r\n`
 		);
-		// Native uWS v20 refuses non-origin-form targets at its C++ parser (505);
-		// any build delivering `*` to handleRequest refuses with 400.
-		expect(res.status).toBeGreaterThanOrEqual(400);
-		expect(res.status).toBeLessThan(600);
+		expect(res.status).toBe(400);
+		expect(res.body).toBe('Bad Request');
 		expect(res.body).not.toContain('hello from ssr');
 	});
 
@@ -276,8 +274,8 @@ describeUWS('real production runtime raw-socket OPTIONS * refusal', () => {
 			server.port,
 			`OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello`
 		);
-		expect(res.status).toBeGreaterThanOrEqual(400);
-		expect(res.status).toBeLessThan(600);
+		expect(res.status).toBe(400);
+		expect(res.body).toBe('Bad Request');
 		expect(res.body).not.toContain('hello from ssr');
 
 		// Verify the server stays healthy and serves normal requests cleanly afterwards.
@@ -287,6 +285,40 @@ describeUWS('real production runtime raw-socket OPTIONS * refusal', () => {
 		);
 		expect(followUp.status).toBe(200);
 		expect(followUp.body).toContain('hello from ssr');
+	});
+
+	it('matches production OPTIONS * 400 refusal on createTestServer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const testServer = await createTestServer({ handler: {} });
+		try {
+			const plain = await rawExchange(
+				testServer.port,
+				`OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nConnection: close\r\n\r\n`
+			);
+			expect(plain.status).toBe(400);
+			expect(plain.body).toBe('Bad Request');
+
+			const withBody = await rawExchange(
+				testServer.port,
+				`OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello`
+			);
+			expect(withBody.status).toBe(400);
+			expect(withBody.body).toBe('Bad Request');
+
+			const health = await rawExchange(
+				testServer.port,
+				`GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nConnection: close\r\n\r\n`
+			);
+			expect(health.status).toBe(200);
+
+			const missing = await rawExchange(
+				testServer.port,
+				`GET /no-such-route HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nConnection: close\r\n\r\n`
+			);
+			expect(missing.status).toBe(404);
+		} finally {
+			await testServer.close();
+		}
 	});
 
 	it('still delivers normal OPTIONS / and slash-prefixed targets cleanly', async () => {

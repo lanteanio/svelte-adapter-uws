@@ -1172,26 +1172,32 @@ export interface WebSocketOptions {
 	 *   `Transfer-Encoding` names anything but chunked: a request whose end
 	 *   this server and the one in front of it read differently is refused
 	 *   before capacity is consulted, and the connection is closed with it.
-	 *   Then `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`,
-	 *   and then one step that answers either `duplicate_header` - a repeated
-	 *   `Host`, `Origin`, `Authorization`, `Proxy-Authorization` or
-	 *   `Content-Type`, which cannot be given one reading - or
-	 *   `ambiguous_framing` again, for a framing header sent empty or sent
-	 *   twice, which only the whole header set shows. Then
-	 *   `malformed_handshake`, which is decided before any capacity reason:
-	 *   400 without exactly one Upgrade line naming `websocket` (any letter
-	 *   case), a Connection that lists `upgrade`, exactly one key that is the
-	 *   base64 of 16 octets, or with a repeated version line or a query
-	 *   outside visible ASCII or carrying a `#`; 426 with
-	 *   `Sec-WebSocket-Version: 13` for any version but 13. Then `ip_rate_limit`,
-	 *   `bad_origin`, `deferred_overflow`, `auth_timeout`, `auth_rejected`,
-	 *   `hook_error`. One more reason, `auth_rate_limit`, is emitted on the `connect({ auth: true })`
-	 *   preflight POST rather than on an upgrade - it shares this counter
-	 *   because it refuses the same client at the door in front of the
-	 *   handshake. That preflight also refuses a repeated framing header
-	 *   with a `400`, and THAT rejection is not counted on any series, so a
-	 *   dashboard built on this counter sees duplicate-header refusals from
-	 *   the upgrade path only.
+	 *   First a non-chunked `Transfer-Encoding` (`ambiguous_framing`), then
+	 *   `malformed_handshake` (decided before any capacity reason, checking
+	 *   hidden framing first: 400 without exactly one Upgrade line naming
+	 *   `websocket` in any letter case, a Connection that lists `upgrade`,
+	 *   exactly one key that is the base64 of 16 octets, or with a repeated
+	 *   version line or a query outside visible ASCII or carrying a `#`; 426
+	 *   with `Sec-WebSocket-Version: 13` for any version but 13). Then
+	 *   `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, and
+	 *   then header collection, which answers either `ambiguous_framing` (for
+	 *   a framing header sent empty or sent twice) or `duplicate_header` (for
+	 *   a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization`,
+	 *   or `Content-Type`). Then `ip_rate_limit`, `bad_origin`,
+	 *   `deferred_overflow`, `auth_timeout`, `auth_rejected`, `hook_error`.
+	 *   One more reason, `auth_rate_limit`, is emitted on the
+	 *   `connect({ auth: true })` preflight POST rather than on an upgrade -
+	 *   it shares this counter because it refuses the same client at the door
+	 *   in front of the handshake. That preflight also refuses a repeated
+	 *   framing header with a `400`, and THAT rejection is not counted on any
+	 *   series, so a dashboard built on this counter sees duplicate-header
+	 *   refusals from the upgrade path only. On uWebSockets.js 20.72 and
+	 *   newer, the native HTTP parser rejects `Transfer-Encoding` alongside
+	 *   `Content-Length` (including an empty `Transfer-Encoding`), malformed
+	 *   `Host` headers, non-HTTP/1.1 request lines, oversized header blocks,
+	 *   and raw target bytes before the upgrade handler runs; those refusals
+	 *   return the native 400 page, close the connection, and do not
+	 *   increment `upgrade_rejected_total`.
 	 * - `upgrade_duration_seconds{outcome}` - admit/reject/abort/error decision
 	 *   duration (histogram with explicit seconds-valued buckets).
 	 * - `upgrade_inflight` - live upgrades between admission and open (gauge).

@@ -167,17 +167,39 @@ handshake. Every refusal decided before the header set is read walks the header
 lines for it first and answers the same way: among them the WebSocket handshake's
 refusals, and the 400, 426 and 503 a GET to the WebSocket path is refused with, for a
 handshake whose key is not 24 characters long or, under an admission ceiling, for a
-navigation. Every route refuses a Transfer-Encoding that is not chunked. Beyond
-that, the answers that are not refusals and read no header set leave the framing to
-the HTTP parser, which reads the first of two Content-Length values: the built-asset
-and prerendered-page answers to GET and HEAD, conditional and range answers
-included, the liveness and readiness probes, and the waiting room's holding page and
-admission poll, the holding page served on the WebSocket path included. With
-CANONICAL_HOST_ALIASES set, the canonical-host check reads the header set of every
-request ahead of the built-asset and prerendered-page answers, and refuses these
-framings before either answers. A deployment behind a proxy that can forward
-conflicting or empty Content-Length or Transfer-Encoding headers should have that
-proxy normalize or reject them.
+navigation. Every route refuses a Transfer-Encoding that is not chunked.
+
+With the default uWebSockets.js 20.72 parser, the native layer itself rejects
+additional shapes with its own HTML `400 Bad Request` page (`Connection: close`, no
+body drain) at two points:
+
+- **Before any adapter code runs**: an empty `Host` or a `Host` containing a space,
+  control byte, `,`, `@`, `/`, `?`, or `#` (on every route, including built assets,
+  prerendered pages, probes, the holding page, and deployments using `ORIGIN` or
+  `HOST_HEADER`); `Transfer-Encoding` alongside `Content-Length` (including an empty
+  `Transfer-Encoding`); any request line other than `HTTP/1.1` (returning `400`
+  instead of `505`); header blocks exceeding 4 KiB, more than 100 headers, or an
+  empty header name (returning `400` instead of `431`); and raw target bytes outside
+  visible ASCII (`0x21`-`0x7E`). Because no adapter handler runs, these refusals are
+  not counted in metrics, traces, or `WS_DEBUG` logs.
+- **After the route handler returns**: an empty or non-chunked `Transfer-Encoding`,
+  an empty `Content-Length`, or two `Content-Length` headers with different values -
+  covering built assets, prerendered pages, liveness and readiness probes, and the
+  waiting room's holding page and admission poll as well as the header-reading lanes.
+  Responses that fit inside the 16 KiB cork buffer are discarded in favor of the
+  native `400` page and closed connection. On a non-reading serving lane whose
+  response exceeds 16 KiB (such as a larger uncompressed static file), the handler
+  flushes the `200` bytes before the parser appends the native `400` page and closes
+  the socket; a pipelined follower request never runs, and only the sender's own
+  connection is affected. Post-handler parser refusals count as `outcome="aborted"`
+  on refusing lanes and `outcome="ok"` on serving lanes (`http_requests_total`).
+
+An **identical** repeated `Content-Length` is still accepted by the native parser
+and served on non-reading lanes (built assets, prerendered pages, probes, and the
+holding page), while reading lanes and `CANONICAL_HOST_ALIASES` refuse it. A
+deployment behind a proxy that can forward conflicting, repeated, or empty
+`Content-Length` or `Transfer-Encoding` headers should have that proxy normalize or
+reject them at the edge.
 
 ## Pre-frame message-policy attestation
 

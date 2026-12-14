@@ -23,7 +23,7 @@ import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolve
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
-import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
+import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -92,11 +92,13 @@ const checkHttpFraming = (handler) => (res, req) => {
 	// And the target, as production reads it on every route.
 	if (invalidRequestTarget(req.getUrl(), req.getQuery())) {
 		const headOnly = req.getMethod() === 'head';
-		res.cork(() => {
-			res.writeStatus('400 Bad Request');
-			res.writeHeader('content-type', 'text/plain');
-			if (headOnly) res.endWithoutBody('Bad Request'.length);
-			else res.end('Bad Request');
+		refuseRequest(res, req, (close) => {
+			res.cork(() => {
+				res.writeStatus('400 Bad Request');
+				res.writeHeader('content-type', 'text/plain');
+				if (headOnly) res.endWithoutBody('Bad Request'.length, close);
+				else res.end('Bad Request', close);
+			});
 		});
 		return;
 	}
@@ -5888,6 +5890,18 @@ export async function createTestServer(input = {}) {
 		app.get(readinessCheckPath, guardFramingMirror(readiness));
 		app.head(readinessCheckPath, guardFramingMirror(readiness));
 	}
+
+	// Catch-all mirrors production's framing and request-target validation
+	// (such as OPTIONS *) on paths the test harness does not mount.
+	app.any('/*', guardFramingMirror((res, req) => {
+		const headOnly = req.getMethod() === 'head';
+		res.onAborted(() => {});
+		res.cork(() => {
+			res.writeStatus('404 Not Found');
+			if (headOnly) res.endWithoutBody(0);
+			else res.end('');
+		});
+	}));
 
 	const address = host === undefined ? 'localhost' : (host.includes(':') ? '[' + host + ']' : host);
 	const endpoint = host === undefined ? '*' : address;

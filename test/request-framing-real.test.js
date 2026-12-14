@@ -313,6 +313,37 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			});
 		}
 
+		it('flushes a > 16 KiB static response before the post-handler 400 and close, never running a follower, and serves identical repeated Content-Length', async () => {
+			const request = 'GET /big-asset.txt HTTP/1.1';
+			const plain = await probe(port, [request]);
+			expect(plain.statuses).toEqual(['200']);
+			expect(plain.closedByServer).toBe(false);
+			expect(plain.raw.length).toBeGreaterThan(32768);
+
+			const renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());
+			const before = await renders();
+			const follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\r\nHost: localhost\r\n\r\n';
+
+			// Above the 16 KiB cork buffer, uWS flushes the 200 during the static
+			// handler before its post-handler framing check appends the native 400
+			// page and closes the connection; the pipelined follower never runs.
+			for (const [label, lines, body] of [
+				['empty Transfer-Encoding', [request, 'Transfer-Encoding:'], follower],
+				['differing Content-Length', [request, 'Content-Length: 2', 'Content-Length: 3'], 'AA' + follower]
+			]) {
+				const res = await probe(port, lines, body);
+				expect(res.statuses, label).toEqual(['200', '400']);
+				expect(res.raw, label).toContain('Connection: close');
+				expect(res.closedByServer, label).toBe(true);
+			}
+			expect(await renders(), 'the follower never ran application code').toBe(before);
+
+			// An identical repeated Content-Length is still accepted on the static lane.
+			const identical = await probe(port, [request, 'Content-Length: 0', 'Content-Length: 0']);
+			expect(identical.statuses).toEqual(['200']);
+			expect(identical.closedByServer).toBe(false);
+		}, 30000);
+
 		it('refuses on the authenticate path', async () => {
 			// A repeated Content-Length, not a Transfer-Encoding shape: the one
 			// lookup in front of every route reads the first value of a repeat

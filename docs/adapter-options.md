@@ -774,6 +774,13 @@ where metrics are enabled. Each request that reaches the production
 per-address limiter uses its own unit. Keep refusal-side effects idempotent
 and interpret rejection counts as requests.
 
+On uWebSockets.js 20.72 and newer, the native HTTP parser refuses
+`Transfer-Encoding` alongside `Content-Length` (including an empty
+`Transfer-Encoding`), malformed `Host` headers, non-HTTP/1.1 request lines,
+oversized header blocks, and raw target bytes before the upgrade callback runs.
+Those requests receive the library's HTML `400` page and a closed connection
+and are not counted on `upgrade_rejected_total`.
+
 ### Outbound SSRF gate (`svelte-adapter-uws/safe-url`)
 
 Server-side code that fetches a user-supplied URL - an outbound webhook, a link preview, an avatar import - is a classic SSRF target. `isSafeUrl` returns whether the literal URL passes the configured policy, and never throws. It does not establish the destination of a later connection:

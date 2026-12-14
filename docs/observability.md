@@ -184,3 +184,32 @@ All metric labels are `operational`, bounded, and payload-free. The local
 registry may apply an operator prefix when serializing; cluster snapshots and
 this manifest always use the canonical unprefixed names.
 
+## Native parser refusals
+
+On uWebSockets.js 20.72 and newer, requests refused by the native HTTP parser
+behave differently in metrics, traces, and `WS_DEBUG` logs depending on when the
+parser rejects them:
+
+- **Refused before the adapter runs** (malformed or empty `Host`,
+  `Transfer-Encoding` alongside `Content-Length` including an empty
+  `Transfer-Encoding`, non-HTTP/1.1 request lines, header blocks over 4 KiB or
+  100 headers, empty header names, and raw target bytes outside visible ASCII):
+  no adapter code runs, so nothing increments `http_requests_total`,
+  `http_request_duration_seconds`, or `upgrade_rejected_total` (in particular,
+  `upgrade_rejected_total{reason="ambiguous_framing"}` no longer counts
+  `Transfer-Encoding` beside `Content-Length`), and no trace span or `WS_DEBUG`
+  refusal line is emitted.
+- **Refused after the route handler returns** (empty or non-chunked
+  `Transfer-Encoding`, empty `Content-Length`, or differing repeated
+  `Content-Length`): on refusing lanes (SSR, admin, authentication), the
+  deferred adapter refusal sees an aborted response and counts as
+  `http_requests_total{outcome="aborted"}` rather than `client_error`; on
+  serving lanes that do not walk headers (built assets, prerendered pages,
+  probes, waiting-room holding page and admission poll), the handler finishes
+  its `200` before the parser rejects the framing, so `http_requests_total`
+  counts `outcome="ok"` even though the client receives the native `400` page
+  (or, past the 16 KiB cork buffer, the flushed `200` followed by the native
+  `400` page and an immediate close). WebSocket handshakes that reach the
+  upgrade callback with these shapes still increment
+  `upgrade_rejected_total{reason="ambiguous_framing"}`.
+

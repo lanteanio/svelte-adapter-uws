@@ -206,6 +206,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Applications can select their own compatible version. Unlike next.98 and
   next.99, a fresh server install needs GitHub access. Use svelte-adapter-ws
   if your network blocks GitHub.
+- Moving to uWebSockets.js 20.72 changes how the native HTTP parser handles
+  malformed requests and streaming:
+  - **Malformed `Host` headers**: an empty `Host` or one containing a space,
+    control character, `,`, `@`, `/`, `?`, or `#` is now refused on every
+    route (built assets, prerendered pages, probes, the waiting-room holding
+    page, WebSocket handshakes, and deployments using `ORIGIN` or
+    `HOST_HEADER`) with the library's HTML `400 Bad Request` page and a closed
+    connection, without draining a request body. Hosts containing a backslash,
+    `%`, or an invalid port still receive the adapter's own `400`.
+  - **Ambiguous framing across all routes**: empty or non-chunked
+    `Transfer-Encoding`, `Transfer-Encoding` alongside `Content-Length`, an
+    empty `Content-Length`, or two `Content-Length` headers with different
+    values now receive the library's HTML `400` page and a closed connection
+    on SSR, admin (replacing the JSON `{"error":"bad request"}` body),
+    authentication, WebSocket handshakes, built assets, prerendered pages,
+    health probes, and the waiting-room holding page and admission poll. On
+    serving lanes whose response exceeds the 16 KiB cork buffer, the handler
+    flushes the `200` before the parser appends the native `400` page and
+    closes the connection; pipelined followers never run. An identical
+    repeated `Content-Length` is still served on non-reading lanes.
+  - **HTTP/1.0 and oversized headers**: HTTP/1.0 requests now return `400`
+    instead of `505`, and header blocks over 4 KiB, over 100 headers, or with
+    an empty header name return `400` instead of `431`. Operators alerting on
+    `505` (such as nginx before 1.29.7 with its default `proxy_http_version 1.0`,
+    or HAProxy's default `option httpchk`) should watch for `400`.
+  - **Raw target bytes and `OPTIONS *`**: raw target bytes outside visible
+    ASCII (`0x21`-`0x7E`) now receive the native HTML `400` page and a closed
+    connection without draining the body. `OPTIONS *` now reaches the adapter
+    and receives the adapter's `400 Bad Request` (keep-alive, body drained up
+    to 8 MiB) on both the built runtime and `createTestServer` instead of
+    `505` (or `404` on `createTestServer`).
+  - **Metrics and tracing visibility**: requests rejected by the native parser
+    before the adapter runs (malformed `Host`, `Transfer-Encoding` beside
+    `Content-Length`, HTTP/1.0, oversized headers, raw target bytes) do not
+    increment `http_requests_total`, `http_request_duration_seconds`, or
+    `upgrade_rejected_total` and produce no traces or `WS_DEBUG` logs.
+    Post-handler framing refusals count as `http_requests_total{outcome="aborted"}`
+    on refusing lanes and `outcome="ok"` on built-asset, prerendered, probe,
+    and holding-page lanes.
+  - **Dedicated WebSocket compressors and chunked responses**: configured
+    `DEDICATED_COMPRESSOR_*` sizes above 3 KB are now honored (20.69 ran all
+    dedicated compressors at 3 KB, so higher sizes now use the documented
+    per-connection memory and compression window), and chunked HTTP responses
+    now flush each chunk complete with its trailing CRLF.
 - Documentation tests compile the examples directly from Markdown and run the
   marked examples against the packed package. On Windows they use the system
   tar executable under both PowerShell and Git Bash.
@@ -348,8 +392,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verification scripts work in checkouts reached through a directory link.
 - Binary strings and object keys preserve an initial U+FEFF, so distinct keys
   survive decoding. The protocol guide clarifies prerelease compatibility.
-- The default upstream parser refuses ambiguous request framing on static
-  assets, prerendered pages and health probes without a JavaScript header walk.
+- The default upstream parser refuses ambiguous request framing (empty or
+  non-chunked `Transfer-Encoding`, `Transfer-Encoding` beside `Content-Length`,
+  empty `Content-Length`, and differing repeated `Content-Length`) on static
+  assets, prerendered pages, health probes, and the waiting-room holding page
+  and admission poll without a JavaScript header walk. Identical repeated
+  `Content-Length` values remain served on those non-reading lanes.
 - The migration guide imports `WS_SUBSCRIPTIONS` from the public testing entry.
   Installation guidance explains peer ranges, and the testing guide identifies
   commands that need a repository checkout.
