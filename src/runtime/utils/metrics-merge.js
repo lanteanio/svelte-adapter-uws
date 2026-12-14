@@ -67,6 +67,16 @@ const MAX_REGISTERED_FAMILIES = 1024;
 // cannot be rendered safely - the sample is refused rather than letting a
 // delivered key inject bytes into the document.
 const LABEL_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const CUSTOM_METRIC_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
+const MAX_CUSTOM_METRIC_NAME_LENGTH = 128;
+const MAX_CUSTOM_HELP_LENGTH = 512;
+
+/** @param {unknown} text */
+function escapeHelp(text) {
+	const str = String(text ?? '');
+	const bounded = str.length > MAX_CUSTOM_HELP_LENGTH ? str.slice(0, MAX_CUSTOM_HELP_LENGTH) : str;
+	return bounded.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+}
 
 /**
  * The sample's label set if it is within bounds, `{}` when absent, or `null`
@@ -254,7 +264,15 @@ export function mergeSamples(reports, context) {
 	 *   values: Array<{ buckets: number[], counts: number[], count: number, sum: number }>
 	 * }>>} */
 	const histogramCollected = new Map();
-	// Distinct series seated across BOTH maps; new series beyond the cap are
+	/** @type {Map<string, {
+	 *   type: 'counter' | 'gauge' | 'histogram',
+	 *   help: string,
+	 *   buckets: number[] | null,
+	 *   series: Map<string, { labels: Record<string, string>, values: any[] }>,
+	 *   hasEmpty: boolean
+	 * }>} */
+	const customCollected = new Map();
+	// Distinct series seated across ALL maps; new series beyond the cap are
 	// dropped while existing series keep merging, so the document stays
 	// bounded whatever a delivery contains.
 	let seatedSeries = 0;
@@ -264,7 +282,84 @@ export function mergeSamples(reports, context) {
 		for (const sample of report.samples) {
 			if (sample === null || typeof sample !== 'object') continue;
 			const signal = applicable.get(sample.name);
-			if (signal === undefined) continue;
+			if (signal === undefined) {
+				if (sample.custom !== true || typeof sample.name !== 'string' ||
+					sample.name.length === 0 || sample.name.length > MAX_CUSTOM_METRIC_NAME_LENGTH ||
+					!CUSTOM_METRIC_NAME_RE.test(sample.name) || SIGNALS_BY_NAME.has(sample.name)) {
+					continue;
+				}
+				const cType = sample.type;
+				if (cType !== 'counter' && cType !== 'gauge' && cType !== 'histogram') continue;
+				const labels = boundedLabels(sample.labels);
+				if (labels === null) continue;
+				let family = customCollected.get(sample.name);
+				if (family === undefined) {
+					if (customCollected.size >= MAX_REGISTERED_FAMILIES) continue;
+					family = {
+						type: cType,
+						help: typeof sample.help === 'string' ? sample.help : '',
+						buckets: null,
+						series: new Map(),
+						hasEmpty: false
+					};
+					customCollected.set(sample.name, family);
+				} else if (family.type !== cType) {
+					continue;
+				}
+				if (sample.empty === true) {
+					family.hasEmpty = true;
+					continue;
+				}
+				if (cType === 'histogram') {
+					const histogram = sample.histogram;
+					if (histogram === null || typeof histogram !== 'object' ||
+						!Array.isArray(histogram.buckets) || !Array.isArray(histogram.counts) ||
+						histogram.buckets.length === 0 || histogram.buckets.length > 64 ||
+						histogram.counts.length !== histogram.buckets.length ||
+						!histogram.buckets.every((bound, index) =>
+							typeof bound === 'number' && Number.isFinite(bound) &&
+							(index === 0 || bound > histogram.buckets[index - 1])) ||
+						!histogram.counts.every((value, index) =>
+							Number.isInteger(value) && value >= 0 &&
+							(index === 0 || value >= histogram.counts[index - 1])) ||
+						!Number.isInteger(histogram.count) || histogram.count < 0 ||
+						histogram.counts.some((value) => value > histogram.count) ||
+						!Number.isFinite(histogram.sum)) continue;
+					if (family.buckets === null) {
+						family.buckets = histogram.buckets.slice();
+					} else if (family.buckets.length !== histogram.buckets.length ||
+						!family.buckets.every((bound, index) => bound === histogram.buckets[index])) {
+						continue;
+					}
+					const key = seriesKey(labels);
+					const existing = family.series.get(key);
+					const val = {
+						buckets: histogram.buckets,
+						counts: histogram.counts,
+						count: histogram.count,
+						sum: histogram.sum
+					};
+					if (existing === undefined) {
+						if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
+						seatedSeries++;
+						family.series.set(key, { labels, values: [val] });
+					} else {
+						existing.values.push(val);
+					}
+					continue;
+				}
+				const value = typeof sample.value === 'number' ? sample.value : NaN;
+				const key = seriesKey(labels);
+				const existing = family.series.get(key);
+				if (existing === undefined) {
+					if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
+					seatedSeries++;
+					family.series.set(key, { labels, values: [value] });
+				} else {
+					existing.values.push(value);
+				}
+				continue;
+			}
 			const labels = boundedLabels(sample.labels);
 			if (labels === null) continue;
 			if (signal.type === 'histogram') {
@@ -397,6 +492,32 @@ export function mergeSamples(reports, context) {
 		for (const key of [...series.keys()].sort()) {
 			const entry = /** @type {{ labels: Record<string, string>, values: number[] }} */ (series.get(key));
 			out.push(`${signal.name}${renderLabels(entry.labels)} ${formatValue(combine(entry.values, signal.aggregate))}`);
+		}
+	}
+
+	// Custom application families registered on the built-in registry.
+	for (const name of [...customCollected.keys()].sort()) {
+		const family = /** @type {NonNullable<ReturnType<typeof customCollected.get>>} */ (customCollected.get(name));
+		if (context.degraded === true && (family.type === 'counter' || family.type === 'histogram')) continue;
+		if (family.series.size === 0 && !family.hasEmpty) continue;
+		out.push(`# HELP ${name} ${escapeHelp(family.help)}`);
+		out.push(`# TYPE ${name} ${family.type}`);
+		if (family.type === 'histogram') {
+			if (family.buckets === null) continue;
+			for (const key of [...family.series.keys()].sort()) {
+				const entry = family.series.get(key);
+				const counts = family.buckets.map((_bound, index) =>
+					entry.values.reduce((total, value) => total + value.counts[index], 0)
+				);
+				const count = entry.values.reduce((total, value) => total + value.count, 0);
+				const sum = entry.values.reduce((total, value) => total + value.sum, 0);
+				renderHistogram(out, name, entry.labels, family.buckets, counts, count, sum);
+			}
+			continue;
+		}
+		for (const key of [...family.series.keys()].sort()) {
+			const entry = family.series.get(key);
+			out.push(`${name}${renderLabels(entry.labels)} ${formatValue(combine(entry.values, 'sum'))}`);
 		}
 	}
 

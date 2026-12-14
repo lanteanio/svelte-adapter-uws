@@ -4712,26 +4712,27 @@ export interface Platform {
 	readonly protection: 'normal' | 'elevated' | 'siege';
 
 	/**
-	 * The metrics registry configured via `WebSocketOptions.metrics` or attached
-	 * at runtime via `platform.setMetrics(registry)`, or `null` when unset. This
-	 * is the SAME instance the adapter populates with admission/posture
-	 * instruments, so a scrape route can expose its Prometheus-text output
-	 * directly. With the Vite plugin (or when attached via `platform.setMetrics`)
-	 * a direct import of the app's metrics module reads this same instance; on a
-	 * build made with `WebSocketOptions.metrics` and without the plugin
-	 * (standalone fallback, the build warns), this property is the only read
-	 * point that reaches the populated copy.
+	 * The active metrics registry: either the registry configured via
+	 * `WebSocketOptions.metrics`, attached at runtime via
+	 * `platform.setMetrics(registry)`, or the adapter's own built-in registry
+	 * created lazily on first access. This is the SAME instance the adapter
+	 * populates with admission/posture instruments, so a scrape route can
+	 * expose its Prometheus-text output directly or create custom counters,
+	 * gauges, and histograms in `init({ platform })` with nothing to configure.
+	 * An application that never reads `platform.metrics` or calls
+	 * `platform.metricsSnapshot()` pays nothing: adapter instruments bind only
+	 * once a registry exists.
 	 *
 	 * @example
 	 * ```js
 	 * // src/routes/metrics/+server.js
-	 * export const GET = ({ platform }) =>
-	 *   new Response(platform.metrics.serialize(), {
+	 * export const GET = async ({ platform }) =>
+	 *   new Response(await platform.metricsSnapshot(), {
 	 *     headers: { 'content-type': 'text/plain; version=0.0.4' }
 	 *   });
 	 * ```
 	 */
-	readonly metrics: MetricsRegistry | null;
+	readonly metrics: MetricsRegistry;
 
 	/**
 	 * Attach a live `MetricsRegistry` to this worker at runtime, typically inside
@@ -4747,10 +4748,12 @@ export interface Platform {
 	 * registry immediately, and any pre-attach upgrade counts recorded during the
 	 * boot window are replayed onto it.
 	 *
-	 * Idempotent when called again with the exact same registry reference; throws
-	 * `TypeError` if `registry` does not implement `counter` and `gauge`, and
-	 * throws `Error` if a different registry is already configured (either via
-	 * `WebSocketOptions.metrics` or an earlier `platform.setMetrics()` call).
+	 * Idempotent when called again with the exact same registry reference;
+	 * replaces a lazily created built-in registry when no application
+	 * instruments have been registered on it yet; throws `TypeError` if
+	 * `registry` does not implement `counter` and `gauge`, and throws `Error` if
+	 * a different user registry is already configured or if instruments were
+	 * already registered on the built-in `platform.metrics` registry.
 	 * Worker-local: call it from each worker's `init` hook in clustered mode.
 	 *
 	 * @example
@@ -4766,8 +4769,13 @@ export interface Platform {
 	setMetrics(registry: MetricsRegistry): void;
 
 	/**
-	 * Cluster-wide metrics in Prometheus text format, or `null` when no
-	 * `metrics` registry is configured (or it has no `serialize()`).
+	 * Cluster-wide metrics in Prometheus text format.
+	 *
+	 * When no registry was configured through `WebSocketOptions.metrics` or
+	 * `platform.setMetrics()`, the first call activates the adapter's built-in
+	 * registry lazily and includes both adapter families and custom instruments
+	 * registered on that built-in `platform.metrics` registry (summed across
+	 * workers; counters and histograms carried across restarts).
 	 *
 	 * `platform.metrics.serialize()` renders ONE worker: every worker thread
 	 * builds its own registry, and they all serve the same port, so a scrape
@@ -4780,14 +4788,14 @@ export interface Platform {
 	 * quantities add, process-wide readings and saturation take the worst,
 	 * sample freshness takes the stalest.
 	 *
-	 * It reports the ADAPTER's metrics. What crosses the thread boundary is the
-	 * values the adapter itself wrote, keyed by its own declared names, never
-	 * your registry's rendered text. A prefix therefore affects only
-	 * `platform.metrics.serialize()`; this snapshot always emits unprefixed
-	 * adapter names, and `serialize()` is not required. A metric your app registered is not
-	 * included: the adapter cannot know whether yours should be summed, maxed
-	 * or averaged, and guessing would be a silent wrong number. Read those from
-	 * `platform.metrics` per worker.
+	 * For an application-supplied registry (`WebSocketOptions.metrics` or
+	 * `platform.setMetrics(registry)`), this reports the ADAPTER's metrics only:
+	 * what crosses the thread boundary is the values the adapter itself wrote,
+	 * keyed by its own declared names, never your registry's rendered text. A
+	 * prefix therefore affects only `platform.metrics.serialize()`; this
+	 * snapshot always emits unprefixed adapter names, and `serialize()` is not
+	 * required. A metric registered on a supplied registry is not included in
+	 * the snapshot; read those from `platform.metrics` per worker.
 	 *
 	 * Cluster counters do not decrease between consecutive documents from one
 	 * process. That takes three mechanisms, because a summed counter can fall
@@ -4849,14 +4857,13 @@ export interface Platform {
 	 * // src/routes/metrics/+server.js
 	 * export const GET = async ({ platform }) => {
 	 *   const body = await platform.metricsSnapshot();
-	 *   if (body === null) return new Response('metrics not configured', { status: 503 });
 	 *   return new Response(body, {
 	 *     headers: { 'content-type': 'text/plain; version=0.0.4' }
 	 *   });
 	 * };
 	 * ```
 	 */
-	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string | null>;
+	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string>;
 
 	/**
 	 * Register a callback fired on each pressure-state transition (when

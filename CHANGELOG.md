@@ -47,6 +47,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `platform.metrics` is never `null` and `platform.metricsSnapshot()` always
+  resolves to a Prometheus document across production, `createTestServer`, and
+  the Vite dev server. When neither `websocket.metrics` nor
+  `platform.setMetrics(registry)` is configured, the adapter lazily creates a
+  built-in Prometheus-compatible registry on first use and includes custom
+  instruments registered on it in `platform.metricsSnapshot()`. Applications
+  that never touch metrics pay nothing. Code that previously checked
+  `platform.metrics === null` or `await platform.metricsSnapshot() === null`
+  to treat metrics as disabled now sees the built-in registry active.
+  `websocket.metrics` and `platform.setMetrics(registry)` continue to replace
+  the built-in registry (refusing with an error if instruments were already
+  registered on the built-in registry).
 - The server warns at startup when `PROXY_PROTOCOL`, `WS_DEBUG`,
   `RESTART_ON_STATE_DIVERGENCE` or `SSL_WATCH` holds a value that does not do
   what it says, such as `PROXY_PROTOCOL=true` (off) or `SSL_WATCH=false` (on),

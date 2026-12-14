@@ -45,7 +45,7 @@ import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
 import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
-import { registerAdmissionMetrics } from './utils/metrics.js';
+import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
@@ -294,16 +294,16 @@ let lateWsBehavior = null;
  * registries as for build-time `websocket.metrics`.
  * @param {any} hooks
  */
-function attachLateTransportMetrics(hooks) {
+function attachLateTransportMetrics(hooks, keepForReplace = false) {
 	if (hooks === null) return;
 	for (let i = 0; i < lateHttpRoutes.length; i++) {
 		const entry = lateHttpRoutes[i];
 		entry.bind(hooks.instrumentHttp(entry.framed, entry.method));
 	}
-	lateHttpRoutes.length = 0;
+	if (!keepForReplace) lateHttpRoutes.length = 0;
 	if (lateWsBehavior !== null) {
 		lateWsBehavior.bind(hooks.instrumentWebSocket(lateWsBehavior.raw));
-		lateWsBehavior = null;
+		if (!keepForReplace) lateWsBehavior = null;
 	}
 }
 
@@ -377,25 +377,39 @@ counters.publishOutcomeHook = null;
 counters.egressRefusedHook = null;
 counters.egressEvictedHook = null;
 relayFrameRefusedInc = null;
-counters.setMetricsHandler = (registry) => {
+counters.setMetricsHandler = (registry, isBuiltIn = false) => {
+	const prevActive = counters.activeMetricsRegistry;
 	const mirrorTx = beginMetricRegistration(registry);
+	let METRICS = null;
 	let nextTransportHooks = null;
 	try {
-		const METRICS = mirrorRegistry(registry, false);
+		METRICS = mirrorRegistry(registry, false);
 		if (METRICS == null) {
 			mirrorTx.rollback();
 			return;
 		}
-		nextTransportHooks = createAdapterTransportMetricHooks(METRICS, false);
-		wireAssertionMetrics(METRICS);
+		withAdapterMetricsRegistration(registry, () => {
+			nextTransportHooks = createAdapterTransportMetricHooks(METRICS, false);
+			wireAssertionMetrics(METRICS);
+		});
 	} catch (err) {
 		mirrorTx.rollback();
 		throw err;
 	}
 	mirrorTx.commit();
+	if (prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry) {
+		replayBuiltInAdapterMetrics(prevActive, METRICS);
+	}
 	transportMetricHooks = nextTransportHooks;
-	attachLateTransportMetrics(nextTransportHooks);
+	attachLateTransportMetrics(nextTransportHooks, isBuiltIn);
 	counters.activeMetricsRegistry = registry;
+};
+counters.ensureBuiltInMetrics = () => {
+	const existing = counters.activeMetricsRegistry ?? metricsRegistry;
+	if (existing != null) return existing;
+	const builtIn = createMetricRegistry({ builtIn: true });
+	counters.setMetricsHandler(builtIn, true);
+	return counters.activeMetricsRegistry ?? builtIn;
 };
 
 /**
@@ -980,7 +994,8 @@ if (WS_ENABLED) {
 	 * @param {any} registry
 	 * @param {any} [preMirrored]
 	 */
-	function bindMetricsRegistry(registry, preMirrored) {
+	function bindMetricsRegistry(registry, preMirrored, isBuiltIn = false) {
+		const prevActive = counters.activeMetricsRegistry;
 		const prev = {
 			mUpgradeAdmitted,
 			mUpgradeRejected,
@@ -998,164 +1013,195 @@ if (WS_ENABLED) {
 			mResourceGrowth
 		};
 		const mirrorTx = preMirrored === undefined ? beginMetricRegistration(registry) : null;
+		let METRICS = null;
 		try {
-			const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry, false);
+			METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry, false);
 			if (METRICS == null) {
 				mirrorTx?.rollback();
 				return;
 			}
-			mUpgradeAdmitted = containMetricInstrument(METRICS?.counter(
-				'upgrade_admitted_total', 'WebSocket upgrades accepted'
-			));
-			mUpgradeRejected = containMetricInstrument(METRICS?.counter(
-				'upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']
-			));
-			mUpgradeDeferredRejected = containMetricInstrument(METRICS?.counter(
-				'upgrade_deferred_rejected_total',
-				'Upgrade callbacks shed because the bounded deferral queue was full'
-			));
-			mUpgradeRateEvicted = containMetricInstrument(METRICS?.counter(
-				'upgrade_rate_map_evicted_total', 'Rate-limit entries evicted at the map cap', ['door']
-			));
-			mPostureTransitions = containMetricInstrument(METRICS?.counter(
-				'protection_posture_transitions_total', 'Protection posture level changes', ['from', 'to']
-			));
-			const gPostureState = containMetricInstrument(METRICS?.gauge(
-				'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
-			));
-			const attachAdmissionMetrics = registerAdmissionMetrics(METRICS, admission);
-			const gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
-				'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
-			));
-			const gUpgradeDeferredOldestAge = containMetricInstrument(METRICS?.gauge(
-				'upgrade_deferred_oldest_age_seconds',
-				'Age of the oldest callback in the bounded upgrade pacing queue'
-			));
-			gConnectionHeadroom = admission.maxConnections > 0
-				? containMetricInstrument(METRICS?.gauge(
-					'ws_connection_headroom',
-					'Remaining reserved-or-live WebSocket connection permits'
-				))
-				: undefined;
-			const gQueueDepth = containMetricInstrument(METRICS?.gauge(
-				'waiting_room_queue_depth', 'Recent waiting-room poll requests, including repeated polls'
-			));
-			// Outbound-backpressure telemetry, sampled from the 1 Hz pressure snapshot.
-			const gBackpressureMaxBytes = containMetricInstrument(METRICS?.gauge(
-				'ws_backpressure_max_bytes', 'Worst per-connection outbound buffered bytes over the sampled set'
-			));
-			const gBackpressureConnections = containMetricInstrument(METRICS?.gauge(
-				'ws_backpressure_connections', 'Sampled connections holding a backpressured outbound queue'
-			));
-			const mDroppedFrames = containMetricInstrument(METRICS?.counter(
-				'ws_dropped_frames_total', 'Outbound WebSocket frames dropped under backpressure', []
-			));
-			const mDroppedBytes = containMetricInstrument(METRICS?.counter(
-				'ws_dropped_bytes_total', 'Outbound WebSocket payload bytes dropped under backpressure', []
-			));
-			const gConnections = containMetricInstrument(METRICS?.gauge(
-				'ws_connections', 'Live WebSocket connections'
-			));
-			const gSubscriptions = containMetricInstrument(METRICS?.gauge(
-				'ws_subscriptions', 'Live topic subscriptions; divide by ws_connections for the subscriber ratio'
-			));
-			const mPublishes = containMetricInstrument(METRICS?.counter(
-				'ws_publishes_total', 'Publish calls made, never per-recipient deliveries', []
-			));
-			const nextTransportHooks = createAdapterTransportMetricHooks(METRICS, true);
-			mMessageAdmissionRejected = containMetricInstrument(METRICS?.counter(
-				'ws_message_admission_rejected_total', 'Application WebSocket messages shed by established-message admission', ['reason', 'scope']
-			));
-			const gPressureSaturation = containMetricInstrument(METRICS?.gauge(
-				'pressure_saturation', 'Worker saturation, 0 healthy to 1 at the configured thresholds'
-			));
-			const gPressureReason = containMetricInstrument(METRICS?.gauge(
-				'pressure_reason', 'Pressure reason as a severity-ordered code (0 none to 6 memory)'
-			));
-			const mPressureReasonTransitions = containMetricInstrument(METRICS?.counter(
-				'pressure_reason_transitions_total', 'Pressure reason changes, including incidents and recoveries', ['from', 'to']
-			));
-			const gResidentBytes = containMetricInstrument(METRICS?.gauge(
-				'resident_memory_bytes', 'Resident set size of the process'
-			));
-			const gHeapUsedRatio = containMetricInstrument(METRICS?.gauge(
-				'heap_used_ratio', 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)'
-			));
-			const gSampleTimestamp = containMetricInstrument(METRICS?.gauge(
-				'pressure_sample_timestamp_seconds', 'Unix time of the most recent pressure sample; alert on its age'
-			));
-			// Kernel pressure readings: probed once at registration time so absent
-			// sources stay absent while transient probe errors keep the gauge armed.
-			const nextOsPressureSources = probeOsPressureSources();
-			const gPsiCpuSome = nextOsPressureSources?.psi !== false
-				? containMetricInstrument(METRICS?.gauge(
-					'psi_cpu_some_avg10', 'Kernel pressure-stall CPU some avg10'
-				))
-				: undefined;
-			const gPsiMemoryFull = nextOsPressureSources?.psi !== false
-				? containMetricInstrument(METRICS?.gauge(
-					'psi_memory_full_avg10', 'Kernel pressure-stall memory full avg10'
-				))
-				: undefined;
-			const gPsiIoFull = nextOsPressureSources?.psi !== false
-				? containMetricInstrument(METRICS?.gauge(
-					'psi_io_full_avg10', 'Kernel pressure-stall IO full avg10'
-				))
-				: undefined;
-			const gCpuThrottled = nextOsPressureSources?.cpuThrottle !== false
-				? containMetricInstrument(METRICS?.gauge(
-					'cpu_throttled_ratio', 'Fraction of the window the cgroup CPU quota held the process suspended'
-				))
-				: undefined;
-			const FD_SOFT_LIMIT = readFdLimits()?.soft ?? null;
-			const gOpenFds = countOpenFds() !== null
-				? containMetricInstrument(METRICS?.gauge(
-					'open_fds', 'File descriptors currently open by the process'
-				))
-				: undefined;
-			const gFdSoftLimit = FD_SOFT_LIMIT !== null && Number.isFinite(FD_SOFT_LIMIT)
-				? containMetricInstrument(METRICS?.gauge(
-					'fd_soft_limit', 'Soft file-descriptor limit; new sockets fail with EMFILE at this count'
-				))
-				: undefined;
-			mStateDivergence = containMetricInstrument(METRICS?.counter(
-				'state_divergence_total', 'Cross-worker state hash divergence detections', ['role']
-			));
-			mRelayGap = containMetricInstrument(METRICS?.counter(
-				'relay_gap_frames_total', 'Relayed frames proven lost to this worker', []
-			));
-			mRelaySpillQuarantines = containMetricInstrument(METRICS?.counter(
-				'relay_spill_quarantines_total', 'Workers quarantined after a relay spill ceiling', ['reason']
-			));
-			mRelaySpillDroppedBytes = containMetricInstrument(METRICS?.counter(
-				'relay_spill_dropped_bytes_total', 'Pending relay bytes discarded when a lagging worker was quarantined', []
-			));
-			gRelaySpillPendingAge = containMetricInstrument(METRICS?.gauge(
-				'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
-			));
-			const mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
-				'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
-			));
-			const mEgressRefused = containMetricInstrument(METRICS?.counter(
-				'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
-			));
-			const mEgressEvicted = containMetricInstrument(METRICS?.counter(
-				'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
-			));
-			mRelayFrameOversized = containMetricInstrument(METRICS?.counter(
-				'relay_frame_oversized_total', 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped', []
-			));
-			if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0 && mResourceGrowth === undefined) {
-				mResourceGrowth = containMetricInstrument(METRICS?.counter(
-					'framework_resource_growth_suspected_total',
-					'Sustained resource-growth suspicions raised by the optional auditor',
-					['resource']
+			let attachAdmissionMetrics;
+			let gPostureState;
+			let gUpgradeDeferredDepth;
+			let gUpgradeDeferredOldestAge;
+			let gQueueDepth;
+			let gBackpressureMaxBytes;
+			let gBackpressureConnections;
+			let mDroppedFrames;
+			let mDroppedBytes;
+			let gConnections;
+			let gSubscriptions;
+			let mPublishes;
+			let nextTransportHooks;
+			let gPressureSaturation;
+			let gPressureReason;
+			let mPressureReasonTransitions;
+			let gResidentBytes;
+			let gHeapUsedRatio;
+			let gSampleTimestamp;
+			let nextOsPressureSources;
+			let gPsiCpuSome;
+			let gPsiMemoryFull;
+			let gPsiIoFull;
+			let gCpuThrottled;
+			let FD_SOFT_LIMIT;
+			let gOpenFds;
+			let gFdSoftLimit;
+			let mRelayFrameRefused;
+			let mEgressRefused;
+			let mEgressEvicted;
+
+			withAdapterMetricsRegistration(registry, () => {
+				mUpgradeAdmitted = containMetricInstrument(METRICS?.counter(
+					'upgrade_admitted_total', 'WebSocket upgrades accepted'
 				));
-			}
-			// Route the framework's own invariant violations (assert/fatal) into the
-			// same registry, labelled by category and severity. Executed last so a
-			// throwing registration leaves `boundCounter` untouched and rolls back.
-			wireAssertionMetrics(METRICS);
+				mUpgradeRejected = containMetricInstrument(METRICS?.counter(
+					'upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']
+				));
+				mUpgradeDeferredRejected = containMetricInstrument(METRICS?.counter(
+					'upgrade_deferred_rejected_total',
+					'Upgrade callbacks shed because the bounded deferral queue was full'
+				));
+				mUpgradeRateEvicted = containMetricInstrument(METRICS?.counter(
+					'upgrade_rate_map_evicted_total', 'Rate-limit entries evicted at the map cap', ['door']
+				));
+				mPostureTransitions = containMetricInstrument(METRICS?.counter(
+					'protection_posture_transitions_total', 'Protection posture level changes', ['from', 'to']
+				));
+				gPostureState = containMetricInstrument(METRICS?.gauge(
+					'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
+				));
+				attachAdmissionMetrics = registerAdmissionMetrics(METRICS, admission);
+				gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
+					'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
+				));
+				gUpgradeDeferredOldestAge = containMetricInstrument(METRICS?.gauge(
+					'upgrade_deferred_oldest_age_seconds',
+					'Age of the oldest callback in the bounded upgrade pacing queue'
+				));
+				gConnectionHeadroom = admission.maxConnections > 0
+					? containMetricInstrument(METRICS?.gauge(
+						'ws_connection_headroom',
+						'Remaining reserved-or-live WebSocket connection permits'
+					))
+					: undefined;
+				gQueueDepth = containMetricInstrument(METRICS?.gauge(
+					'waiting_room_queue_depth', 'Recent waiting-room poll requests, including repeated polls'
+				));
+				gBackpressureMaxBytes = containMetricInstrument(METRICS?.gauge(
+					'ws_backpressure_max_bytes', 'Worst per-connection outbound buffered bytes over the sampled set'
+				));
+				gBackpressureConnections = containMetricInstrument(METRICS?.gauge(
+					'ws_backpressure_connections', 'Sampled connections holding a backpressured outbound queue'
+				));
+				mDroppedFrames = containMetricInstrument(METRICS?.counter(
+					'ws_dropped_frames_total', 'Outbound WebSocket frames dropped under backpressure', []
+				));
+				mDroppedBytes = containMetricInstrument(METRICS?.counter(
+					'ws_dropped_bytes_total', 'Outbound WebSocket payload bytes dropped under backpressure', []
+				));
+				gConnections = containMetricInstrument(METRICS?.gauge(
+					'ws_connections', 'Live WebSocket connections'
+				));
+				gSubscriptions = containMetricInstrument(METRICS?.gauge(
+					'ws_subscriptions', 'Live topic subscriptions; divide by ws_connections for the subscriber ratio'
+				));
+				mPublishes = containMetricInstrument(METRICS?.counter(
+					'ws_publishes_total', 'Publish calls made, never per-recipient deliveries', []
+				));
+				nextTransportHooks = createAdapterTransportMetricHooks(METRICS, true);
+				mMessageAdmissionRejected = containMetricInstrument(METRICS?.counter(
+					'ws_message_admission_rejected_total', 'Application WebSocket messages shed by established-message admission', ['reason', 'scope']
+				));
+				gPressureSaturation = containMetricInstrument(METRICS?.gauge(
+					'pressure_saturation', 'Worker saturation, 0 healthy to 1 at the configured thresholds'
+				));
+				gPressureReason = containMetricInstrument(METRICS?.gauge(
+					'pressure_reason', 'Pressure reason as a severity-ordered code (0 none to 6 memory)'
+				));
+				mPressureReasonTransitions = containMetricInstrument(METRICS?.counter(
+					'pressure_reason_transitions_total', 'Pressure reason changes, including incidents and recoveries', ['from', 'to']
+				));
+				gResidentBytes = containMetricInstrument(METRICS?.gauge(
+					'resident_memory_bytes', 'Resident set size of the process'
+				));
+				gHeapUsedRatio = containMetricInstrument(METRICS?.gauge(
+					'heap_used_ratio', 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)'
+				));
+				gSampleTimestamp = containMetricInstrument(METRICS?.gauge(
+					'pressure_sample_timestamp_seconds', 'Unix time of the most recent pressure sample; alert on its age'
+				));
+				nextOsPressureSources = probeOsPressureSources();
+				gPsiCpuSome = nextOsPressureSources?.psi !== false
+					? containMetricInstrument(METRICS?.gauge(
+						'psi_cpu_some_avg10', 'Kernel pressure-stall CPU some avg10'
+					))
+					: undefined;
+				gPsiMemoryFull = nextOsPressureSources?.psi !== false
+					? containMetricInstrument(METRICS?.gauge(
+						'psi_memory_full_avg10', 'Kernel pressure-stall memory full avg10'
+					))
+					: undefined;
+				gPsiIoFull = nextOsPressureSources?.psi !== false
+					? containMetricInstrument(METRICS?.gauge(
+						'psi_io_full_avg10', 'Kernel pressure-stall IO full avg10'
+					))
+					: undefined;
+				gCpuThrottled = nextOsPressureSources?.cpuThrottle !== false
+					? containMetricInstrument(METRICS?.gauge(
+						'cpu_throttled_ratio', 'Fraction of the window the cgroup CPU quota held the process suspended'
+					))
+					: undefined;
+				FD_SOFT_LIMIT = readFdLimits()?.soft ?? null;
+				gOpenFds = countOpenFds() !== null
+					? containMetricInstrument(METRICS?.gauge(
+						'open_fds', 'File descriptors currently open by the process'
+					))
+					: undefined;
+				gFdSoftLimit = FD_SOFT_LIMIT !== null && Number.isFinite(FD_SOFT_LIMIT)
+					? containMetricInstrument(METRICS?.gauge(
+						'fd_soft_limit', 'Soft file-descriptor limit; new sockets fail with EMFILE at this count'
+					))
+					: undefined;
+				mStateDivergence = containMetricInstrument(METRICS?.counter(
+					'state_divergence_total', 'Cross-worker state hash divergence detections', ['role']
+				));
+				mRelayGap = containMetricInstrument(METRICS?.counter(
+					'relay_gap_frames_total', 'Relayed frames proven lost to this worker', []
+				));
+				mRelaySpillQuarantines = containMetricInstrument(METRICS?.counter(
+					'relay_spill_quarantines_total', 'Workers quarantined after a relay spill ceiling', ['reason']
+				));
+				mRelaySpillDroppedBytes = containMetricInstrument(METRICS?.counter(
+					'relay_spill_dropped_bytes_total', 'Pending relay bytes discarded when a lagging worker was quarantined', []
+				));
+				gRelaySpillPendingAge = containMetricInstrument(METRICS?.gauge(
+					'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
+				));
+				mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
+					'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
+				));
+				mEgressRefused = containMetricInstrument(METRICS?.counter(
+					'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
+				));
+				mEgressEvicted = containMetricInstrument(METRICS?.counter(
+					'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
+				));
+				mRelayFrameOversized = containMetricInstrument(METRICS?.counter(
+					'relay_frame_oversized_total', 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped', []
+				));
+				if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0 && (mResourceGrowth === undefined || (prevActive != null && isBuiltInMetricsRegistry(prevActive)))) {
+					mResourceGrowth = containMetricInstrument(METRICS?.counter(
+						'framework_resource_growth_suspected_total',
+						'Sustained resource-growth suspicions raised by the optional auditor',
+						['resource']
+					));
+				}
+				// Route the framework's own invariant violations (assert/fatal) into the
+				// same registry, labelled by category and severity. Executed last so a
+				// throwing registration leaves `boundCounter` untouched and rolls back.
+				wireAssertionMetrics(METRICS);
+			});
 
 			// Commit phase: every instrument registered cleanly. Replay pre-attach
 			// boot-window counts, wire live hooks, sync OS pressure probes, and bind
@@ -1164,6 +1210,9 @@ if (WS_ENABLED) {
 			preAttachUpgradeRejected.flush(mUpgradeRejected);
 			preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
 			preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
+			if (prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry) {
+				replayBuiltInAdapterMetrics(prevActive, METRICS);
+			}
 			attachAdmissionMetrics();
 			if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
 				admission.setDeferredObserver((depth, oldestAgeMs) => {
@@ -1173,7 +1222,7 @@ if (WS_ENABLED) {
 			}
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
 			transportMetricHooks = nextTransportHooks;
-			attachLateTransportMetrics(nextTransportHooks);
+			attachLateTransportMetrics(nextTransportHooks, isBuiltIn);
 			counters.publishOutcomeHook = nextTransportHooks?.publishOutcome ?? null;
 			osPressureSources = nextOsPressureSources;
 			setOsPressureSources(nextOsPressureSources);
@@ -1255,7 +1304,14 @@ if (WS_ENABLED) {
 	if (initialMirroredMetrics != null) {
 		bindMetricsRegistry(metricsRegistry, initialMirroredMetrics);
 	}
-	counters.setMetricsHandler = (registry) => bindMetricsRegistry(registry);
+	counters.setMetricsHandler = (registry, isBuiltIn = false) => bindMetricsRegistry(registry, undefined, isBuiltIn);
+	counters.ensureBuiltInMetrics = () => {
+		const existing = counters.activeMetricsRegistry ?? metricsRegistry;
+		if (existing != null) return existing;
+		const builtIn = createMetricRegistry({ builtIn: true });
+		bindMetricsRegistry(builtIn, undefined, true);
+		return counters.activeMetricsRegistry ?? builtIn;
+	};
 
 	if (parentPort) {
 		parentPort.on('message', (msg) => {

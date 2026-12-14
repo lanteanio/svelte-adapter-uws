@@ -320,11 +320,27 @@ TimeoutStopSec=45s
 
 `TimeoutStopSec` is deliberately longer than the routing delay plus shutdown budget. The complete installable unit is [`examples/deployment/svelte-adapter-uws.service`](../examples/deployment/svelte-adapter-uws.service); adjust its user, paths, environment, and start-limit policy for the host.
 
-**`metrics`** (default: off) - a **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. Any registry implementing the four-method contract below works - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
+**`metrics`** (default: built-in lazy registry) - an optional **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. When left unset, `platform.metrics` and `platform.metricsSnapshot()` lazily activate the adapter's own built-in Prometheus-compatible registry on first use, so a `/metrics` scrape route and custom counters in `init()` work with zero configuration while applications that never touch metrics pay nothing:
 
-It is a module path (like `handler`), not a live object: adapter options are serialized into the build, so a registry passed inline to `adapter()` never reaches the production runtime. Put the registry in its own module; the adapter populates it and exposes it on `platform.metrics`. With the Vite plugin (the standard setup) the module is bundled into the app's own server graph, so `platform.metrics` and a direct import read the **same instance**; without the plugin the build falls back to a standalone bundle, warns, and only `platform.metrics` reaches the populated copy.
+```js
+// src/hooks.ws.js (zero configuration)
+let ordersTotal;
+export function init({ platform }) {
+  ordersTotal = platform.metrics.counter("app_orders_total", "Completed orders");
+}
 
-Alternatively, leave `websocket.metrics` unset and attach your app's single runtime registry inside `init({ platform })` with `platform.setMetrics(registry)`. That keeps your metrics module strictly inside the app's own server graph (zero duplicate bundling or double boot side effects), binds every adapter instrument - including pre-hook upgrade refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503` `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`), transport RED metrics, and `platform.metricsSnapshot()` - and replays any pre-attach boot-window upgrade counts onto the registry. Calling `platform.setMetrics(registry)` again with the same reference is idempotent; passing a different registry after one is already configured throws.
+// src/routes/metrics/+server.js (zero configuration)
+export const GET = async ({ platform }) =>
+  new Response(await platform.metricsSnapshot(), {
+    headers: { "content-type": "text/plain; version=0.0.4" },
+  });
+```
+
+Any custom registry implementing the four-method contract below can replace the built-in registry via `websocket.metrics` or `platform.setMetrics(registry)` - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
+
+When using `websocket.metrics`, pass a module path (like `handler`), not a live object: adapter options are serialized into the build, so a registry passed inline to `adapter()` never reaches the production runtime. Put the registry in its own module; the adapter populates it and exposes it on `platform.metrics`. With the Vite plugin (the standard setup) the module is bundled into the app's own server graph, so `platform.metrics` and a direct import read the **same instance**; without the plugin the build falls back to a standalone bundle, warns, and only `platform.metrics` reaches the populated copy.
+
+Alternatively, leave `websocket.metrics` unset and attach your app's single runtime registry inside `init({ platform })` with `platform.setMetrics(registry)`. That keeps your metrics module strictly inside the app's own server graph (zero duplicate bundling or double boot side effects), replaces an untouched built-in registry cleanly, binds every adapter instrument - including pre-hook upgrade refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503` `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`), transport RED metrics, and `platform.metricsSnapshot()` - and replays any pre-attach boot-window upgrade counts onto the registry. Calling `platform.setMetrics(registry)` again with the same reference is idempotent; passing a different registry after another user registry is configured, or after custom instruments have already been registered on the built-in `platform.metrics` registry, throws.
 
 ```js
 // src/hooks.ws.js (runtime attachment without websocket.metrics)
@@ -616,17 +632,16 @@ The scrape route above reads `platform.metrics.serialize()`, and in a clustered 
 // src/routes/metrics/+server.js
 export const GET = async ({ platform }) => {
   const body = await platform.metricsSnapshot();
-  if (body === null)
-    return new Response("metrics not configured", { status: 503 });
   return new Response(body, {
     headers: { "content-type": "text/plain; version=0.0.4" },
   });
 };
 ```
 
+- **It works without configuration.** When neither `websocket.metrics` nor `platform.setMetrics()` was configured, `platform.metricsSnapshot()` activates the built-in registry lazily and includes both adapter metrics and custom instruments registered on `platform.metrics`.
 - **It merges in a single process too**, so the document has the same shape whether or not clustering is on. Turning `CLUSTER_WORKERS` on does not change what your dashboard reads.
 - **Partial answers announce themselves.** Every document carries `metrics_snapshot_workers_expected` and `metrics_snapshot_workers_reporting`. Reporting counts only workers whose required counter factories are registered and whose required worker gauges have produced a real sample; a worker that answers IPC while empty, restarting, or partly initialized does not claim a complete metrics report. When a worker misses the deadline or lacks those families the counts differ, and every summed series may be understated for that scrape - alert on the difference rather than reading the dip as a real drop in traffic. A collection that fails outright sets `metrics_snapshot_degraded` to `1` instead: a worker that never heard back cannot know how many siblings it has, so the expected/reporting pair alone would read as complete. Alert on both.
-- **It covers the adapter's own metrics, not yours.** What crosses the thread boundary is the values the adapter itself wrote, keyed by the names in its manifest - never your registry's rendered text. So a metric your app registered is not in the snapshot: the adapter cannot know whether yours should be summed, maxed or averaged, and guessing would be a silent wrong number. Read those from `platform.metrics` per worker, where they are true.
+- **Supplied registries stay adapter-only in snapshots.** When you supply your own registry via `websocket.metrics` or `platform.setMetrics(registry)`, what crosses the thread boundary is still only the values the adapter itself wrote, keyed by the names in its manifest - never your registry's rendered text. Custom metrics registered on an external registry are read from `platform.metrics` per worker. Custom instruments registered on the built-in registry are included in `platform.metricsSnapshot()` (summed across workers).
 - **Prefix semantics are intentionally split by surface.** `createMetrics({ prefix: 'app_' })` makes the operator registry's own `platform.metrics.serialize()` output use names such as `app_open_fds`. `platform.metricsSnapshot()` always emits the canonical unprefixed manifest names such as `open_fds`: recognition and merge happen upstream of the registry's renderer. The snapshot never emits a mixture of prefixed and unprefixed adapter families.
 - **One collection runs at a time, cluster-wide.** A scrape route is often unauthenticated, and one request that fans out to every worker is an amplifier. The bound lives in the primary, not in each worker: a request arriving while a collection is open joins it. Two scrapes microseconds apart want the same answer anyway.
 - **It does not need `serialize()`.** The snapshot is built from mirrored values, so a registry that cannot render Prometheus text still gets a correct cluster document. `serialize()` is only needed for the single-worker `platform.metrics` route.

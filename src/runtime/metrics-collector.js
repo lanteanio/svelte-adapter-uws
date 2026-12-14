@@ -108,6 +108,34 @@ export function createMetricsCollections() {
 						sum: sample.histogram.sum
 					}
 				});
+			} else if (signal === undefined && sample.custom === true && sample.empty !== true) {
+				if (sample.type === 'counter') {
+					if (typeof sample.value !== 'number' || Number.isNaN(sample.value)) continue;
+					out.push({
+						name: sample.name,
+						custom: true,
+						type: 'counter',
+						help: typeof sample.help === 'string' ? sample.help : '',
+						labels: sample.labels !== null && typeof sample.labels === 'object' ? sample.labels : {},
+						value: sample.value
+					});
+				} else if (sample.type === 'histogram' && sample.histogram !== null &&
+					typeof sample.histogram === 'object' && Array.isArray(sample.histogram.buckets) &&
+					Array.isArray(sample.histogram.counts)) {
+					out.push({
+						name: sample.name,
+						custom: true,
+						type: 'histogram',
+						help: typeof sample.help === 'string' ? sample.help : '',
+						labels: sample.labels !== null && typeof sample.labels === 'object' ? sample.labels : {},
+						histogram: {
+							buckets: sample.histogram.buckets.slice(),
+							counts: sample.histogram.counts.slice(),
+							count: sample.histogram.count,
+							sum: sample.histogram.sum
+						}
+					});
+				}
 			}
 		}
 		return out;
@@ -231,12 +259,14 @@ export function createMetricsCollections() {
 				if (existing === undefined) {
 					retired.set(key, sample);
 				} else if (sample.histogram !== undefined && existing.histogram !== undefined) {
-					for (let i = 0; i < existing.histogram.counts.length; i++) {
-						existing.histogram.counts[i] += sample.histogram.counts[i];
+					if (existing.histogram.counts.length === sample.histogram.counts.length) {
+						for (let i = 0; i < existing.histogram.counts.length; i++) {
+							existing.histogram.counts[i] += sample.histogram.counts[i];
+						}
+						existing.histogram.count += sample.histogram.count;
+						existing.histogram.sum += sample.histogram.sum;
 					}
-					existing.histogram.count += sample.histogram.count;
-					existing.histogram.sum += sample.histogram.sum;
-				} else {
+				} else if (typeof existing.value === 'number' && typeof sample.value === 'number') {
 					existing.value += sample.value;
 				}
 			}

@@ -6,7 +6,7 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
-import { validateMetricsRegistry } from '../utils/metrics.js';
+import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics } from '../utils/metrics.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
@@ -3528,7 +3528,12 @@ export const platform = {
 	 * this property is the only read point that reaches the populated copy.
 	 */
 	get metrics() {
-		return counters.activeMetricsRegistry ?? metricsRegistry;
+		const active = counters.activeMetricsRegistry ?? metricsRegistry;
+		if (active != null) return active;
+		if (counters.ensureBuiltInMetrics !== null) return counters.ensureBuiltInMetrics();
+		const builtIn = createMetricRegistry({ builtIn: true });
+		counters.activeMetricsRegistry = builtIn;
+		return builtIn;
 	},
 
 	/**
@@ -3538,8 +3543,10 @@ export const platform = {
 	 * application's single shared registry without setting `websocket.metrics` or
 	 * bundling a duplicate copy of the metrics module.
 	 *
-	 * Idempotent when called again with the same registry reference; throws if a
-	 * different registry is already configured (statically or via an earlier call).
+	 * Idempotent when called again with the same registry reference; replaces an
+	 * untouched built-in registry; throws if a different configured registry is
+	 * already active or if custom metrics were already registered on the built-in
+	 * registry.
 	 *
 	 * @param {any} registry
 	 */
@@ -3547,7 +3554,17 @@ export const platform = {
 		validateMetricsRegistry(registry);
 		const current = counters.activeMetricsRegistry ?? metricsRegistry;
 		if (current === registry) return;
-		if (current != null) throw new Error('Metrics registry is already configured');
+		if (current != null) {
+			if (!isBuiltInMetricsRegistry(current)) {
+				throw new Error('Metrics registry is already configured');
+			}
+			if (hasBuiltInUserMetrics(current)) {
+				throw new Error(
+					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
+					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
+				);
+			}
+		}
 		if (counters.setMetricsHandler !== null) {
 			counters.setMetricsHandler(registry);
 		}

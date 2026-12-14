@@ -1,0 +1,205 @@
+import path from 'node:path';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+	createMetricRegistry,
+	hasBuiltInUserMetrics,
+	isBuiltInMetricsRegistry,
+	readBuiltInCustomSamples,
+	readMetricMirror
+} from '../src/runtime/utils/metrics.js';
+import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
+import { createMetricsCollections } from '../src/runtime/metrics-collector.js';
+import { createTestServer } from '../src/testing.js';
+import uws from '../src/vite.js';
+import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { variantOut } from './fixture/variants.js';
+
+const describeUWS = hasUWS ? describe : describe.skip;
+
+describe('built-in metrics registry (createMetricRegistry)', () => {
+	it('supports counter, gauge, histogram, serialize, and custom sample export', () => {
+		const reg = createMetricRegistry({ builtIn: true });
+		expect(isBuiltInMetricsRegistry(reg)).toBe(true);
+		expect(hasBuiltInUserMetrics(reg)).toBe(false);
+
+		const c = reg.counter('app_jobs_total', 'Jobs processed', ['kind']);
+		expect(reg.counter('app_jobs_total', 'Jobs processed', ['kind'])).toBe(c);
+		expect(() => reg.gauge('app_jobs_total', 'clash')).toThrow(/already registered as counter/);
+		c.inc({ kind: 'email' });
+		c.inc({ kind: 'email' }, 4);
+		c.inc({ kind: 'sms' }, 2);
+
+		const zeroCounter = reg.counter('app_zero_total', 'Unlabelled zero counter');
+		expect(zeroCounter).toBeTruthy();
+
+		const g = reg.gauge('app_queue_depth', 'Queue depth', ['lane']);
+		g.set({ lane: 'fast' }, 10);
+		g.inc({ lane: 'fast' }, 2);
+		g.dec({ lane: 'fast' }, 5);
+		g.set({ lane: 'drop' }, 99);
+		g.remove({ lane: 'drop' });
+
+		const h = reg.histogram('app_work_seconds', 'Work duration', { labelNames: ['op'], buckets: [0.1, 0.5] });
+		h.observe({ op: 'render' }, 0.05);
+		h.observe({ op: 'render' }, 0.25);
+
+		expect(hasBuiltInUserMetrics(reg)).toBe(true);
+
+		const text = reg.serialize();
+		expect(text).toContain('# HELP app_jobs_total Jobs processed');
+		expect(text).toContain('# TYPE app_jobs_total counter');
+		expect(text).toContain('app_jobs_total{kind="email"} 5');
+		expect(text).toContain('app_jobs_total{kind="sms"} 2');
+		expect(text).toContain('app_zero_total 0');
+		expect(text).toContain('app_queue_depth{lane="fast"} 7');
+		expect(text).not.toContain('lane="drop"');
+		expect(text).toContain('app_work_seconds_bucket{le="0.1",op="render"} 1');
+		expect(text).toContain('app_work_seconds_bucket{le="0.5",op="render"} 2');
+		expect(text).toContain('app_work_seconds_bucket{le="+Inf",op="render"} 2');
+		expect(text).toContain('app_work_seconds_count{op="render"} 2');
+
+		// Custom samples merge across multiple workers and carry counters/histograms across worker retirement.
+		const samplesA = readBuiltInCustomSamples(reg);
+		const regB = createMetricRegistry({ builtIn: true });
+		regB.counter('app_jobs_total', 'Jobs processed', ['kind']).inc({ kind: 'email' }, 3);
+		regB.gauge('app_queue_depth', 'Queue depth', ['lane']).set({ lane: 'fast' }, 4);
+		regB.histogram('app_work_seconds', 'Work duration', { labelNames: ['op'], buckets: [0.1, 0.5] }).observe({ op: 'render' }, 0.4);
+		const samplesB = readBuiltInCustomSamples(regB);
+
+		const merged = mergeSamples(
+			[{ worker: 1, samples: samplesA }, { worker: 2, samples: samplesB }],
+			{ expected: 2, reporting: 2, degraded: false }
+		);
+		expect(merged).toContain('app_jobs_total{kind="email"} 8');
+		expect(merged).toContain('app_queue_depth{lane="fast"} 11');
+		expect(merged).toContain('app_work_seconds_bucket{le="0.1",op="render"} 1');
+		expect(merged).toContain('app_work_seconds_bucket{le="0.5",op="render"} 3');
+		expect(merged).toContain('app_work_seconds_count{op="render"} 3');
+
+		// Degraded snapshot omits custom counters and histograms while preserving gauges.
+		const degraded = mergeSamples(
+			[{ worker: 1, samples: samplesA }],
+			{ expected: 2, reporting: 1, degraded: true }
+		);
+		expect(degraded).not.toContain('app_jobs_total');
+		expect(degraded).not.toContain('app_work_seconds');
+		expect(degraded).toContain('app_queue_depth{lane="fast"} 7');
+
+		// Cluster collector retires exited worker counters & histograms without carrying gauges.
+		const col = createMetricsCollections();
+		col.begin('w1', 'c1', [1, 2]);
+		col.note('c1', 1, samplesA);
+		col.note('c1', 2, samplesB);
+		col.take();
+		col.retire(1);
+		const retired = col.retiredReport();
+		expect(retired).not.toBeNull();
+		const afterExit = mergeSamples(
+			[{ worker: 2, samples: samplesB }, retired],
+			{ expected: 2, reporting: 1, degraded: false }
+		);
+		expect(afterExit).toContain('app_jobs_total{kind="email"} 8');
+		expect(afterExit).toContain('app_work_seconds_count{op="render"} 3');
+		expect(afterExit).toContain('app_queue_depth{lane="fast"} 4');
+	});
+});
+
+describe('zero-config built-in metrics across createTestServer, Vite dev, and built runtime', () => {
+	/** @type {any[]} */
+	const cleanups = [];
+	afterEach(async () => {
+		while (cleanups.length > 0) {
+			try { await cleanups.pop()(); } catch {}
+		}
+	});
+
+	it('works with nothing configured in createTestServer and refuses setMetrics after custom registration', async () => {
+		let initCounter = null;
+		const server = await createTestServer({
+			handler: {
+				init({ platform }) {
+					initCounter = platform.metrics.counter('init_boot_total', 'Boot count');
+					initCounter.inc();
+				}
+			}
+		});
+		cleanups.push(() => server.close());
+
+		expect(initCounter).not.toBeNull();
+		expect(server.platform.metrics.serialize()).toContain('init_boot_total 1');
+		const snap = await server.platform.metricsSnapshot();
+		expect(snap).toContain('init_boot_total 1');
+		expect(snap).toContain('upgrade_deferred_depth');
+
+		// Refuses replacing after a custom instrument was registered on the built-in registry.
+		const replacement = { counter: () => ({ inc() {} }), gauge: () => ({ set() {} }) };
+		expect(() => server.platform.setMetrics(replacement)).toThrow(/Cannot replace the built-in metrics registry/);
+	});
+
+	it('works with nothing configured in Vite dev and refuses setMetrics after custom registration', async () => {
+		const httpServer = createServer();
+		await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+		cleanups.push(() => new Promise((resolve) => httpServer.close(resolve)));
+
+		const plugin = uws({ allowedOrigins: '*', handler: '/virtual-zero-metrics' });
+		let captured = null;
+		await plugin.configureServer({
+			httpServer,
+			middlewares: { stack: [], use() {} },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {}, plugins: [] },
+			async ssrLoadModule() {
+				return {
+					init({ platform }) {
+						captured = platform;
+						platform.metrics.counter('vite_zero_total', 'Zero config Vite counter').inc(undefined, 2);
+					},
+					message() {}
+				};
+			}
+		});
+		await new Promise((r) => setTimeout(r, 80));
+		expect(captured).not.toBeNull();
+		expect(captured.metrics.serialize()).toContain('vite_zero_total 2');
+		expect(await captured.metricsSnapshot()).toContain('vite_zero_total 2');
+		const replacement = { counter: () => ({ inc() {} }), gauge: () => ({ set() {} }) };
+		expect(() => captured.setMetrics(replacement)).toThrow(/Cannot replace the built-in metrics registry/);
+	});
+
+	describeUWS('built production runtime lazy built-in registry', () => {
+		it('stays completely inert until first touch, then serves custom + adapter metrics and blocks silent replacement', async () => {
+			const runtime = await startRealRuntime({ variant: 'default' });
+			cleanups.push(() => runtime.stop());
+
+			const builtDir = path.resolve(process.cwd(), 'test/fixture', variantOut('default'));
+			const { counters } = await import(pathToFileURL(path.join(builtDir, 'handler/state.js')).href);
+			const { platform } = await import(pathToFileURL(path.join(builtDir, 'handler/platform.js')).href);
+
+			// Zero-cost check: never touched -> still completely inert!
+			expect(counters.activeMetricsRegistry).toBeNull();
+			expect(counters.metricsSampleHook).toBeNull();
+			expect(counters.publishOutcomeHook).toBeNull();
+
+			// First touch activates built-in lazily and includes custom counter in both serialize() and metricsSnapshot().
+			const counter = platform.metrics.counter('prod_zero_config_total', 'Zero-config prod counter', ['route']);
+			counter.inc({ route: '/metrics' }, 5);
+			expect(counters.activeMetricsRegistry).toBe(platform.metrics);
+			expect(isBuiltInMetricsRegistry(platform.metrics)).toBe(true);
+			expect(platform.metrics.serialize()).toContain('prod_zero_config_total{route="/metrics"} 5');
+
+			// A real HTTP request hits the lazily instrumented route and shows up in the snapshot.
+			const res = await fetch(runtime.httpUrl + '/healthz');
+			expect(res.status).toBe(200);
+
+			const snap = await platform.metricsSnapshot();
+			expect(snap).toContain('prod_zero_config_total{route="/metrics"} 5');
+			expect(snap).toContain('http_requests_total');
+			expect(snap).toContain('metrics_snapshot_workers_expected 1');
+
+			// Replacing after custom registration refuses loudly rather than dropping the counter.
+			const external = { counter: () => ({ inc() {} }), gauge: () => ({ set() {} }) };
+			expect(() => platform.setMetrics(external)).toThrow(/Cannot replace the built-in metrics registry/);
+		}, 400000);
+	});
+});

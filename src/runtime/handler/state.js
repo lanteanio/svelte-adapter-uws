@@ -1111,11 +1111,14 @@ export const counters = {
 	closedWsAborts: 0,
 	// Live protection posture (null until the upgrade handler instantiates one).
 	activePosture: null,
-	// Active metrics registry (from static `websocket.metrics` or runtime `platform.setMetrics`).
+	// Active metrics registry (from static `websocket.metrics`, runtime `platform.setMetrics`, or lazy built-in).
 	activeMetricsRegistry: null,
 	// Late-binding callback wired by handler.js so `platform.setMetrics(registry)`
 	// can attach all adapter instruments onto an app-owned registry at runtime.
 	setMetricsHandler: null,
+	// Lazy initializer wired by handler.js so first touch of `platform.metrics` or
+	// `platform.metricsSnapshot()` activates the built-in registry on demand.
+	ensureBuiltInMetrics: null,
 	// Admission-gauge sampling hook, called by the 1 Hz sampler (null when no metrics registry).
 	metricsSampleHook: null,
 	// Aggregate native publish outcome hook (null when metrics are disabled).

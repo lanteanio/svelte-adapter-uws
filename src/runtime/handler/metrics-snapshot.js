@@ -19,7 +19,7 @@ import { parentPort, threadId } from 'node:worker_threads';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { counters } from './state.js';
 import { mergeSamples } from '../utils/metrics-merge.js';
-import { readMetricMirror } from '../utils/metrics.js';
+import { readMetricMirror, isBuiltInMetricsRegistry, readBuiltInCustomSamples } from '../utils/metrics.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
@@ -54,7 +54,13 @@ const DEFAULT_TIMEOUT_MS = 2000;
  */
 export function collectLocalMetrics() {
 	try {
-		return readMetricMirror();
+		const active = (counters.activeMetricsRegistry ?? metricsRegistry) ?? counters.ensureBuiltInMetrics?.() ?? null;
+		const samples = readMetricMirror();
+		if (active != null && isBuiltInMetricsRegistry(active)) {
+			const custom = readBuiltInCustomSamples(active);
+			for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
+		}
+		return samples;
 	} catch (err) {
 		// The mirror is ours and cannot normally throw; a worker asked for a
 		// report must never die because of one. It shows up as a gap between
@@ -127,11 +133,12 @@ export function resolveMetricsSnapshot(id, reports, expected, reporting) {
  * Collect and merge every worker's metrics.
  *
  * @param {{ timeoutMs?: number }} [options]
- * @returns {Promise<string | null>} Prometheus text, or `null` when no metrics
- *   registry is configured.
+ * @returns {Promise<string>} Prometheus text.
  */
 export function metricsSnapshot(options) {
-	if ((counters.activeMetricsRegistry ?? metricsRegistry) == null) return Promise.resolve(null);
+	if ((counters.activeMetricsRegistry ?? metricsRegistry) == null) {
+		counters.ensureBuiltInMetrics?.();
+	}
 
 	// Single process: nothing to collect from, but the same merge runs so the
 	// output shape does not depend on the deployment mode.
