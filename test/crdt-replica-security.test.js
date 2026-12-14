@@ -1,0 +1,474 @@
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import * as enc from 'lib0/encoding';
+import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
+
+/** @param {string} h */
+function hex(h) {
+	return Uint8Array.from(Buffer.from(h, 'hex'));
+}
+
+/**
+ * Walk raw Yjs item lists and maps without instantiating `Y.Text` (avoiding
+ * local formatting cleanup side effects) so incremental subscribers and
+ * `diff()` replicas are compared structurally.
+ * @param {any} item
+ */
+function rawContent(item) {
+	const c = item.content;
+	const name = c.constructor.name;
+	if (name === 'ContentType') return { type: rawType(c.type) };
+	if (name === 'ContentFormat') return { fmt: [c.key, c.value] };
+	if (name === 'ContentDeleted') return null;
+	return c.getContent();
+}
+
+/** @param {any} t */
+function rawType(t) {
+	const list = [];
+	for (let n = t._start; n !== null; n = n.right) if (!n.deleted) list.push(rawContent(n));
+	/** @type {Record<string, any>} */
+	const map = {};
+	for (const [k, n] of [...t._map.entries()].sort()) if (!n.deleted) map[k] = rawContent(n);
+	return { list, map };
+}
+
+/** @param {Y.Doc} doc */
+function rawView(doc) {
+	/** @type {Record<string, any>} */
+	const out = {};
+	for (const k of [...doc.share.keys()].sort()) {
+		const r = rawType(doc.share.get(k));
+		if (r.list.length || Object.keys(r.map).length) out[k] = r;
+	}
+	return JSON.stringify(out);
+}
+
+/**
+ * Replay a sequence of hex-encoded Yjs v1 frames through the authority and
+ * verify that after EVERY accepted frame:
+ * 1. An incremental subscriber applying the fan-out bytes never throws.
+ * 2. The subscriber's raw document matches a fresh replica loaded from `diff()`.
+ * 3. Any refused frame leaves the authority snapshot byte-identical.
+ * @param {string[]} hexFrames
+ */
+async function verifyEquivalenceSequence(hexFrames) {
+	const auth = createCrdtAuthority({ maxUpdateBytes: 1 << 20, maxDocumentBytes: 1 << 22 });
+	await auth.acquire('t');
+	const sub = new Y.Doc();
+	const codes = [];
+	try {
+		let lastDiff = auth.diff('t');
+		for (const frameHex of hexFrames) {
+			const res = auth.admitUpdate('t', hex(frameHex));
+			codes.push(res.applied ? 'applied' : res.code);
+			if (!res.applied) {
+				expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(lastDiff))).toBe(0);
+				continue;
+			}
+			expect(() => Y.applyUpdate(sub, res.bytes)).not.toThrow();
+			const rebuilt = new Y.Doc();
+			try {
+				Y.applyUpdate(rebuilt, auth.diff('t'));
+				expect(rawView(sub)).toBe(rawView(rebuilt));
+			} finally {
+				rebuilt.destroy();
+			}
+			lastDiff = auth.diff('t');
+		}
+		return codes;
+	} finally {
+		auth.destroy();
+		sub.destroy();
+	}
+}
+
+const PINNED_SEQUENCES = {
+	crossParentFourFrame: [
+		'0110819fe7cd0400210104726f6f74016101280104726f6f74016201770178270104726f6f74066e6573746564012800819fe7cd0402017a017d010101036172720188819fe7cd0404037d027d03770171c7819fe7cd0404819fe7cd0405000800819fe7cd04080277027331770273320401047465787402686581819fe7cd040c0384819fe7cd040f0620776f726c6446819fe7cd040b04626f6c640474727565c6819fe7cd040f819fe7cd041004626f6c64046e756c6c2701026d32016b020400819fe7cd041805696e6e6572a8819fe7cd0400017d0201819fe7cd0403000104010d03',
+		'01028108002701026d3201610448819fe7cd04160175017d07018108010003',
+		'0101810802c8819fe7cd0408819fe7cd0403027875017d0701819fe7cd040202030702',
+		'0102819fe7cd041f0100819fe7cd0403022101027a7a01620101819fe7cd04021d032101'
+	],
+	nonContainerParentSevenFrame: [
+		'0110ddac8ca50700210104726f6f74016101280104726f6f74016201770178270104726f6f74066e6573746564012800ddac8ca50702017a017d010101036172720188ddac8ca50704037d027d03770171c7ddac8ca50704ddac8ca50705000800ddac8ca507080277027331770273320401047465787402686581ddac8ca5070c0384ddac8ca5070f0620776f726c6446ddac8ca5070b04626f6c640474727565c6ddac8ca5070fddac8ca5071004626f6c64046e756c6c2701026d32016b020400ddac8ca5071805696e6e6572a8ddac8ca50700017d0201ddac8ca50703000104010d03',
+		'0103ddac8ca5071f82ddac8ca50708010131c1ddac8ca50711ddac8ca507070387ddac8ca507040600',
+		'0203ddac8ca5072981ddac8ca5071f0182ddac8ca5072301013148ddac8ca507020175017d0702840800c6ddac8ca50705ddac8ca5071b04626f6c64047472756581ddac8ca507030100',
+		'02018b08000801026d32027dc3067703763231048408022700ddac8ca50718016b062100ddac8ca50718036e657703c2ddac8ca50725ddac8ca507200101318284080101013100',
+		'0101ea07000401027a7a03616263018408010201',
+		'0203880800060104726f6f7404626f6c6404747275650201026d320101312800ddac8ca50723016b017dcd0203900800c1ddac8ca50721ddac8ca507070188ddac8ca50723027601016b7e7d8b07c8ddac8ca50727ddac8ca50703017601016b7e01fd07010001',
+		'0201840808c8ddac8ca50701ddac8ca50704017601016b7e048b080286ea070004626f6c640474727565020090080001013181ddac8ca5070603c2ddac8ca5071884080401013102ea07020101040290080203020603',
+		'0201fc070087ea07000001ddac8ca5072c48ddac8ca507080175017d0702fc070200020403ddac8ca507010b03'
+	],
+	coveredMissingOriginPending: [
+		'011090b082c80c00210104726f6f74016101280104726f6f74016201770178270104726f6f74066e657374656401280090b082c80c02017a017d01010103617272018890b082c80c04037d027d03770171c790b082c80c0490b082c80c0500080090b082c80c08027702733177027332040104746578740268658190b082c80c0c038490b082c80c0f0620776f726c644690b082c80c0b04626f6c640474727565c690b082c80c0f90b082c80c1004626f6c64046e756c6c2701026d32016b02040090b082c80c1805696e6e6572a890b082c80c00017d020190b082c80c03000104010d03',
+		'0201f207038490b082c80c0a02797a0390b082c80c1c87f1070100c490b082c80c0b90b082c80c1601784490b082c80c130361626300'
+	],
+	yataAnchorOrderDivergence: [
+		'0110e0befb870d00210104726f6f74016101280104726f6f74016201770178270104726f6f74066e6573746564012800e0befb870d02017a017d010101036172720188e0befb870d04037d027d03770171c7e0befb870d04e0befb870d05000800e0befb870d080277027331770273320401047465787402686581e0befb870d0c0384e0befb870d0f0620776f726c6446e0befb870d0b04626f6c640474727565c6e0befb870d0fe0befb870d1004626f6c64046e756c6c2701026d32016b020400e0befb870d1805696e6e6572a8e0befb870d00017d0201e0befb870d03000104010d03',
+		'0204e0befb870d2182e0befb870d03010131c2e0befb870d00e0befb870d1601013146e0befb870d1604626f6c64047472756582e0befb870d02010131038c0803c8e0befb870d18e0befb870d07017601016b7e87e0befb870d170146e0befb870d1e04626f6c64047472756501e0befb870d020e011001',
+		'01018d080041e0befb870d010100',
+		'01048d0803020104726f6f740101312401026d32016b03616263c6e0befb870d04e0befb870d1704626f6c64046e756c6cc88d0803e0befb870d020175017d0701e0befb870d0209020d01',
+		'0203880800060104726f6f7404626f6c6404747275650201026d320101312400e0befb870d10016b017804e0befb870d1f08010474657874017da402c4880800880800015148e0befb870d10027dde06780801026d32017df205018d080200010101',
+		'020389080088e0befb870d0d02787df801c4e0befb870d0ee0befb870d220361626384e0befb870d030151018a080081e0befb870d1f01018a080200020302',
+		'01038a08010401036172720361626381e0befb870d1202c4e0befb870d0ee0befb870d10017800',
+		'0103f20700888a0806017702763024010474657874036e6577015182e0befb870d2001013100',
+		'0103ea070024008a0801066e65737465640361626348890805017888e0befb870d110178018d080200010103',
+		'0101f00700818908020200',
+		'010299080086e0befb870d2404626f6c64046e756c6cc2890805f20701010131018d080200030503',
+		'0102f0070286f0070004626f6c64046e756c6c48e0befb870d12027601016b7e7800',
+		'02029908020400e0befb870d000178428d080001013103f807008499080103616263c7e0befb870d1189080201c2ea0704f0070301013100',
+		'020189080687e0befb870d1206028a0807c7e0befb870d06890805060200e0befb870d09010131028d0802000303028908010403',
+		'0103890807c7f007028908060484e0befb870d1602797ac8990802f00704027601016b7e7601016b7e00',
+		'0104f5070044ea07040178888a08070278780101027a7a02220104726f6f74066e6573746564010131018a080201010301',
+		'010299080484e0befb870d1903616263c789080389080600019908010002',
+		'0102910800c7e0befb870d17f507000284e0befb870d0c02797a00',
+		'0103910803848908050178c6880802e0befb870d1f04626f6c64047472756548880801027601016b7e780191080200010302',
+		'0103910807828908060101314791080400428a080201013100',
+		'010289080c868a080204626f6c64047472756506010361727204626f6c64047472756500',
+		'0102ea070541e0befb870d23012101026d3201610300',
+		'0104ea0709c4e0befb870d079108090151070104726f6f7406c28a08028a08030101310801026d32017d8a0702f207010002ea07010303',
+		'02029108108488080502797a88910809017d29029908088191080603c8e0befb870d03910806017800',
+		'010499080c02010361727201013144ea070b02797a48f0070002787842860800010131019108010901'
+	],
+	pendingGcEquivocationCrash: [
+		'0110f685d3e40500210104726f6f74016101280104726f6f74016201770178270104726f6f74066e6573746564012800f685d3e40502017a017d010101036172720188f685d3e40504037d027d03770171c7f685d3e40504f685d3e40505000800f685d3e405080277027331770273320401047465787402686581f685d3e4050c0384f685d3e4050f0620776f726c6446f685d3e4050b04626f6c640474727565c6f685d3e4050ff685d3e4051004626f6c64046e756c6c2701026d32016b020400f685d3e4051805696e6e6572a8f685d3e40500017d0201f685d3e40503000104010d03',
+		'0102f685d3e4051f87f685d3e40503042801036172720162017601016b7e01f685d3e4050214011603',
+		'0204f685d3e4052184f685d3e4051801510100f685d3e4051401270103617272016b062800f685d3e405170162017703763132018c0800c6f685d3e40518f685d3e4052204626f6c64047472756501f685d3e4050200030501',
+		'01038c080146f685d3e4051304626f6c6404747275652800f685d3e405020161017df102080104746578740275017d077800',
+		'02038c0805888c08010177027636c68c08008c080404626f6c640474727565878c08010102f685d3e405250601026d3204626f6c640474727565c4f685d3e4050e8c080402797a01f685d3e4050217021a02',
+		'0102930800c18c0805f685d3e405170144f685d3e4051a02797a01f685d3e405011201',
+		'02028c080886f685d3e4051804626f6c64047472756584f685d3e40516017804f685d3e4052b0800f685d3e4050f0275017d0778210104726f6f74036e657702c1f685d3e4050bf685d3e405000184f685d3e4052f0361626300',
+		'01039308030401047465787402797a260104726f6f74016b04626f6c64047472756587f685d3e4050b01028c080204020703f685d3e4050226012903',
+		'01048c080a0701026d320481f685d3e405010387f685d3e4052501448c0808017800',
+		'0102930807020104726f6f7401013106008c080904626f6c64046e756c6c0193080206020902',
+		'02018508002400f685d3e4051b0162017802830800868c080504626f6c6404747275650201026d3201013102930802060309038508010001',
+		'0104f40700c88c0803f685d3e40517027601016b7e78488308000175017d078693080504626f6c64046e756c6c2800f685d3e4050e036e657702770276387702763001f407010001',
+		'010485080107008c080e0047f685d3e4051b01c7f4070393080804448c0808017800',
+		'0102f4070646f685d3e4052704626f6c6404747275650700f685d3e405160202f407010501f685d3e4050204010501',
+		'020193080f878c08120002900800c88c080df407070178020104746578740101310198080200030502',
+		'010391080087f685d3e405000148f807050277037634347df001429308050101310298080101018e080202010302',
+		'010486080084f685d3e4050c0151489108000175017d0748f685d3e405200175017d0782f685d3e40516010131018608010001',
+		'0101ef07000801026d32027875017d07018308010202',
+		'02039008050400f4070102797a0601026d3204626f6c640474727565040104726f6f7401510286080488f685d3e40512017def05c49008088608030361626300',
+		'0101860805c2850803f685d3e4050b01013100',
+		'0202e80703848e0801015147930824060280080888960803017601016b7ec1f685d3e40513f4070003028e0802010304019808010201',
+		'0204850810c28c08028f080001013186f4070604626f6c64047472756582f4070601013182ef07070101310490080286ef070004626f6c640474727565818c08050342f685d3e40517010131889308160275017d077601016b7e029008010002f7070202020501'
+	]
+};
+
+describe('CRDT authority subscriber-vs-diff equivalence', () => {
+	it.each(Object.entries(PINNED_SEQUENCES))('maintains subscriber === diff() across pinned crafted sequence %s', async (_name, frames) => {
+		const codes = await verifyEquivalenceSequence(frames);
+		expect(codes.some((c) => c === 'MALFORMED_UPDATE')).toBe(true);
+	});
+
+	it('refuses all six cross-parent and non-container frames both direct and parked while admitting valid frames', async () => {
+		const seed = new Y.Doc();
+		seed.clientID = 1;
+		seed.getText('notes').insert(0, 'ab'); // 1:0-1
+		seed.getText('title').insert(0, 'cd'); // 1:2-3
+		const m = seed.getMap('m');
+		m.set('k', 'v'); // 1:4
+		m.set('j', 'w'); // 1:5
+		m.set('n', new Y.Map()); // 1:6
+		m.set('o', new Y.Map()); // 1:7
+		m.get('n').set('x', 1); // 1:8
+		m.get('o').set('x', 2); // 1:9
+		const state = Y.encodeStateAsUpdate(seed);
+		seed.destroy();
+
+		const vu = (o, n) => { while (n > 127) { o.push((n & 127) | 128); n >>= 7; } o.push(n); };
+		const str = (o, s) => { const b = Buffer.from(s); vu(o, b.length); o.push(...b); };
+		function buildFrame(clock, { left, right, parent, root, sub }) {
+			const o = [];
+			vu(o, 1); vu(o, 1); vu(o, 2); vu(o, clock);
+			let info = 8;
+			if (left) info |= 128;
+			if (right) info |= 64;
+			if (sub) info |= 32;
+			o.push(info);
+			if (left) { vu(o, 1); vu(o, left[0]); }
+			if (right) { vu(o, 1); vu(o, right[0]); }
+			if (!left && !right) {
+				if (root) { vu(o, 1); str(o, root); }
+				else { vu(o, 0); vu(o, 1); vu(o, parent); }
+				if (sub) str(o, sub);
+			}
+			vu(o, 1); o.push(125, 0); vu(o, 0);
+			return Uint8Array.from(o);
+		}
+
+		const invalidCases = [
+			{ left: [1], right: [2] }, // anchors in two roots
+			{ left: [1], right: [8] }, // anchors in root and nested map
+			{ left: [4], right: [5] }, // anchors under two keys of one map
+			{ left: [8], right: [9] }, // anchors in two nested maps, same key
+			{ parent: 4, sub: 'z' },   // parent is a map value, not a container
+			{ parent: 0, sub: 'z' }    // parent is a text character
+		];
+		const validCases = [
+			{ parent: 6, sub: 'z' },
+			{ root: 'm', sub: 'z' },
+			{ left: [0], right: [1] }
+		];
+
+		for (const clock of [0, 1]) {
+			for (const c of invalidCases) {
+				const auth = createCrdtAuthority({ persist: { load: () => state } });
+				await auth.acquire('t');
+				try {
+					expect(auth.admitUpdate('t', buildFrame(clock, c))).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
+					expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(state))).toBe(0);
+				} finally {
+					auth.destroy();
+				}
+			}
+			for (const c of validCases) {
+				const auth = createCrdtAuthority({ persist: { load: () => state } });
+				await auth.acquire('t');
+				try {
+					expect(auth.admitUpdate('t', buildFrame(clock, c))).toMatchObject({ ok: true, applied: true });
+				} finally {
+					auth.destroy();
+				}
+			}
+		}
+	});
+
+	it('rejects crafted anchored text inserts with inverted or skipping YATA anchors on the fast path', async () => {
+		const seed = new Y.Doc();
+		seed.clientID = 1;
+		seed.getText('text').insert(0, 'a');
+		seed.getText('text').insert(1, 'b'); // 1:1 has origin 1:0
+		const state = Y.encodeStateAsUpdate(seed);
+		seed.destroy();
+
+		// Single-item ContentString from client 2 with origin=null, rightOrigin=1:1 (skips 1:0)
+		const skipping = enc.createEncoder();
+		enc.writeVarUint(skipping, 1); enc.writeVarUint(skipping, 1);
+		enc.writeVarUint(skipping, 2); enc.writeVarUint(skipping, 0);
+		enc.writeUint8(skipping, 4 | 64); // ContentString + rightOrigin only
+		enc.writeVarUint(skipping, 1); enc.writeVarUint(skipping, 1);
+		enc.writeVarString(skipping, 'x');
+		enc.writeVarUint(skipping, 0);
+
+		// Single-item ContentString from client 2 with inverted origin=1:1, rightOrigin=1:0
+		const inverted = enc.createEncoder();
+		enc.writeVarUint(inverted, 1); enc.writeVarUint(inverted, 1);
+		enc.writeVarUint(inverted, 2); enc.writeVarUint(inverted, 0);
+		enc.writeUint8(inverted, 4 | 128 | 64);
+		enc.writeVarUint(inverted, 1); enc.writeVarUint(inverted, 1);
+		enc.writeVarUint(inverted, 1); enc.writeVarUint(inverted, 0);
+		enc.writeVarString(inverted, 'y');
+		enc.writeVarUint(inverted, 0);
+
+		const auth = createCrdtAuthority({ persist: { load: () => state } });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', enc.toUint8Array(skipping))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+			expect(auth.admitUpdate('t', enc.toUint8Array(inverted))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it.each([
+		['struct', 1],
+		['struct', 2],
+		['wild', 9],
+		['wild', 10]
+	])('holds incremental === diff() across 300 seeded crafted frames (%s seed %d)', async (mode, seedNum) => {
+		let seed = seedNum * 1009 + (mode === 'wild' ? 777 : 0);
+		const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
+		const ri = (n) => Math.floor(rnd() * n);
+		const pick = (a) => a[ri(a.length)];
+
+		const auth = createCrdtAuthority({ maxUpdateBytes: 1 << 20, maxDocumentBytes: 1 << 22 });
+		await auth.acquire('t');
+		const subscriber = new Y.Doc();
+		const seedDoc = new Y.Doc();
+		seedDoc.clientID = 500 + seedNum;
+		try {
+			seedDoc.transact(() => {
+				const m = seedDoc.getMap('root'); m.set('a', 1); m.set('b', 'x'); const n = new Y.Map(); n.set('z', 1); m.set('nested', n);
+				const a = seedDoc.getArray('arr'); a.insert(0, [1, 2, 3, 'q']); const s = new Y.Array(); s.insert(0, ['s1', 's2']); a.insert(1, [s]);
+				const t = seedDoc.getText('text'); t.insert(0, 'hello world'); t.format(0, 5, { bold: true });
+				seedDoc.getMap('m2').set('k', new Y.Text('inner'));
+			});
+			seedDoc.transact(() => {
+				seedDoc.getArray('arr').delete(0, 1);
+				seedDoc.getMap('root').set('a', 2);
+				seedDoc.getText('text').delete(2, 3);
+			});
+			const r0 = auth.admitUpdate('t', Y.encodeStateAsUpdate(seedDoc));
+			expect(r0.applied).toBe(true);
+			Y.applyUpdate(subscriber, r0.bytes);
+
+			const allIds = (doc) => {
+				const ids = [];
+				for (const [client, structs] of doc.store.clients) for (const st of structs) ids.push({ client, clock: st.id.clock, len: st.length });
+				return ids;
+			};
+			const writeAny = (e) => {
+				const k = ri(5);
+				if (k === 0) { enc.writeUint8(e, 125); enc.writeVarInt(e, ri(1000) - 500); }
+				else if (k === 1) { enc.writeUint8(e, 119); enc.writeVarString(e, 'v' + ri(99)); }
+				else if (k === 2) { enc.writeUint8(e, 120); }
+				else if (k === 3) { enc.writeUint8(e, 117); enc.writeVarUint(e, 1); enc.writeUint8(e, 125); enc.writeVarInt(e, 7); }
+				else { enc.writeUint8(e, 118); enc.writeVarUint(e, 1); enc.writeVarString(e, 'k'); enc.writeUint8(e, 126); }
+			};
+			const refFrom = (pool, sv) => {
+				if (mode === 'wild' && rnd() < 0.15) {
+					const clients = [...sv.keys()];
+					const client = clients.length && rnd() < 0.7 ? pick(clients) : 1000 + ri(60);
+					return { client, clock: (sv.get(client) || 0) + ri(4) };
+				}
+				const r = pick(pool);
+				return { client: r.client, clock: r.clock + ri(r.len) };
+			};
+			const genUpdate = (doc) => {
+				const ids = allIds(doc);
+				const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+				const e = enc.createEncoder();
+				const nClients = 1 + ri(2);
+				enc.writeVarUint(e, nClients);
+				const used = new Set();
+				const own = [];
+				for (let c = 0; c < nClients; c++) {
+					let client;
+					const existing = [...sv.keys()];
+					do { client = rnd() < 0.5 && existing.length ? pick(existing) : 1000 + ri(50); } while (used.has(client) && !(mode === 'wild' && rnd() < 0.05));
+					used.add(client);
+					const state = sv.get(client) || 0;
+					let clock = rnd() < 0.85 ? state : (rnd() < 0.5 ? Math.max(0, state - 1 - ri(3)) : state + 1 + ri(3));
+					const n = 1 + ri(4);
+					enc.writeVarUint(e, n); enc.writeVarUint(e, client); enc.writeVarUint(e, clock);
+					for (let i = 0; i < n; i++) {
+						const contentRef = pick([8, 8, 4, 4, 7, 1, 6, 2]);
+						const refPool = ids.concat(own);
+						const hasO = rnd() < 0.55 && refPool.length;
+						const hasR = rnd() < 0.4 && refPool.length;
+						const parentSub = !hasO && !hasR && rnd() < 0.4;
+						enc.writeUint8(e, contentRef | (hasO ? 128 : 0) | (hasR ? 64 : 0) | (parentSub ? 32 : 0));
+						if (hasO) { const r = refFrom(refPool, sv); enc.writeVarUint(e, r.client); enc.writeVarUint(e, r.clock); }
+						if (hasR) { const r = refFrom(refPool, sv); enc.writeVarUint(e, r.client); enc.writeVarUint(e, r.clock); }
+						if (!hasO && !hasR) {
+							if (rnd() < 0.6 || refPool.length === 0) { enc.writeVarUint(e, 1); enc.writeVarString(e, pick(['root', 'arr', 'text', 'm2', 'zz'])); }
+							else { const r = refFrom(refPool, sv); enc.writeVarUint(e, 0); enc.writeVarUint(e, r.client); enc.writeVarUint(e, r.clock); }
+							if (parentSub) enc.writeVarString(e, pick(['a', 'b', 'nested', 'k', 'new']));
+						}
+						let len = 1;
+						if (contentRef === 8) { len = 1 + ri(2); enc.writeVarUint(e, len); for (let j = 0; j < len; j++) writeAny(e); }
+						else if (contentRef === 4) { const s = pick(['x', 'yz', 'abc', 'Q']); len = s.length; enc.writeVarString(e, s); }
+						else if (contentRef === 7) { enc.writeVarUint(e, pick([0, 1, 2, 4, 6])); }
+						else if (contentRef === 1) { len = 1 + ri(3); enc.writeVarUint(e, len); }
+						else if (contentRef === 6) { enc.writeVarString(e, 'bold'); enc.writeVarString(e, pick(['true', 'null'])); }
+						else if (contentRef === 2) { len = 1; enc.writeVarUint(e, 1); enc.writeVarString(e, '1'); }
+						own.push({ client, clock, len });
+						clock += len;
+					}
+				}
+				const dsClients = rnd() < 0.5 ? 0 : 1 + ri(2);
+				const dsUsed = new Set();
+				const dsEntries = [];
+				for (let c = 0; c < dsClients; c++) {
+					let client = rnd() < 0.7 && sv.size ? pick([...sv.keys()]) : pick([...used]);
+					if (mode === 'wild' && rnd() < 0.2) client = 2000 + ri(10);
+					if (dsUsed.has(client)) continue; dsUsed.add(client);
+					const state = Math.max(sv.get(client) || 0, 1);
+					const k = 1 + ri(2); const ranges = []; let at = ri(state + (mode === 'wild' ? 4 : 0));
+					for (let j = 0; j < k; j++) { const l = 1 + ri(3); ranges.push([at, l]); at += l + ri(3); }
+					dsEntries.push([client, ranges]);
+				}
+				enc.writeVarUint(e, dsEntries.length);
+				for (const [client, ranges] of dsEntries) {
+					enc.writeVarUint(e, client);
+					enc.writeVarUint(e, ranges.length);
+					for (const [a, l] of ranges) { enc.writeVarUint(e, a); enc.writeVarUint(e, l); }
+				}
+				return enc.toUint8Array(e);
+			};
+
+			let applied = 0;
+			let refused = 0;
+			for (let it = 0; it < 300; it++) {
+				const cand = genUpdate(subscriber);
+				const res = auth.admitUpdate('t', cand);
+				if (!res.applied) { refused++; continue; }
+				applied++;
+				expect(() => Y.applyUpdate(subscriber, res.bytes)).not.toThrow();
+				const rebuilt = new Y.Doc();
+				try {
+					Y.applyUpdate(rebuilt, auth.diff('t'));
+					expect(rawView(subscriber)).toBe(rawView(rebuilt));
+				} finally {
+					rebuilt.destroy();
+				}
+			}
+			expect(applied).toBeGreaterThan(10);
+			expect(refused).toBeGreaterThan(10);
+		} finally {
+			auth.destroy();
+			subscriber.destroy();
+			seedDoc.destroy();
+		}
+	});
+
+	it('admits honest shuffled multi-editor updates (text, formatting, arrays, nested maps, undo/redo) with zero false refusals', async () => {
+		for (const s of [1, 4, 8]) {
+			let seed = s * 7919;
+			const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
+			const ri = (n) => Math.floor(rnd() * n);
+			const docs = [1, 2, 3].map((id) => { const d = new Y.Doc(); d.clientID = id + s * 10; return d; });
+			const undos = docs.map((d) => new Y.UndoManager([d.getText('text'), d.getArray('arr'), d.getMap('root')]));
+			const queue = [];
+			for (let step = 0; step < 90; step++) {
+				const idx = ri(docs.length);
+				const d = docs[idx];
+				const updates = [];
+				const onU = (u) => updates.push(u);
+				d.on('update', onU);
+				const op = ri(9);
+				if (op === 0) { const t = d.getText('text'); t.insert(ri(t.length + 1), ['a', 'bc', 'xyz', ' '][ri(4)]); }
+				else if (op === 1) { const t = d.getText('text'); if (t.length > 0) { const pos = ri(t.length); t.delete(pos, 1 + ri(Math.min(3, t.length - pos))); } }
+				else if (op === 2) { const t = d.getText('text'); if (t.length > 0) { const pos = ri(t.length); t.format(pos, 1 + ri(Math.min(4, t.length - pos)), { bold: ri(2) === 0 ? true : null }); } }
+				else if (op === 3) { const a = d.getArray('arr'); a.insert(ri(a.length + 1), [ri(100), 's' + ri(20)]); }
+				else if (op === 4) { const a = d.getArray('arr'); if (a.length > 0) a.delete(ri(a.length), 1); }
+				else if (op === 5) { const m = d.getMap('root'); m.set('k' + ri(5), ri(3) === 0 ? new Y.Map() : ri(50)); }
+				else if (op === 6) { const m = d.getMap('root'); const k = 'k' + ri(5); const v = m.get(k); if (v instanceof Y.Map) v.set('n' + ri(3), ri(10)); else m.delete(k); }
+				else if (op === 7) { undos[idx].undo(); }
+				else { undos[idx].redo(); }
+				d.off('update', onU);
+				for (const u of updates) queue.push(u);
+				if (step % 4 === 0 && queue.length > 0) Y.applyUpdate(docs[ri(docs.length)], queue[ri(queue.length)]);
+			}
+			for (let i = queue.length - 1; i > 0; i--) {
+				const j = ri(i + 1);
+				[queue[i], queue[j]] = [queue[j], queue[i]];
+			}
+			const auth = createCrdtAuthority({ maxUpdateBytes: 1 << 20, maxDocumentBytes: 1 << 22 });
+			await auth.acquire('t');
+			const sub = new Y.Doc();
+			try {
+				for (const u of queue) {
+					const res = auth.admitUpdate('t', u);
+					expect(res.ok).toBe(true);
+					if (!res.applied) continue;
+					Y.applyUpdate(sub, res.bytes);
+					const rebuilt = new Y.Doc();
+					try {
+						Y.applyUpdate(rebuilt, auth.diff('t'));
+						expect(rawView(sub)).toBe(rawView(rebuilt));
+					} finally {
+						rebuilt.destroy();
+					}
+				}
+			} finally {
+				auth.destroy();
+				sub.destroy();
+				for (const d of docs) d.destroy();
+			}
+		}
+	});
+});

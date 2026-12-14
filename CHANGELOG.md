@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscriptions accepted while initialization was pending. Clients receive
   the usual denial for a refused request with a reference. Server grants stay
   in place.
+- The CRDT replica authority now refuses crafted Yjs updates that park
+  already-covered clocks, violate YATA anchor ordering, equivocate against
+  pending structs, or would unblock parked structs only on full-state diffs,
+  keeping incremental subscribers aligned with `diff()` snapshots. Over-cap
+  inserts and parked updates are also refused in O(frame) without rebuilding
+  the document on every rejection.
 
 ### Added
 

@@ -191,6 +191,18 @@ it(`keeps the retained-byte bound, the ceiling and convergence over ${CASES} see
 				if (roll < 0.3) {
 					const kind = kinds[Math.floor(rand() * kinds.length)];
 					const { frames, fills } = pendingFrame(kind, rand, nextClient, seedClient, seedLength);
+					if (kind === 'inside run') {
+						// Forged equivocating structs at already-integrated clocks with
+						// missing dependencies are refused without mutating the replica.
+						const beforeDiff = authority.diff('t');
+						for (const frame of frames) {
+							expect(authority.admitUpdate('t', frame), `case ${c} step ${step} ${kind}`).toMatchObject({
+								ok: false, applied: false, code: 'MALFORMED_UPDATE'
+							});
+						}
+						expect(Buffer.compare(authority.diff('t'), beforeDiff), `case ${c} step ${step} ${kind} unchanged`).toBe(0);
+						continue;
+					}
 					for (const frame of frames) {
 						const result = authority.admitUpdate('t', frame);
 						expect(result, `case ${c} step ${step} ${kind}`).toMatchObject({ ok: true });
