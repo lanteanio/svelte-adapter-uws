@@ -138,12 +138,15 @@ flush at the end of the tick.
 On `publishWireBatch`, a throwing `onCommit` and a delivery exception arrive
 together as an `AggregateError`.
 
-When delivering a frame received from an external bus to local subscribers,
-wrappers call `platform.deliverReceived(topic, event, data, options?)` instead
-of `platform.publish(..., { relay: false })`. `deliverReceived` is exempt from
-local egress admission and egress charge, never re-relays, and never draws the
-local sequence counter. It preserves explicit external `seq`, optional binary `wire`
-codecs, resume-buffer capture, and `authorizeDelivery`. Use `jitterMs` for plain received publishes without a wire codec.
+When delivering frames received from an external bus to local subscribers,
+wrappers call `platform.deliverReceived(topic, event, data, options?)` (or
+`platform.deliverReceivedBatch(messages, options?)` to preserve single-frame
+wire batching) instead of `platform.publish(..., { relay: false })` or
+`platform.publishBatched(...)`. Both are exempt from local egress admission
+and egress charge, never re-relay, and never draw the local sequence counter.
+They preserve explicit external `seq`, `epoch`, `jitterMs`, `compress`,
+resume-buffer capture, and `authorizeDelivery` (`deliverReceived` also supports
+optional binary `wire` codecs; `deliverReceivedBatch` supports `coalesceKey`).
 
 ## Declaring an alternate adapter
 
@@ -180,7 +183,7 @@ production handler, `createTestServer` and Vite dev alike:
    binary frames.
 3. A topic or event name containing an unpaired surrogate is invalid. The
    calls that put a name into an envelope refuse it like a quote or backslash:
-   `publish`, `deliverReceived`, `send`, `sendTo`, `sendCoalesced`, `relayCoalesced`, `batch`,
+   `publish`, `deliverReceived`, `deliverReceivedBatch`, `send`, `sendTo`, `sendCoalesced`, `relayCoalesced`, `batch`,
    `publishBatched`, `publishWire`, `publishWireBatch`, `sendWire`,
    `sendWireBatch` and the `topic()` helpers. The calls that take a room
    refuse it as a topic: `subscribe` answers `INVALID_TOPIC`, `grantPublish`

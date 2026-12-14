@@ -79,11 +79,20 @@ When a wrapper handles fan-out, let it choose `relay`.
 To keep the built-in relay within a process and use an external bus
 between processes, stamp outgoing messages with `platform.processId`.
 This non-secret UUID is shared by the process's workers and changes on
-restart. Ignore incoming messages stamped with your own ID.
+restart. Ignore incoming messages stamped with your own ID, and deliver
+remote messages with `platform.deliverReceived()` or
+`platform.deliverReceivedBatch()` so local egress limits do not double-charge
+them.
 
-In a multi-worker runtime that setup requires `seq: false` or `null`.
-Implicit counters are refused regardless of relay settings. Numeric
-sequences are refused on the built-in relay.
+In a multi-worker runtime, stamping `platform.processId` for echo suppression
+is safe only with `seq: false` or `null`. Implicit counters are refused
+regardless of relay settings, and positive externally allocated sequences need
+`relay: false` with fan-out performed by the external bus rather than the
+built-in relay. Note also that `onCommit` does not run when local egress
+refuses a publish, and nothing orders the built-in worker relay against an
+external bus: forward to the external bus from `onCommit` (checking `relayed`
+when deciding whether to suppress same-process echoes) so a refused or un-relayed
+local publish cannot drop the only delivery.
 
 `platform.sendCoalesced` is local to one connection. Follow the local
 loop with [`platform.relayCoalesced`](./platform.md#platformrelaycoalescedtopic-event-data-coalescekey)

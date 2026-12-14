@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's shutdown budget with existing process listeners.
 - `platform.pressure.inflightRequests` reports live worker-local HTTP
   requests, including streams, until the response ends or aborts.
+- `platform.deliverReceivedBatch(messages, options?)` delivers a received batch
+  from an external bus to local subscribers in one batch frame per capable
+  subscriber without charging local egress limits, re-relaying, or drawing
+  from local sequence counters, while honoring per-entry `seq`, `epoch`,
+  `jitterMs`, `compress`, and `coalesceKey`.
 - `platform.pressure` exposes `baseReason` before capacity protection and
   the live `protection` level. The effective `reason` and its transition
   callbacks keep their existing behavior.

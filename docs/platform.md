@@ -785,6 +785,32 @@ promise the shared-frame gain.
 output fields, and interpretation limits are in the repository-only
 [benchmark index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/bench/README.md#complete-profile-catalog).
 
+## `platform.deliverReceivedBatch(messages, options?)`
+
+Deliver a batch of events already accepted by another process or external bus
+(Redis, Postgres, NATS, Kafka) to local subscribers in one `{type:'batch', events:[...]}`
+WebSocket frame per capable subscriber (split at 1 MiB boundaries), **exempt**
+from local egress admission and egress charging.
+
+```js
+platform.deliverReceivedBatch([
+  { topic: 'org:42:items', event: 'updated', data: a, options: { seq: 11, epoch: 7 } },
+  { topic: 'org:42:items', event: 'updated', data: b, options: { seq: 12, epoch: 7, jitterMs: 50 } }
+]);
+```
+
+Like `deliverReceived()`, it never re-relays to sibling workers, never
+increments publish-rate stats, and never draws from the local in-memory
+sequence counter (`seq: true` throws `TypeError`). Each surviving entry honors
+its own `seq`, `epoch`, `jitterMs`, `compress`, and `coalesceKey`, updates
+`maxSeenSeq` when `seq` is numeric, captures into active resume buffers, and
+enforces `authorizeDelivery`. Compression defaults to `false`; a shared batch
+frame compresses only when every surviving entry resolves `compress: true`
+(either from its own `options.compress` or from the call-level
+`options.compress`). When a subscriber lacks the `batch` capability or sees a
+partial slice of a multi-topic batch, delivery falls back to per-entry
+`deliverReceived()` calls with the same egress exemption and per-entry options.
+
 ## `platform.requestTopic(topic, event, data, options?)`
 
 Broadcast-with-reply: the request/reply analog of `publish`. Sends a request to **every** connection subscribed to `topic` on this instance and resolves with one result per subscriber.

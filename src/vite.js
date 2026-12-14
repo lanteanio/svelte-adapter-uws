@@ -1285,6 +1285,158 @@ export default function uws(options = {}) {
 	}
 
 	/**
+	 * Dev-mode equivalent of `platform.deliverReceivedBatch`. Exempt from local
+	 * egress limits, preserves explicit per-entry `seq`, `epoch`, `jitterMs`,
+	 * `compress`, and `coalesceKey`, and delivers one batch frame per capable
+	 * subscriber.
+	 */
+	function deliverReceivedBatch(messages, options) {
+		if (!Array.isArray(messages) || messages.length === 0) return;
+		for (let i = 0; i < messages.length; i++) {
+			const m = messages[i];
+			if (m == null || typeof m !== 'object' || typeof m.topic !== 'string' || typeof m.event !== 'string') {
+				throw new TypeError('Topic/event names must be strings.');
+			}
+		}
+		const defaultCompress = !!(options && options.compress === true);
+		messages = collapseByCoalesceKey(messages);
+		if (messages.length === 0) return;
+
+		const msgSeqs = new Array(messages.length);
+		const msgEpochs = new Array(messages.length);
+		const msgJitters = new Array(messages.length);
+		const msgCompress = new Array(messages.length);
+		for (let i = 0; i < messages.length; i++) {
+			const o = messages[i].options;
+			msgSeqs[i] = resolveReceivedSeq(o != null ? o.seq : undefined);
+			msgEpochs[i] = resolvePublishEpoch(o != null ? o.epoch : undefined);
+			msgJitters[i] = o != null ? o.jitterMs : undefined;
+			msgCompress[i] = o != null && o.compress !== undefined ? o.compress === true : defaultCompress;
+		}
+
+		if (deliveryAuthorization.deciding) {
+			const captured = messages.map((message, i) => ({
+				topic: message.topic,
+				event: message.event,
+				data: message.data,
+				options: {
+					seq: msgSeqs[i] === null ? false : msgSeqs[i],
+					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, message.topic, topicEpochValue)) : null,
+					jitterMs: msgJitters[i],
+					compress: msgCompress[i]
+				}
+			}));
+			captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+			deliveryAuthorization.deferOperation(() => deliverReceivedBatch(captured, { compress: defaultCompress }));
+			return;
+		}
+
+		const operation = deliveryAuthorization.begin();
+		try {
+			const batchBodies = deferredBodies(messages);
+			const bodies = new Array(messages.length);
+			for (let i = 0; i < messages.length; i++) {
+				const m = messages[i];
+				bodies[i] = batchBodies ? batchBodies[i] : '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data);
+			}
+
+			const firstTopic = messages[0].topic;
+			const firstEvent = messages[0].event;
+			let allSameTopic = true;
+			let allSameEvent = true;
+			for (let i = 1; i < messages.length; i++) {
+				if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+				if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
+			}
+			let allSeeAll = allSameTopic;
+			let batchTopics = null;
+			if (!allSameTopic) {
+				batchTopics = new Set();
+				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				allSeeAll = true;
+				for (const [ws, topics] of subscriptions) {
+					if (ws.readyState !== 1 || topics.size === 0) continue;
+					let touchesAny = false;
+					let touchesAll = true;
+					for (const t of batchTopics) {
+						if (topics.has(t)) touchesAny = true;
+						else touchesAll = false;
+					}
+					if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+				}
+			}
+			if (!allSameTopic && !allSeeAll) {
+				for (let i = 0; i < messages.length; i++) {
+					const m = messages[i];
+					const entryOpts = {
+						seq: msgSeqs[i] === null ? false : msgSeqs[i],
+						epoch: msgEpochs[i],
+						jitterMs: msgJitters[i],
+						compress: msgCompress[i]
+					};
+					rememberPreparedBody(entryOpts, bodies[i]);
+					deliverReceived(m.topic, m.event, m.data, entryOpts);
+				}
+				return;
+			}
+
+			const events = new Array(messages.length);
+			for (let i = 0; i < messages.length; i++) {
+				const topic = messages[i].topic;
+				const seq = msgSeqs[i];
+				const epoch = seq !== null ? (msgEpochs[i] ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
+				const env = completeSerializedEnvelope(bodies[i], seq, msgJitters[i], epoch);
+				events[i] = { topic, env, seq, epoch };
+				if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch);
+			}
+			const slice = new Array(events.length);
+			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
+			const sharedBatchEnv = wrapBatchEnvelopes(slice);
+			/** @type {string[] | null} */
+			let hoistedBatchEnv = null;
+			const batchCache = sharedBatchEnv.map(deliveryAuthorization.cache);
+			/** @type {ReturnType<typeof deliveryAuthorization.cache>[]} */
+			let hoistedBatchCache = [];
+			const eventCaches = batchCache[0] === null ? null : events.map(() => deliveryAuthorization.cache());
+			for (const [ws, topics] of subscriptions) {
+				if (ws.readyState !== 1) continue;
+				let receives = false;
+				if (allSameTopic) {
+					receives = topics.has(firstTopic);
+				} else {
+					for (const t of batchTopics) {
+						if (topics.has(t)) { receives = true; break; }
+					}
+				}
+				if (!receives) continue;
+				const userData = /** @type {any} */ (ws).__userData || {};
+				const caps = userData[WS_CAPS];
+				if (caps && caps.has('batch')) {
+					if (allSameTopic && caps.has(BATCH_HOIST_CAP)) {
+						if (hoistedBatchEnv === null) {
+							hoistedBatchEnv = wrapBatchEnvelopes(slice, firstTopic, allSameEvent ? firstEvent : null);
+							hoistedBatchCache = hoistedBatchEnv.map(deliveryAuthorization.cache);
+						}
+						for (let i = 0; i < hoistedBatchEnv.length; i++) {
+							sendAuthorizedV(wsWrappers.get(ws) || ws, hoistedBatchEnv[i], false, false, null, hoistedBatchCache[i]);
+						}
+					} else {
+						for (let i = 0; i < sharedBatchEnv.length; i++) {
+							sendAuthorizedV(wsWrappers.get(ws) || ws, sharedBatchEnv[i], false, false, null, batchCache[i]);
+						}
+					}
+				} else {
+					for (let i = 0; i < events.length; i++) {
+						sendAuthorizedV(wsWrappers.get(ws) || ws, events[i].env, false, false, null, eventCaches === null ? null : eventCaches[i]);
+					}
+				}
+			}
+		} finally {
+			deliveryAuthorization.finish(operation);
+		}
+	}
+
+	/**
 	 * Dev-mode equivalent of `platform.publishBatched`. Same wire shape
 	 * as production - one `{type:'batch',events:[...]}` frame per
 	 * cap-able subscriber, fall back to N individual frames per old
@@ -1892,6 +2044,7 @@ export default function uws(options = {}) {
 			},
 			publish,
 			deliverReceived,
+			deliverReceivedBatch,
 			publishBatched,
 			// Binary wire (publishWire/sendWire) is a production transport
 			// optimization. Dev mode delegates to the JSON publish/send: a

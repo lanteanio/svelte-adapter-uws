@@ -3290,6 +3290,37 @@ export interface Platform {
 	}): boolean;
 
 	/**
+	 * Deliver a batch of events received from an external bus (Redis, Postgres,
+	 * NATS, Kafka) to local subscribers in one `{ type: 'batch', events: [...] }`
+	 * WebSocket frame per capable subscriber (split at 1 MiB boundaries),
+	 * **exempt** from local egress admission and charging. Never re-relays to
+	 * sibling workers, never increments publish-rate stats, and never draws the
+	 * local in-memory sequence counter.
+	 *
+	 * Honors per-entry `seq` (`true` throws `TypeError`), `epoch`, `jitterMs`,
+	 * `compress`, and `coalesceKey`, plus resume-buffer capture and
+	 * `authorizeDelivery` enforcement. Compression defaults to `false`; a shared
+	 * batch frame compresses only when every surviving entry resolves
+	 * `compress: true` (via its own `options.compress` or call-level
+	 * `options.compress`).
+	 */
+	deliverReceivedBatch(messages: Array<{
+		topic: string;
+		event: string;
+		data?: unknown;
+		coalesceKey?: string;
+		options?: {
+			seq?: number | bigint | false | null;
+			/** Optional explicit uint32 replay generation token for sequenced deliveries. */
+			epoch?: number | null;
+			jitterMs?: number;
+			compress?: boolean;
+		};
+	}>, options?: {
+		compress?: boolean;
+	}): void;
+
+	/**
 	 * Publish via a plugin-declared binary wire codec. Subscribers that
 	 * advertised `wire.capability` in their `hello` frame receive a compact
 	 * binary topic frame; everyone else receives the identical JSON envelope
@@ -4092,20 +4123,28 @@ export interface Platform {
 	 * drop incoming ones that carry this process's id, which the relay already
 	 * delivered.
 	 *
-	 * In a multi-worker runtime, only `{ seq: false }` (or `null`) publishes can
-	 * use the built-in cluster relay with `platform.processId` filtering, so pass
-	 * `{ seq: false, relay: false }` when delivering remote bus messages locally.
-	 * Ordered streams with an externally allocated numeric `seq` must instead fan
-	 * out through the external source and publish with `{ seq, relay: false }` on
-	 * every worker, without the built-in relay.
+	 * In a multi-worker runtime, stamping `platform.processId` to drop local
+	 * echoes is safe only for `{ seq: false }` (or `null`) publishes. Ordered
+	 * streams with a positive authoritative `seq` require `{ seq, relay: false }`
+	 * and external fan-out without the built-in relay. `onCommit` does not run
+	 * when local egress refuses a publish, and nothing orders the built-in
+	 * worker relay against an external bus, so an echo-dropping bus must forward
+	 * only from `onCommit` (or deliver every remote frame through
+	 * `platform.deliverReceived()` / `platform.deliverReceivedBatch()`).
 	 *
 	 * @example
 	 * ```js
-	 * bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 * // Safe only for { seq: false } publishes forwarded from onCommit:
+	 * platform.publish(topic, event, data, {
+	 *   seq: false,
+	 *   onCommit({ relayed }) {
+	 *     if (relayed) bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 *   }
+	 * });
 	 * bus.on('message', (raw) => {
 	 *   const msg = JSON.parse(raw);
 	 *   if (msg.origin === platform.processId) return; // already relayed here
-	 *   platform.publish(msg.topic, msg.event, msg.data, { seq: false, relay: false });
+	 *   platform.deliverReceived(msg.topic, msg.event, msg.data, { seq: false });
 	 * });
 	 * ```
 	 */

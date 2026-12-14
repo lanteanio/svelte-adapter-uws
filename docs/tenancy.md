@@ -261,16 +261,18 @@ commit gate, and receive seam:
   issue order. Requesting a commit result on each queued publish flushes per
   call and incurs a ring wake-up for an accepted flush or one `postMessage`
   when the ring is disabled.
-- **Deliver-as-received seam (`platform.deliverReceived`):** when an external
-  bus delivers a frame received from another instance to local subscribers, it
-  calls `platform.deliverReceived(topic, event, data, { seq, compress, jitterMs, wire })`.
-  `deliverReceived` delivers locally EXEMPT from local egress admission and
-  egress charge (never refused even when local ceilings are exhausted), never
-  re-relays to sibling workers, never increments the publish-rate counter, and
-  never draws the local in-memory sequence counter, while preserving explicit
-  external `seq`, binary `wire` codecs, resume-buffer capture, and
-  `authorizeDelivery` enforcement. Use `jitterMs` for plain received publishes
-  without a wire codec.
+- **Deliver-as-received seam (`platform.deliverReceived` / `platform.deliverReceivedBatch`):**
+  when an external bus delivers a single frame or a wire-batched slice received
+  from another instance to local subscribers, it calls
+  `platform.deliverReceived(topic, event, data, { seq, epoch, compress, jitterMs, wire })`
+  or `platform.deliverReceivedBatch(messages, { compress })`. Both deliver
+  locally EXEMPT from local egress admission and egress charge (never refused
+  even when local ceilings are exhausted), never re-relay to sibling workers,
+  never increment the publish-rate counter, and never draw the local in-memory
+  sequence counter, while preserving explicit external `seq`, `epoch`,
+  `jitterMs`, `compress`, resume-buffer capture, and `authorizeDelivery`
+  enforcement (`deliverReceivedBatch` keeps one batch frame per capable
+  subscriber; `deliverReceived` also supports binary `wire` codecs).
 
 ## The dividing line
 

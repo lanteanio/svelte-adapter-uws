@@ -20,6 +20,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"closedWsAborts",
 	"connections",
 	"deliverReceived",
+	"deliverReceivedBatch",
 	"diagnostic",
 	"forEachSubscriber",
 	"grantPublish",
