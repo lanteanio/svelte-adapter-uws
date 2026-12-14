@@ -489,6 +489,23 @@ export function encodeSmoothActionV2(opts = {}) {
  * @param {{ absolute?: boolean }} [options]
  * @returns {{ bytes: Uint8Array, nextPrevCmdId: number, commit: () => void }}
  */
+export function prepareCommandBatchV2(entries, state, options) {
+	const built = buildCommandBatchV2(entries, state, options);
+	const nextPrevCmdId = built.hasEntries
+		? (state && state.initialized ? Math.max(state.prevCmdId, built.lastId) : built.lastId)
+		: (state ? state.prevCmdId : 0);
+	let committed = false;
+	return {
+		bytes: built.bytes,
+		nextPrevCmdId,
+		commit() {
+			if (committed) return;
+			committed = true;
+			if (state && built.hasEntries) commitCommandV2EncoderState(state, built.lastId);
+		}
+	};
+}
+
 export function prepareSmoothCommandV2(msg, state, options) {
 	if (msg === null || typeof msg !== 'object') {
 		throw new TypeError('smooth: command v2 message must be an object');
@@ -498,20 +515,7 @@ export function prepareSmoothCommandV2(msg, state, options) {
 			const batchOpts = options?.absolute !== undefined
 				? options
 				: (msg.absolute !== undefined ? { ...options, absolute: msg.absolute } : options);
-			const built = buildCommandBatchV2(msg.entries, state, batchOpts);
-			const nextPrevCmdId = built.hasEntries
-				? (state && state.initialized ? Math.max(state.prevCmdId, built.lastId) : built.lastId)
-				: (state ? state.prevCmdId : 0);
-			let committed = false;
-			return {
-				bytes: built.bytes,
-				nextPrevCmdId,
-				commit() {
-					if (committed) return;
-					committed = true;
-					if (state && built.hasEntries) commitCommandV2EncoderState(state, built.lastId);
-				}
-			};
+			return prepareCommandBatchV2(msg.entries, state, batchOpts);
 		}
 		case 'center':
 			return { bytes: encodeSmoothCenterV2(msg.x, msg.y), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
@@ -537,25 +541,9 @@ export function prepareSmoothCommandV2(msg, state, options) {
  * @returns {Uint8Array}
  */
 export function encodeSmoothCommandV2(msg, state, options) {
-	if (msg === null || typeof msg !== 'object') {
-		throw new TypeError('smooth: command v2 message must be an object');
-	}
-	switch (msg.op) {
-		case 'batch': {
-			const batchOpts = options?.absolute !== undefined
-				? options
-				: (msg.absolute !== undefined ? { ...options, absolute: msg.absolute } : options);
-			return encodeSmoothCommandBatchV2(msg.entries, state, batchOpts);
-		}
-		case 'center':
-			return encodeSmoothCenterV2(msg.x, msg.y);
-		case 'center-clear':
-			return encodeSmoothCenterClearV2();
-		case 'action':
-			return encodeSmoothActionV2(msg);
-		default:
-			throw new RangeError('smooth: unknown command v2 op');
-	}
+	const prepared = prepareSmoothCommandV2(msg, state, options);
+	if (options?.commit !== false) prepared.commit();
+	return prepared.bytes;
 }
 
 /**
@@ -2134,6 +2122,34 @@ function readStreams(br, rows) {
  * @param {{ decodeBinary?: ((bytes: Uint8Array) => any) | null }} [options]
  * @returns {{ event: string, data: any, t?: number } | null}
  */
+function createStagedKeys(stageEviction) {
+	return { byId: Object.create(null), list: [], addedCount: 0, stageEviction };
+}
+
+function clearKeyState(dict, key) {
+	dict.baseline.delete(key);
+	dict.slots.delete(key);
+	dict.lastNum.delete(key);
+}
+
+const INVALID = {};
+
+function readBinaryState(r, decodeBinary, exact) {
+	if (typeof decodeBinary !== 'function') return INVALID;
+	const len = r.varint();
+	if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || (exact ? len !== r.remaining : len > r.remaining)) {
+		return INVALID;
+	}
+	return decodeBinary(r.bytes(len));
+}
+
+function readXYPair(r, requireFinite) {
+	const x = r.f32();
+	const y = r.f32();
+	if (requireFinite && (!Number.isFinite(x) || !Number.isFinite(y))) return null;
+	return { x, y };
+}
+
 export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSION, options) {
 	if (schemaVersion !== SMOOTH_SCHEMA_VERSION) return null;
 	const dict = state != null && state.byId instanceof Map ? state : null;
@@ -2151,18 +2167,14 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				return { event: 'update', data: { key, data }, t };
 			}
 			case OP_STATE_BINARY: {
-				if (typeof decodeBinary !== 'function') return null;
 				const prevLastT = dict.lastT;
 				const t = readDeltaStamp(r, dict);
 				dict.lastT = prevLastT;
-				const stagedKey = { byId: Object.create(null), list: [], addedCount: 0 };
+				const stagedKey = createStagedKeys();
 				const key = readStagedKey(r, dict, stagedKey);
 				if (key === null) return null;
-				const len = r.varint();
-				if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || len > r.remaining) return null;
-				const raw = r.bytes(len);
-				if (!r.done) return null;
-				const data = decodeBinary(raw);
+				const data = readBinaryState(r, decodeBinary, true);
+				if (data === INVALID) return null;
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKey);
 				return { event: 'update', data: { key, data }, t };
@@ -2204,13 +2216,9 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				}
 				r.pos = start;
 				const staged = stageDict(dict);
-				const remove = key => {
-					staged.baseline.delete(key);
-					staged.lastNum.delete(key);
-					staged.slots.delete(key);
-				};
-				const stagedKeys = { byId: Object.create(null), list: [], addedCount: 0, stageEviction: remove };
-				const stagedFields = { byId: Object.create(null), list: [], addedCount: 0 };
+				const remove = (key) => clearKeyState(staged, key);
+				const stagedKeys = createStagedKeys(remove);
+				const stagedFields = createStagedKeys();
 				const heads = new Array(count);
 				let anyBits = false;
 				for (let i = 0; i < count; i++) {
@@ -2218,10 +2226,9 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					const key = readStagedKey(r, dict, stagedKeys);
 					if (key === null) return null;
 					if (sub === OP_XY) {
-						const x = r.f32();
-						const y = r.f32();
-						if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-						heads[i] = { sub, key, out: { x, y } };
+						const out = readXYPair(r, true);
+						if (out === null) return null;
+						heads[i] = { sub, key, out };
 						continue;
 					}
 					if (sub === OP_STATE) {
@@ -2229,11 +2236,9 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 						continue;
 					}
 					if (sub === OP_STATE_BINARY) {
-						if (typeof decodeBinary !== 'function') return null;
-						const len = r.varint();
-						if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || len > r.remaining) return null;
-						const raw = r.bytes(len);
-						heads[i] = { sub, key, out: decodeBinary(raw) };
+						const out = readBinaryState(r, decodeBinary, false);
+						if (out === INVALID) return null;
+						heads[i] = { sub, key, out };
 						continue;
 					}
 					if (sub === OP_REMOVE) {
@@ -2284,9 +2289,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				const t = readDeltaStamp(r, dict);
 				const key = dict.readKey(r);
 				if (key === null) return null;
-				const x = r.f32();
-				const y = r.f32();
-				return { event: 'update', data: { key, data: { x, y } }, t };
+				return { event: 'update', data: { key, data: readXYPair(r, false) }, t };
 			}
 			case OP_ACK: {
 				// OP_ACK: `[OP_ACK][ackFlags][id][t][payload...]`.
@@ -2319,19 +2322,15 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 
 				let state;
 				if (sub === ACK_SUB_XY) {
-					const x = r.f32();
-					const y = r.f32();
-					if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-					state = { x, y };
+					state = readXYPair(r, true);
+					if (state === null) return null;
 				} else if (sub === ACK_SUB_JSON) {
 					state = JSON.parse(r.str());
 				} else if (sub === ACK_SUB_VALUE) {
 					state = readValue(r);
 				} else if (sub === ACK_SUB_BINARY) {
-					if (typeof decodeBinary !== 'function') return null;
-					const len = r.varint();
-					if (!Number.isSafeInteger(len) || len === 0 || len > MAX_BINARY_STATE_BYTES || len !== r.remaining) return null;
-					state = decodeBinary(r.bytes(len));
+					state = readBinaryState(r, decodeBinary, true);
+					if (state === INVALID) return null;
 				} else if (sub === ACK_SUB_DELTA) {
 					const same = r.u8();
 					if (same > 1) return null;
@@ -2345,7 +2344,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 						ack.baseline.set('', state = data);
 					} else {
 						const staged = stageDict(ack);
-						const stagedFields = { byId: Object.create(null), list: [], addedCount: 0 };
+						const stagedFields = createStagedKeys();
 						const head = readDeltaHead(r, dict, stagedFields);
 						if (head === null) return null;
 						const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
@@ -2366,9 +2365,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 			case OP_REMOVE: {
 				const key = dict.readKey(r);
 				if (key === null) return null;
-				dict.baseline.delete(key);
-				dict.slots.delete(key);
-				dict.lastNum.delete(key);
+				clearKeyState(dict, key);
 				return { event: 'remove', data: { key } };
 			}
 			default:

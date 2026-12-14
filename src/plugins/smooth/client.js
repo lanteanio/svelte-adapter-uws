@@ -70,7 +70,7 @@ import {
 	CMD_FLAG_ABSOLUTE,
 	createCommandV2EncoderState,
 	resetCommandV2State,
-	prepareSmoothCommandV2,
+	prepareCommandBatchV2,
 	encodeSmoothCenterV2,
 	encodeSmoothCenterClearV2,
 	encodeSmoothActionV2
@@ -84,12 +84,12 @@ import {
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
-const OPTION_KEYS = new Set([
+const OPTION_KEYS = /* @__PURE__ */ new Set([
 	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
 ]);
-const NULL_STATE_KEYS = new Set(['initial']);
-const WIRE_OPTION_KEYS = new Set(['state', 'command']);
-const BUNDLER_OPTION_KEYS = new Set(['maxBatch', 'flushIntervalMs', 'redundantCommands', 'send', 'absolute']);
+const NULL_STATE_KEYS = /* @__PURE__ */ new Set(['initial']);
+const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['state', 'command']);
+const BUNDLER_OPTION_KEYS = /* @__PURE__ */ new Set(['maxBatch', 'flushIntervalMs', 'redundantCommands', 'send', 'absolute']);
 const BUNDLER_MAX_BATCH = 4096;
 const BUNDLER_MAX_REDUNDANT = 16;
 
@@ -119,7 +119,7 @@ export { createSharedRandom } from './random.js';
 // (`'live'`) from a dead-reckoned one (`'coasting'`) or a frozen one (`'stale'`,
 // the render-visible half of a frame stall). `Symbol.for` so a duplicated module
 // instance (a bundler resolving the dep twice) still agrees on the one key.
-export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');
+export const SMOOTH_FRESHNESS = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.smooth.freshness');
 // Indexed by the numeric FRESH_* the smoother writes into the sample scratch.
 const FRESHNESS_LABEL = ['live', 'coasting', 'stale'];
 
@@ -271,6 +271,10 @@ function cancelFrame(handle) {
 	else clearTimer(handle);
 }
 
+function smoothError(msg) {
+	return new Error('smooth: ' + msg);
+}
+
 /**
  * Validate one numeric knob: undefined adopts the default, anything else
  * must be a finite number within the stated bound.
@@ -279,7 +283,7 @@ function cancelFrame(handle) {
 function checkKnob(v, label, min) {
 	if (v === undefined) return;
 	if (!(typeof v === 'number' && Number.isFinite(v) && v >= min)) {
-		throw new Error('smooth: ' + label + ' must be a number >= ' + min);
+		throw smoothError(label + ' must be a number >= ' + min);
 	}
 }
 
@@ -291,9 +295,16 @@ function checkKnob(v, label, min) {
 function checkWirePair(pair, label) {
 	if (pair == null) return null;
 	if (typeof pair !== 'object' || typeof pair.pack !== 'function' || typeof pair.unpack !== 'function') {
-		throw new Error('smooth: ' + label + ' must be { pack(value), unpack(packed) }');
+		throw smoothError(label + ' must be { pack(value), unpack(packed) }');
 	}
 	return pair;
+}
+
+function checkIntRange(v, label, min, max) {
+	if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+		throw smoothError(label + ' must be an integer between ' + min + ' and ' + max);
+	}
+	return v;
 }
 
 /**
@@ -343,37 +354,33 @@ function checkWirePair(pair, label) {
  */
 export function createSmoothChannel(options) {
 	if (options === null || typeof options !== 'object') {
-		throw new Error('smooth: an options object with apply and initial is required');
+		throw smoothError('an options object with apply and initial is required');
 	}
 
 	options = readPluginOptions(options ?? {}, {
 		factory: 'createSmoothChannel', types: 'SmoothChannelOptions in svelte-adapter-uws/plugins/smooth/client', known: OPTION_KEYS, nested: { wire: WIRE_OPTION_KEYS }, preserveNull: NULL_STATE_KEYS
 	});
 	if (typeof options.apply !== 'function') {
-		throw new Error('smooth: apply must be the shared (state, command, ctx) => state function');
+		throw smoothError('apply must be the shared (state, command, ctx) => state function');
 	}
 	if (options.initial === undefined) {
-		throw new Error('smooth: initial state is required');
+		throw smoothError('initial state is required');
 	}
 	const transport = options.transport;
 	if (!transport || typeof transport.sendCommand !== 'function' || typeof transport.sync !== 'function') {
-		throw new Error('smooth: transport with sendCommand and sync is required');
+		throw smoothError('transport with sendCommand and sync is required');
 	}
 	if (options.computeError !== undefined && typeof options.computeError !== 'function') {
-		throw new Error('smooth: computeError must be a function (before, after) => number');
+		throw smoothError('computeError must be a function (before, after) => number');
 	}
 	checkKnob(options.errorThreshold, 'errorThreshold', 0);
 	checkKnob(options.smoothTimeMs, 'smoothTimeMs', 0);
 	checkKnob(options.windowCap, 'windowCap', 1);
 	checkKnob(options.windowMaxAgeMs, 'windowMaxAgeMs', 1);
-	if (options.interpolationMs !== undefined && options.interpolationMs !== 'auto') {
-		checkKnob(options.interpolationMs, 'interpolationMs', 0);
-	}
+	if (options.interpolationMs !== 'auto') checkKnob(options.interpolationMs, 'interpolationMs', 0);
 	checkKnob(options.extrapolateMs, 'extrapolateMs', 0);
 	checkKnob(options.snapGapMs, 'snapGapMs', 1);
-	if (options.snapSpeedPerSec !== undefined && options.snapSpeedPerSec !== 'auto') {
-		checkKnob(options.snapSpeedPerSec, 'snapSpeedPerSec', 0);
-	}
+	if (options.snapSpeedPerSec !== 'auto') checkKnob(options.snapSpeedPerSec, 'snapSpeedPerSec', 0);
 	checkKnob(options.stallMs, 'stallMs', 1);
 	checkKnob(options.resumeEaseMs, 'resumeEaseMs', 0);
 	checkKnob(options.cmdRate, 'cmdRate', 0);
@@ -384,19 +391,19 @@ export function createSmoothChannel(options) {
 	let wireCommand = null;
 	if (options.wire !== undefined) {
 		if (options.wire === null || typeof options.wire !== 'object') {
-			throw new Error('smooth: wire must be an object with optional state and command codec pairs');
+			throw smoothError('wire must be an object with optional state and command codec pairs');
 		}
 		wireState = checkWirePair(options.wire.state, 'wire.state');
 		wireCommand = checkWirePair(options.wire.command, 'wire.command');
 	}
 	if (options.mode !== undefined && options.mode !== 'push' && options.mode !== 'pull') {
-		throw new Error("smooth: mode must be 'push' or 'pull'");
+		throw smoothError("mode must be 'push' or 'pull'");
 	}
 	if (options.decodeBinary !== undefined && typeof options.decodeBinary !== 'function') {
-		throw new Error('smooth: decodeBinary must be a function');
+		throw smoothError('decodeBinary must be a function');
 	}
 	if (options.resolveEntityKey !== undefined && typeof options.resolveEntityKey !== 'function') {
-		throw new Error('smooth: resolveEntityKey must be a function');
+		throw smoothError('resolveEntityKey must be a function');
 	}
 	const decodeBinary = options.decodeBinary ?? null;
 	const resolveEntityKey = options.resolveEntityKey ?? null;
@@ -550,22 +557,27 @@ export function createSmoothChannel(options) {
 		}
 	}
 
+	const UNPACK_FAILED = {};
+	function unpackState(s) {
+		if (!(s instanceof BinaryState) && wireState === null) return s;
+		try {
+			if (s instanceof BinaryState) {
+				if (!decodeBinary) return UNPACK_FAILED;
+				s = decodeBinary(s.bytes);
+			}
+			if (wireState !== null) s = wireState.unpack(s);
+			return s;
+		} catch {
+			return UNPACK_FAILED; // malformed packed state: drop the frame
+		}
+	}
+
 	// One authority update (a single frame, or one entry of a batched frame).
 	// `ev` is the per-entity envelope the smoother ingests; `d` its data.
 	function ingestUpdate(ev, d, recvMono) {
 		if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-		let s = d.data;
-		if (s instanceof BinaryState || wireState !== null) {
-			try {
-				if (s instanceof BinaryState) {
-					if (!decodeBinary) return;
-					s = decodeBinary(s.bytes);
-				}
-				if (wireState !== null) s = wireState.unpack(s);
-			} catch {
-				return; // malformed packed state: drop the frame
-			}
-		}
+		const s = unpackState(d.data);
+		if (s === UNPACK_FAILED) return;
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
 		// reconciliation carrier and the frame is dropped; with nothing
@@ -594,18 +606,8 @@ export function createSmoothChannel(options) {
 		if (ev.event === 'ack') {
 			const d = ev.data;
 			if (d === null || typeof d !== 'object' || typeof d.id !== 'number') return;
-			let ackState = d.state;
-			if (ackState instanceof BinaryState || wireState !== null) {
-				try {
-					if (ackState instanceof BinaryState) {
-						if (!decodeBinary) return;
-						ackState = decodeBinary(ackState.bytes);
-					}
-					if (wireState !== null) ackState = wireState.unpack(ackState);
-				} catch {
-					return; // malformed packed state: drop the frame
-				}
-			}
+			const ackState = unpackState(d.state);
+			if (ackState === UNPACK_FAILED) return;
 			let res;
 			try { res = predictor.ack(d.id, ackState, recvMono); }
 			catch {
@@ -1397,7 +1399,7 @@ export function createSmoothChannel(options) {
  */
 export function createCommandBundler(options) {
 	if (options === null || typeof options !== 'object') {
-		throw new Error('smooth: createCommandBundler requires an options object with send');
+		throw smoothError('createCommandBundler requires an options object with send');
 	}
 	options = readPluginOptions(options, {
 		factory: 'createCommandBundler',
@@ -1406,25 +1408,19 @@ export function createCommandBundler(options) {
 	});
 	const send = options.send;
 	if (typeof send !== 'function') {
-		throw new Error('smooth: send must be a function (bytes, schemaVersion) => boolean');
+		throw smoothError('send must be a function (bytes, schemaVersion) => boolean');
 	}
-	const maxBatch = options.maxBatch === undefined ? 16 : options.maxBatch;
-	if (typeof maxBatch !== 'number' || !Number.isInteger(maxBatch) || maxBatch < 1 || maxBatch > BUNDLER_MAX_BATCH) {
-		throw new Error('smooth: maxBatch must be an integer between 1 and ' + BUNDLER_MAX_BATCH);
-	}
+	const maxBatch = checkIntRange(options.maxBatch === undefined ? 16 : options.maxBatch, 'maxBatch', 1, BUNDLER_MAX_BATCH);
 	const flushIntervalMs = options.flushIntervalMs === undefined ? 0 : options.flushIntervalMs;
 	if (typeof flushIntervalMs !== 'number' || !Number.isFinite(flushIntervalMs) || flushIntervalMs < 0) {
-		throw new Error('smooth: flushIntervalMs must be a finite number >= 0');
+		throw smoothError('flushIntervalMs must be a finite number >= 0');
 	}
 	if (flushIntervalMs > 0) {
 		assertTimerCeiling('smooth: command bundler flushIntervalMs', flushIntervalMs);
 	}
-	const redundantCommands = options.redundantCommands === undefined ? 0 : options.redundantCommands;
-	if (typeof redundantCommands !== 'number' || !Number.isInteger(redundantCommands) || redundantCommands < 0 || redundantCommands > BUNDLER_MAX_REDUNDANT) {
-		throw new Error('smooth: redundantCommands must be an integer between 0 and ' + BUNDLER_MAX_REDUNDANT);
-	}
+	const redundantCommands = checkIntRange(options.redundantCommands === undefined ? 0 : options.redundantCommands, 'redundantCommands', 0, BUNDLER_MAX_REDUNDANT);
 	if (options.absolute !== undefined && typeof options.absolute !== 'boolean') {
-		throw new Error('smooth: absolute must be a boolean');
+		throw smoothError('absolute must be a boolean');
 	}
 	const alwaysAbsolute = options.absolute === true || redundantCommands > 0;
 
@@ -1503,7 +1499,7 @@ export function createCommandBundler(options) {
 					}
 				}
 				const useAbsolute = alwaysAbsolute || !confirmed;
-				const prepared = prepareSmoothCommandV2({ op: 'batch', entries }, encoderState, { absolute: useAbsolute });
+				const prepared = prepareCommandBatchV2(entries, encoderState, { absolute: useAbsolute });
 				const epoch = resetEpoch;
 				awaitingAck = null;
 				confirmed = false;
@@ -1520,6 +1516,20 @@ export function createCommandBundler(options) {
 			flushRequested = false;
 		}
 		return result;
+	}
+
+	function reset() {
+		resetEpoch++;
+		flushRequested = false;
+		if (timer !== null) {
+			clearTimer(timer);
+			timer = null;
+		}
+		pending = [];
+		history = [];
+		awaitingAck = null;
+		confirmed = false;
+		resetCommandV2State(encoderState);
 	}
 
 	return {
@@ -1621,35 +1631,13 @@ export function createCommandBundler(options) {
 		},
 
 		/** Reset encoder delta state, pending queue, and redundant history (call on reconnect). */
-		reset() {
-			resetEpoch++;
-			flushRequested = false;
-			if (timer !== null) {
-				clearTimer(timer);
-				timer = null;
-			}
-			pending = [];
-			history = [];
-			awaitingAck = null;
-			confirmed = false;
-			resetCommandV2State(encoderState);
-		},
+		reset,
 
 		/** Stop timers, drop pending/history buffers, and mark the bundler destroyed. */
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
-			resetEpoch++;
-			flushRequested = false;
-			if (timer !== null) {
-				clearTimer(timer);
-				timer = null;
-			}
-			pending = [];
-			history = [];
-			awaitingAck = null;
-			confirmed = false;
-			resetCommandV2State(encoderState);
+			reset();
 		},
 
 		/** Number of commands currently buffered awaiting flush. */
