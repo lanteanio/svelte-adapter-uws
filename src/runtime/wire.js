@@ -231,6 +231,7 @@ export class ByteWriter {
 
 	/** Release a borrowed framed writer back to the synchronous send slot. */
 	release() {
+		if (!this._framed || this !== reusableWriter) return;
 		// An occasional large frame must not permanently raise the worker's
 		// resident scratch capacity.
 		if (this._buf.length > 65536 || (this.bits !== null && this.bits.bytes.length > 65536)) reusableWriter = undefined;
@@ -411,7 +412,7 @@ export function acquireScratchWriter(initial = 128) {
  * @param {ByteWriter} w
  */
 export function releaseScratchWriter(w) {
-	if (w._framed || scratchPool.length >= 2) return;
+	if (w._framed || scratchPool.length >= 2 || scratchPool[0] === w) return;
 	if (w._buf.length > 65536 || (w.bits !== null && w.bits.bytes.length > 65536)) return;
 	w.len = 0;
 	w.valueNodes = 0;

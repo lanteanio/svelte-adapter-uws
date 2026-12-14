@@ -323,10 +323,86 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 			expect(lastStatus).toBe('failed');
 			expect(lastFailure).toBeNull();
 		});
+
+		it('refunds a wake-started retry when interrupted by offline or simulateOffline', () => {
+			const { sockets, emit } = setupHarness();
+			const conn = client.connect({ url: 'ws://localhost/ws', reconnectInterval: 1000, maxReconnectAttempts: 1 });
+			const statuses = [];
+			conn.status.subscribe((s) => statuses.push(s));
+
+			// Initial socket drops -> reserves retry #1 on backoff timer.
+			sockets[0].closed(1006);
+			// Visibility wake accelerates retry #1 -> Socket 2 is now CONNECTING.
+			emit('visibilitychange');
+			expect(sockets).toHaveLength(2);
+			expect(sockets[1].readyState).toBe(0);
+
+			// Interrupt in-flight wake retry via simulateOffline -> resumeOnline:
+			// retry #1 must be refunded rather than exhausting immediately.
+			conn.simulateOffline();
+			conn.resumeOnline();
+			expect(sockets).toHaveLength(3);
+			expect(statuses.at(-1)).toBe('connecting');
+			sockets[2].open();
+			expect(statuses.at(-1)).toBe('open');
+			conn.close();
+		});
+
+		it('does not bypass finite maxReconnectAttempts when pagehide/pageshow repeats during backoff or in-flight retry', () => {
+			const { sockets, emit } = setupHarness();
+			const conn = client.connect({ url: 'ws://localhost/ws', reconnectInterval: 1000, maxReconnectAttempts: 1 });
+			const statuses = [];
+			const failures = [];
+			conn.status.subscribe((s) => statuses.push(s));
+			conn.failure.subscribe((f) => failures.push(f));
+
+			// Initial socket drops -> reserves retry #1 on timer.
+			sockets[0].closed(1006);
+			// pagehide suspends during backoff, pageshow restores and re-charges retry #1.
+			emit('pagehide');
+			emit('pageshow');
+			expect(sockets).toHaveLength(2);
+
+			// pagehide again while retry #1 is still CONNECTING, then pageshow restores retry #1.
+			emit('pagehide');
+			emit('pageshow');
+			expect(sockets).toHaveLength(3);
+
+			// Restored retry #1 fails -> must exhaust instead of granting another retry.
+			sockets[2].closed(1006);
+			expect(statuses.at(-1)).toBe('failed');
+			expect(failures.at(-1)?.class).toBe('EXHAUSTED');
+			expect(sockets).toHaveLength(3);
+			conn.close();
+		});
+
+		it('allows synchronous simulateOffline then resumeOnline inside a connecting status listener', () => {
+			const { sockets, emit } = setupHarness();
+			let bounced = false;
+			const conn = client.connect({ url: 'ws://localhost/ws', reconnectInterval: 1000 });
+			const statuses = [];
+			conn.status.subscribe((s) => {
+				statuses.push(s);
+				if (s === 'connecting' && !bounced) {
+					bounced = true;
+					conn.simulateOffline();
+					conn.resumeOnline();
+				}
+			});
+
+			// Drop initial socket, then trigger wakeReconnect so doConnect emits 'connecting'.
+			sockets[0].closed(1006);
+			emit('online');
+			expect(sockets.length).toBeGreaterThanOrEqual(2);
+			expect(statuses.at(-1)).toBe('connecting');
+			sockets.at(-1).open();
+			expect(statuses.at(-1)).toBe('open');
+			conn.close();
+		});
 	});
 
 	describe('packaging peerDependencies and guarded host resolution', () => {
-		it('declares optional vite peerDependency for src/vite.d.ts and guards vite dynamic import', () => {
+		it('declares optional vite peerDependency for src/vite.d.ts and guards vite dynamic import without masking transitive errors', () => {
 			const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 			expect(pkg.peerDependencies.vite).toBe('^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0');
 			expect(pkg.peerDependenciesMeta.vite).toEqual({ optional: true });
@@ -334,6 +410,11 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 			const indexSrc = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 			expect(indexSrc).not.toMatch(/await import\('vite'\)/);
 			expect(indexSrc).toContain("resolveHostModule('vite'");
+			// Ensure hostRequire.resolve fallback does not swallow import() errors from resolved modules.
+			const fnMatch = indexSrc.match(/async function resolveHostModule[\s\S]*?\n\t\t\t\}/);
+			expect(fnMatch).toBeTruthy();
+			expect(fnMatch[0]).toContain('Cannot find (?:package|module)');
+			expect(fnMatch[0]).toMatch(/return null;\s*\}\s*return await import\(pathToFileURL\(resolved\)\.href\);/);
 		});
 	});
 

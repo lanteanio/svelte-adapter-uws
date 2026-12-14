@@ -8,7 +8,7 @@ import {
 	releaseScratchWriter
 } from '../src/runtime/wire.js';
 import { BitWriter, BitReader } from '../src/runtime/wire-bits.js';
-import { decodeValue, writeValue } from '../src/runtime/wire-value.js';
+import { decodeValue, writeValue, TAG_ARRAY, TAG_OBJECT } from '../src/runtime/wire-value.js';
 import {
 	SmoothEncodeDict,
 	SmoothDecodeDict,
@@ -189,11 +189,23 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 		expect(decodedCell?.event).toBe('update');
 		expect(decodedCell?.data).toEqual({ key: 'b', data: { x: 1, y: 2 } });
 
-		// Busy borrowFrameWriter returns null; oversized scratch writer is dropped from pool
+		// Busy borrowFrameWriter returns null; non-framed/stale release() cannot unlock active borrower
 		const borrowed = borrowFrameWriter();
 		expect(borrowed).not.toBeNull();
 		expect(borrowFrameWriter()).toBeNull();
+		new ByteWriter(16).release();
+		expect(borrowFrameWriter()).toBeNull();
 		borrowed.release();
+
+		// Double-release of scratch writer must not duplicate it in the pool
+		const sA = acquireScratchWriter(128);
+		releaseScratchWriter(sA);
+		releaseScratchWriter(sA);
+		const s1 = acquireScratchWriter(128);
+		const s2 = acquireScratchWriter(128);
+		expect(s1).not.toBe(s2);
+		releaseScratchWriter(s2);
+		releaseScratchWriter(s1);
 
 		const big = acquireScratchWriter(128);
 		big.bytes(new Uint8Array(70000));
@@ -254,15 +266,15 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 	});
 
 	it('rejects huge varint element counts safely without oversized allocations', () => {
-		// Wire-value array tag (0x07) with huge count
+		// Wire-value array tag with huge count
 		const wArr = new ByteWriter(16);
-		wArr.u8(0x07);
+		wArr.u8(TAG_ARRAY);
 		wArr.varint(Number.MAX_SAFE_INTEGER);
 		expect(() => decodeValue(wArr.take())).toThrow(RangeError);
 
-		// Wire-value object tag (0x08) with huge count
+		// Wire-value object tag with huge count
 		const wObj = new ByteWriter(16);
-		wObj.u8(0x08);
+		wObj.u8(TAG_OBJECT);
 		wObj.varint(0x7fffffff);
 		expect(() => decodeValue(wObj.take())).toThrow(RangeError);
 

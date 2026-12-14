@@ -908,24 +908,27 @@ export default function (opts = {}) {
 			 * @param {string} rootDir
 			 */
 			async function resolveHostModule(specifier, rootDir) {
+				const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
 				const matchesSpecifier = (err) => {
 					const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
 						|| err?.code === 'MODULE_NOT_FOUND'
 						|| err?.pnpCode === 'UNDECLARED_DEPENDENCY';
-					return missing && typeof err?.message === 'string' && err.message.includes(specifier);
+					return missing && typeof err?.message === 'string' && missingTarget.test(err.message);
 				};
 				try {
 					return await import(specifier);
 				} catch (error) {
 					if (!matchesSpecifier(error)) throw error;
+					let resolved;
 					try {
 						const hostRequire = createRequire(path.join(rootDir, 'package.json'));
-						const resolved = hostRequire.resolve(specifier);
-						return await import(pathToFileURL(resolved).href);
+						resolved = hostRequire.resolve(specifier);
 					} catch (fallbackError) {
 						if (!matchesSpecifier(fallbackError)) throw fallbackError;
 						return null;
 					}
+					return await import(pathToFileURL(resolved).href);
 				}
 			}
 

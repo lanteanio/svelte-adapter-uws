@@ -380,6 +380,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	// Pre-transition scalar double fields once on the shared shape so writing
 	// floating-point speeds, offsets, or positions never deprecates the map.
 	const warm = new SampleRing();
+	warm.spikes = 1 << 30;
 	warm.lastV2 = 0.5;
 	warm.offX = 0.5;
 	warm.offY = 0.5;

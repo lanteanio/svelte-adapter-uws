@@ -773,7 +773,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// Whether the connection was already disconnected/retrying at pagehide.
 	let pageSuspendedRetry = false;
 	// Re-entrancy guard while doConnect() is synchronously emitting 'connecting'.
-	let connectStarting = false;
+	let connectStartingGen = -1;
 	// Wall deadline of the pending reconnect timer, so a wake can run an
 	// overdue retry that a throttled timer would have deferred.
 	let reconnectDueWall = 0;
@@ -1002,11 +1002,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
-		if (connectStarting) return;
+		if (connectStartingGen === connectionGeneration) return;
 		if (ws && (ws.readyState === SOCKET_CONNECTING || ws.readyState === SOCKET_OPEN)) return;
 		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
-		connectStarting = true;
+		connectStartingGen = generation;
 		try {
 			plane?.attempt();
 			if (ws) {
@@ -1028,7 +1028,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 			resolveAndOpen(generation);
 		} finally {
-			connectStarting = false;
+			if (connectStartingGen === generation) connectStartingGen = -1;
 		}
 	}
 
@@ -1493,7 +1493,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	}
 
 	function attemptInFlight() {
-		return connectStarting || ws?.readyState === SOCKET_CONNECTING || Boolean(authPreflight?.pending() || resolveInFlight);
+		return connectStartingGen === connectionGeneration || ws?.readyState === SOCKET_CONNECTING || Boolean(authPreflight?.pending() || resolveInFlight);
 	}
 
 	/**
@@ -1521,6 +1521,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		backoffAttempt = 0;
 		urlResolver?.reset();
 		clearReconnect();
+		reconnectAttemptReserved = true;
 		doConnect();
 		return true;
 	}
@@ -1738,6 +1739,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		if (maxReconnectAttempts <= 0 || (wasRetrying && attempt >= maxReconnectAttempts)) {
 			exhaustReconnect();
 			return;
+		}
+		if (wasRetrying) {
+			attempt++;
+			reconnectAttemptReserved = true;
 		}
 		backoffAttempt = 0;
 		urlResolver?.reset();
@@ -2034,6 +2039,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (intentionallyClosed || terminalClosed || pageSuspended) return;
 			log('pagehide');
 			pageSuspendedRetry = reconnectTimer !== null
+				|| reconnectAttemptReserved
 				|| (!ws && !authPreflight?.pending() && !resolveInFlight)
 				|| (ws !== null && ws.readyState > SOCKET_OPEN);
 			pageSuspended = true;
