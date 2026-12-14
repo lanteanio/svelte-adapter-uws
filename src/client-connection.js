@@ -770,6 +770,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// The page went into the back/forward cache: the socket was closed on
 	// pagehide and nothing reconnects until pageshow.
 	let pageSuspended = false;
+	// Whether the connection was already disconnected/retrying at pagehide.
+	let pageSuspendedRetry = false;
+	// Re-entrancy guard while doConnect() is synchronously emitting 'connecting'.
+	let connectStarting = false;
 	// Wall deadline of the pending reconnect timer, so a wake can run an
 	// overdue retry that a throttled timer would have deferred.
 	let reconnectDueWall = 0;
@@ -998,28 +1002,34 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
+		if (connectStarting) return;
 		if (ws && (ws.readyState === SOCKET_CONNECTING || ws.readyState === SOCKET_OPEN)) return;
 		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
-		plane?.attempt();
-		if (ws) {
-			ws = null;
-			clearSocketAttemptTimer();
-			clearSubscriptionRetries();
-			statusStore.set('disconnected');
+		connectStarting = true;
+		try {
+			plane?.attempt();
+			if (ws) {
+				ws = null;
+				clearSocketAttemptTimer();
+				clearSubscriptionRetries();
+				statusStore.set('disconnected');
+				if (!currentAttempt(generation)) return;
+			}
+			statusStore.set('connecting');
 			if (!currentAttempt(generation)) return;
-		}
-		statusStore.set('connecting');
-		if (!currentAttempt(generation)) return;
 
-		if (authPreflight) {
-			authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
-				if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
-				else resolveAndOpen(generation);
-			});
-			return;
+			if (authPreflight) {
+				authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
+					if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
+					else resolveAndOpen(generation);
+				});
+				return;
+			}
+			resolveAndOpen(generation);
+		} finally {
+			connectStarting = false;
 		}
-		resolveAndOpen(generation);
 	}
 
 	/**
@@ -1357,6 +1367,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				statusStore.set('failed');
 				return;
 			}
+			if (terminalClosed) return;
 
 			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
@@ -1466,6 +1477,54 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		};
 	}
 
+	function exhaustReconnect() {
+		terminalClosed = true;
+		permaClosedStore.set(true);
+		if (intentionallyClosed) return;
+		failureStore.set({
+			kind: 'ws-close',
+			class: 'EXHAUSTED',
+			code: lastCloseCode,
+			...(lastWireMismatch && { wireMismatch: lastWireMismatch }),
+			...failureDiagnosticText(lastCloseReason || 'max reconnect attempts exhausted')
+		});
+		if (intentionallyClosed) return;
+		statusStore.set('failed');
+	}
+
+	function attemptInFlight() {
+		return connectStarting || ws?.readyState === SOCKET_CONNECTING || Boolean(authPreflight?.pending() || resolveInFlight);
+	}
+
+	/**
+	 * Direct wake-triggered reconnect (`visibilitychange` / `online`). Respects
+	 * `maxReconnectAttempts`: skips when an attempt is already in flight,
+	 * exhausts when retries are disabled (`<= 0`) or spent, and otherwise
+	 * accelerates an already-reserved retry or consumes one attempt without
+	 * wiping the finite retry budget.
+	 */
+	function wakeReconnect() {
+		if (attemptInFlight()) return false;
+		const hadReserved = reconnectAttemptReserved;
+		if (maxReconnectAttempts <= 0 || (attempt >= maxReconnectAttempts && !hadReserved)) {
+			clearReconnect();
+			const old = ws;
+			ws = null;
+			if (old) {
+				resetSocketState();
+				try { old.close(); } catch { /* already closing */ }
+			}
+			exhaustReconnect();
+			return false;
+		}
+		if (!hadReserved) attempt++;
+		backoffAttempt = 0;
+		urlResolver?.reset();
+		clearReconnect();
+		doConnect();
+		return true;
+	}
+
 	/**
 	 * @param {number} [overrideDelayMs] a pre-rolled delay that does not advance the backoff
 	 * @param {number} [floorMs] the least delay the server asked for (Retry-After)
@@ -1474,16 +1533,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs) {
 		if (paused() || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
-			terminalClosed = true;
-			permaClosedStore.set(true);
-			failureStore.set({
-				kind: 'ws-close',
-				class: 'EXHAUSTED',
-				code: lastCloseCode,
-				...(lastWireMismatch && { wireMismatch: lastWireMismatch }),
-				...failureDiagnosticText(lastCloseReason || 'max reconnect attempts exhausted')
-			});
-			statusStore.set('failed');
+			exhaustReconnect();
 			return;
 		}
 		let delay;
@@ -1677,13 +1727,20 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	}
 
 	// The page left the back/forward cache: reconnect at once, with the resume
-	// offsets the hold kept.
+	// offsets the hold kept, unless reconnects are disabled or exhausted.
 	function restorePage() {
+		const wasRetrying = pageSuspendedRetry;
 		pageSuspended = false;
+		pageSuspendedRetry = false;
 		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
 		log('page restored');
 		readSuspendGap();
-		resetBackoff();
+		if (maxReconnectAttempts <= 0 || (wasRetrying && attempt >= maxReconnectAttempts)) {
+			exhaustReconnect();
+			return;
+		}
+		backoffAttempt = 0;
+		urlResolver?.reset();
 		doConnect();
 		rearmAfterWake();
 	}
@@ -1918,11 +1975,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				rearmAfterWake();
 				return;
 			}
-			// Connection did not survive (or was never open) - force a reconnect.
-			resetBackoff();
-			clearReconnect();
-			doConnect();
-			rearmAfterWake();
+			// Connection did not survive (or was never open) - force a reconnect
+			// if the retry policy permits one.
+			if (wakeReconnect()) rearmAfterWake();
 		});
 		// Page Lifecycle: a frozen background page runs no timers at all, so
 		// the moment it is unfrozen is a wake like any other.
@@ -1964,11 +2019,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				return;
 			}
 			log('online');
-			// Connectivity is back: skip the remaining backoff and reconnect now,
-			// mirroring the tab-visible recovery branch.
-			resetBackoff();
-			clearReconnect();
-			doConnect();
+			// Connectivity is back: skip the remaining backoff and reconnect now
+			// when the retry policy permits one.
+			wakeReconnect();
 		});
 
 		// Back/forward cache: Chromium and WebKit keep the page in the
@@ -1980,6 +2033,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		listen(window, 'pagehide', () => {
 			if (intentionallyClosed || terminalClosed || pageSuspended) return;
 			log('pagehide');
+			pageSuspendedRetry = reconnectTimer !== null
+				|| (!ws && !authPreflight?.pending() && !resolveInFlight)
+				|| (ws !== null && ws.readyState > SOCKET_OPEN);
 			pageSuspended = true;
 			holdConnection(1000);
 		});

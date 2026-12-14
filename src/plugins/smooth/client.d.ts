@@ -358,6 +358,8 @@ export interface SmoothChannel<State = any, Command = any> {
 	readonly clockOffset: number | null;
 	/** The resolved wire topic, or null before the first sync reply. */
 	readonly topic: string | null;
+	/** Signals that this channel delivers discrete cell-topic events itself. */
+	readonly cellEvents: true;
 	/**
 	 * A one-shot telemetry snapshot of the prediction + interpolation state, for
 	 * a devtools / per-stream inspector. Pull-based (read on a panel refresh tick),

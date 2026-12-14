@@ -341,7 +341,7 @@ const SHELL_CSS = [
 	'.tile .v{font-size:22px;font-variant-numeric:tabular-nums}.tile .k{color:var(--muted);font-size:12px}',
 	'section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px;overflow-x:auto}',
 	'table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:4px 10px 4px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}',
-	'th{color:var(--muted);font-weight:500;font-size:12px}tr:last-child td{border-bottom:0}',
+	'th{color:var(--muted);font-weight:500;font-size:12px}tbody tr:last-child td{border-bottom:0}',
 	'.empty{color:var(--muted)}pre{margin:0;white-space:pre-wrap;word-break:break-word}'
 ].join('\n');
 
@@ -368,15 +368,50 @@ const SHELL_JS = String.raw`(function () {
 		return t;
 	}
 	function table(headers, rows) {
-		var t = el('table'), tr = el('tr');
-		headers.forEach(function (h) { tr.appendChild(el('th', null, h)); });
-		t.appendChild(tr);
+		var t = el('table');
+		var thead = el('thead'), hr = el('tr');
+		headers.forEach(function (h) {
+			var th = el('th', null, h);
+			th.scope = 'col';
+			hr.appendChild(th);
+		});
+		thead.appendChild(hr);
+		t.appendChild(thead);
+		var tbody = el('tbody');
 		rows.forEach(function (row) {
 			var r = el('tr');
 			row.forEach(function (cell) { r.appendChild(el('td', null, cell)); });
-			t.appendChild(r);
+			tbody.appendChild(r);
 		});
+		t.appendChild(tbody);
 		return t;
+	}
+	function setText(node, text) {
+		var next = String(text);
+		if (node.textContent !== next) node.textContent = next;
+	}
+	function syncRows(tbody, rows) {
+		var existing = tbody.children;
+		for (var i = 0; i < rows.length; i++) {
+			var row = rows[i];
+			var tr = existing[i];
+			if (!tr) {
+				tr = el('tr');
+				tbody.appendChild(tr);
+			}
+			var cells = tr.children;
+			for (var j = 0; j < row.length; j++) {
+				var td = cells[j];
+				if (!td) {
+					td = el('td', null, row[j]);
+					tr.appendChild(td);
+				} else {
+					setText(td, row[j]);
+				}
+			}
+			while (tr.children.length > row.length) tr.removeChild(tr.lastChild);
+		}
+		while (tbody.children.length > rows.length) tbody.removeChild(tbody.lastChild);
 	}
 	function section(title, node) {
 		var s = el('section');
@@ -385,22 +420,20 @@ const SHELL_JS = String.raw`(function () {
 		return s;
 	}
 
-	function render(s) {
-		lastSeq = s.seq;
-		app.textContent = '';
+	var ui = null;
+
+	function mountShell() {
 		var head = el('header');
 		var left = el('div');
 		left.appendChild(el('h1', null, config.live ? 'uws dev dashboard' : 'uws diagnostic report'));
-		var v = s.versions || {};
-		left.appendChild(el('div', 'meta',
-			'adapter ' + (v.adapter || '?') + ' | protocol r' + (v.protocolRevision != null ? v.protocolRevision : '?')
-			+ (v.realtime ? ' | realtime ' + v.realtime : '') + (v.extensions ? ' | extensions ' + v.extensions : '')));
+		var versionsEl = el('div', 'meta');
+		left.appendChild(versionsEl);
 		head.appendChild(left);
 		var right = el('div', 'meta');
-		var p = (s.introspect && s.introspect.pressure) || {};
-		var badge = el('span', 'badge ' + (p.active ? 'bad' : 'ok'), p.active ? 'pressure: ' + p.reason : 'no pressure');
-		right.appendChild(badge);
-		right.appendChild(document.createTextNode(' seq ' + s.seq + ' | ' + new Date(s.at).toISOString() + ' ')); // determinism-allow: inline browser script (a string in SHELL_JS, never runtime-executed) formatting the snapshot's seam-stamped timestamp for display
+		var badgeEl = el('span', 'badge ok');
+		right.appendChild(badgeEl);
+		var seqNode = document.createTextNode('');
+		right.appendChild(seqNode);
 		if (config.live) {
 			var report = document.createElement('a');
 			report.href = config.basePath + '/report';
@@ -410,40 +443,116 @@ const SHELL_JS = String.raw`(function () {
 		head.appendChild(right);
 		app.appendChild(head);
 
-		var intro = s.introspect || {};
 		var grid = el('div', 'grid');
-		grid.appendChild(tile('connections', intro.connections != null ? intro.connections : '?'));
-		grid.appendChild(tile('topics', (s.topics || []).length));
-		grid.appendChild(tile('protection', intro.protection || '?'));
-		grid.appendChild(tile('workers', (s.workers ? s.workers.reporting + '/' + s.workers.expected : '?')));
-		grid.appendChild(tile('publish rate/s', p.publishRate != null ? p.publishRate : '?'));
-		grid.appendChild(tile('memory MB', p.memoryMB != null ? p.memoryMB : '?'));
-		grid.appendChild(tile('backpressured', p.backpressuredConnections != null ? p.backpressuredConnections : '?'));
-		grid.appendChild(tile('dropped frames', p.droppedFrames != null ? p.droppedFrames : '?'));
+		var tileLabels = ['connections', 'topics', 'protection', 'workers', 'publish rate/s', 'memory MB', 'backpressured', 'dropped frames'];
+		var tileValues = tileLabels.map(function (label) {
+			var t = tile(label, '?');
+			grid.appendChild(t);
+			return t.firstChild;
+		});
 		app.appendChild(grid);
 
+		var topicsTable = table(['topic', 'subscribers'], []);
+		var topicsEmpty = el('div', 'empty', 'no live subscriptions');
+		var topicsWrap = el('div');
+		topicsWrap.appendChild(topicsTable);
+		topicsWrap.appendChild(topicsEmpty);
+		app.appendChild(section('topics', topicsWrap));
+
+		var pcTable = table(['lane', 'topic', 'watchers'], []);
+		var pcSection = section('presence and cursors', pcTable);
+		pcSection.hidden = true;
+		app.appendChild(pcSection);
+
+		var egressTable = table(['deliveries', 'bytes', 'refused (topic)', 'refused (tenant)'], [[0, 0, 0, 0]]);
+		app.appendChild(section('egress', egressTable));
+
+		var extraHost = el('div');
+		app.appendChild(extraHost);
+
+		return {
+			versionsEl: versionsEl,
+			badgeEl: badgeEl,
+			seqNode: seqNode,
+			tileValues: tileValues,
+			topicsTable: topicsTable,
+			topicsTbody: topicsTable.lastChild,
+			topicsEmpty: topicsEmpty,
+			pcSection: pcSection,
+			pcTbody: pcTable.lastChild,
+			egressTbody: egressTable.lastChild,
+			extraHost: extraHost,
+			extraSections: Object.create(null)
+		};
+	}
+
+	function render(s) {
+		lastSeq = s.seq;
+		if (!ui) ui = mountShell();
+
+		var v = s.versions || {};
+		setText(ui.versionsEl,
+			'adapter ' + (v.adapter || '?') + ' | protocol r' + (v.protocolRevision != null ? v.protocolRevision : '?')
+			+ (v.realtime ? ' | realtime ' + v.realtime : '') + (v.extensions ? ' | extensions ' + v.extensions : ''));
+
+		var p = (s.introspect && s.introspect.pressure) || {};
+		var badgeCls = 'badge ' + (p.active ? 'bad' : 'ok');
+		if (ui.badgeEl.className !== badgeCls) ui.badgeEl.className = badgeCls;
+		setText(ui.badgeEl, p.active ? 'pressure: ' + p.reason : 'no pressure');
+		var seqText = ' seq ' + s.seq + ' | ' + new Date(s.at).toISOString() + ' '; // determinism-allow: inline browser script (a string in SHELL_JS, never runtime-executed) formatting the snapshot's seam-stamped timestamp for display
+		if (ui.seqNode.nodeValue !== seqText) ui.seqNode.nodeValue = seqText;
+
+		var intro = s.introspect || {};
+		var values = [
+			intro.connections != null ? intro.connections : '?',
+			(s.topics || []).length,
+			intro.protection || '?',
+			s.workers ? s.workers.reporting + '/' + s.workers.expected : '?',
+			p.publishRate != null ? p.publishRate : '?',
+			p.memoryMB != null ? p.memoryMB : '?',
+			p.backpressuredConnections != null ? p.backpressuredConnections : '?',
+			p.droppedFrames != null ? p.droppedFrames : '?'
+		];
+		for (var i = 0; i < values.length; i++) setText(ui.tileValues[i], values[i]);
+
 		var topics = s.topics || [];
-		app.appendChild(section('topics', topics.length
-			? table(['topic', 'subscribers'], topics.map(function (t) { return [t.topic, t.subscribers]; }))
-			: el('div', 'empty', 'no live subscriptions')));
+		ui.topicsTable.hidden = topics.length === 0;
+		ui.topicsEmpty.hidden = topics.length > 0;
+		syncRows(ui.topicsTbody, topics.map(function (t) { return [t.topic, t.subscribers]; }));
 
 		var presence = s.presence || [];
 		var cursors = s.cursors || [];
-		if (presence.length || cursors.length) {
-			var rows = presence.map(function (t) { return ['presence', t.topic, t.watchers]; })
-				.concat(cursors.map(function (t) { return ['cursor', t.topic, t.watchers]; }));
-			app.appendChild(section('presence and cursors', table(['lane', 'topic', 'watchers'], rows)));
-		}
+		var pcRows = presence.map(function (t) { return ['presence', t.topic, t.watchers]; })
+			.concat(cursors.map(function (t) { return ['cursor', t.topic, t.watchers]; }));
+		ui.pcSection.hidden = pcRows.length === 0;
+		syncRows(ui.pcTbody, pcRows);
 
 		var egress = p.egress || {};
-		app.appendChild(section('egress', table(['deliveries', 'bytes', 'refused (topic)', 'refused (tenant)'],
-			[[egress.deliveries || 0, egress.bytes || 0, egress.refusedTopic || 0, egress.refusedTenant || 0]])));
+		syncRows(ui.egressTbody, [[egress.deliveries || 0, egress.bytes || 0, egress.refusedTopic || 0, egress.refusedTenant || 0]]);
 
-		Object.keys(s.sections || {}).forEach(function (name) {
-			var body = el('pre');
-			body.textContent = JSON.stringify(s.sections[name], null, 2);
-			app.appendChild(section(name, body));
-		});
+		var sections = s.sections || {};
+		var names = Object.keys(sections);
+		var seen = Object.create(null);
+		for (var j = 0; j < names.length; j++) {
+			var name = names[j];
+			seen[name] = true;
+			var entry = ui.extraSections[name];
+			if (!entry) {
+				var pre = el('pre');
+				var sec = section(name, pre);
+				ui.extraHost.appendChild(sec);
+				entry = ui.extraSections[name] = { sec: sec, pre: pre };
+			}
+			setText(entry.pre, JSON.stringify(sections[name], null, 2));
+		}
+		var existingNames = Object.keys(ui.extraSections);
+		for (var k = 0; k < existingNames.length; k++) {
+			var oldName = existingNames[k];
+			if (!seen[oldName]) {
+				ui.extraHost.removeChild(ui.extraSections[oldName].sec);
+				delete ui.extraSections[oldName];
+			}
+		}
 	}
 
 	render(snapshot);

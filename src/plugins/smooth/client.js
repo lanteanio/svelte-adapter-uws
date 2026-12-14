@@ -204,6 +204,10 @@ function receiveCellEvent(frame) {
 		return { event: 'update', key, data: item.data };
 	}
 	const t = data.t ?? frame.t;
+	if (event === 'event') {
+		channel.ingest({ event: 'event', data }, cell.cellKey);
+		return;
+	}
 	if (event === 'update' || event === 'remove') {
 		const item = normalize(data, event === 'remove');
 		if (item) channel.ingest({ event: item.event, data: item, t }, cell.cellKey);
@@ -693,6 +697,10 @@ export function createSmoothChannel(options) {
 	// ghost twin), so the owner's own cell echo never double-renders.
 	function ingestCell(decoded, cellKey) {
 		if (destroyed) return;
+		if (decoded.event === 'event') {
+			ingest(decoded);
+			return;
+		}
 		if (decoded.event === 'cell-batch') {
 			const entries = decoded.data && Array.isArray(decoded.data.entries) ? decoded.data.entries : null;
 			if (!entries) return;
@@ -1344,6 +1352,11 @@ export function createSmoothChannel(options) {
 		/** The resolved wire topic, or null before the first sync reply. */
 		get topic() {
 			return wireTopic;
+		},
+
+		/** Signals that this channel delivers discrete cell-topic events itself. */
+		get cellEvents() {
+			return true;
 		},
 
 		destroy() {

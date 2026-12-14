@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, realpathSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUuid } from './runtime/runtime.js';
 import { rollup } from 'rollup';
 import commonjs from '@rollup/plugin-commonjs';
@@ -900,24 +901,52 @@ export default function (opts = {}) {
 			/** @type {{ esbuild: any, aliasMap: Record<string,string>, publicPrefix: string, allEnv: Record<string,string>, version: string } | null} */
 			let esbuildCtx = null;
 			/**
+			 * Resolve a build-time host module (`esbuild` or `vite`) from the adapter
+			 * graph first, then from the consumer project root so strict pnpm / Yarn
+			 * PnP installs without hoisted devDependencies still resolve it cleanly.
+			 * @param {string} specifier
+			 * @param {string} rootDir
+			 */
+			async function resolveHostModule(specifier, rootDir) {
+				const matchesSpecifier = (err) => {
+					const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
+						|| err?.code === 'MODULE_NOT_FOUND'
+						|| err?.pnpCode === 'UNDECLARED_DEPENDENCY';
+					return missing && typeof err?.message === 'string' && err.message.includes(specifier);
+				};
+				try {
+					return await import(specifier);
+				} catch (error) {
+					if (!matchesSpecifier(error)) throw error;
+					try {
+						const hostRequire = createRequire(path.join(rootDir, 'package.json'));
+						const resolved = hostRequire.resolve(specifier);
+						return await import(pathToFileURL(resolved).href);
+					} catch (fallbackError) {
+						if (!matchesSpecifier(fallbackError)) throw fallbackError;
+						return null;
+					}
+				}
+			}
+
+			/**
 			 * @param {string} entry - path to the user module to bundle
 			 * @param {string} outfile - destination in the build temp dir
 			 */
 			async function esbuildServerModule(entry, outfile) {
 				if (!esbuildCtx) {
-					let esbuild;
-					try {
-						esbuild = await import('esbuild');
-					} catch (error) {
-						const missing = error?.code === 'ERR_MODULE_NOT_FOUND' || error?.pnpCode === 'UNDECLARED_DEPENDENCY';
-						if (!missing || !/\besbuild\b/.test(error.message)) throw error;
+					const hostRoot = viteRoot ?? process.cwd();
+					const esbuild = await resolveHostModule('esbuild', hostRoot);
+					if (!esbuild) {
 						throw new Error('Bundling server modules without esbuild requires the Vite plugin. ' +
-							"Add uws() from 'svelte-adapter-uws/vite' after sveltekit(...) in vite.config.ts.", { cause: error });
+							"Add uws() from 'svelte-adapter-uws/vite' after sveltekit(...) in vite.config.ts.");
 					}
-					const { loadEnv } = await import('vite');
+					const viteMod = await resolveHostModule('vite', hostRoot);
 					const libDir = path.resolve(kitConfig.files?.lib || 'src/lib');
 					const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
-					const allEnv = loadEnv('production', process.cwd(), '');
+					const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
+						? viteMod.loadEnv('production', hostRoot, '')
+						: { ...process.env };
 					const version = kitConfig.version?.name ?? '';
 					const aliasMap = { '$lib': libDir };
 					// Targets read as SvelteKit reads them: slashes for backslashes, a
