@@ -3305,11 +3305,13 @@ export interface Platform {
 	 * watermark or frame left behind. The call needs it unless every one of
 	 * these holds when it is made: the codec has no `state` and `encode`
 	 * returned bytes for this value; nothing relays the frame to other workers
-	 * or holds it for a resuming client; and the topic is a `shared` topic
-	 * promoted with no JSON-reading subscriber, or every connection
-	 * advertises the capability and none has been degraded to JSON. On the first
-	 * shared publish, cohort announcements run before this check unless the
-	 * registry is full or the batch excludes individual sockets. A stateful
+	 * or holds it for a resuming client; and the topic has no local subscriber,
+	 * is a `shared` topic promoted with no JSON-reading subscriber (and, when
+	 * `excludeWs` is set, no connection degraded to JSON for this capability),
+	 * or every connection advertises the capability and none has been degraded
+	 * to JSON. On the first shared publish, cohort announcements run before
+	 * this check unless the registry is full or the batch excludes individual
+	 * sockets. A stateful
 	 * codec always needs it, because any connection's `encode` may return
 	 * `null` once the walk runs. So the same value can go out as binary while
 	 * every reader decodes it and refuse once a JSON reader is present; convert

@@ -788,8 +788,9 @@ export const platform = {
 			// Whether this call needs the JSON form, decided once and before the
 			// stamp from what is known now. Only a stateless codec that encoded
 			// the value can do without it: nothing relays the frame or holds it
-			// for a resuming client, and the topic is a promoted shared topic
-			// with no JSON reader or every live connection decodes this
+			// for a resuming client, and the topic has no local subscriber, is a
+			// promoted shared topic with no JSON reader (and no degraded peer
+			// when excluding a socket), or every live connection decodes this
 			// capability. A stateful codec's per-connection encode may decline to
 			// JSON at any connection once the seq is stamped, so the origin always
 			// serializes for it; the relay receive half has no caller to refuse
@@ -806,9 +807,16 @@ export const platform = {
 							sharedEntry = prepareSharedTopic(topic, wire.capability);
 							if (sharedEntry !== undefined) {
 								needEnvelope = sharedEntry.capability !== wire.capability || sharedJsonCohortRefs(topic) > 0;
+							} else if (app.numSubscribers(topic) === 0) {
+								needEnvelope = false;
 							}
-						} else if (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
-							needEnvelope = false;
+						} else {
+							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
+							if (promoted !== undefined && promoted.capability === wire.capability) {
+								needEnvelope = hasPoisonedWireCap(wire.capability) || sharedJsonCohortRefs(topic) > 0;
+							} else if (app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size)) {
+								needEnvelope = false;
+							}
 						}
 					}
 				} else if (!isRelay && !statefulDeclined && !egressGate.bytesArmed) {
@@ -1083,6 +1091,16 @@ export const platform = {
 				}
 			}
 			if (payload == null || (shared && !sharedAdmitted)) {
+				if (payload != null && shared && !relayed && envelope === null && app.numSubscribers(topic) === 0) {
+					if (!isRelay) {
+						const cohortNoSeq = seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
+						const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, undefined, epoch);
+						chargePublishEgress(topic, egressTenant, 1, 0, frameBytes, 0);
+					}
+					counters.publishOutcomeHook?.(false);
+					if (onCommit !== undefined) onCommit({ relayed: false, seq });
+					return false;
+				}
 				// Held unless a batch entry skipped it and the route changed since.
 				const jsonEnv = lateEnvelope();
 				if (excludeWs === null && jsonEnv === null) {
@@ -1410,9 +1428,24 @@ export const platform = {
 					const encodes = capCounts.has(wire.capability) || Boolean(excludes[i]) || sharedPreparedExclude !== null;
 					const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
-					const skipBody = batchCanSkip && encodedPayload != null && capCounts.has(wire.capability) && (entryShared
-						? (prepareSharedTopic(topic, wire.capability, mayPromote)?.capability === wire.capability && sharedJsonCohortRefs(topic) === 0)
-						: (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size));
+					let skipBody = false;
+					if (batchCanSkip && encodedPayload != null && capCounts.has(wire.capability)) {
+						if (entryShared) {
+							const entry = prepareSharedTopic(topic, wire.capability, mayPromote);
+							if (entry !== undefined) {
+								skipBody = entry.capability === wire.capability && sharedJsonCohortRefs(topic) === 0;
+							} else {
+								skipBody = app.numSubscribers(topic) === 0;
+							}
+						} else {
+							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
+							if (promoted !== undefined && promoted.capability === wire.capability) {
+								skipBody = !hasPoisonedWireCap(wire.capability) && sharedJsonCohortRefs(topic) === 0;
+							} else {
+								skipBody = app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size);
+							}
+						}
+					}
 					prepared[i] = {
 						body: skipBody
 							? null

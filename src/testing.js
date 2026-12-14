@@ -2344,9 +2344,16 @@ export async function createTestServer(input = {}) {
 								sharedEntry = prepareSharedTopicT(topic, wire.capability);
 								if (sharedEntry !== undefined) {
 									needEnvelope = sharedEntry.capability !== wire.capability || sharedWireIds.jsonRefs(topic) > 0;
+								} else if (app.numSubscribers(topic) === 0) {
+									needEnvelope = false;
 								}
-							} else if (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
-								needEnvelope = false;
+							} else {
+								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
+								if (promoted !== undefined && promoted.capability === wire.capability) {
+									needEnvelope = hasPoisonedWireCapT(wire.capability) || sharedWireIds.jsonRefs(topic) > 0;
+								} else if (app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size)) {
+									needEnvelope = false;
+								}
 							}
 						}
 					} else if (!isRelay && !statefulDeclined && !egressAccountT.bytesEnabled) {
@@ -2524,6 +2531,11 @@ export async function createTestServer(input = {}) {
 					}
 				}
 				if (payload == null || (shared && !sharedAdmitted)) {
+					if (payload != null && shared && !relayed && env === null && app.numSubscribers(topic) === 0) {
+						if (!isRelay) chargeEgressT(topic, egressTenant, 1, 0, 0);
+						if (onCommit !== undefined) onCommit({ relayed: false, seq });
+						return false;
+					}
 					// Held unless a batch entry skipped it and the route changed since.
 					const jsonEnv = lateEnv();
 					if (excludeWs === null && jsonEnv === null) {
@@ -2741,9 +2753,24 @@ export async function createTestServer(input = {}) {
 						const encodes = capCountsT.has(wire.capability) || Boolean(excludes[i]) || sharedPreparedExclude !== null;
 						const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 						const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
-						const skipBody = batchCanSkip && encodedPayload != null && capCountsT.has(wire.capability) && (entryShared
-							? (prepareSharedTopicT(topic, wire.capability, mayPromote)?.capability === wire.capability && sharedWireIds.jsonRefs(topic) === 0)
-							: (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size));
+						let skipBody = false;
+						if (batchCanSkip && encodedPayload != null && capCountsT.has(wire.capability)) {
+							if (entryShared) {
+								const entry = prepareSharedTopicT(topic, wire.capability, mayPromote);
+								if (entry !== undefined) {
+									skipBody = entry.capability === wire.capability && sharedWireIds.jsonRefs(topic) === 0;
+								} else {
+									skipBody = app.numSubscribers(topic) === 0;
+								}
+							} else {
+								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
+								if (promoted !== undefined && promoted.capability === wire.capability) {
+									skipBody = !hasPoisonedWireCapT(wire.capability) && sharedWireIds.jsonRefs(topic) === 0;
+								} else {
+									skipBody = app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size);
+								}
+							}
+						}
 						prepared[i] = {
 							body: skipBody
 								? null
