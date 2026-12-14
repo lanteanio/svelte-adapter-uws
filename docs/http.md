@@ -111,19 +111,30 @@ Your app is now running on `https://localhost:3000`.
 The [proxy guide](./proxies.md) has a complete configuration for nginx, Caddy,
 Apache, HAProxy and Traefik.
 
-If your proxy terminates TLS and forwards to HTTP:
+If your proxy terminates TLS and forwards to HTTP for one public host name:
 
 ```bash
-ORIGIN=https://example.com node build
+HOST=127.0.0.1 ORIGIN=https://example.com ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build
 ```
 
-Or if you want flexible header-based detection:
+`TRUSTED_PROXIES` is the address the proxy connects from, so for a proxy in its own container set it to that container's address or network. Without `ADDRESS_HEADER`, every visitor shares the proxy's address and shares one WebSocket upgrade rate-limit bucket.
+
+Use `HOST_HEADER` only when one app serves several public host names. The proxy must refuse every other host name (for nginx, add a `default_server` block that returns `444` and pass `proxy_set_header X-Forwarded-Host $host;` on allowed locations):
 
 ```bash
-PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=x-forwarded-host node build
+HOST=127.0.0.1 PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=x-forwarded-host ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build
 ```
 
-> **Important:** `PROTOCOL_HEADER`, `HOST_HEADER`, `PORT_HEADER`, and `ADDRESS_HEADER` are trusted verbatim by default, and only from a listed peer once `TRUSTED_PROXIES` is set. Only set these when running behind a reverse proxy that overwrites the corresponding headers on every request. If the server is directly internet-facing, clients can spoof these values. When in doubt, use a fixed `ORIGIN` instead.
+```nginx
+server {
+    listen 443 ssl default_server;
+    ssl_certificate /path/to/cert.pem;
+    ssl_certificate_key /path/to/key.pem;
+    return 444;
+}
+```
+
+> **Important:** `PROTOCOL_HEADER`, `HOST_HEADER`, `PORT_HEADER`, and `ADDRESS_HEADER` are trusted verbatim by default, and only from a listed peer once `TRUSTED_PROXIES` is set. Only set these when running behind a reverse proxy that overwrites the corresponding headers on every request and rejects unrecognized host names. If the server is directly internet-facing, clients can spoof these values. When in doubt, use a fixed `ORIGIN` instead.
 
 ### Forward the public origin
 

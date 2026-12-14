@@ -139,11 +139,11 @@ node build
 # Custom port
 PORT=8080 node build
 
-# Behind nginx
-ORIGIN=https://example.com node build
+# Behind nginx (single host)
+HOST=127.0.0.1 ORIGIN=https://example.com ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build
 
-# Behind a proxy with forwarded headers
-PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=x-forwarded-host ADDRESS_HEADER=x-forwarded-for node build
+# Behind a proxy serving multiple host names (proxy must refuse unknown hosts)
+HOST=127.0.0.1 PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=x-forwarded-host ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build
 
 # Native TLS
 SSL_CERT=./cert.pem SSL_KEY=./key.pem node build

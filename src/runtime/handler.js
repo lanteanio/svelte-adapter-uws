@@ -2295,7 +2295,7 @@ if (WS_ENABLED) {
 								'`upgradeRateLimit` becomes a single GLOBAL cap (also true for the ' +
 								'plugins/ratelimit per-message limiter, which keys on the same address). ' +
 								'Restore real client IPs with one of:\n' +
-								`  ${ENV_PREFIX}ADDRESS_HEADER=x-forwarded-for (+ ${ENV_PREFIX}XFF_DEPTH for the trusted-proxy hop count)\n` +
+								`  ${ENV_PREFIX}ADDRESS_HEADER=x-forwarded-for ${ENV_PREFIX}TRUSTED_PROXIES=<proxy-ip> (+ ${ENV_PREFIX}XFF_DEPTH for the trusted-proxy hop count)\n` +
 								'  docker `userland-proxy: false` so iptables DNAT preserves the source IP\n' +
 								'  websocket.upgradeRateLimit: 0 to disable the per-IP limit if you throttle upstream\n' +
 								'  See: https://svti.me/upgrade-ratelimit-proxy'

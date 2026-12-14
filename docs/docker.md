@@ -41,7 +41,11 @@ With environment variables:
 docker run -p 3000:3000 \
   -e PORT=3000 \
   -e ORIGIN=https://example.com \
+  -e ADDRESS_HEADER=x-forwarded-for \
+  -e TRUSTED_PROXIES=172.17.0.1 \
   my-app
 ```
+
+Set `TRUSTED_PROXIES` to the address or CIDR of the proxy container or bridge gateway that connects to the app.
 
 > **Important:** Use Debian Trixie or Ubuntu 24.04+ based images (glibc >= 2.38). Bookworm-based images (`node:*-slim`, `node:*-bookworm`) ship glibc 2.36 which is too old for uWebSockets.js. Don't use Alpine either - uWebSockets.js binaries are compiled against glibc, not musl.

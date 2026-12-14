@@ -143,7 +143,7 @@ test('a mover at known coordinates paints in the mapped canvas region across the
 		// wider than the narrowest rung, so the page can be scrolled sideways.
 		const box = await canvas.evaluate((node) => {
 			const rect = node.getBoundingClientRect();
-			return { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width };
+			return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width };
 		});
 		expect(box.width, 'canvas must lay out').toBeGreaterThan(0);
 		// A region around the target and a far region that must stay blank; a

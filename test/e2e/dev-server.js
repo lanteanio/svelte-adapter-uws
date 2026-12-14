@@ -25,6 +25,7 @@ const server = await createServer({
 	configFile: path.join(fixtureDir, 'vite.config.js'),
 	root: fixtureDir,
 	server: {
+		host: '127.0.0.1',
 		port,
 		strictPort: true,
 		watch: { ignored: file => buildDirectories.has(path.relative(fixtureDir, file).split(path.sep)[0]) }

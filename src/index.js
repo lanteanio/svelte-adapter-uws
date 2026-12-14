@@ -792,12 +792,25 @@ export default function (opts = {}) {
 		name: 'adapter-uws',
 
 		// SvelteKit 3 places adapter plugins in the app's Vite configuration;
-		// SvelteKit 2 ignores this.
+		// SvelteKit 2 ignores this. Vite passes `isPreview` on ConfigEnv in
+		// `config()` (not on ResolvedConfig in `configResolved()`), so capture
+		// the mode there and reinforce it in `configurePreviewServer()`.
 		vite: {
-			plugins: [{ name: 'adapter-uws:root', configResolved(config) {
-				viteRoot = config.root;
-				devServer = config.command === 'serve' && config.isPreview !== true;
-			} }]
+			plugins: [{
+				name: 'adapter-uws:root',
+				config(_userConfig, env) {
+					devServer = env?.command === 'serve' && env?.isPreview !== true;
+				},
+				configResolved(config) {
+					viteRoot = config.root;
+					if (devServer === null) {
+						devServer = config.command === 'serve' && config.isPreview !== true;
+					}
+				},
+				configurePreviewServer() {
+					devServer = false;
+				}
+			}]
 		},
 
 		// The dev plugin reads the same environment namespace as the build.

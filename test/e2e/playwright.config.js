@@ -30,12 +30,12 @@ export default defineConfig({
 		{
 			name: 'dev',
 			testMatch: ['dev.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
-			use: { baseURL: `http://localhost:${DEV_PORT}` }
+			use: { baseURL: `http://127.0.0.1:${DEV_PORT}` }
 		},
 		{
 			name: 'prod',
 			testMatch: ['prod.spec.js', 'connection-lifecycle.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
-			use: { baseURL: `http://localhost:${PROD_PORT}` }
+			use: { baseURL: `http://127.0.0.1:${PROD_PORT}` }
 		},
 		{
 			// Owns its two at-capacity servers (built from the waiting fixture

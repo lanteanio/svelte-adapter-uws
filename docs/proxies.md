@@ -18,7 +18,8 @@ BODY_SIZE_LIMIT=20M node build
   checked against it.
 - `HOST=127.0.0.1` keeps visitors from going around the proxy. Use `0.0.0.0`
   when the proxy runs on another machine, and block the port from outside.
-- `TRUSTED_PROXIES` lists the addresses the proxy connects from. The visitor's
+- `TRUSTED_PROXIES` is the address the proxy connects from, so for a proxy in
+  its own container it is that container's address or network. The visitor's
   address is read from `X-Forwarded-For` only on those connections.
 - `BODY_SIZE_LIMIT` is the largest request body the app accepts. The default is
   512 KB. Where the proxy has a limit of its own, the block sets it to match.
@@ -66,6 +67,19 @@ server {
 
 `proxy_http_version 1.1` is required. nginx before 1.29.7 speaks HTTP/1.0 to the
 app otherwise, and the app refuses every request.
+
+If one app serves multiple public host names with `HOST_HEADER=x-forwarded-host`,
+add `proxy_set_header X-Forwarded-Host $host;` to each location and reject every
+other host name with a `default_server` block that returns `444`:
+
+```nginx
+server {
+    listen 443 ssl default_server;
+    ssl_certificate     /etc/ssl/example.com/cert.pem;
+    ssl_certificate_key /etc/ssl/example.com/key.pem;
+    return 444;
+}
+```
 
 Put the block in its own file under `/etc/nginx/conf.d/`.
 
@@ -128,6 +142,12 @@ backend app
 
 HAProxy reads the certificate and the private key from one file. Create it with
 `cat cert.pem key.pem > example.com.pem`.
+
+If you enable active health checks (`option httpchk`), send HTTP/1.1 with a
+`Host` header (for example `option httpchk` together with
+`http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`).
+HAProxy's bare `option httpchk` defaults to HTTP/1.0, which uWebSockets.js
+20.72 refuses with `400`.
 
 `timeout server` also limits how long a streamed response may stay silent.
 

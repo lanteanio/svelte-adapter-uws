@@ -38,6 +38,7 @@ describeUWS('prefixed upgrade rate-limit warnings on the built runtime', () => {
 		const messages = warn.mock.calls.map(([message]) => String(message)).filter(message => message.includes('while TEST_PROXY_ADDRESS_HEADER is unset'));
 		expect(messages).toHaveLength(1);
 		expect(messages[0]).toContain('TEST_PROXY_ADDRESS_HEADER=x-forwarded-for');
+		expect(messages[0]).toContain('TEST_PROXY_TRUSTED_PROXIES=');
 		expect(messages[0]).toContain('TEST_PROXY_XFF_DEPTH for the trusted-proxy hop count');
 	});
 });

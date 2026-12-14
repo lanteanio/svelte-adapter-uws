@@ -127,9 +127,12 @@ window.fetch('/api/notify', {
 ```
 
 Before deploying, restrict who can publish to the endpoint and subscribe
-to notifications. Behind a TLS proxy, set `ORIGIN` to the public
-HTTPS origin. With native TLS, supply both `SSL_CERT` and `SSL_KEY`. You can
-also authenticate the connection in an [`upgrade()` hook](./authentication.md#authentication).
+to notifications. Behind a TLS proxy, set `ORIGIN` to the public HTTPS origin
+together with `ADDRESS_HEADER=x-forwarded-for` and `TRUSTED_PROXIES` (set to
+the proxy's address or container network; see the [proxy guide](./proxies.md))
+so visitors do not share one upgrade rate-limit bucket. With native TLS, supply
+both `SSL_CERT` and `SSL_KEY`. You can also authenticate the connection in an
+[`upgrade()` hook](./authentication.md#authentication).
 
 ---
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
@@ -49,12 +50,19 @@ describe('SvelteKit platform emulation', () => {
 		expect(() => app.emulate().platform(details).publish).toThrow('uws()');
 	});
 
-	it('takes the mode from Vite where SvelteKit installs the adapter plugin', () => {
+	it('takes the mode from Vite ConfigEnv where SvelteKit installs the adapter plugin', () => {
 		vi.stubGlobal('__uws_dev_platform', undefined);
 		const details = { config: {}, prerender: false };
-		for (const [config, hint] of [[{ command: 'serve' }, true], [{ command: 'serve', isPreview: true }, false], [{ command: 'build' }, false]]) {
+		for (const [env, hint] of [
+			[{ command: 'serve', isPreview: false }, true],
+			[{ command: 'serve', isPreview: true }, false],
+			[{ command: 'build', isPreview: false }, false]
+		]) {
 			const app = adapter({ websocket: true });
-			app.vite.plugins[0].configResolved({ root: process.cwd(), ...config });
+			const plugin = app.vite.plugins[0];
+			plugin.config({}, env);
+			// Real Vite ResolvedConfig does not carry `isPreview`.
+			plugin.configResolved({ root: process.cwd(), command: env.command });
 			vi.stubGlobal('__SVELTEKIT_TRACK__', hint ? undefined : () => {});
 			const platform = app.emulate().platform(details);
 			if (hint) expect(() => platform.publish).toThrow('uws()');
@@ -157,4 +165,114 @@ describe('adapter configuration fallback', () => {
 	it.each([undefined, '', 'APP_'])('accepts string prefixes and the default %#', envPrefix => {
 		expect(adapter({ envPrefix }).envPrefix).toBe(envPrefix ?? '');
 	});
+});
+
+const kit3Dir = resolve('test/fixtures/kit3');
+const kit3ViteCli = join(kit3Dir, 'node_modules/vite/bin/vite.js');
+
+/**
+ * Start `vite preview` as a child process with the target project's own Vite
+ * binary and resolve once it prints its bound `127.0.0.1:<port>` URL.
+ * @param {string} viteCli
+ * @param {string} cwd
+ */
+function startVitePreview(viteCli, cwd) {
+	return new Promise((resolveStart, rejectStart) => {
+		const proc = spawn(process.execPath, [viteCli, 'preview', '--host', '127.0.0.1', '--port', '0', '--strictPort=false'], {
+			cwd,
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+		let out = '';
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (!settled) {
+				settled = true;
+				proc.kill();
+				rejectStart(new Error('vite preview timed out:\n' + out));
+			}
+		}, 30_000);
+		const onChunk = (chunk) => {
+			out += chunk.toString();
+			const clean = out.replace(/\x1b\[[0-9;]*m/g, '');
+			const m = clean.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+			if (m && !settled) {
+				settled = true;
+				clearTimeout(timer);
+				resolveStart({ url: m[0], close: () => new Promise((r) => { proc.once('exit', () => r()); proc.kill(); }) });
+			}
+		};
+		proc.stdout.on('data', onChunk);
+		proc.stderr.on('data', onChunk);
+		proc.once('exit', (code) => {
+			if (!settled) {
+				settled = true;
+				clearTimeout(timer);
+				rejectStart(new Error(`vite preview exited ${code}:\n${out}`));
+			}
+		});
+	});
+}
+
+describe.skipIf(!existsSync(kit3ViteCli))('real SvelteKit 3 prerender and preview without the Vite plugin', () => {
+	it('builds and prerenders a Kit 3 page reading event.platform?.requestId without uws(), and serves it in vite preview', async () => {
+		const appDir = mkdtempSync(join(kit3Dir, '.tmp-prerender-'));
+		/** @type {{ url: string, close: () => Promise<void> } | null} */
+		let previewServer = null;
+		try {
+			mkdirSync(join(appDir, 'src', 'routes', 'dynamic'), { recursive: true });
+			writeFileSync(join(appDir, 'package.json'), JSON.stringify({ type: 'module' }));
+			writeFileSync(
+				join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`import adapter from 'svelte-adapter-uws';\n` +
+				`export default { plugins: [sveltekit({ adapter: adapter({ out: 'build', websocket: true }) })] };\n`
+			);
+			writeFileSync(
+				join(appDir, 'src', 'app.html'),
+				'<!doctype html><html><head>%sveltekit.head%</head><body>%sveltekit.body%</body></html>\n'
+			);
+			writeFileSync(
+				join(appDir, 'src', 'hooks.server.js'),
+				'export async function handle({ event, resolve }) {\n' +
+				'\tevent.locals.rid = event.platform?.requestId ?? "none";\n' +
+				'\treturn resolve(event);\n' +
+				'}\n'
+			);
+			writeFileSync(join(appDir, 'src', 'routes', '+page.js'), 'export const prerender = true;\n');
+			writeFileSync(
+				join(appDir, 'src', 'routes', '+page.server.js'),
+				'export function load({ locals }) { return { rid: locals.rid }; }\n'
+			);
+			writeFileSync(
+				join(appDir, 'src', 'routes', '+page.svelte'),
+				'<script>let { data } = $props();</script><p id="rid">{data.rid}</p>\n'
+			);
+			writeFileSync(
+				join(appDir, 'src', 'routes', 'dynamic', '+page.server.js'),
+				'export function load({ locals }) { return { rid: locals.rid }; }\n'
+			);
+			writeFileSync(
+				join(appDir, 'src', 'routes', 'dynamic', '+page.svelte'),
+				'<script>let { data } = $props();</script><p id="dyn">{data.rid}</p>\n'
+			);
+
+			execFileSync(process.execPath, [kit3ViteCli, 'build'], {
+				cwd: appDir,
+				stdio: 'pipe',
+				timeout: 120_000
+			});
+
+			const prerenderedHtml = join(appDir, 'build', 'prerendered', 'index.html');
+			expect(existsSync(prerenderedHtml)).toBe(true);
+			expect(readFileSync(prerenderedHtml, 'utf8')).toContain('<p id="rid">none</p>');
+
+			previewServer = await startVitePreview(kit3ViteCli, appDir);
+			const dynRes = await fetch(`${previewServer.url}/dynamic`);
+			expect(dynRes.status).toBe(200);
+			expect(await dynRes.text()).toContain('<p id="dyn">none</p>');
+		} finally {
+			if (previewServer) await previewServer.close();
+			rmSync(appDir, { recursive: true, force: true });
+		}
+	}, 180_000);
 });

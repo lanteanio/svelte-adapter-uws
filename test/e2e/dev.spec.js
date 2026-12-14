@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 import { startBrowserCoverage, stopBrowserCoverage } from './browser-coverage.js';
 import { DEV_PORT } from './ports.js';
 
-const WS_URL = `ws://localhost:${DEV_PORT}/ws`;
+const WS_URL = `ws://127.0.0.1:${DEV_PORT}/ws`;
 
 // - Helpers ------------------------------------------------------------------
 

@@ -70,7 +70,7 @@ function startVariantServer(port, buildDir) {
 			if (!resolved) { resolved = true; proc.kill(); reject(new Error('variant server start timeout\n' + output)); }
 		}, 30000);
 		const check = () => {
-			if (!resolved && (output.includes('Listening on') || output.includes('localhost:'))) {
+			if (!resolved && (output.includes('Listening on') || output.includes('127.0.0.1:') || output.includes('localhost:'))) {
 				resolved = true;
 				clearTimeout(timer);
 				resolve(proc);

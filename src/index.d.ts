@@ -169,8 +169,10 @@ export interface AdapterOptions {
 	/**
 	 * Liveness probe path. Reports `200` whenever the process is up, including
 	 * during a graceful drain - so a liveness probe never restarts a draining
-	 * instance mid-shutdown. Answers GET and HEAD (HAProxy's `httpchk` and most
-	 * uptime monitors probe with HEAD). Set to `false` to disable.
+	 * instance mid-shutdown. Answers GET and HEAD (uptime monitors and HAProxy
+	 * `option httpchk` probe with HEAD or GET; configure HAProxy checks to send
+	 * HTTP/1.1 with a `Host` header since uWebSockets.js 20.72 refuses HTTP/1.0
+	 * with `400`). Set to `false` to disable.
 	 * @default '/healthz'
 	 */
 	healthCheckPath?: string | false;
@@ -186,7 +188,8 @@ export interface AdapterOptions {
 	 * difference between an instance still booting and one going away. Keep it
 	 * separate from `healthCheckPath` (a readiness `503` must not trip a liveness
 	 * probe into a restart). Must differ from `healthCheckPath`. Answers GET and
-	 * HEAD with the same status. Set to `false` to disable.
+	 * HEAD with the same status (send HTTP/1.1 with a `Host` header from HAProxy
+	 * `option httpchk`). Set to `false` to disable.
 	 * @default '/readyz'
 	 */
 	readinessCheckPath?: string | false;
