@@ -3,7 +3,7 @@ import { readResponseBytes } from './response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { HANDSHAKE_OWNED_HEADER_NAMES, isUpgradeResponse } from '../utils/upgrade-headers.js';
 
-const handshakeOwned = new Set(HANDSHAKE_OWNED_HEADER_NAMES);
+const handshakeOwned = /* @__PURE__ */ new Set(HANDSHAKE_OWNED_HEADER_NAMES);
 const tagOf = (/** @type {unknown} */ value) => Object.prototype.toString.call(value);
 
 /**

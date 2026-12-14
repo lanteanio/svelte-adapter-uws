@@ -6770,7 +6770,7 @@ export default function uws(options = {}) {
 				ws.on('close', closeConnection);
 			});
 
-			advertiseReplayAuthority(state);
+			if (!state.closed) advertiseReplayAuthority(state);
 			console.log(`[adapter-uws] Dev WebSocket endpoint at ${wsPath}`);
 			if (wsPath !== '/ws') {
 				console.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);

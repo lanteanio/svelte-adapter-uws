@@ -899,6 +899,14 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 				const wsB = epochSockets[0];
 				closeInEpoch = true;
 				expect(() => s2.platform.publishWire('val-walk', 'ok', { n: 5 }, alwaysBinWalk, { excludeWs: wsB })).not.toThrow();
+
+				// 0 subscribers with excludeWs and no capable clients skips JSON serialization cleanly.
+				let zeroCapJsonCalls = 0;
+				const zeroCapPayload = { n: 6 };
+				Object.defineProperty(zeroCapPayload, 'toJSON', { value() { zeroCapJsonCalls++; return { n: 6 }; } });
+				const unadvertisedCodec = { capability: 'test.unadvertised-exclude:1', schemaVersion: 1, encode: () => Uint8Array.of(9) };
+				expect(s2.platform.publishWire('empty-exclude-topic', 'ok', zeroCapPayload, unadvertisedCodec, { excludeWs: wsB })).toBe(false);
+				expect(zeroCapJsonCalls).toBe(0);
 				pB.client.close();
 				pC.client.close();
 				pA.client.close();

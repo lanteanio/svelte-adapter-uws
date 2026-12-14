@@ -320,6 +320,24 @@ describeUWS('wire-subscribe authorization', () => {
 
 		ws.close();
 	});
+
+	it('does not duplicate a topic across inline early-wire slots when slot 0 is cleared before re-subscribing slot 1', async () => {
+		const { addWireSubscription, confirmServerGrant, recheckWireSubscriptions, WS_SUBSCRIPTIONS } = await import('../src/runtime/utils/ws-symbols.js');
+		const subs = new Set();
+		addWireSubscription(subs, 'topic:a', 1, false);
+		addWireSubscription(subs, 'topic:b', 2, false);
+		// Clear slot 0 via server grant, then remove topic:b directly and re-subscribe it via wire.
+		confirmServerGrant(subs, 'topic:a');
+		subs.delete('topic:b');
+		addWireSubscription(subs, 'topic:b', 3, false);
+		// A subsequent server grant for topic:b must clear the single slot, not leave a duplicate behind.
+		confirmServerGrant(subs, 'topic:b');
+		const denied = [];
+		const fakeWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }) };
+		recheckWireSubscriptions(fakeWs, false, (t) => subs.delete(t), (t, ref) => denied.push({ t, ref }));
+		expect(denied).toEqual([]);
+		expect(subs.has('topic:b')).toBe(true);
+	});
 });
 
 function waitForAckTopic(frames, ref, topic) {

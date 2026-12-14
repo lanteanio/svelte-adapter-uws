@@ -8,6 +8,7 @@ import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
+import { releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
@@ -679,6 +680,7 @@ export async function shutdown(ctx) {
 	// Accepting stops here, not when readiness flipped - the two are separate
 	// states and the window between them is the whole point of the drain delay.
 	setLifecycleState('closed');
+	releaseAdvertisedReplayAuthority(platform);
 	stopPressureSampling();
 	// Close the posture export socket (no-op when never configured) so the
 	// socket file does not outlive the process and consumers see a clean EOF.
@@ -741,6 +743,7 @@ let appClosed = false;
 export function forceCloseApp() {
 	if (appClosed) return;
 	appClosed = true;
+	releaseAdvertisedReplayAuthority(platform);
 	for (const ws of wsConnections) clearPendingClose(ws);
 	for (const ws of failedOpenPendingCloses) clearPendingClose(ws);
 	failedOpenPendingCloses.clear();

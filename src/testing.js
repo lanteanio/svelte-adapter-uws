@@ -2337,7 +2337,7 @@ export async function createTestServer(input = {}) {
 				let needEnvelope = true;
 				if (prepared !== null) {
 					needEnvelope = false;
-				} else if (preparedBody == null && !relayed && resumeBuffersT.size === 0 && capCountsT.has(wire.capability)) {
+				} else if (preparedBody == null && !relayed && resumeBuffersT.size === 0) {
 					if (!wire.state) {
 						if (payload != null) {
 							if (shared) {
@@ -2347,20 +2347,24 @@ export async function createTestServer(input = {}) {
 								} else if (app.numSubscribers(topic) === 0) {
 									needEnvelope = false;
 								}
+							} else if (app.numSubscribers(topic) === 0) {
+								needEnvelope = false;
 							} else {
 								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
 								if (promoted !== undefined && promoted.capability === wire.capability) {
 									needEnvelope = hasPoisonedWireCapT(wire.capability) || sharedWireIds.jsonRefs(topic) > 0;
-								} else if (app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size)) {
+								} else if (capCountsT.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
 									needEnvelope = false;
 								}
 							}
 						}
-					} else if (!isRelay && !statefulDeclined && !egressAccountT.bytesEnabled) {
-						statefulJson = statefulWireData(data);
-						needEnvelope = false;
-					} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
-						needEnvelope = false;
+					} else if (capCountsT.has(wire.capability)) {
+						if (!isRelay && !statefulDeclined && !egressAccountT.bytesEnabled) {
+							statefulJson = statefulWireData(data);
+							needEnvelope = false;
+						} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
+							needEnvelope = false;
+						}
 					}
 				}
 				// Serialized before the stamp when the JSON form is needed, as production.
@@ -2754,7 +2758,7 @@ export async function createTestServer(input = {}) {
 						const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 						const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 						let skipBody = false;
-						if (batchCanSkip && encodedPayload != null && capCountsT.has(wire.capability)) {
+						if (batchCanSkip && encodedPayload != null) {
 							if (entryShared) {
 								const entry = prepareSharedTopicT(topic, wire.capability, mayPromote);
 								if (entry !== undefined) {
@@ -2762,12 +2766,14 @@ export async function createTestServer(input = {}) {
 								} else {
 									skipBody = app.numSubscribers(topic) === 0;
 								}
+							} else if (app.numSubscribers(topic) === 0) {
+								skipBody = true;
 							} else {
 								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
 								if (promoted !== undefined && promoted.capability === wire.capability) {
 									skipBody = !hasPoisonedWireCapT(wire.capability) && sharedWireIds.jsonRefs(topic) === 0;
 								} else {
-									skipBody = app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size);
+									skipBody = capCountsT.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size;
 								}
 							}
 						}

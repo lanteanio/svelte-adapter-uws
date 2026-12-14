@@ -665,8 +665,11 @@ export const platform = {
 	 * form, so a value with no JSON form throws then with no seq, watermark or
 	 * frame left behind. Only a stateless codec that encoded the value can skip
 	 * it, and only when nothing relays the frame or holds it for a resuming
-	 * client and either the topic is a promoted shared topic with no JSON reader
-	 * or every live connection decodes this capability. A stateful codec always
+	 * client and either the topic has no local subscriber, the topic is a
+	 * promoted shared topic with no JSON reader (and, when `excludeWs` is set,
+	 * no connection degraded to JSON for this capability), or every live
+	 * connection decodes this capability and none is degraded to JSON. A stateful
+	 * codec always
 	 * serializes first, since any connection's encode may decline to JSON during
 	 * the walk. A connection that needs the JSON form only after the stamp is
 	 * skipped when there is none, and reported as
@@ -800,7 +803,7 @@ export const platform = {
 			let needEnvelope = true;
 			if (prepared !== null) {
 				needEnvelope = false;
-			} else if (preparedBody == null && !relayed && resumeBuffers.size === 0 && capCounts.has(wire.capability)) {
+			} else if (preparedBody == null && !relayed && resumeBuffers.size === 0) {
 				if (!wire.state) {
 					if (payload != null) {
 						if (shared) {
@@ -810,20 +813,24 @@ export const platform = {
 							} else if (app.numSubscribers(topic) === 0) {
 								needEnvelope = false;
 							}
+						} else if (app.numSubscribers(topic) === 0) {
+							needEnvelope = false;
 						} else {
 							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
 							if (promoted !== undefined && promoted.capability === wire.capability) {
 								needEnvelope = hasPoisonedWireCap(wire.capability) || sharedJsonCohortRefs(topic) > 0;
-							} else if (app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size)) {
+							} else if (capCounts.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
 								needEnvelope = false;
 							}
 						}
 					}
-				} else if (!isRelay && !statefulDeclined && !egressGate.bytesArmed) {
-					statefulJson = statefulWireData(data);
-					needEnvelope = false;
-				} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
-					needEnvelope = false;
+				} else if (capCounts.has(wire.capability)) {
+					if (!isRelay && !statefulDeclined && !egressGate.bytesArmed) {
+						statefulJson = statefulWireData(data);
+						needEnvelope = false;
+					} else if (isRelay && !statefulDeclined && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
+						needEnvelope = false;
+					}
 				}
 			}
 			// Serialize before stamping when the JSON form is needed: a value
@@ -1429,7 +1436,7 @@ export const platform = {
 					const encodedPayload = encodes ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const entryShared = wire.shared && !excludes[i] && sharedPreparedExclude === null;
 					let skipBody = false;
-					if (batchCanSkip && encodedPayload != null && capCounts.has(wire.capability)) {
+					if (batchCanSkip && encodedPayload != null) {
 						if (entryShared) {
 							const entry = prepareSharedTopic(topic, wire.capability, mayPromote);
 							if (entry !== undefined) {
@@ -1437,12 +1444,14 @@ export const platform = {
 							} else {
 								skipBody = app.numSubscribers(topic) === 0;
 							}
+						} else if (app.numSubscribers(topic) === 0) {
+							skipBody = true;
 						} else {
 							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
 							if (promoted !== undefined && promoted.capability === wire.capability) {
 								skipBody = !hasPoisonedWireCap(wire.capability) && sharedJsonCohortRefs(topic) === 0;
 							} else {
-								skipBody = app.numSubscribers(topic) === 0 || (wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size);
+								skipBody = capCounts.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size;
 							}
 						}
 					}
@@ -3824,10 +3833,8 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
-					if (i > 0) {
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || !subs.has(topic)) continue;
-					}
+					const subs = ud[WS_SUBSCRIPTIONS];
+					if (!subs || !subs.has(topic)) continue;
 					try {
 						const result = deliveryAuthorization.armed
 							? deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache)

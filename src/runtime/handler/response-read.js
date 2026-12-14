@@ -59,7 +59,7 @@ export async function readReady(reader, allowance) {
 // Chunks below this size are copied together, so a body written in many small
 // pieces costs its bytes and not one object for each piece.
 const SMALL_CHUNK = 1024;
-const BLOCK_SIZE = 16 * 1024;
+const BLOCK_SIZE = 16384;
 
 /** Chunks read ahead of the response, in order. */
 class ReadyChunks {

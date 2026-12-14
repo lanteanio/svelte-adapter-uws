@@ -832,10 +832,14 @@ export function addWireSubscription(subs, topic, ref, armed) {
 		subs[EARLY_WIRE] = { t0: topic, r0: ref, t1: undefined, r1: undefined, map: null };
 	} else if (early.map !== null) {
 		early.map.set(topic, ref);
-	} else if (early.t0 === undefined || early.t0 === topic) {
+	} else if (early.t0 === topic) {
+		early.r0 = ref;
+	} else if (early.t1 === topic) {
+		early.r1 = ref;
+	} else if (early.t0 === undefined) {
 		early.t0 = topic;
 		early.r0 = ref;
-	} else if (early.t1 === undefined || early.t1 === topic) {
+	} else if (early.t1 === undefined) {
 		early.t1 = topic;
 		early.r1 = ref;
 	} else {

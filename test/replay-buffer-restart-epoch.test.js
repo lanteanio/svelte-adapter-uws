@@ -842,4 +842,39 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(third, platform, cold, 1);
 		expect(third.currentEpoch(cold)).toBe(coldEpoch);
 	});
+
+	it('isolates in-flight reservations across unrelated platforms and releases failed first-publish records after rotation', async () => {
+		const { WS_REPLAY_AUTHORITY } = await import('../src/runtime/utils/epoch.js');
+		const server = await createTestServer({ handler: {} });
+		try {
+			// 1. Nested publish on an unrelated plain platform must NOT supersede an outer server reservation.
+			const topic = topicName('scope-isolate');
+			const outer = createReplay({ size: 10 });
+			const nested = createReplay({ size: 10 });
+			const plainPlatform = { publish() { return true; } };
+			const wrappedServer = Object.create(server.platform);
+			wrappedServer.publish = function (t, e, d, opts) {
+				nested.publish(plainPlatform, t, 'inner', { x: 1 });
+				return server.platform.publish(t, e, d, opts);
+			};
+			const outcome = outer.publish(wrappedServer, topic, 'outer', { x: 2 });
+			expect(outcome.outcome).toBe('committed');
+			const outerEpoch = outer.currentEpoch(topic);
+			const replacement = createReplay({ size: 10 });
+			replacement.publish(server.platform, topic, 'after', { x: 3 });
+			expect(replacement.currentEpoch(topic)).not.toBe(outerEpoch);
+
+			// 2. Failed first publish rotates the platform epoch and leaves no dead ended delivery entry.
+			const failTopic = topicName('fail-first-release');
+			const failingBuf = createReplay({ size: 10 });
+			const throwingPlatform = Object.create(server.platform);
+			throwingPlatform.publish = function () { throw new Error('boom'); };
+			const failed = failingBuf.publish(throwingPlatform, failTopic, 'ev', { n: 1 });
+			expect(failed.outcome).toBe('indeterminate');
+			const authority = server.platform[WS_REPLAY_AUTHORITY];
+			expect(authority.deliveries.has(failTopic)).toBe(false);
+		} finally {
+			await server.close();
+		}
+	});
 });

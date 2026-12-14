@@ -3,8 +3,6 @@ import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet } from '../utils/subscripti
 const SUBSCRIPTIONS_SLOT = /* @__PURE__ */ Symbol.for('adapter-uws.ws.subscriptions');
 const REGISTRY_STATES_SLOT = /* @__PURE__ */ Symbol.for('adapter-uws.subscription-registry-states');
 const REGISTRY_SETTLED_STATE = 2;
-const setAdd = Set.prototype.add;
-const setDelete = Set.prototype.delete;
 
 // A topic maps to its members. One member is the common case (a topic per user,
 // a page nobody else has open), and a route change joins and leaves such a
@@ -39,6 +37,8 @@ const empty = /* @__PURE__ */ Object.freeze([]);
  * @param {Set<any>} connections
  */
 export function createSubscriberIndex(connections) {
+	const setAdd = Set.prototype.add;
+	const setDelete = Set.prototype.delete;
 	/** @type {Map<string, Room | any[]>} */
 	const rooms = new Map();
 	const registries = new WeakMap();

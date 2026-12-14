@@ -1,7 +1,7 @@
 import { ByteReader } from '../../runtime/wire.js';
 
 /** @type {(string | undefined)[]} */
-const recent = new Array(1024).fill(undefined);
+const recent = /* @__PURE__ */ (() => new Array(1024).fill(undefined))();
 
 /**
  * Entity states repeat the same few field names and labels in every frame.

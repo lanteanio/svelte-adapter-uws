@@ -910,7 +910,7 @@ export function completeEnvelope(prefix, data, seq, jitterMs, epoch) {
  * @param {number | null | undefined} [epoch]
  * @returns {string}
  */
-let _lastEpochNum = -1;
+let _lastEpochNum;
 let _lastEpochSuffix = '';
 let _lastEpochClosed = '';
 

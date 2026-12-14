@@ -49,7 +49,7 @@ const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 /** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
 
 // Custom platforms without a replay authority keep their delivery records here.
-const fallbackAuthority = createReplayAuthority(null);
+const fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);
 
 /** @returns {Authority | null} */
 function globalAuthority() {
@@ -101,7 +101,7 @@ function answeredFor(authority, topic, platform, failClosedEpoch = undefined) {
  * garbage-collected without calling `clear()`.
  * @type {FinalizationRegistry<Map<string, TopicState>>}
  */
-const abandonedBuffers = new FinalizationRegistry((heldTopics) => {
+const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) => {
 	try {
 		for (const [topic, state] of heldTopics) {
 			const delivery = state.delivery;
@@ -117,32 +117,63 @@ const abandonedBuffers = new FinalizationRegistry((heldTopics) => {
 // A synchronous platform callback can start a replacement buffer before
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
-/** @typedef {Delivery & { topic: string, previous: Reservation | null, superseded: boolean }} Reservation */
+/** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean }} Reservation */
 /** @type {Reservation | null} */
 let inFlight = null;
-/** @param {TopicState} state */
-function reserveDelivery(state) {
+/** @param {TopicState} state @param {any} platform */
+function reserveDelivery(state, platform) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
-	if (inFlight === null) return inFlight = state;
-	return inFlight = { topic: state.topic, epoch: state.epoch, seq: state.seq, previous: inFlight, superseded: false };
+	if (inFlight === null) {
+		state.platform = platform;
+		return inFlight = state;
+	}
+	return inFlight = {
+		topic: state.topic,
+		epoch: state.epoch,
+		seq: state.seq,
+		authority: state.authority,
+		platform,
+		previous: inFlight,
+		superseded: false
+	};
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
 	inFlight = current.previous;
 	current.previous = null;
+	current.platform = null;
 	if (current.superseded) current.superseded = false;
+}
+
+/**
+ * Whether an in-flight reservation shares an epoch scope with `(authority, platform)`.
+ * Built-in servers each own a distinct authority; custom or plain platforms
+ * only coordinate within the same platform instance.
+ * @param {Reservation} pending
+ * @param {Authority | null} authority
+ * @param {any} platform
+ */
+function sameReservationScope(pending, authority, platform) {
+	if (authority !== null && authority !== fallbackAuthority) {
+		if (pending.authority === authority) return true;
+	}
+	if (platform != null && pending.platform === platform) return true;
+	if (authority === fallbackAuthority && pending.authority === fallbackAuthority) {
+		return platform == null || pending.platform == null || pending.platform === platform;
+	}
+	return false;
 }
 
 /**
  * A nested send or rotation has taken over this topic. An outer send
  * finishing later must not restore its older generation.
- * @param {Reservation | null} pending @param {string} topic @param {number} epoch
+ * @param {Reservation | null} pending @param {string} topic @param {number} epoch @param {Authority | null} authority @param {any} platform
  */
-function supersedePending(pending, topic, epoch) {
+function supersedePending(pending, topic, epoch, authority, platform) {
 	for (; pending !== null; pending = pending.previous) {
-		if (pending.topic === topic && pending.epoch !== epoch) {
+		if (pending.topic === topic && pending.epoch !== epoch && sameReservationScope(pending, authority, platform)) {
 			pending.superseded = true;
 		}
 	}
@@ -218,9 +249,9 @@ function platformTopicEpoch(platform, topic) {
  * @param {number} firstSeq
  * @param {Authority | null} authority
  */
-function namesDeliveredSequence(topic, epoch, firstSeq, authority) {
+function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
 	for (let pending = inFlight; pending !== null; pending = pending.previous) {
-		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq) return true;
+		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
 }
@@ -711,13 +742,13 @@ export function createReplay(options = {}) {
 				} catch { /* fall back to local token */ }
 			}
 		}
-		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority)) {
+		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority, source)) {
 			epoch = undefined;
 		}
 		if (epoch === undefined) {
 			// Recheck our own vacant token too: replay() can advertise it to
 			// another buffer, which may have numbered this topic under it.
-			if (namesDeliveredSequence(topic, vacantEpoch, firstSeq, authority)) {
+			if (namesDeliveredSequence(topic, vacantEpoch, firstSeq, authority, source)) {
 				nextVacantEpoch(vacantEpoch);
 			}
 			return { epoch: vacantEpoch, authority };
@@ -771,7 +802,7 @@ export function createReplay(options = {}) {
 						}
 						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
 					}
-					supersedePending(inFlight, topic, epoch);
+					supersedePending(inFlight, topic, epoch, live.authority ?? authority, platform);
 				}
 				sync.call(platform, topic, epoch);
 				return true;
@@ -1004,7 +1035,9 @@ export function createReplay(options = {}) {
 
 	function notePublished(platform, state, seq, reservation) {
 		if (reservation.superseded) return;
-		if (reservation.previous !== null) supersedePending(reservation.previous, state.topic, state.epoch);
+		if (reservation.previous !== null) {
+			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
+		}
 		const skipLookup = resolvingEpochs.includes(state.topic);
 		// A clear during fan-out cannot retract the frame. Record the
 		// delivery and release it right away if the ring already retired,
@@ -1103,7 +1136,7 @@ export function createReplay(options = {}) {
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
-		const reservation = reserveDelivery(state);
+		const reservation = reserveDelivery(state, platform);
 		try {
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			notePublished(platform, state, seq, reservation);
@@ -1117,8 +1150,11 @@ export function createReplay(options = {}) {
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				state.retired = true;
-				invalidateUncertainCursor(platform, state, event, true, reservation);
+				try {
+					invalidateUncertainCursor(platform, state, event, true, reservation);
+				} finally {
+					state.retired = true;
+				}
 				if (state.delivery !== null) releaseStateDelivery(state, platform);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
@@ -1173,7 +1209,7 @@ export function createReplay(options = {}) {
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, previous: null, superseded: false, authority, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1212,7 +1248,7 @@ export function createReplay(options = {}) {
 			overwritten.event = event;
 			overwritten.data = snapshot;
 		}
-		const reservation = reserveDelivery(state);
+		const reservation = reserveDelivery(state, platform);
 		let result;
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
