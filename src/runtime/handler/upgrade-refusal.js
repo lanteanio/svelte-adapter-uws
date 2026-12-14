@@ -50,7 +50,7 @@ export async function readUpgradeRefusal(response, holder) {
 	const { status, headers: source } = response;
 	try {
 		assertResponseStatus(status);
-		if ((status === 204 || status === 205 || status === 304) && response.body !== null) {
+		if ((status === 204 || status === 205 || status === 304) && response.body != null) {
 			throw new TypeError(`Status ${status} must not include a response body`);
 		}
 	} catch (error) {

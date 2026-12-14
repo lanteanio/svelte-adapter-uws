@@ -561,10 +561,16 @@ export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegis
 		} else if (family.type === 'histogram' && targetState !== undefined) {
 			const targetFamily = targetState.families.get(name);
 			if (targetFamily === undefined || targetFamily.type !== 'histogram') continue;
+			const bucketsMatch = Array.isArray(targetFamily.buckets) &&
+				Array.isArray(family.buckets) &&
+				targetFamily.buckets.length === family.buckets.length &&
+				targetFamily.buckets.every((b, i) => b === family.buckets[i]);
+			if (!bucketsMatch) continue;
 			for (const [key, entry] of family.series) {
 				if (entry.histogram.count <= 0) continue;
 				const dst = targetFamily.series.get(key);
 				if (dst === undefined) {
+					if (targetFamily.series.size >= MAX_REGISTRY_SERIES_PER_FAMILY) continue;
 					targetFamily.series.set(key, {
 						labels: { ...entry.labels },
 						histogram: {

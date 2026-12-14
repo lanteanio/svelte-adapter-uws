@@ -2385,7 +2385,7 @@ export async function createTestServer(input = {}) {
 							compress: msgCompress[i]
 						};
 						rememberPreparedBody(entryOpts, bodies[i]);
-						builtinDeliverReceived.call(platform, msgTopics[i], msgEvents[i], m.data, entryOpts);
+						builtinDeliverReceived.call(this, msgTopics[i], msgEvents[i], m.data, entryOpts);
 					}
 					return;
 				}

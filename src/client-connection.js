@@ -1175,8 +1175,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// one extra integer compare; the reported figure is real bytes.
 				if (typeof rawEvent.data === 'string') {
 					const units = rawEvent.data.length;
-					if (units > 1048576 || (units * 3 > 1048576 && utf8ByteLength(rawEvent.data) > 1048576)) {
-						warn('message too large:', utf8ByteLength(rawEvent.data));
+					let bytes;
+					if (units > 1048576 || (units * 3 > 1048576 && (bytes = utf8ByteLength(rawEvent.data)) > 1048576)) {
+						if (debug) warn('message too large:', bytes ?? utf8ByteLength(rawEvent.data));
 						return;
 					}
 				}
@@ -1527,7 +1528,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function send(data) {
 		const sock = ws;
 		if (sock && sock.readyState === SOCKET_OPEN) {
-			log('send ->', data);
+			if (debug) log('send ->', data);
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
 			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
@@ -1572,7 +1573,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function sendQueued(data) {
 		const serialized = serializeForSend(data);
 		if (ws?.readyState === SOCKET_OPEN) {
-			log('send ->', data);
+			if (debug) log('send ->', data);
 			plane?.flush();
 			ws.send(serialized);
 		} else {
@@ -1580,7 +1581,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				console.warn('[ws] queue full (' + MAX_QUEUE_SIZE + '), dropping oldest message\n  See: https://svti.me/client-queue');
 				sendQueue.shift();
 			}
-			log('queued ->', data);
+			if (debug) log('queued ->', data);
 			sendQueue.push(serialized);
 		}
 	}

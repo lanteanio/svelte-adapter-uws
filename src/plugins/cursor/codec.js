@@ -165,13 +165,9 @@ export const CURSOR_MOVE_SCHEMA_VERSION = 1;
 const CURSOR_MOVE_PAYLOAD_BYTES = 16;
 
 /**
- * True when `d` is a plain `{ x, y }` object whose own enumerable properties
- * are exactly `x` and `y` with finite JS numbers, no non-plain prototype, and
- * no `toJSON` hook. Only this shape rides the compact `cursor.move:1` binary
- * uplink; anything richer (extra fields, non-finite numbers, custom prototypes,
- * non-objects) falls back to the JSON `{ type: 'cursor', topic, data }` frame.
+ * Read a plain finite `{ x, y }` pair once, returning `[x, y]` or `null`.
  * @param {unknown} d
- * @returns {d is { x: number, y: number }}
+ * @returns {[number, number] | null}
  */
 function readPlainXY(d) {
 	if (d === null || typeof d !== 'object') return null;
@@ -188,6 +184,15 @@ function readPlainXY(d) {
 	return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y) ? [x, y] : null;
 }
 
+/**
+ * True when `d` is a plain `{ x, y }` object whose own enumerable properties
+ * are exactly `x` and `y` with finite JS numbers, no non-plain prototype, and
+ * no `toJSON` hook. Only this shape rides the compact `cursor.move:1` binary
+ * uplink; anything richer (extra fields, non-finite numbers, custom prototypes,
+ * non-objects) falls back to the JSON `{ type: 'cursor', topic, data }` frame.
+ * @param {unknown} d
+ * @returns {d is { x: number, y: number }}
+ */
 export function isPlainXY(d) {
 	return readPlainXY(d) !== null;
 }
