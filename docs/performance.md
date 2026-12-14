@@ -89,7 +89,7 @@ and use the deterministic I/O budgets above for merge-blocking operation counts.
 The adapter applies several allocation and caching strategies to stay off the GC's radar on the hot path:
 
 - **Request state pooling** - SSR requests need a `{ aborted: false }` state object. Instead of allocating one per request, the adapter maintains a pool of up to 256 reusable state objects, reducing that allocation source under sustained load.
-- **Envelope prefix cache** - `platform.publish()` and `platform.send()` wrap data in a `{"topic":"...","event":"...","data":...}` envelope. The worker caches up to 4,096 topic and event pairs. At capacity, it builds uncached prefixes on demand. Every 60 seconds a full cache releases half its entries, starting with the oldest event.
+- **Envelope prefix cache** - `platform.publish()` and `platform.send()` wrap data in a `{"topic":"...","event":"...","data":...}` envelope. The worker caches up to 8,192 topic and event pairs. At capacity, misses are built on demand while a single-slot doorkeeper admits any miss that repeats within 128 misses (plus one periodic slot every 8,192 misses), evicting the oldest pair so newly hot topics enter without one-shot traffic thrashing the cache. Every 60 seconds a full cache releases half its entries, starting with the oldest event.
 
 ## Streamed response bodies
 
