@@ -44,7 +44,7 @@ class MockWebSocket {
 
 globalThis.WebSocket = /** @type {any} */ (MockWebSocket);
 
-const winHandlers = { offline: new Set(), online: new Set(), pagehide: new Set(), pageshow: new Set() };
+const winHandlers = { offline: new Set(), online: new Set(), pagehide: new Set(), pageshow: new Set(), beforeunload: new Set() };
 globalThis.window = /** @type {any} */ ({
 	location: { protocol: 'http:', host: 'localhost:5173' },
 	addEventListener(evt, fn) { winHandlers[evt]?.add(fn); },
@@ -56,7 +56,7 @@ globalThis.document = /** @type {any} */ ({
 	addEventListener(evt, fn) { docHandlers[evt]?.add(fn); },
 	removeEventListener(evt, fn) { docHandlers[evt]?.delete(fn); }
 });
-const fireWindow = (evt) => { for (const fn of [...winHandlers[evt]]) fn(); };
+const fireWindow = (evt, arg) => { for (const fn of [...winHandlers[evt]]) fn(arg); };
 const fireDocument = (evt) => { for (const fn of [...docHandlers[evt]]) fn(); };
 
 const clientModule = await import('../src/client.js');
@@ -308,11 +308,77 @@ describe('client resilience', () => {
 		it('detaches the page lifecycle listeners on close()', async () => {
 			const { conn } = await open();
 			expect(winHandlers.pagehide.size).toBe(1);
+			expect(winHandlers.beforeunload.size).toBe(1);
 			expect(docHandlers.resume.size).toBe(1);
 			conn.close();
 			expect(winHandlers.pagehide.size).toBe(0);
 			expect(winHandlers.pageshow.size).toBe(0);
+			expect(winHandlers.beforeunload.size).toBe(0);
 			expect(docHandlers.resume.size).toBe(0);
+		});
+
+		it('reconnects quickly (50-250ms) on beforeunload + empty-reason 1001 without advancing backoff', async () => {
+			const { ws } = await open();
+			let prevented = false;
+			const ev = { preventDefault() { prevented = true; }, returnValue: undefined };
+			draw = 0.5; // 50 + 0.5 * 200 = 150 ms
+			fireWindow('beforeunload', ev);
+			expect(prevented).toBe(false);
+			expect(ev.returnValue).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(10);
+			ws.close(1001, '');
+
+			// Not yet at 140 ms; reconnects at 150 ms.
+			await vi.advanceTimersByTimeAsync(140);
+			expect(MockWebSocket._last).toBe(ws);
+			await vi.advanceTimersByTimeAsync(15);
+			const ws2 = MockWebSocket._last;
+			expect(ws2).not.toBe(ws);
+
+			// If that fast attempt fails (even with another 1001 within 1s), normal backoff engages
+			// from attempt 0 (~3s base, not fast 50-250ms and not escalated to attempt 1).
+			draw = 0; // -25% jitter -> 2250 ms on attempt 0 (vs 4500 ms on attempt 1)
+			ws2.close(1001, '');
+			await vi.advanceTimersByTimeAsync(500);
+			expect(MockWebSocket._last).toBe(ws2);
+			await vi.advanceTimersByTimeAsync(1800);
+			expect(MockWebSocket._last).not.toBe(ws2);
+		});
+
+		it('keeps normal backoff for 1001 without recent beforeunload or with a non-empty reason', async () => {
+			// Plain 1001 without beforeunload (e.g. server or proxy restart): normal backoff.
+			{
+				const { ws } = await open();
+				draw = 0;
+				ws.close(1001, '');
+				await vi.advanceTimersByTimeAsync(500);
+				expect(MockWebSocket._last).toBe(ws);
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(MockWebSocket._last).not.toBe(ws);
+			}
+			// beforeunload + 1001 with non-empty reason: normal backoff.
+			{
+				const { ws } = await open();
+				draw = 0;
+				fireWindow('beforeunload');
+				ws.close(1001, 'Server shutting down');
+				await vi.advanceTimersByTimeAsync(500);
+				expect(MockWebSocket._last).toBe(ws);
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(MockWebSocket._last).not.toBe(ws);
+			}
+			// Stale beforeunload (> 1s before close): normal backoff.
+			{
+				const { ws } = await open();
+				draw = 0;
+				fireWindow('beforeunload');
+				await vi.advanceTimersByTimeAsync(1500);
+				ws.close(1001, '');
+				await vi.advanceTimersByTimeAsync(500);
+				expect(MockWebSocket._last).toBe(ws);
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(MockWebSocket._last).not.toBe(ws);
+			}
 		});
 	});
 

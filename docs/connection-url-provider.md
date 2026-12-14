@@ -151,9 +151,10 @@ Each invocation receives:
     the `revoked` store as usual.
   - By default (`refreshOnUnauthorized: false`), `4401` also stays strictly
     terminal per [PROTOCOL.md section 3.7](../PROTOCOL.md#37-errors). A server
-    signaling a refreshable grant expiry closes with retry-class `1013` (for
-    example `ws.end(1013, 'grant_expired')`), which invokes `resolveUrl` with
-    `lastCloseCode: 1013` and `lastCloseReason: 'grant_expired'`.
+    signaling a refreshable grant expiry closes with retry-class `4000` (for
+    example `ws.end(4000, 'grant_expired')`), which invokes `resolveUrl` with
+    `lastCloseCode: 4000` and `lastCloseReason: 'grant_expired'`. WebKit on
+    Linux reports close codes 1012 to 1014 as 1006 without a reason.
   - Deployments whose server closes an expired grant with `4401` while
     reserving `4403` for permanent revocation can opt in with
     `connect({ resolveUrl, refreshOnUnauthorized: true })`: `4401` then

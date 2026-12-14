@@ -468,7 +468,9 @@ The client handles several edge cases automatically, with no configuration requi
 
 **Page lifecycle**: when a browser tab resumes from background or a phone is unlocked, the client reconnects immediately instead of waiting for the backoff timer; browsers often close WebSocket connections silently when a tab is hidden.
 
-On `pagehide` it closes its socket normally (code 1000) and stops reconnecting, so the page can enter the back/forward cache instead of holding a socket the server will idle-drop, and on `pageshow` (or the page turning visible, should that come first) it reconnects at once with its resume offsets intact.
+On `pagehide` it closes its socket normally (code 1000) and stops reconnecting, and on `pageshow` (or the page turning visible, should that come first) it reconnects at once with its resume offsets intact. Chromium and WebKit keep the page in the back/forward cache and reconnect when it is shown again. Firefox closes the socket itself with code 1001 and loads the page again on Back, so anything the page held only in memory is gone.
+
+In Firefox, a plain link to a file download also drops the WebSocket with code 1001 right after `beforeunload`; the client reconnects after a short random delay (50 to 250 ms) when the page stays open, while any call already in flight rejects. Add the `download` attribute or `target="_blank"` to download links so Firefox keeps the connection open.
 
 A background page's timers run late or not at all, so whenever the page becomes visible, is unfrozen (`resume`) or comes back online, the client re-arms them against their real deadlines: an overdue reconnect runs now, and an open socket quiet for more than a few seconds is probed at once.
 

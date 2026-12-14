@@ -24,18 +24,32 @@ async function startProxy(targetPort) {
 		}
 		const upstream = net.connect(targetPort, '127.0.0.1');
 		upstream.on('error', () => client.destroy());
-		const pair = { client, upstream };
+		const pair = { client, upstream, isWs: false };
 		pairs.add(pair);
 		client.once('data', (chunk) => {
-			if (/\r\nupgrade: websocket\r\n/i.test(chunk.toString('latin1'))) {
+			const head = chunk.toString('latin1');
+			if (head.startsWith('GET /__e2e-download ')) {
+				upstream.destroy();
+				client.end(
+					'HTTP/1.1 200 OK\r\n' +
+					'Content-Type: text/plain\r\n' +
+					'Content-Disposition: attachment; filename="report.txt"\r\n' +
+					'Content-Length: 2\r\n' +
+					'Connection: close\r\n\r\nok'
+				);
+				return;
+			}
+			if (/\r\nupgrade: websocket\r\n/i.test(head)) {
+				pair.isWs = true;
 				const entry = { closed: false };
 				sockets.push(entry);
 				client.once('close', () => { entry.closed = true; });
 			}
+			upstream.write(chunk);
+			client.pipe(upstream);
 		});
 		client.on('close', () => { pairs.delete(pair); upstream.destroy(); });
 		upstream.on('close', () => client.destroy());
-		client.pipe(upstream);
 		upstream.pipe(client);
 	});
 	await new Promise((resolve, reject) => {
@@ -43,12 +57,17 @@ async function startProxy(targetPort) {
 		server.listen(0, '127.0.0.1', resolve);
 	});
 	return {
-		url: `http://localhost:${server.address().port}`,
+		url: `http://127.0.0.1:${server.address().port}`,
 		/** Every WebSocket the page opened, oldest first. */
 		sockets,
 		cut() {
 			reachable = false;
 			for (const { client, upstream } of pairs) { client.destroy(); upstream.destroy(); }
+		},
+		dropHttp() {
+			for (const pair of pairs) {
+				if (!pair.isWs) { pair.client.destroy(); pair.upstream.destroy(); }
+			}
 		},
 		restore() { reachable = true; },
 		async close() {
@@ -151,6 +170,34 @@ test('going back to the page connects it again', async ({ page }) => {
 
 	await expectLive(page, 'after-back');
 	expect(proxy.sockets.filter((socket) => !socket.closed)).toHaveLength(1);
+});
+
+test('clicking a plain download link keeps the page live without a 3-second reconnect pause', async ({ page }) => {
+	await page.goto(proxy.url);
+	await expectLive(page, 'before-download');
+	await page.evaluate(() => {
+		window.__samePage = true;
+		const link = document.createElement('a');
+		link.id = 'e2e-download-link';
+		link.href = '/__e2e-download';
+		link.textContent = 'Download';
+		document.body.appendChild(link);
+	});
+
+	// Drop idle HTTP keep-alive sockets so the browser opens a fresh connection
+	// for /__e2e-download without disturbing the open WebSocket.
+	proxy.dropHttp();
+	const downloadPromise = page.waitForEvent('download');
+	await page.click('#e2e-download-link');
+	const download = await downloadPromise;
+	expect(download.suggestedFilename()).toBe('report.txt');
+
+	// Firefox drops the WebSocket with code 1001 on beforeunload even when the
+	// navigation turns into a download; fast reconnect must bring the page back
+	// to open well under the 2.25s minimum of the normal 3s backoff.
+	await expect(page.locator('#status')).toHaveText('open', { timeout: 1500 });
+	await expectLive(page, 'after-download');
+	expect(await page.evaluate(() => window.__samePage)).toBe(true);
 });
 
 test('closing the page closes its connection', async ({ page }) => {

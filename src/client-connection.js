@@ -1106,9 +1106,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			lastCloseCode = 0;
 			lastCloseReason = '';
 			lastWireMismatch = undefined;
-			// A fresh connection supersedes any pending drain advisory from the old
-			// socket - clear it so a stale advisory cannot disperse a future reconnect.
+			// A fresh connection supersedes any pending drain advisory or navigation
+			// beforeunload mark from the old socket.
 			reconnectAdvisory = null;
+			lastBeforeUnloadMono = -Infinity;
 			lastServerMessage = now();
 			// Advertise client capabilities. Server stores these on the
 			// connection's userData and uses them to gate opt-in wire features:
@@ -1438,7 +1439,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 			if (!currentAttempt(generation)) return;
 			statusStore.set('disconnected');
-			if (currentAttempt(generation)) scheduleReconnect();
+			if (currentAttempt(generation)) {
+				const sinceBeforeUnload = monotonicNow() - lastBeforeUnloadMono;
+				if (code === 1001 && reason === '' && sinceBeforeUnload >= 0 && sinceBeforeUnload <= 1000) {
+					// Firefox drops open WebSockets with code 1001 right after beforeunload
+					// when a navigation starts (even one that ends as a file download).
+					// Reconnect quickly without advancing backoff so the app recovers if
+					// the page stays alive; normal backoff takes over if this attempt fails.
+					lastBeforeUnloadMono = -Infinity;
+					scheduleReconnect(50 + randomFloat() * 200);
+				} else {
+					scheduleReconnect();
+				}
+			}
 		};
 
 		sock.onerror = failHandshake;
@@ -1627,6 +1640,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	/** @type {(() => void) | null} */
 	let pageshowHandler = null;
 	/** @type {(() => void) | null} */
+	let beforeunloadHandler = null;
+	let lastBeforeUnloadMono = -Infinity;
+	/** @type {(() => void) | null} */
 	let lifecycleResumeHandler = null;
 
 	// Drop the socket and every pending retry while the connection is held
@@ -1642,6 +1658,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		serverCaps = null;
 		baseEpochMs = null;
 		reconnectAdvisory = null;
+		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
 		if (!intentionallyClosed && !terminalClosed) {
@@ -1819,7 +1836,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (onlineHandler) { window.removeEventListener('online', onlineHandler); onlineHandler = null; }
 			if (pagehideHandler) { window.removeEventListener('pagehide', pagehideHandler); pagehideHandler = null; }
 			if (pageshowHandler) { window.removeEventListener('pageshow', pageshowHandler); pageshowHandler = null; }
+			if (beforeunloadHandler) { window.removeEventListener('beforeunload', beforeunloadHandler); beforeunloadHandler = null; }
 		}
+		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
 		if (leave) {
@@ -1948,14 +1967,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		window.addEventListener('offline', offlineHandler);
 		window.addEventListener('online', onlineHandler);
 
-		// Back/forward cache: a page that keeps an open socket is not eligible
-		// for it in every browser, and one that is cached keeps a socket the
-		// server will idle-drop while nothing runs. Close it on pagehide and
-		// reconnect - with the resume offsets intact, so the gap is replayed -
-		// when the page is shown again. A page that is really unloading never
-		// sees the pageshow, and closing it first costs nothing. The close is a
-		// normal one (1000): pagehide fires on every navigation, and the server
-		// must not count each of them as an abnormal drop.
+		// Back/forward cache: Chromium and WebKit keep the page in the
+		// back/forward cache when the socket closes on pagehide, and reconnect
+		// with resume offsets intact when the page is shown again. Firefox
+		// closes the socket itself with code 1001 and reloads the page on Back,
+		// so in-memory page state is lost there. The pagehide close is a normal
+		// one (1000) so navigation does not count as an abnormal drop.
 		pagehideHandler = () => {
 			if (intentionallyClosed || terminalClosed || pageSuspended) return;
 			if (debug) console.log('[ws] page hidden into the back/forward cache, closing the socket');
@@ -1965,8 +1982,14 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		pageshowHandler = () => {
 			if (pageSuspended) restorePage();
 		};
+		// Record navigation start without calling preventDefault() so Firefox's
+		// download-link 1001 close can reconnect quickly if the page stays open.
+		beforeunloadHandler = () => {
+			lastBeforeUnloadMono = monotonicNow();
+		};
 		window.addEventListener('pagehide', pagehideHandler);
 		window.addEventListener('pageshow', pageshowHandler);
+		window.addEventListener('beforeunload', beforeunloadHandler);
 	}
 
 	// Zombie connection detection: check every 30s whether the server has gone
