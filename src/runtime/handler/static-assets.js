@@ -23,7 +23,7 @@ import { staticLastModifiedTime } from './static-last-modified.js';
 // Content-Disposition: attachment prompts a download dialog instead of
 // showing a blank or error page.
 const DOWNLOAD_EXTENSIONS = new Set([
-	'.zip', '.tar', '.tgz', '.gz', '.br', '.bz2', '.xz', '.7z', '.rar',
+	'.zip', '.tar', '.tgz', '.gz', '.br', '.zst', '.bz2', '.xz', '.7z', '.rar',
 	'.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
 	'.iso', '.img', '.bin'
 ]);
@@ -48,10 +48,14 @@ const NON_ASCII = /[^\x00-\x7f]/;
  *   revalidationHeaders: [string, string][],
  *   brEtag?: string,
  *   gzEtag?: string,
+ *   zstEtag?: string,
  *   brHeaders?: [string, string][],
  *   gzHeaders?: [string, string][],
+ *   zstHeaders?: [string, string][],
  *   brRevalidationHeaders?: [string, string][],
- *   gzRevalidationHeaders?: [string, string][]
+ *   gzRevalidationHeaders?: [string, string][],
+ *   zstRevalidationHeaders?: [string, string][],
+ *   zstBuffer?: Buffer
  * }} NegotiatedStaticEntry
  */
 
@@ -339,8 +343,10 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
-		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
-			resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) return;
+		if (PRECOMPRESS && (
+			((relPath.endsWith('.br') || relPath.endsWith('.gz')) && resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) ||
+			(relPath.endsWith('.zst') && resolveConfinedFile(absPath.slice(0, -4), rootReal) !== null)
+		)) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
@@ -386,6 +392,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (PRECOMPRESS) {
 			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
 			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
+			const zstPath = resolveConfinedFile(absPath + '.zst', rootReal);
 			if (brPath !== null) {
 				const brBuf = fs.readFileSync(brPath);
 				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
@@ -393,6 +400,10 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			if (gzPath !== null) {
 				const gzBuf = fs.readFileSync(gzPath);
 				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
+			}
+			if (zstPath !== null) {
+				const zstBuf = fs.readFileSync(zstPath);
+				if (zstBuf.byteLength < buffer.byteLength) entry.zstBuffer = zstBuf;
 			}
 			// Bake each available coding's validator and headers now, beside the
 			// buffer they belong to: serving a coded response then costs the same
@@ -407,6 +418,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 				entry.gzEtag = representationEtag(etag, 'gzip');
 				entry.gzHeaders = variantHeaders(entry.headers, entry.gzEtag, 'gzip');
 				entry.gzRevalidationHeaders = revalidationHeaders(entry.gzHeaders);
+			}
+			if (entry.zstBuffer) {
+				entry.zstEtag = representationEtag(etag, 'zstd');
+				entry.zstHeaders = variantHeaders(entry.headers, entry.zstEtag, 'zstd');
+				entry.zstRevalidationHeaders = revalidationHeaders(entry.zstHeaders);
 			}
 		}
 
@@ -580,6 +596,7 @@ function strongMatch(a, b) {
 export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, ifNoneMatch, ifModifiedSince) {
 	if (ifMatch !== '') {
 		const held = etagListHas(ifMatch, entry.etag) ||
+			(entry.zstEtag !== undefined && etagListHas(ifMatch, entry.zstEtag)) ||
 			(entry.brEtag !== undefined && etagListHas(ifMatch, entry.brEtag)) ||
 			(entry.gzEtag !== undefined && etagListHas(ifMatch, entry.gzEtag));
 		if (!held) return 412;
@@ -663,8 +680,18 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	let revalidation = entry.revalidationHeaders;
 	let body = entry.buffer;
 	let repEtag = entry.etag;
-	const encoding = negotiateEncoding(acceptEncoding, entry.brBuffer !== undefined, entry.gzBuffer !== undefined);
-	if (encoding === 'br') {
+	const encoding = negotiateEncoding(
+		acceptEncoding,
+		entry.brBuffer !== undefined,
+		entry.gzBuffer !== undefined,
+		entry.zstBuffer !== undefined
+	);
+	if (encoding === 'zstd') {
+		headers = /** @type {[string, string][]} */ (entry.zstHeaders);
+		revalidation = /** @type {[string, string][]} */ (entry.zstRevalidationHeaders);
+		body = /** @type {Buffer} */ (entry.zstBuffer);
+		repEtag = /** @type {string} */ (entry.zstEtag);
+	} else if (encoding === 'br') {
 		headers = /** @type {[string, string][]} */ (entry.brHeaders);
 		revalidation = /** @type {[string, string][]} */ (entry.brRevalidationHeaders);
 		body = /** @type {Buffer} */ (entry.brBuffer);

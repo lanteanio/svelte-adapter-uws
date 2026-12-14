@@ -73,6 +73,9 @@ describeMaybe('static preconditions follow the RFC evaluation order', () => {
 		const assetPath = path.join(tmpDir, 'doc.txt');
 		fs.writeFileSync(assetPath, IDENTITY);
 		fs.writeFileSync(assetPath + '.br', zlib.brotliCompressSync(Buffer.from(IDENTITY)));
+		if (typeof zlib.zstdCompressSync === 'function') {
+			fs.writeFileSync(assetPath + '.zst', zlib.zstdCompressSync(Buffer.from(IDENTITY)));
+		}
 		fs.utimesSync(assetPath, MTIME, MTIME);
 
 		// A file whose mtime carries FRACTIONAL milliseconds - the normal case
@@ -239,5 +242,17 @@ describeMaybe('static preconditions follow the RFC evaluation order', () => {
 		// undefined.
 		expect(staticPreconditions({ etag: 'W/"x"' }, 'W/"x"', '', EARLIER, '', '')).toBe(0);
 		expect(staticPreconditions({ etag: 'W/"x"' }, 'W/"x"', '', '', '', LATER)).toBe(0);
+	});
+
+	it.runIf(typeof zlib.zstdCompressSync === 'function')('evaluates zstd ETag validators on If-Match and If-None-Match', () => {
+		expect(entry.zstEtag).toBeTruthy();
+		expect(entry.zstEtag).not.toBe(entry.etag);
+		expect(entry.zstEtag).not.toBe(entry.brEtag);
+		const zstdRec = serve({ acceptEncoding: 'zstd, br' });
+		expect(zstdRec.status).toBe('200 OK');
+		expect(header(zstdRec, 'content-encoding')).toBe('zstd');
+		expect(header(zstdRec, 'etag')).toBe(entry.zstEtag);
+		expect(serve({ acceptEncoding: 'zstd', ifNoneMatch: entry.zstEtag }).status).toBe('304 Not Modified');
+		expect(serve({ acceptEncoding: 'identity', ifMatch: entry.zstEtag }).status).toBe('200 OK');
 	});
 });

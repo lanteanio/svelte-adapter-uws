@@ -136,4 +136,26 @@ describe('negotiateEncoding', () => {
 		expect(negotiateEncoding('x-gzip', false, true)).toBe('');
 		expect(negotiateEncoding('x-gzip, gzip', false, true)).toBe('gzip');
 	});
+
+	it('prefers zstd when held and falls back cleanly on weights or refusal', () => {
+		const all = (header) => negotiateEncoding(header, true, true, true);
+		expect(all('gzip, deflate, br, zstd')).toBe('zstd');
+		expect(all('zstd')).toBe('zstd');
+		expect(all('ZSTD, br')).toBe('zstd');
+		expect(all('gzip, deflate, br')).toBe('br');
+		expect(all('zstd;q=0, br, gzip')).toBe('br');
+		expect(all('zstd;q=0, br;q=0, gzip')).toBe('gzip');
+		expect(all('zstd;q=0, br;q=0, gzip;q=0')).toBe('');
+		expect(all('zstd;q=0.5, br;q=0.8')).toBe('br');
+		expect(all('zstd;q=0.8, br;q=0.8')).toBe('zstd');
+		expect(all('zstd;q=0.4, gzip;q=0.9')).toBe('gzip');
+		expect(all('*')).toBe('zstd');
+		expect(all('zstd;q=0, *')).toBe('br');
+		expect(all('x-zstd, br')).toBe('br');
+		expect(all('x-zstd, zstd')).toBe('zstd');
+		expect(all('zstdx')).toBe('');
+		expect(negotiateEncoding('zstd, br', false, false, true)).toBe('zstd');
+		expect(negotiateEncoding('br, gzip', false, false, true)).toBe('');
+		expect(negotiateEncoding('gzip, deflate, br, zstd', true, true, false)).toBe('br');
+	});
 });

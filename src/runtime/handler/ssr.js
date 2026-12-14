@@ -1,7 +1,12 @@
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_OPTIONS */
 /* global ENV_PREFIX */
-import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
+import * as zlib from 'node:zlib';
+const { brotliCompressSync, gzipSync, constants: zlibConstants } = zlib;
+const zstdCompressSync = typeof zlib.zstdCompressSync === 'function' ? zlib.zstdCompressSync : null;
+const ZSTD_OPTIONS = zstdCompressSync && zlibConstants.ZSTD_c_compressionLevel !== undefined
+	? { params: { [zlibConstants.ZSTD_c_compressionLevel]: 3 } }
+	: undefined;
 import { responseChunkBytes } from './response-body.js';
 import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
@@ -1584,13 +1589,15 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 					if (COMPRESSIBLE_TYPES.has(ct)) {
 						// The header's weights decide, not a substring: `br;q=0` is a
 						// refusal, and `gzip;q=1, br;q=0.5` prefers gzip.
-						const chosen = negotiateEncoding(acceptEncoding, true, true);
+						const chosen = negotiateEncoding(acceptEncoding, true, true, zstdCompressSync !== null);
 						if (chosen !== '') {
 							let compressed = shared?.[chosen];
 							if (compressed === undefined) {
-								compressed = chosen === 'br'
-									? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-									: gzipSync(body, { level: 6 });
+								compressed = chosen === 'zstd' && zstdCompressSync !== null
+									? zstdCompressSync(body, ZSTD_OPTIONS)
+									: chosen === 'br'
+										? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+										: gzipSync(body, { level: 6 });
 								if (shared) shared[chosen] = compressed.byteLength < body.byteLength ? compressed : body;
 							}
 							if (compressed.byteLength < body.byteLength) {

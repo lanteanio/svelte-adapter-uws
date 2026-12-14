@@ -40,12 +40,16 @@ function scan(dir, prefix, refused, precompress) {
 	// Sorted so the warning lists offenders in a stable order across platforms.
 	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const entry of entries) {
-		// Mirror serving's own skip: a `.br`/`.gz` file is treated as a
+		// Mirror serving's own skip: a `.br`/`.gz`/`.zst` file is treated as a
 		// precompressed sibling only when precompression is enabled and its
 		// uncompressed base file sits beside it, so standalone dot-named
 		// archives like `.backup.tar.gz` are still reported.
-		if (precompress && entry.isFile() && (entry.name.endsWith('.br') || entry.name.endsWith('.gz')) &&
-			fs.statSync(path.join(dir, entry.name.slice(0, -3)), { throwIfNoEntry: false })?.isFile()) continue;
+		if (precompress && entry.isFile() && (
+			((entry.name.endsWith('.br') || entry.name.endsWith('.gz')) &&
+				fs.statSync(path.join(dir, entry.name.slice(0, -3)), { throwIfNoEntry: false })?.isFile()) ||
+			(entry.name.endsWith('.zst') &&
+				fs.statSync(path.join(dir, entry.name.slice(0, -4)), { throwIfNoEntry: false })?.isFile())
+		)) continue;
 		const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
 		if (excludedDotPath(rel)) {
 			refused.push(entry.isDirectory() ? `${rel}/` : rel);

@@ -16,10 +16,12 @@
 
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { connect } from 'node:net';
+import * as zlib from 'node:zlib';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const WINDOWS = process.platform === 'win32';
+const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';
 
 /**
  * Send `request` as written and return the response split into its head (as
@@ -138,8 +140,13 @@ describeUWS('request lanes against the real built runtime', () => {
 		expect(identity.body.byteLength, 'the fixture page must be large enough to compress').toBeGreaterThanOrEqual(1024);
 
 		const browser = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
-		expect(browser.headers['content-encoding']).toBe('br');
+		expect(browser.headers['content-encoding']).toBe(HAS_ZSTD ? 'zstd' : 'br');
 		expect(browser.body.byteLength).toBeLessThan(identity.body.byteLength);
+		if (HAS_ZSTD) {
+			expect(zlib.zstdDecompressSync(browser.body).equals(identity.body)).toBe(true);
+			const noZstd = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'zstd;q=0, br, gzip' }));
+			expect(noZstd.headers['content-encoding']).toBe('br');
+		}
 
 		const refused = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'br;q=0, gzip' }));
 		expect(refused.headers['content-encoding']).toBe('gzip');
@@ -147,9 +154,36 @@ describeUWS('request lanes against the real built runtime', () => {
 		const preferred = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip;q=1.0, br;q=0.5' }));
 		expect(preferred.headers['content-encoding']).toBe('gzip');
 
-		const none = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'br;q=0, gzip;q=0' }));
+		const none = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'zstd;q=0, br;q=0, gzip;q=0' }));
 		expect(none.headers['content-encoding']).toBeUndefined();
 		expect(none.body.byteLength).toBe(identity.body.byteLength);
+	}, 30000);
+
+	it.runIf(HAS_ZSTD)('serves precompressed .zst static assets with distinct ETags and 304 revalidation', async () => {
+		const identity = await exchange(port, request('GET', '/big-asset.txt'));
+		expect(identity.status).toBe(200);
+		expect(identity.headers['content-encoding']).toBeUndefined();
+
+		const zstdRes = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
+		expect(zstdRes.status).toBe(200);
+		expect(zstdRes.headers['content-encoding']).toBe('zstd');
+		expect(zstdRes.headers['vary']).toBe('Accept-Encoding');
+		expect(zstdRes.body.byteLength).toBeLessThan(identity.body.byteLength);
+		expect(zlib.zstdDecompressSync(zstdRes.body).equals(identity.body)).toBe(true);
+		expect(zstdRes.headers['etag']).toBeTruthy();
+		expect(zstdRes.headers['etag']).not.toBe(identity.headers['etag']);
+
+		const revalidated = await exchange(port, request('GET', '/big-asset.txt', {
+			'Accept-Encoding': 'zstd, br, gzip',
+			'If-None-Match': zstdRes.headers['etag']
+		}));
+		expect(revalidated.status).toBe(304);
+		expect(revalidated.headers['etag']).toBe(zstdRes.headers['etag']);
+
+		const fallback = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'zstd;q=0, br, gzip' }));
+		expect(fallback.status).toBe(200);
+		expect(fallback.headers['content-encoding']).toBe('br');
+		expect(fallback.headers['etag']).not.toBe(zstdRes.headers['etag']);
 	}, 30000);
 
 	it.runIf(WINDOWS)('refuses an encoded alternate-data-stream or short-name path on Windows', async () => {

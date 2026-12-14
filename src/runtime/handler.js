@@ -245,7 +245,7 @@ if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 		attributes: {}
 	});
 }
-import { platform, resolveSharedTopicOnSubscribe } from './handler/platform.js';
+import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './handler/platform.js';
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
@@ -535,7 +535,8 @@ declareSingleValuedProxyHeaders([protocol_header, host_header, port_header, addr
  *   etag: string,
  *   headers: [string, string][],
  *   brBuffer?: Buffer,
- *   gzBuffer?: Buffer
+ *   gzBuffer?: Buffer,
+ *   zstBuffer?: Buffer
  * }} StaticEntry
  */
 
@@ -649,7 +650,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 // on public (non-personalized) pages.
 
 /**
- * @typedef {{ response: Response, body: Uint8Array, br?: Uint8Array, gzip?: Uint8Array }} SharedResponse
+ * @typedef {{ response: Response, body: Uint8Array, br?: Uint8Array, gzip?: Uint8Array, zstd?: Uint8Array }} SharedResponse
  */
 
 
@@ -3667,7 +3668,7 @@ if (WS_ENABLED) {
 							if (typeof entry.resolve !== 'function') assert(false, 'request.entry-resolve-shape', { ref: msg.ref });
 							if (typeof entry.reject !== 'function') assert(false, 'request.entry-reject-shape', { ref: msg.ref });
 							pending.delete(msg.ref);
-							clearTimer(entry.timer);
+							cancelRequestTimer(entry.timer);
 							if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
 							else entry.resolve(msg.data);
 						}
@@ -3982,7 +3983,7 @@ if (WS_ENABLED) {
 			const pending = userData[WS_PENDING_REQUESTS];
 			if (pending && pending.size > 0) {
 				for (const entry of pending.values()) {
-					clearTimer(entry.timer);
+					cancelRequestTimer(entry.timer);
 					try {
 						entry.reject(new Error(adapterErrorMessage(
 							ADAPTER_ERROR_IDS.REQUEST_CLOSED,
