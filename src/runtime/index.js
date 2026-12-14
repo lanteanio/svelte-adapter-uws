@@ -973,7 +973,9 @@ if (is_primary) {
 				// run, and without the check they kept feeding relay traffic to a
 				// worker already being torn down.
 				for (const [w, m] of workers) {
-					if (w !== worker && relayEligible(m)) w.postMessage(msg);
+					if (w !== worker && relayEligible(m)) {
+						try { w.postMessage(msg); } catch { /* worker exiting; keep forwarding to peers */ }
+					}
 				}
 			} else if (msg.type === 'publish-batch') {
 				// Batched relay: one postMessage per microtask from the publishing worker.
@@ -991,7 +993,9 @@ if (is_primary) {
 						? { type: 'publish-coalesced', topic, event, key, json }
 						: { type: 'publish', topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation };
 					for (const [w, m] of workers) {
-						if (w !== worker && relayEligible(m)) w.postMessage(relay);
+						if (w !== worker && relayEligible(m)) {
+							try { w.postMessage(relay); } catch { /* worker exiting; keep forwarding to peers */ }
+						}
 					}
 				}
 			} else if (msg.type === 'publish-batched') {
@@ -1000,7 +1004,9 @@ if (is_primary) {
 				// can re-detect the fast path locally and dispatch a single
 				// batch envelope, instead of degrading to N individual relays.
 				for (const [w, m] of workers) {
-					if (w !== worker && relayEligible(m)) w.postMessage(msg);
+					if (w !== worker && relayEligible(m)) {
+						try { w.postMessage(msg); } catch { /* worker exiting; keep forwarding to peers */ }
+					}
 				}
 			} else if (msg.type === 'state-hash') {
 				// A worker's periodic structure-only state hash. Stamp it with the

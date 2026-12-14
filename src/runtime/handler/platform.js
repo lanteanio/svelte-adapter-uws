@@ -2054,10 +2054,10 @@ export const platform = {
 	 * overwrites behind backpressure are neither serialized nor sent.
 	 */
 	sendCoalesced(ws, { key, topic, event, data }) {
+		const prefix = envelopePrefix(topic, event);
 		let userData;
 		try { userData = ws.getUserData(); }
 		catch { counters.closedWsAborts++; return; }
-		const prefix = envelopePrefix(topic, event);
 		let pending = userData[WS_COALESCED];
 		if (!pending) {
 			pending = new CoalescedQueue();

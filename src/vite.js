@@ -1587,7 +1587,7 @@ export default function uws(options = {}) {
 			coalescedContinuationsV.add(pending);
 			setImmediate(() => {
 				coalescedContinuationsV.delete(pending);
-				flushCoalescedV(wrapped);
+				try { flushCoalescedV(wrapped); } catch { pending.clear(); }
 			});
 		}
 		if (callerError !== null) throw callerError;

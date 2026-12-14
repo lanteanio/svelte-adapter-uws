@@ -336,14 +336,32 @@ function flushRelayBatch(commit) {
 /** @param {RelayQueued[]} messages @param {boolean} report */
 function postPublishBatch(messages, report) {
 	if (parentPort === null) return false;
-	if (!report) {
+	try {
 		parentPort.postMessage({ type: 'publish-batch', messages });
 		return true;
+	} catch {
+		if (report) return false;
+		// Contain structured-clone errors on the async batch flush so one
+		// uncloneable wire payload never terminates the worker or drops healthy
+		// siblings; retry each entry and strip non-cloneable wire data to its
+		// already-serialized JSON envelope when needed.
+		for (let i = 0; i < messages.length; i++) {
+			const m = messages[i];
+			try {
+				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
+			} catch {
+				if (m.coalesced !== true && m.data !== undefined && m.envelope !== undefined) {
+					try {
+						parentPort.postMessage({
+							type: 'publish-batch',
+							messages: [{ ...m, capability: undefined, event: undefined, data: undefined }]
+						});
+					} catch { /* parent port closing or unrecoverable message */ }
+				}
+			}
+		}
+		return false;
 	}
-	// If structured clone refuses the batch, its caller can use the external bus.
-	try { parentPort.postMessage({ type: 'publish-batch', messages }); }
-	catch { return false; }
-	return true;
 }
 
 /**

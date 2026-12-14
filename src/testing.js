@@ -1132,7 +1132,7 @@ export async function createTestServer(input = {}) {
 			setTimer(() => {
 				coalescedContinuationsT.delete(pending);
 				if (!wsConnections.has(ws)) { pending.clear(); return; }
-				flushCoalescedForT(ws);
+				try { flushCoalescedForT(ws); } catch { pending.clear(); }
 			}, 0);
 		}
 		if (callerError !== null) throw callerError;
@@ -3138,10 +3138,10 @@ export async function createTestServer(input = {}) {
 		sendCoalesced(ws, { key, topic, event, data }) {
 			// Production's primitive on real uWS backpressure: one pending value
 			// per key, latest wins, flushed now and again on every drain.
+			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 			let userData;
 			try { userData = ws.getUserData(); }
 			catch { closedWsAbortsT++; return; }
-			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 			let pending = userData[WS_COALESCED];
 			if (!pending) {
 				pending = new CoalescedQueue();

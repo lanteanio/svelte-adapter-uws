@@ -357,7 +357,7 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 		setTimer(() => {
 			coalescedContinuations.delete(pending);
 			if (!wsConnections.has(ws)) { pending.clear(); return; }
-			flushCoalescedFor(ws);
+			try { flushCoalescedFor(ws); } catch { pending.clear(); }
 		}, 0);
 	}
 	if (callerError !== null) throw callerError;
