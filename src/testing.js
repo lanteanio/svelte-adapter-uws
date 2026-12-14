@@ -6046,9 +6046,15 @@ export async function createTestServer(input = {}) {
 
 			// Publish the shared result before shutdown can synchronously re-enter
 			// close(). Draining alone is not a guard: tests can toggle it directly.
+			// Once closed, a later close() still retries any failed-open sockets
+			// whose close threw or waited out a drain grace window, without
+			// re-entering draining or running the shutdown hook again.
 			let closing;
 			function close() {
-				if (closing) return closing;
+				if (closing) {
+					if (lifecycleT === 'closed') closeFailedOpenConnections(new WeakSet());
+					return closing;
+				}
 				const { promise, resolve, reject } = Promise.withResolvers();
 				closing = promise;
 				shutdown().then(resolve, reject);
