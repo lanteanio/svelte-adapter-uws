@@ -367,7 +367,7 @@ const MAX_PINNED_ADDRESSES = 32;
 /**
  * Per-config TTL cache of VALIDATED pins. Keyed by the config object (WeakMap,
  * so one webhook's allow-list/mode can never leak into another's cache and a
- * dropped config frees its entries) and by `host + rangeCheck` within it.
+ * dropped config frees its entries) and by `host + rangeCheck + nat64Prefix` within it.
  * Serving a cached validated address set is strictly rebinding-safe - the
  * socket still reaches only addresses that passed the range check; the trade
  * is up to `pinCacheMs` of staleness against a legitimate DNS move. Only
@@ -555,9 +555,9 @@ async function resolveRedirect(currentUrl, location, config) {
 /**
  * Issue one POST over node:http(s), pinned to `lookup` when supplied, under a
  * single absolute deadline (through the runtime timer seam) that covers DNS,
- * connect, TTFB and body. A fresh socket per request (`agent: false`) avoids
- * pool reuse across pinned addresses; the response body is drained and
- * discarded (a webhook receiver's body is unused) so the socket cannot wedge.
+ * connect, TTFB and status line. A fresh socket per request (`agent: false`) avoids
+ * pool reuse across pinned addresses; the response and request sockets are destroyed
+ * immediately once headers arrive so a slow receiver cannot hold sockets open.
  * Resolves `{ status, location }`; rejects on network error / timeout.
  */
 function httpDeliver(url, lookup, headers, body, timeoutMs) {
@@ -583,10 +583,12 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 			// resolving so a slow-trickle receiver cannot hold sockets/FDs open past
 			// the caller's `maxConcurrent` bulkhead.
 			clearDeadline();
+			if (decided) return;
+			decided = true;
 			res.on('error', () => {});
 			res.destroy();
 			req.destroy();
-			if (!decided) { decided = true; resolve({ status, location }); }
+			resolve({ status, location });
 		});
 		req.on('error', (err) => {
 			clearDeadline();

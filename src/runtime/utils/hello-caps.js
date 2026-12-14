@@ -81,8 +81,8 @@ function isValidUnknownCap(cap) {
 export function filterHelloCaps(rawCaps, capCounts, isRegisteredCodec, prevCaps) {
 	/** @type {Set<string>} */
 	const caps = new Set();
-	/** @type {string[]} */
-	const unknownCandidates = [];
+	/** @type {Set<string>} */
+	const unknownCandidates = new Set();
 	const hasReg = typeof isRegisteredCodec === 'function';
 
 	// Pass 1: admit all known and server-registered capabilities first.
@@ -91,17 +91,16 @@ export function filterHelloCaps(rawCaps, capCounts, isRegisteredCodec, prevCaps)
 		if (typeof raw !== 'string') continue;
 		if (KNOWN_CAPABILITIES.has(raw) || (hasReg && isRegisteredCodec(raw))) {
 			if (caps.size < MAX_HELLO_CAPS) caps.add(raw);
-		} else if (unknownCandidates.length < MAX_UNKNOWN_CAPS_PER_SOCKET && isValidUnknownCap(raw)) {
-			unknownCandidates.push(raw);
+		} else if (unknownCandidates.size < MAX_UNKNOWN_CAPS_PER_SOCKET && isValidUnknownCap(raw)) {
+			unknownCandidates.add(raw);
 		}
 	}
 
 	// Pass 2: admit bounded unregistered capabilities (for custom wire codecs not yet registered).
 	let unknownAdded = 0;
 	let globalUnknown = capCounts && typeof capCounts.unknownSize === 'number' ? capCounts.unknownSize : 0;
-	for (let i = 0; i < unknownCandidates.length; i++) {
+	for (const cap of unknownCandidates) {
 		if (caps.size >= MAX_HELLO_CAPS || unknownAdded >= MAX_UNKNOWN_CAPS_PER_SOCKET) break;
-		const cap = unknownCandidates[i];
 		if (caps.has(cap)) continue;
 		const alreadyTracked = Boolean(prevCaps?.has(cap) || capCounts?.has(cap));
 		if (!alreadyTracked) {

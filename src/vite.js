@@ -5524,12 +5524,16 @@ export default function uws(options = {}) {
 					if (gone) { discardResponseBody(result); return; }
 
 					if (result === false) {
+						const outCookies = cookies._serialize().map(wireValue);
+						if (!overHttp2) {
+							for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
+						}
 						const close = await settleBody(true);
 						if (close === null) return;
 						res.statusCode = 401;
+						writing = true;
 						res.setHeader('content-type', 'text/plain');
-						const serializedCookies = cookies._serialize();
-						if (serializedCookies.length > 0) res.setHeader('set-cookie', serializedCookies);
+						if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
 						closeBehind(close);
 						res.end('Unauthorized');
 						return;

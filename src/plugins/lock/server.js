@@ -59,17 +59,22 @@ const OPTION_KEYS = new Set(['maxKeys', 'maxKeyLength', 'maxWaitersPerKey']);
 
 /**
  * @typedef {Object} Waiter
- * @property {() => any | Promise<any>} fn
- * @property {(value: any) => void} resolve
- * @property {(err: Error) => void} reject
+ * @property {(() => any | Promise<any>) | null} fn
+ * @property {((value: any) => void) | null} resolve
+ * @property {((err: Error) => void) | null} reject
  * @property {ReturnType<typeof setTimeout> | null} timer
  * @property {boolean} cancelled
+ * @property {boolean} inQueue
+ * @property {Waiter | null} prev
+ * @property {Waiter | null} next
  */
 
 /**
  * @typedef {Object} KeyState
  * @property {boolean} running
- * @property {Array<Waiter>} queue
+ * @property {Waiter | null} head
+ * @property {Waiter | null} tail
+ * @property {number} queued
  */
 
 /**

@@ -3667,7 +3667,7 @@ if (WS_ENABLED) {
 						// so the absence of the WS_CAPS slot is the safe-default
 						// "no opt-in features" signal that publishBatched relies
 						// on to fall back to N individual frames per connection.
-						const caps = filterHelloCaps(msg.caps, capCounts, (c) => getWireCodec(c) !== undefined, ud[WS_CAPS]);
+						const caps = filterHelloCaps(msg.caps, capCounts, (c) => getWireCodec(c) !== null, ud[WS_CAPS]);
 						// Maintain the live per-capability connection counts so the
 						// binary publish fast path knows whether any client wants
 						// binary. A re-sent hello replaces the prior set; diff it.

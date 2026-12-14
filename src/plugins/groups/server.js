@@ -340,7 +340,7 @@ export function createGroup(name, options = {}) {
 			}
 			esc(event);
 			const serializedData = envelopeData(data);
-			const payload = data !== null && typeof data === 'object' && typeof data.toJSON === 'function'
+			const payload = data !== null && typeof data === 'object'
 				? JSON.parse(serializedData)
 				: data;
 			const targets = [];
