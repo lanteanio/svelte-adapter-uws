@@ -531,9 +531,17 @@ export function createRateLimit(options) {
 		return id;
 	}
 
-	/** Lazy cleanup when the map grows large. */
-	function cleanup(t) {
-		if (buckets.size <= 1000) return;
+	const CLEANUP_THRESHOLD = 1000;
+	const cleanupInterval = Math.max(1000, Math.min(interval, 60_000));
+	let lastCleanup = -Infinity;
+
+	/** Lazy cleanup when the map grows large or hits cap pressure, throttled to prevent O(N^2) sweeps. */
+	function cleanup(t, force = false) {
+		if (buckets.size <= CLEANUP_THRESHOLD) return;
+		if (t < lastCleanup) lastCleanup = -Infinity;
+		const minGap = force ? 1000 : cleanupInterval;
+		if (t - lastCleanup < minGap) return;
+		lastCleanup = t;
 		// The sweep walks the whole map, so one exact read for the ban half of
 		// the test is noise next to it.
 		const te = wallEpoch();
@@ -730,6 +738,7 @@ export function createRateLimit(options) {
 				// other client - and evictOne is what keeps the choice of
 				// victim off the buckets worth keeping, and off an active
 				// ban for as long as it has anything else to take.
+				if (buckets.size >= maxBuckets) cleanup(t, true);
 				if (buckets.size >= maxBuckets) evicted = evictOne(t);
 				bucket = { points, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
 				buckets.set(key, bucket);
@@ -834,6 +843,7 @@ export function createRateLimit(options) {
 				// A ban on an unseen key is an insert like any other, so it is held
 				// to the same bound: banning attacker-supplied keys must not be a
 				// way to grow the map past the cap.
+				if (buckets.size >= maxBuckets) cleanup(t, true);
 				if (buckets.size >= maxBuckets) evicted = evictOne(t);
 				bucket = { points: 0, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
 				buckets.set(bk, bucket);
@@ -884,6 +894,7 @@ export function createRateLimit(options) {
 			// The connection counter keeps counting: open connections keep the
 			// names they were minted, and a new one must not be handed one.
 			buckets.clear();
+			lastCleanup = -Infinity;
 		}
 	};
 }

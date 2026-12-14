@@ -155,31 +155,71 @@ export function createLock(options = {}) {
 	}
 
 	/**
+	 * Append a waiter to the intrusive doubly-linked list in O(1).
+	 * @param {any} state
+	 * @param {any} waiter
+	 */
+	function enqueue(state, waiter) {
+		waiter.prev = state.tail;
+		waiter.next = null;
+		waiter.inQueue = true;
+		if (state.tail !== null) state.tail.next = waiter;
+		else state.head = waiter;
+		state.tail = waiter;
+		state.queued++;
+	}
+
+	/**
+	 * Remove a waiter from the intrusive doubly-linked list in O(1).
+	 * @param {any} state
+	 * @param {any} waiter
+	 */
+	function unlink(state, waiter) {
+		if (!waiter.inQueue) return;
+		waiter.inQueue = false;
+		if (waiter.prev !== null) waiter.prev.next = waiter.next;
+		else state.head = waiter.next;
+		if (waiter.next !== null) waiter.next.prev = waiter.prev;
+		else state.tail = waiter.prev;
+		waiter.prev = null;
+		waiter.next = null;
+		state.queued--;
+	}
+
+	/**
 	 * Promote the next non-cancelled waiter to head, or release the key
 	 * entirely if the queue has drained. Called from the `finally` of
 	 * `runHead`.
 	 *
 	 * @param {string} key
-	 * @param {KeyState} state
+	 * @param {any} state
 	 */
 	function advance(key, state) {
-		while (state.queue.length > 0) {
-			const waiter = /** @type {Waiter} */ (state.queue.shift());
+		while (state.head !== null) {
+			const waiter = state.head;
+			unlink(state, waiter);
 			if (waiter.cancelled) continue;
 			if (waiter.timer != null) {
 				clearTimer(waiter.timer);
 				waiter.timer = null;
 			}
+			const fn = waiter.fn;
+			const resolve = waiter.resolve;
+			const reject = waiter.reject;
+			waiter.fn = null;
+			waiter.resolve = null;
+			waiter.reject = null;
 			// Promote: run waiter as the new head, plumb its result back
 			// into the original caller's promise. We deliberately do not
 			// `await` here - returning lets the previous head's `finally`
 			// unwind cleanly.
-			runHead(key, state, waiter.fn).then(waiter.resolve, waiter.reject);
+			runHead(key, state, fn).then(resolve, reject);
 			return;
 		}
-		// Queue drained. Release the key from the registry.
+		// Queue drained. Release the key from the registry only if this state
+		// is still the active entry (a clear() may have installed a fresh one).
 		state.running = false;
-		states.delete(key);
+		if (states.get(key) === state) states.delete(key);
 	}
 
 	/**
@@ -219,7 +259,7 @@ export function createLock(options = {}) {
 					'lock: active key count exceeded ' + maxKeys
 				));
 			}
-			state = { running: false, queue: [] };
+			state = { running: false, head: null, tail: null, queued: 0 };
 			states.set(key, state);
 		}
 
@@ -234,7 +274,7 @@ export function createLock(options = {}) {
 		// at once) would otherwise grow the queue without bound; the cap
 		// protects memory and turns the failure mode from "OOM" into a
 		// typed rejection the caller can shed.
-		if (state.queue.length >= maxWaitersPerKey) {
+		if (state.queued >= maxWaitersPerKey) {
 			const err = /** @type {Error & { code: string, key: string, maxWaitersPerKey: number }} */ (
 				new Error('lock: waiter queue exceeded ' + maxWaitersPerKey)
 			);
@@ -246,24 +286,30 @@ export function createLock(options = {}) {
 
 		// Queue up. The caller's promise resolves / rejects when their
 		// `fn` later runs as head, OR when their timeout fires first.
+		const targetState = state;
 		return new Promise((resolve, reject) => {
-			/** @type {Waiter} */
-			const waiter = { fn, resolve, reject, timer: null, cancelled: false };
+			/** @type {any} */
+			const waiter = { fn, resolve, reject, timer: null, cancelled: false, inQueue: false, prev: null, next: null };
 			if (maxWaitMs != null) {
 				waiter.timer = setTimer(() => {
 					if (waiter.cancelled) return;
 					waiter.cancelled = true;
 					waiter.timer = null;
+					unlink(targetState, waiter);
+					const rej = waiter.reject;
+					waiter.fn = null;
+					waiter.resolve = null;
+					waiter.reject = null;
 					const err = /** @type {Error & { code: string, key: string, maxWaitMs: number }} */ (
 						new Error('lock: timed out after ' + maxWaitMs + 'ms waiting for the lock')
 					);
 					err.code = 'LOCK_TIMEOUT';
 					err.key = key;
 					err.maxWaitMs = maxWaitMs;
-					reject(err);
+					rej(err);
 				}, maxWaitMs);
 			}
-			state.queue.push(waiter);
+			enqueue(targetState, waiter);
 		});
 	}
 
@@ -281,20 +327,27 @@ export function createLock(options = {}) {
 			// caller-facing promises, so without a rejection here the
 			// callers would hang forever. Currently-running `fn` calls are
 			// untouched and finish normally; their `finally` -> advance()
-			// will see an empty / removed state and no-op.
+			// checks `states.get(key) === state` so it cannot disturb a new
+			// post-clear holder.
 			for (const state of states.values()) {
-				for (const waiter of state.queue) {
+				while (state.head !== null) {
+					const waiter = state.head;
+					unlink(state, waiter);
 					if (waiter.cancelled) continue;
 					waiter.cancelled = true;
 					if (waiter.timer != null) {
 						clearTimer(waiter.timer);
 						waiter.timer = null;
 					}
+					const rej = waiter.reject;
+					waiter.fn = null;
+					waiter.resolve = null;
+					waiter.reject = null;
 					const err = /** @type {Error & { code: string }} */ (
 						new Error('lock: cleared')
 					);
 					err.code = 'LOCK_CLEARED';
-					waiter.reject(err);
+					rej(err);
 				}
 			}
 			states.clear();

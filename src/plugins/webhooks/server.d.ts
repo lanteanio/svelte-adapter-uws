@@ -77,6 +77,8 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	urlMode?: 'strict' | 'allowlist' | 'off';
 	/** Extra allowlist entries passed through to `safe-url`'s `checkUrl`. */
 	allow?: any;
+	/** Custom NAT64 IPv6 prefix forwarded to `safe-url` SSRF checks. */
+	nat64Prefix?: string;
 	/** An ADDITIONAL restriction (logical AND): can only narrow the allowed set,
 	 * never widen it. Return falsy to reject. */
 	validateUrl?: (url: string) => boolean | Promise<boolean>;

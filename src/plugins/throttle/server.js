@@ -300,20 +300,23 @@ export function throttle(interval, options) {
 					if (topics.get(topic) === state && !state.timer && (!threw || state.pending)) {
 						state.timer = setTimer(function tick() {
 							if (topics.get(topic) !== state) return;
+							state.timer = null;
 							if (state.pending) {
 								const p = state.pending;
 								state.pending = null;
+								state.sending = true;
 								try {
 									p.platform.publish(topic, p.event, p.data, p.options);
 								} catch {
 									// Contain trailing timer publish failures so one bad update
 									// cannot terminate the process or wedge this topic's cooldown.
-								}
-								if (topics.get(topic) === state) {
-									state.timer = setTimer(tick, interval);
+								} finally {
+									state.sending = false;
+									if (topics.get(topic) === state && !state.timer) {
+										state.timer = setTimer(tick, interval);
+									}
 								}
 							} else {
-								state.timer = null;
 								topics.delete(topic);
 							}
 						}, interval);

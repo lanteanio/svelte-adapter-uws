@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { lookup as nodeDnsLookup } from 'node:dns';
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
-import { checkUrl, classifyAddress } from '../../safe-url.js';
+import { checkUrl, classifyAddress, createPinnedLookup, validateRedirectHop } from '../../safe-url.js';
 import { randomFloat, setTimer, clearTimer, now, wallEpoch } from '../../runtime/runtime.js';
 import { injectTraceContext } from '../../trace-context.js';
 
@@ -350,22 +350,6 @@ function defaultResolve(hostname) {
 	});
 }
 
-/** Build a node:net `lookup` that returns ONLY the pre-validated address set. */
-function pinnedLookup(pinned) {
-	return (hostname, options, cb) => {
-		const opts = options || {};
-		if (opts.all) return cb(null, pinned);
-		const fam = opts.family;
-		const pick = fam ? (pinned.find((p) => p.family === fam) || null) : pinned[0];
-		if (!pick) {
-			const err = new Error('outbound webhook: no validated address for family ' + fam);
-			/** @type {any} */ (err).code = 'ENOTFOUND';
-			return cb(err);
-		}
-		cb(null, pick.address, pick.family);
-	};
-}
-
 const PIN_CACHE_DEFAULT_MS = 30000;
 const PIN_CACHE_MAX_ENTRIES = 256;
 
@@ -419,7 +403,8 @@ async function resolveAndPin(hostname, config, rangeCheck) {
 	const cacheMs = typeof config.pinCacheMs === 'number' && Number.isFinite(config.pinCacheMs) && config.pinCacheMs >= 0
 		? config.pinCacheMs
 		: (config.resolve ? 0 : PIN_CACHE_DEFAULT_MS);
-	const cacheKey = hostname + '\0' + (rangeCheck ? '1' : '0');
+	const nat64Prefix = config.nat64Prefix;
+	const cacheKey = hostname + '\0' + (rangeCheck ? '1' : '0') + '\0' + (nat64Prefix ?? '');
 	let cache = null;
 	if (cacheMs > 0) {
 		cache = pinCaches.get(config) ?? null;
@@ -462,7 +447,7 @@ async function resolveAndPin(hostname, config, rangeCheck) {
 			// canonHost is a confirmed IP literal (bracketed IPv6 or dotted IPv4), so
 			// classify it directly against the SSRF ranges instead of re-wrapping it
 			// into a probe URL just to reach the same range check.
-			const reason = classifyAddress(canonHost);
+			const reason = classifyAddress(canonHost, nat64Prefix !== undefined ? { nat64Prefix } : undefined);
 			if (reason) return { ok: false, reason };
 		}
 		pinned.push({
@@ -504,7 +489,7 @@ async function ssrfGate(url, config) {
 	const mode = config.urlMode || 'strict';
 
 	// Always-on literal/scheme floor (off still rejects non-http(s)).
-	const base = checkUrl(url, { mode, allow: config.allow });
+	const base = checkUrl(url, { mode, allow: config.allow, nat64Prefix: config.nat64Prefix });
 	if (!base.safe) return { ok: false, reason: base.reason };
 
 	// A custom validateUrl can only further restrict, never widen.
@@ -535,18 +520,22 @@ async function ssrfGate(url, config) {
 	// validateUrl, and an unpinned off mode would let that host rebind.
 	const pin = await resolveAndPin(host, config, mode !== 'off');
 	if (!pin.ok) return { ok: false, reason: pin.reason };
-	return { ok: true, lookup: pinnedLookup(pin.pinned), pinned: pin.pinned };
+	const lookup = createPinnedLookup(pin.pinned, {
+		hostname: host,
+		allowPrivate: mode === 'off',
+		nat64Prefix: config.nat64Prefix
+	});
+	return { ok: true, lookup, pinned: pin.pinned };
 }
 
 /**
  * Resolve a redirect `Location` against the current URL and apply the
- * transport-level redirect rules (the SSRF range re-check is done by `ssrfGate`
- * on the result). Rejects a missing / non-http(s) Location and an https->http
- * downgrade. A protocol-relative `//host` Location keeps the current scheme via
- * `new URL(location, base)` and is then re-gated like any other host. Returns
- * `{ ok: true, url }` or `{ ok: false, reason }`.
+ * transport-level redirect rules plus raw-userinfo/SSRF hop validation via
+ * `safe-url`'s `validateRedirectHop`. Rejects a missing / non-http(s) Location,
+ * an https->http downgrade, and raw empty/backslash userinfo before `.href`
+ * normalisation can hide it.
  */
-function resolveRedirect(currentUrl, location) {
+async function resolveRedirect(currentUrl, location, config) {
 	if (typeof location !== 'string' || location.length === 0) return { ok: false, reason: 'redirect-no-location' };
 	let next;
 	try { next = new URL(location, currentUrl); } catch { return { ok: false, reason: 'redirect-bad-location' }; }
@@ -554,7 +543,13 @@ function resolveRedirect(currentUrl, location) {
 	let cur;
 	try { cur = new URL(currentUrl); } catch { cur = null; }
 	if (cur && cur.protocol === 'https:' && next.protocol === 'http:') return { ok: false, reason: 'redirect-downgrade' };
-	return { ok: true, url: next.href };
+	const checked = await validateRedirectHop(currentUrl, location, {
+		mode: config.urlMode || 'strict',
+		allow: config.allow,
+		nat64Prefix: config.nat64Prefix
+	});
+	if (!checked.safe) return { ok: false, ssrf: true, reason: checked.reason, target: next.href };
+	return { ok: true, url: checked.url };
 }
 
 /**
@@ -583,12 +578,14 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 		const req = doRequest(parsed, options, (res) => {
 			const status = res.statusCode || 0;
 			const location = res.headers['location'];
-			// The decision is known from the status line; drain the body in the
-			// background, bounded by the same deadline, and clear it on close.
-			res.on('end', clearDeadline);
-			res.on('close', clearDeadline);
-			res.on('error', clearDeadline);
-			res.resume();
+			// The decision is known from the status line and `agent: false` never
+			// reuses sockets. Tear down the unused response body and socket BEFORE
+			// resolving so a slow-trickle receiver cannot hold sockets/FDs open past
+			// the caller's `maxConcurrent` bulkhead.
+			clearDeadline();
+			res.on('error', () => {});
+			res.destroy();
+			req.destroy();
 			if (!decided) { decided = true; resolve({ status, location }); }
 		});
 		req.on('error', (err) => {
@@ -697,10 +694,10 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
  */
 async function deliverToUrl(initialUrl, headers, body, config, hooks) {
 	const maxRedirects = Number.isInteger(config.maxRedirects) && config.maxRedirects >= 0 ? config.maxRedirects : 5;
-	// Canonicalise the initial URL so the loop-detection set matches the `.href`
-	// form every redirect hop is normalised to (case differences would otherwise
-	// let one extra hop slip past the seen-set check). A url that does not parse
-	// is left as-is; ssrfGate reports it as parse-error.
+	// Keep the raw initial URL for hop 0's ssrfGate check so raw empty userinfo
+	// (`https://@host/`) is caught before `new URL().href` strips it, while
+	// canonicalising `url` for loop detection and cross-origin header stripping.
+	let rawUrl = initialUrl;
 	let url = initialUrl;
 	let initialOrigin = null;
 	try {
@@ -716,9 +713,10 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
 		}
 		seen.add(url);
 
-		const gate = await ssrfGate(url, config);
+		const gateUrl = hop === 0 ? rawUrl : url;
+		const gate = await ssrfGate(gateUrl, config);
 		if (!gate.ok) {
-			return { ok: false, err: new Error('outbound webhook: url "' + redactUrl(url) + '" blocked by SSRF guard (' + gate.reason + ')'), attempts: 0 };
+			return { ok: false, err: new Error('outbound webhook: url "' + redactUrl(gateUrl) + '" blocked by SSRF guard (' + gate.reason + ')'), attempts: 0 };
 		}
 
 		// First-attempt admission: consulted for exactly ONE hop per delivery, the
@@ -774,8 +772,11 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
 			return { ok: false, err: result.err, attempts: result.attempts };
 		}
 
-		const next = resolveRedirect(url, result.location);
+		const next = await resolveRedirect(url, result.location, config);
 		if (!next.ok) {
+			if (next.ssrf) {
+				return { ok: false, err: new Error('outbound webhook: url "' + redactUrl(next.target) + '" blocked by SSRF guard (' + next.reason + ')'), attempts: 0 };
+			}
 			return { ok: false, err: new Error('outbound webhook: ' + next.reason + ' following "' + redactUrl(url) + '"'), attempts: 0 };
 		}
 		url = next.url;

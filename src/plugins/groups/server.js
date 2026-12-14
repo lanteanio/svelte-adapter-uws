@@ -23,7 +23,7 @@
  * @module svelte-adapter-uws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
@@ -261,12 +261,29 @@ export function createGroup(name, options = {}) {
 				// historically ignored. Only false and role strings are decisions.
 			}
 
-			members.set(ws, { role });
+			// Re-check after onJoin in case the hook closed the group, filled it,
+			// or mutated membership re-entrantly.
+			if (closed) return false;
+			if (members.has(ws)) return true;
+			if (members.size >= maxMembers) {
+				if (onFull) onFull(ws, role);
+				return false;
+			}
+
+			const memberEntry = { role };
+			members.set(ws, memberEntry);
 
 			// Publish join BEFORE subscribing so joiner doesn't see own join
 			// `seq: false`: membership notifications are per-worker roster events with
 			// no monotonic promise; see the cluster sequence guard.
-			platform.publish(internalTopic, 'join', { role, count: members.size }, { seq: false });
+			try {
+				platform.publish(internalTopic, 'join', { role, count: members.size }, { seq: false });
+			} catch (err) {
+				if (members.get(ws) === memberEntry) members.delete(ws);
+				throw err;
+			}
+
+			if (closed || members.get(ws) !== memberEntry) return false;
 
 			// Callers reach `join` after their own async auth chain; the
 			// socket may have closed in the meantime. Roll back the
@@ -274,7 +291,12 @@ export function createGroup(name, options = {}) {
 			// crash the worker. Tracked: membership joins the subscription
 			// registry so a future binary wire path delivers to members.
 			if (!trackedSubscribe(ws, internalTopic)) {
-				members.delete(ws);
+				if (members.get(ws) === memberEntry) members.delete(ws);
+				return false;
+			}
+
+			if (closed || members.get(ws) !== memberEntry) {
+				trackedUnsubscribe(ws, internalTopic);
 				return false;
 			}
 
@@ -305,10 +327,35 @@ export function createGroup(name, options = {}) {
 				return;
 			}
 
-			// Filtered by role: send individually
+			// Filtered by role: validate frame names & payload serialization once up
+			// front (so serialization or platform errors propagate rather than being
+			// swallowed), then isolate per-socket send failures so one closed or
+			// throwing socket never aborts delivery to remaining members.
+			if (!platform || typeof platform.send !== 'function') {
+				throw new TypeError('group: platform.send must be a function');
+			}
+			esc(internalTopic);
+			if (typeof event !== 'string') {
+				throw new TypeError('group: event must be a string');
+			}
+			esc(event);
+			const serializedData = envelopeData(data);
+			const payload = data !== null && typeof data === 'object' && typeof data.toJSON === 'function'
+				? JSON.parse(serializedData)
+				: data;
+			const targets = [];
 			for (const [ws, entry] of members) {
-				if (entry.role === role) {
-					platform.send(ws, internalTopic, event, data);
+				if (entry.role === role) targets.push(ws);
+			}
+			for (let i = 0; i < targets.length; i++) {
+				if (closed) break;
+				const ws = targets[i];
+				const current = members.get(ws);
+				if (!current || current.role !== role) continue;
+				try {
+					platform.send(ws, internalTopic, event, payload);
+				} catch {
+					// Isolate per-socket send failure so other matching members still receive the broadcast.
 				}
 			}
 		},
