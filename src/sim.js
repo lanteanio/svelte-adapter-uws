@@ -13,7 +13,7 @@ import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
 import { createTestServer } from './testing.js';
 import { WS_SUBSCRIPTIONS, WS_PLATFORM, WS_SYNC_TOPIC_EPOCH, resetProcessEpoch, processEpoch } from './runtime/utils.js';
 import { isReplayGenerationEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_DELIVERIES, createReplayDeliveries } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, createReplayAuthority, clearAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createDeliveryAuthorization, DELIVERY_REFUSED_CLOSE_CODE, DELIVERY_FAILED_CLOSE_CODE } from './runtime/utils/delivery-authorization.js';
 import { setOperationalEventSink } from './runtime/diagnostic.js';
 import { checkSubscriptionBookkeeping } from './runtime/invariants.js';
@@ -590,9 +590,12 @@ async function runClusterSim(config) {
 			server.platform[WS_SYNC_TOPIC_EPOCH] = (t, e) => {
 				if (isReplayGenerationEpoch(e) && server.platform.topicEpoch(t) !== e) minted.set(t, e);
 			};
-			server.platform[WS_REPLAY_DELIVERIES] = createReplayDeliveries((t, e) => {
-				if (server.platform.topicEpoch(t) === e) server.platform.bumpTopicEpoch(t);
+			server.platform[WS_REPLAY_AUTHORITY] = createReplayAuthority({
+				topicEpoch: server.platform.topicEpoch,
+				forget: server.platform.bumpTopicEpoch,
+				bumpTopicEpoch: server.platform.bumpTopicEpoch
 			});
+			clearAdvertisedReplayAuthority();
 			bus.register(id, server.platform.__relayReceive);
 			const wobj = { id, app, server, relay, epoch, clients: [], auditor: createSimAuditor(() => app) };
 			workers.set(id, wobj);

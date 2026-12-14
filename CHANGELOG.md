@@ -242,16 +242,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric fields use literals while all stream slots are occupied.
 - Smooth applies large cell groups delivered as JSON when they exceed
   the binary limit of 65,536 entries.
-- Replay buffers preserve new subscriptions during sustained topic churn
-  and reject old cursors after replacement, even when a publish clears
-  the topic or a nested delivery fails.
+- Replay buffers track delivered generations on the epoch authority while
+  their rings are live and retire them on clear, eviction or collection,
+  keeping live topics and cold subscribers aligned with the platform epoch
+  across sustained topic churn while rejecting old cursors after replacement.
 
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
 
-- Reading an empty replay topic before its first publish now preserves
-  reconnect recovery for subscribers, including those already connected.
+- Reading an empty replay topic (`since()`, `read()`, `currentEpoch()`,
+  `cachedEpoch()`) before its first publish now resolves the platform epoch
+  directly, so subscribe acknowledgements, empty reads and the first live
+  frame agree on one generation and reconnect recovery works for subscribers
+  that joined before or after the read.
 
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.

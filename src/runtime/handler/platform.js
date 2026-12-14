@@ -21,7 +21,7 @@ import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
 import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
-import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_DELIVERIES, replayDeliveries } from '../utils/epoch.js';
+import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
@@ -456,7 +456,7 @@ export const platform = {
 			sendWireRetirement(ws, evictedTopicIds, sendControl);
 		}
 	},
-	[WS_REPLAY_DELIVERIES]: replayDeliveries,
+	[WS_REPLAY_AUTHORITY]: replayAuthority,
 	[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 		if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
 	},
@@ -3870,3 +3870,5 @@ export function relayPublishWire(topic, event, data, capability, seq, compress, 
 	builtinPublishWire.call(platform, topic, event, data, codec, { compress, epoch }, RELAY_RECEIVE, seq);
 	return true;
 }
+
+advertiseReplayAuthority(platform);

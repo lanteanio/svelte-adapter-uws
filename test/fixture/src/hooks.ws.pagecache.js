@@ -28,11 +28,12 @@ export function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
 	if (msg.type === 'cache-read') {
-		if (msg.method === 'since') replay.since(msg.topic, 0);
-		if (msg.method === 'read') replay.read(msg.topic, 0);
-		if (msg.method === 'currentEpoch') replay.currentEpoch(msg.topic);
-		if (msg.method === 'cachedEpoch') replay.cachedEpoch(msg.topic);
-		platform.send(ws, 'probe', 'cursor', { seq: replay.seq(msg.topic), epoch: platform.topicEpoch(msg.topic) });
+		let readEpoch;
+		if (msg.method === 'since') { replay.since(msg.topic, 0); readEpoch = replay.currentEpoch(msg.topic); }
+		if (msg.method === 'read') readEpoch = replay.read(msg.topic, 0).epoch;
+		if (msg.method === 'currentEpoch') readEpoch = replay.currentEpoch(msg.topic);
+		if (msg.method === 'cachedEpoch') readEpoch = replay.cachedEpoch(msg.topic);
+		platform.send(ws, 'probe', 'cursor', { seq: replay.seq(msg.topic), epoch: platform.topicEpoch(msg.topic), readEpoch });
 		return;
 	}
 	if (msg.type === 'cache-clear') {

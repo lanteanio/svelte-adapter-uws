@@ -111,6 +111,7 @@ async function waitFor(predicate, label, ms = 5000) {
 				await waitForSubscribers(topic, 1);
 				if (!before) cursor = await read();
 				expect(cursor.seq).toBe(0);
+				expect(cursor.readEpoch).toBe(cursor.epoch);
 				for (const data of ['first', 'second']) await ask('cache-publish', { topic, data });
 				await waitFor(() => live.length === 2, 'two live frames on ' + topic);
 				expect(live.map(e => [e.seq, e.epoch]), topic).toEqual([[1, cursor.epoch], [2, cursor.epoch]]);

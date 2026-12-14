@@ -763,9 +763,11 @@ describe('Replay generation parity on Vite dev middleware and deterministic simu
 				replay.publish(serverPlatform, 'sim-gen-2', 'item', { n: 2 });
 				replay.clear();
 				const clearedEpoch = replay.currentEpoch('sim-gen');
+				const clearedEpoch2 = replay.currentEpoch('sim-gen-2');
 				expect(serverPlatform.topicEpoch('sim-gen')).toBe(clearedEpoch);
-				expect(serverPlatform.topicEpoch('sim-gen-2')).toBe(clearedEpoch);
+				expect(serverPlatform.topicEpoch('sim-gen-2')).toBe(clearedEpoch2);
 				expect(clearedEpoch).not.toBe(epoch);
+				expect(clearedEpoch2).not.toBe(epoch);
 				checked = true;
 			}
 		});

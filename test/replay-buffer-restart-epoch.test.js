@@ -5,11 +5,15 @@
 // keeps sharing the platform's epoch, so a subscriber that arrived before the
 // first publish stays resumable.
 
+import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import * as client from '../src/client.js';
 import { createTestServer } from '../src/testing.js';
+import { WS_REPLAY_AUTHORITY } from '../src/runtime/utils/epoch.js';
 import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import { createReplay } from '../src/plugins/replay/server.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -300,11 +304,13 @@ describe('a replacement replay buffer on createTestServer', () => {
 		// Avoid two million socket fan-outs. Evictions, numbering and the
 		// platform epoch authority all use the real implementation.
 		local.publish = () => true;
+		const beforeChurn = platform[WS_REPLAY_AUTHORITY].deliveries.size;
 		let sent = 0;
 		for (let i = 0; i < 2_000_300; i++) {
 			if (churn.publish(local, names[i % names.length], 'row', i).seq === 1) sent++;
 		}
 		expect(sent).toBe(2_000_300);
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size - beforeChurn).toBeLessThanOrEqual(105);
 
 		const fresh = topic + '-fresh';
 		const client = await connect(server.wsUrl, fresh);
@@ -462,16 +468,280 @@ describe('a replacement replay buffer on createTestServer', () => {
 			expect(frames.splice(0)).toEqual([{ event: 'end', data: null }]);
 		}
 		publish(replay, platform, topic, 2);
+		expect(cursor.epoch).toBe(initial);
 		expect(replay.currentEpoch(topic)).toBe(initial);
 		expect(replay.read(topic, 0, cursor.epoch)).toMatchObject({ seq: 2, complete: true, epoch: initial });
 		expect(replay.since(topic, 0, cursor.epoch).map(e => e.seq)).toEqual([1, 2]);
 		replay.replay({}, topic, 0, provider, undefined, cursor.epoch);
 		expect(frames.map(f => f.event)).toEqual(['msg', 'msg', 'end']);
-		expect(replay.read(topic, 1, cursor.epoch).complete).toBe(false);
+		expect(replay.read(topic, 1, cursor.epoch)).toMatchObject({ seq: 2, complete: true, epoch: initial });
+		expect(replay.read(topic, 1, (initial + 1) >>> 0).complete).toBe(false);
 		replay.clearTopic(topic);
 		publish(replay, platform, topic, 2);
 		expect(replay.read(topic, 0, cursor.epoch).complete).toBe(false);
 	});
+
+	it('keeps 20,000 live rings and 2,000 cold subscribers aligned across 100,000 first publishes', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const local = Object.create(platform);
+		local.publish = () => true;
+
+		const live = createReplay({ size: 1, maxTopics: 50000 });
+		live.publish(local, 'live-anchor', 'row', 1);
+		const anchorEpoch = live.currentEpoch('live-anchor');
+		expect(platform.topicEpoch('live-anchor')).toBe(anchorEpoch);
+		for (let i = 0; i < 20000; i++) live.publish(local, 'live-x-' + i, 'row', 1);
+		expect(platform.topicEpoch('live-anchor')).toBe(anchorEpoch);
+		let liveMatched = 0;
+		for (let i = 0; i < 20000; i++) {
+			if (platform.topicEpoch('live-x-' + i) === live.currentEpoch('live-x-' + i)) liveMatched++;
+		}
+		expect(liveMatched).toBe(20000);
+		live.clear();
+
+		for (const reader of ['since', 'read', 'currentEpoch', 'cachedEpoch', 'none']) {
+			const buf = createReplay();
+			const topic = topicName('probe-' + reader);
+			const ack = platform.topicEpoch(topic);
+			const readEpoch = reader === 'since' ? (buf.since(topic, 0), buf.currentEpoch(topic))
+				: reader === 'read' ? buf.read(topic, 0).epoch
+				: reader === 'none' ? undefined
+				: buf[reader](topic);
+			buf.publish(local, topic, 'row', 1);
+			const frame = buf.currentEpoch(topic);
+			expect(frame, reader).toBe(ack);
+			if (readEpoch !== undefined) {
+				expect(readEpoch, reader).toBe(frame);
+				expect(buf.read(topic, 0, readEpoch).complete, reader).toBe(true);
+			}
+			buf.clear();
+		}
+
+		const coldBefore = platform[WS_REPLAY_AUTHORITY].deliveries.size;
+		const cold = createReplay({ size: 1, maxTopics: 200000 });
+		const coldAcks = Array.from({ length: 2000 }, (_, i) => ['cold-sub-' + i, platform.topicEpoch('cold-sub-' + i)]);
+		for (let i = 0; i < 100000; i++) cold.publish(local, 'churn-y-' + i, 'row', 1);
+		let coldMatched = 0;
+		for (const [topic, ack] of coldAcks) {
+			cold.publish(local, topic, 'row', 1);
+			if (cold.currentEpoch(topic) === ack) coldMatched++;
+		}
+		expect(coldMatched).toBe(2000);
+		cold.clear();
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size).toBeLessThanOrEqual(coldBefore);
+	}, 60000);
+
+	it('retires epochs of a garbage-collected replay buffer without clear()', () => {
+		const script = [
+			`import { createTestServer } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/testing.js')).href)};`,
+			`import { createReplay } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/plugins/replay/server.js')).href)};`,
+			`import { WS_REPLAY_AUTHORITY } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/epoch.js')).href)};`,
+			'const server = await createTestServer({});',
+			'const { platform } = server;',
+			'const auth = platform[WS_REPLAY_AUTHORITY];',
+			'function seed() {',
+			'  const b = createReplay(); b.publish(platform, "gc-full", "row", 1);',
+			'  const { publish } = createReplay(); publish(platform, "gc-destr", "row", 1);',
+			'  return [b.currentEpoch("gc-full"), platform.topicEpoch("gc-destr")];',
+			'}',
+			'const [oldFull, oldDestructured] = seed();',
+			'const beforeSize = auth.deliveries.size;',
+			'for (let i = 0; i < 12 && auth.deliveries.size > 0; i++) {',
+			'  globalThis.gc();',
+			'  await new Promise((r) => setTimeout(r, 25));',
+			'}',
+			'const afterSize = auth.deliveries.size;',
+			'const nextFull = platform.topicEpoch("gc-full");',
+			'const nextDestr = platform.topicEpoch("gc-destr");',
+			'const replacement = createReplay();',
+			'replacement.publish(platform, "gc-full", "row", 2);',
+			'replacement.publish(platform, "gc-destr", "row", 2);',
+			'const result = {',
+			'  beforeSize,',
+			'  afterSize,',
+			'  fullMoved: nextFull !== oldFull,',
+			'  destrMoved: nextDestr !== oldDestructured,',
+			'  fullRejected: replacement.read("gc-full", 1, oldFull).complete === false,',
+			'  destrRejected: replacement.read("gc-destr", 1, oldDestructured).complete === false',
+			'};',
+			'await server.close();',
+			'console.log(JSON.stringify(result));'
+		].join('\n');
+		const proc = spawnSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', script], {
+			cwd: ROOT,
+			encoding: 'utf8',
+			timeout: 30000
+		});
+		expect(proc.status, proc.stderr).toBe(0);
+		const lines = proc.stdout.trim().split(/\r?\n/);
+		const result = JSON.parse(lines.at(-1));
+		expect(result).toEqual({
+			beforeSize: 2,
+			afterSize: 0,
+			fullMoved: true,
+			destrMoved: true,
+			fullRejected: true,
+			destrRejected: true
+		});
+	}, 30000);
+
+	it('recovers missed messages with the bundled client across readers, order and buffer warmth on createTestServer and Vite dev', async () => {
+		const resumeCalls = [];
+		const buffers = new Map();
+		const activeBuffer = (topic) => buffers.get(topic);
+		const makeResume = () => (ws, { lastSeenSeqs, lastSeenEpochs, platform }) => {
+			for (const [topic, since] of Object.entries(lastSeenSeqs || {})) {
+				const buf = activeBuffer(topic);
+				if (!buf) continue;
+				resumeCalls.push({ topic, since, epoch: lastSeenEpochs?.[topic] });
+				buf.replay(ws, topic, since, platform, undefined, lastSeenEpochs?.[topic]);
+			}
+		};
+
+		const runMatrix = async (wsUrl, getPlatform, getSockets, readers, warmValues) => {
+			const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
+			globalThis.window = win;
+			globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+			const conn = client.connect({ url: wsUrl, reconnectInterval: 40 });
+			const cases = [];
+			try {
+				await until(() => getSockets().length >= 1, 'bundled client connected');
+				const platform = getPlatform();
+				const ws = getSockets()[0];
+				for (const warm of warmValues) {
+					for (const reader of readers) {
+						for (const before of [true, false]) {
+							const topic = topicName(`matrix-${warm ? 'w' : 'f'}-${reader}-${before ? 'b' : 'a'}`);
+							const buf = createReplay({ size: 20 });
+							buffers.set(topic, buf);
+							if (warm) buf.publish(platform, topic + '-warm', 'seed', 0);
+							const invokeReader = () => {
+								if (reader === 'none') return undefined;
+								if (reader === 'seq') { buf.seq(topic); return undefined; }
+								if (reader === 'since') { buf.since(topic, 0); return buf.currentEpoch(topic); }
+								if (reader === 'read') return buf.read(topic, 0).epoch;
+								if (reader === 'replay') { buf.replay(ws, topic, 0, platform); return buf.currentEpoch(topic); }
+								return buf[reader](topic);
+							};
+							let readEpoch;
+							if (before) readEpoch = invokeReader();
+							const live = [];
+							const replayed = [];
+							conn.on(topic).subscribe((e) => { if (e) live.push(e); });
+							conn.on('__replay:' + topic).subscribe((e) => { if (e) replayed.push(e); });
+							await until(() => platform.subscribers(topic) === 1, 'subscribed to ' + topic);
+							if (!before) readEpoch = invokeReader();
+							const expectedEpoch = platform.topicEpoch(topic);
+							if (readEpoch !== undefined) expect(readEpoch, topic).toBe(expectedEpoch);
+							buf.publish(platform, topic, 'row', 'a');
+							buf.publish(platform, topic, 'row', 'b');
+							await until(() => live.length === 2, 'two live rows on ' + topic);
+							expect(live.map((e) => [e.seq, e.epoch]), topic).toEqual([[1, expectedEpoch], [2, expectedEpoch]]);
+							cases.push({ topic, buf, replayed, expectedEpoch });
+						}
+					}
+				}
+				const countBefore = resumeCalls.length;
+				win.dispatchEvent(new Event('pagehide'));
+				await until(() => getPlatform().subscribers(cases[0].topic) === 0, 'all unsubscribed on pagehide');
+				const livePlatform = getPlatform();
+				for (const c of cases) {
+					c.buf.publish(livePlatform, c.topic, 'row', 'c');
+					c.buf.publish(livePlatform, c.topic, 'row', 'd');
+				}
+				win.dispatchEvent(new Event('pageshow'));
+				for (const c of cases) {
+					await until(() => c.replayed.some((e) => e.event === 'end' && c.replayed.some((m) => m.event === 'msg')), 'replay on ' + c.topic);
+					const msgs = c.replayed.filter((e) => e.event === 'msg').map((e) => e.data.data);
+					expect(msgs, c.topic).toEqual(['c', 'd']);
+				}
+				expect(resumeCalls.length - countBefore).toBe(cases.length);
+				for (const c of cases) {
+					expect(resumeCalls.some((r) => r.topic === c.topic && r.since === 2 && r.epoch === c.expectedEpoch), c.topic).toBe(true);
+				}
+
+				// Stale epoch after clearTopic still rehydrates.
+				const sample = cases[0];
+				win.dispatchEvent(new Event('pagehide'));
+				await until(() => getPlatform().subscribers(sample.topic) === 0, 'unsubscribed before reset');
+				sample.buf.clearTopic(sample.topic);
+				const resetEpoch = sample.buf.currentEpoch(sample.topic);
+				win.dispatchEvent(new Event('pageshow'));
+				await until(() => sample.replayed.some((e) => e.event === 'rehydrate'), 'rehydrate after clearTopic');
+				expect(sample.replayed.find((e) => e.event === 'rehydrate').data.epoch).toBe(resetEpoch);
+			} finally {
+				conn.close();
+				delete globalThis.window;
+				delete globalThis.document;
+			}
+		};
+
+		// 1. createTestServer: full 7 readers x 2 orders x 2 warmth states = 28 cases
+		server = await createTestServer({
+			handler: {
+				open(ws) { sockets.push(ws); },
+				resume: makeResume()
+			}
+		});
+		await runMatrix(
+			server.wsUrl,
+			() => server.platform,
+			() => sockets,
+			['none', 'seq', 'since', 'read', 'currentEpoch', 'cachedEpoch', 'replay'],
+			[false, true]
+		);
+		await server.close();
+		server = null;
+
+		// 2. Vite dev middleware: empty-topic readers agree with subscribe acks and first publish
+		const mod = await import('../src/vite.js');
+		const plugin = mod.default({ allowedOrigins: '*', handler: '/virtual-empty-read-handler' });
+		const httpServer = createServer();
+		await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+		let devPlatform = null;
+		const loaded = {
+			open(_ws, ctx) {
+				if (ctx?.platform) devPlatform = ctx.platform;
+			}
+		};
+		try {
+			await plugin.configureServer({
+				httpServer,
+				middlewares: { stack: [], use() {} },
+				config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+				async ssrLoadModule() { return { default: loaded, ...loaded }; }
+			});
+			const devWsUrl = `ws://127.0.0.1:${httpServer.address().port}/ws`;
+			for (const reader of ['since', 'read', 'currentEpoch', 'cachedEpoch']) {
+				for (const before of [true, false]) {
+					const topic = topicName(`vite-${reader}-${before ? 'b' : 'a'}`);
+					const buf = createReplay({ size: 10 });
+					const invokeReader = () => {
+						if (reader === 'since') { buf.since(topic, 0); return buf.currentEpoch(topic); }
+						if (reader === 'read') return buf.read(topic, 0).epoch;
+						return buf[reader](topic);
+					};
+					let readEpoch;
+					if (before) readEpoch = invokeReader();
+					const peer = await connect(devWsUrl, topic);
+					try {
+						if (!before) readEpoch = invokeReader();
+						expect(readEpoch, topic).toBe(peer.ack.epoch);
+						buf.publish(devPlatform, topic, 'row', 'a');
+						expect(buf.currentEpoch(topic), topic).toBe(peer.ack.epoch);
+						expect(devPlatform.topicEpoch(topic), topic).toBe(peer.ack.epoch);
+						expect(buf.read(topic, 0, readEpoch), topic).toMatchObject({ seq: 1, complete: true, epoch: peer.ack.epoch });
+					} finally {
+						peer.ws.terminate();
+					}
+					buf.clear();
+				}
+			}
+		} finally {
+			await new Promise((resolve) => httpServer.close(resolve));
+		}
+	}, 60000);
 });
 
 (hasUWS ? describe : describe.skip)('a replacement replay buffer on the built runtime', () => {

@@ -135,78 +135,176 @@ function forgetTopicEpoch(topic) {
 	_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
 }
 
-// Keep delivery records with the authority that supplies subscribe epochs.
-// The replay plugin can be a different copy of the package from the handler.
-export const WS_REPLAY_DELIVERIES = Symbol.for('adapter-uws.platform.replay-deliveries');
+/**
+ * The replay plugin's view of the epoch authority: the value that subscribe
+ * acks carry, and a record of the numbers rings have delivered under it. It is
+ * reachable from the platform, and from the global object under the same symbol
+ * for a read that has no platform, because the plugin can be a different copy
+ * of this package than the handler.
+ */
+export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platform.replay-authority');
+
+// Records without a live ring, kept when a custom platform still answers the epoch.
+const MAX_ENDED_DELIVERIES = 4096;
 
 /**
- * Remember which numbers a replacement ring must not issue. Once a record
- * leaves the queue the authority also retires its epoch, if still advertised.
- * A topic's newer epoch is already safe. Nothing accumulates as one working
- * set of topics repeatedly clears and restarts.
- * @param {(topic: string, epoch: number) => void} retire
+ * Which numbers a later ring must not issue again. A ring starts under the
+ * epoch the platform answers, and when it ends the platform moves on, so its
+ * record is needed only while the ring lives: a second buffer can number the
+ * same topic, and the first one may have been dropped without `clear()`. The
+ * map is therefore bounded by the live rings.
+ * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
+ *
+ * @param {{ topicEpoch: (topic: string) => number, forget: (topic: string) => void, bumpTopicEpoch?: unknown } | null} source
  */
-export function createReplayDeliveries(retire) {
-	/** @type {Map<string, { epoch: number, seq: number, active: boolean }>} */
+export function createReplayAuthority(source) {
+	/** @type {Map<string, ReplayDelivery>} */
 	const deliveries = new Map();
-	/** @type {string[]} */
-	const keys = [];
-	let head = 0;
-	// A stale local observation can outlive its entry in the exact queue.
-	// A collision only invalidates observations made before that drop.
-	/** @type {Float64Array | undefined} */
-	let displaced;
-	let revision = 0;
-	/** @param {string} topic */
-	function markDisplaced(topic) {
-		if (typeof topic !== 'string') return;
-		(displaced ??= new Float64Array(32768))[evictedBucket(topic) & 32767] = ++revision;
-	}
-	return {
-		deliveries,
-		bumpTopicEpoch: mintTopicEpoch,
-		get revision() { return revision; },
-		markDisplaced,
-		/** @param {string} topic @param {number} since */
-		displacedSince(topic, since) {
-			return displaced !== undefined && typeof topic === 'string' && displaced[evictedBucket(topic) & 32767] > since;
-		},
-		/** @param {string} topic @param {number} epoch @param {number} seq */
-		record(topic, epoch, seq) {
-			const last = deliveries.get(topic);
-			if (last !== undefined) {
-				if (last.epoch === epoch) {
-					if (seq > last.seq) last.seq = seq;
-					return last;
-				}
-				// Every ring checks the epoch as well as the active flag.
-				// Reuse the slot when just this topic's counter restarted.
-				markDisplaced(topic);
-				last.epoch = epoch;
-				last.seq = seq;
-				return last;
-			} else if (keys.length < 8192) {
-				keys.push(topic);
+	/** @type {Set<string>} */
+	const ended = new Set();
+
+	/**
+	 * Prune ended records for `topic` unless they still match `answered`.
+	 * @param {string} topic @param {number | undefined} answered
+	 */
+	function prune(topic, answered) {
+		let head = null;
+		let tail = null;
+		let hasLive = false;
+		for (let entry = deliveries.get(topic) ?? null; entry !== null; ) {
+			const next = entry.older;
+			if (entry.refs > 0 || (answered !== undefined && entry.epoch === answered)) {
+				if (entry.refs > 0) hasLive = true;
+				entry.older = null;
+				if (tail === null) head = tail = entry;
+				else tail = tail.older = entry;
 			} else {
-				const oldest = keys[head];
-				const entry = deliveries.get(oldest);
 				entry.active = false;
-				markDisplaced(oldest);
-				deliveries.delete(oldest);
-				keys[head] = topic;
-				head = (head + 1) % keys.length;
-				retire(oldest, entry.epoch);
+				entry.older = null;
 			}
-			const delivery = { epoch, seq, active: true };
-			deliveries.set(topic, delivery);
-			return delivery;
+			entry = next;
 		}
+		if (head === null) {
+			deliveries.delete(topic);
+			ended.delete(topic);
+		} else {
+			deliveries.set(topic, head);
+			if (hasLive) ended.delete(topic);
+		}
+		return { head, hasLive };
+	}
+
+	/** @param {string} topic @param {number | undefined} answered */
+	function finishPrune(topic, answered) {
+		const { head, hasLive } = prune(topic, answered);
+		if (head === null || hasLive) return;
+		ended.delete(topic);
+		ended.add(topic);
+		if (ended.size <= MAX_ENDED_DELIVERIES) return;
+		const oldest = /** @type {string} */ (ended.values().next().value);
+		ended.delete(oldest);
+		prune(oldest, undefined);
+	}
+
+	return {
+		topicEpoch: source?.topicEpoch,
+		bumpTopicEpoch: source?.bumpTopicEpoch,
+		deliveries,
+
+		/**
+		 * Whether a ring already delivered this number, or a later one.
+		 * @param {string} topic @param {number} epoch @param {number} seq
+		 */
+		delivered(topic, epoch, seq) {
+			for (let entry = deliveries.get(topic) ?? null; entry !== null; entry = entry.older) {
+				if (entry.epoch === epoch) return entry.seq >= seq;
+			}
+			return false;
+		},
+
+		/**
+		 * @param {string} topic @param {number} epoch @param {number} seq
+		 * @param {number | undefined} answered the epoch the platform answers now
+		 * @returns {ReplayDelivery}
+		 */
+		record(topic, epoch, seq, answered) {
+			ended.delete(topic);
+			for (let entry = deliveries.get(topic) ?? null; entry !== null; entry = entry.older) {
+				if (entry.epoch !== epoch) continue;
+				entry.refs++;
+				if (seq > entry.seq) entry.seq = seq;
+				return entry;
+			}
+			// Keep live earlier rings and whichever epoch the platform still advertises.
+			const older = deliveries.size === 0 ? null : prune(topic, answered).head;
+			const entry = { epoch, seq, active: true, refs: 1, older };
+			deliveries.set(topic, entry);
+			return entry;
+		},
+
+		/**
+		 * The ring ended. Drop its record unless another live ring shares it or
+		 * the platform still answers its epoch.
+		 * @param {string} topic
+		 * @param {ReplayDelivery | null | undefined} delivery
+		 * @param {number | undefined} answered
+		 */
+		release(topic, delivery, answered) {
+			if (delivery != null && delivery.active && delivery.refs > 0) delivery.refs--;
+			if (!deliveries.has(topic)) return;
+			finishPrune(topic, answered);
+		},
+
+		/**
+		 * A buffer was collected without `clear()`. Move the platform off the
+		 * epochs of its rings when no other live ring owns them, so that a later
+		 * ring cannot continue them.
+		 * @param {string} topic
+		 * @param {ReplayDelivery} delivery
+		 * @param {number} epoch
+		 */
+		abandon(topic, delivery, epoch) {
+			if (!delivery.active) return;
+			if (delivery.refs > 0) delivery.refs--;
+			if (delivery.refs === 0 && source !== null && source.topicEpoch(topic) === epoch) {
+				source.forget(topic);
+			}
+			if (!deliveries.has(topic)) return;
+			finishPrune(topic, source !== null ? source.topicEpoch(topic) : epoch);
+		},
+
+		/** Simulation and harness use only. */
+		reset() { deliveries.clear(); ended.clear(); }
 	};
 }
 
-export const replayDeliveries = /* @__PURE__ */ createReplayDeliveries((topic, epoch) => {
-	if (topicEpochValue(topic) === epoch) forgetTopicEpoch(topic);
+export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
+	topicEpoch: topicEpochValue,
+	forget: forgetTopicEpoch,
+	bumpTopicEpoch: mintTopicEpoch
 });
+
+const _advertisedOwners = /* @__PURE__ */ new Set();
+
+/** Let a replay buffer that has not published yet read the platform's epochs. */
+export function advertiseReplayAuthority(owner = replayAuthority) {
+	_advertisedOwners.add(owner);
+	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
+}
+
+/** Release a replay authority advertisement when a server closes. */
+export function releaseAdvertisedReplayAuthority(owner) {
+	_advertisedOwners.delete(owner);
+	if (_advertisedOwners.size === 0 && /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] === replayAuthority) {
+		delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
+	}
+}
+
+/** Clear the globally advertised authority (used by isolated simulated clusters). */
+export function clearAdvertisedReplayAuthority() {
+	_advertisedOwners.clear();
+	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
+}
 
 /**
  * Install a topic's minted epoch. Re-installing refreshes the entry's
@@ -224,7 +322,11 @@ export function overrideTopicEpoch(topic, epoch) {
 }
 
 /** Clear every topic override and dropped-override counter. Simulation and harness use only. */
-export function resetTopicEpochs() { _topicEpochs.clear(); _evicted = null; }
+export function resetTopicEpochs() {
+	_topicEpochs.clear();
+	_evicted = null;
+	replayAuthority.reset();
+}
 
 /**
  * Mint and install a fresh generation for ONE topic, returning it. The same

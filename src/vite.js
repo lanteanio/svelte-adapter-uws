@@ -30,7 +30,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_DELIVERIES, replayDeliveries } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1879,7 +1879,7 @@ export default function uws(options = {}) {
 			[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			},
-			[WS_REPLAY_DELIVERIES]: replayDeliveries,
+			[WS_REPLAY_AUTHORITY]: replayAuthority,
 			[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 				if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
 			},
@@ -3203,6 +3203,7 @@ export default function uws(options = {}) {
 		if (!state) return Promise.resolve();
 		if (state.stopping) return state.stopping;
 		state.closed = true;
+		releaseAdvertisedReplayAuthority(state.server);
 		state.startupUpdate?.release();
 		state.runnerLoads?.clear();
 		state.supersededFetches?.clear();
@@ -4757,6 +4758,7 @@ export default function uws(options = {}) {
 			});
 		},
 		async configureServer(server) {
+			advertiseReplayAuthority(server);
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
 				if (devSnapshots.get(server.config) === pendingSnapshot) devSnapshots.delete(server.config);

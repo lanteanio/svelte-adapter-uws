@@ -20,7 +20,7 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_DELIVERIES, replayDeliveries } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -2157,7 +2157,7 @@ export async function createTestServer(input = {}) {
 				sendWireRetirement(ws, evictedTopicIds, sendControlStatusT);
 			}
 		},
-		[WS_REPLAY_DELIVERIES]: replayDeliveries,
+		[WS_REPLAY_AUTHORITY]: replayAuthority,
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
 		},
@@ -5895,6 +5895,7 @@ export async function createTestServer(input = {}) {
 			// whole window. An app whose init hook probes its own readiness sees the
 			// same answer it would get from a real instance.
 			lifecycleT = 'ready';
+			advertiseReplayAuthority(platform);
 
 			async function shutdown() {
 				// A closed server never reports again: cancel the relay codec
@@ -6042,6 +6043,7 @@ export async function createTestServer(input = {}) {
 				// production moves the same state at the same point.
 				lifecycleT = 'closed';
 				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+				releaseAdvertisedReplayAuthority(platform);
 			}
 
 			// Publish the shared result before shutdown can synchronously re-enter
