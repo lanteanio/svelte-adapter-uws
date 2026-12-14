@@ -173,19 +173,23 @@ const CURSOR_MOVE_PAYLOAD_BYTES = 16;
  * @param {unknown} d
  * @returns {d is { x: number, y: number }}
  */
-export function isPlainXY(d) {
-	if (d === null || typeof d !== 'object') return false;
+function readPlainXY(d) {
+	if (d === null || typeof d !== 'object') return null;
 	const proto = Object.getPrototypeOf(d);
-	if (proto !== Object.prototype && proto !== null) return false;
-	if ('toJSON' in d) return false;
+	if (proto !== Object.prototype && proto !== null) return null;
+	if ('toJSON' in d) return null;
 	const keys = Object.keys(d);
-	if (keys.length !== 2) return false;
+	if (keys.length !== 2) return null;
 	const k0 = keys[0];
 	const k1 = keys[1];
-	if (!((k0 === 'x' && k1 === 'y') || (k0 === 'y' && k1 === 'x'))) return false;
+	if (!((k0 === 'x' && k1 === 'y') || (k0 === 'y' && k1 === 'x'))) return null;
 	const x = /** @type {any} */ (d).x;
 	const y = /** @type {any} */ (d).y;
-	return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y);
+	return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y) ? [x, y] : null;
+}
+
+export function isPlainXY(d) {
+	return readPlainXY(d) !== null;
 }
 
 /**
@@ -198,24 +202,12 @@ export function isPlainXY(d) {
  * @returns {Uint8Array | null}
  */
 export function encodeCursorMove(data) {
-	if (data === null || typeof data !== 'object') return null;
-	const proto = Object.getPrototypeOf(data);
-	if (proto !== Object.prototype && proto !== null) return null;
-	if ('toJSON' in data) return null;
-	const keys = Object.keys(data);
-	if (keys.length !== 2) return null;
-	const k0 = keys[0];
-	const k1 = keys[1];
-	if (!((k0 === 'x' && k1 === 'y') || (k0 === 'y' && k1 === 'x'))) return null;
-	const x = /** @type {any} */ (data).x;
-	const y = /** @type {any} */ (data).y;
-	if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
-		return null;
-	}
+	const xy = readPlainXY(data);
+	if (xy === null) return null;
 	const out = new Uint8Array(CURSOR_MOVE_PAYLOAD_BYTES);
 	const view = new DataView(out.buffer);
-	view.setFloat64(0, x, false);
-	view.setFloat64(8, y, false);
+	view.setFloat64(0, xy[0], false);
+	view.setFloat64(8, xy[1], false);
 	return out;
 }
 
@@ -378,7 +370,7 @@ class CursorDecodeFrame {
 		if (staged) return staged;
 		const prev = staged === null ? undefined : this.dict.slots.get(key);
 		if (!prev && this.slotCount++ >= (this.dict.maxEntries ?? DEFAULT_MAX_ENTRIES)) {
-			throw new RangeError('wire: cursor stream slots capacity exceeded');
+			throw new RangeError();
 		}
 		const pair = prev
 			? { x: { ...prev.x }, y: { ...prev.y } }
@@ -415,7 +407,7 @@ function slotsFor(dict, key) {
 	if (s === undefined) {
 		const limit = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
 		if (!(dict.slots.size < limit)) {
-			throw new RangeError('wire: cursor stream slots capacity exceeded');
+			throw new RangeError();
 		}
 		s = { x: createStreamSlot(), y: createStreamSlot() };
 		dict.slots.set(key, s);

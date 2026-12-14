@@ -104,7 +104,7 @@ export function advertiseTimeCap() {
 }
 
 /** @type {Map<string, ReturnType<typeof cursorStore>>} */
-const cursorStores = new Map();
+const cursorStores = /* @__PURE__ */ new Map();
 
 /**
  * Per-topic self-identity capture. The server tells each connection which
@@ -123,7 +123,7 @@ const cursorStores = new Map();
  * identity.
  * @type {Map<string, { key: string | null, store: import('svelte/store').Writable<string | null>, refs: number, unsub: (() => void) | null }>}
  */
-export const selfChannels = new Map();
+export const selfChannels = /* @__PURE__ */ new Map();
 
 /** Start (or share) the `you` capture for a topic. Pair with {@link releaseSelf}. */
 function acquireSelf(topic) {
@@ -460,7 +460,7 @@ export function cursorStore(topic, options) {
  * wins inside a single animation frame. Flushed on the next rAF tick.
  * @type {Map<string, any>}
  */
-const movePending = new Map();
+const movePending = /* @__PURE__ */ new Map();
 let moveScheduled = false;
 
 /**
@@ -472,7 +472,7 @@ let moveScheduled = false;
  * moves on.
  * @type {Set<string>}
  */
-const movedTopics = new Set();
+const movedTopics = /* @__PURE__ */ new Set();
 
 /**
  * Bounded per-connection binary ingress bindings for `move()`, keyed by the
@@ -486,7 +486,7 @@ const movedTopics = new Set();
  * replacement is acknowledged.
  * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof withIngress>['bind']>>>}
  */
-const moveBindings = new WeakMap();
+const moveBindings = /* @__PURE__ */ new WeakMap();
 const MAX_MOVE_INGRESS_BINDINGS = 16;
 
 /** @param {unknown} topic */
@@ -609,7 +609,7 @@ export function move(topic, data) {
  * queued it so closing and replacing the connection drops stale frames.
  * @type {Map<string, { conn: object | null, rect: { x: number, y: number, w: number, h: number, zoom: number } }>}
  */
-const viewportPending = new Map();
+const viewportPending = /* @__PURE__ */ new Map();
 let viewportScheduled = false;
 
 /**
@@ -620,7 +620,7 @@ let viewportScheduled = false;
  * connections while surviving socket reconnects on the same connection.
  * @type {WeakMap<object, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
  */
-const reportedViewports = new WeakMap();
+const reportedViewports = /* @__PURE__ */ new WeakMap();
 const MAX_REPORTED_VIEWPORTS = 256;
 
 function rememberReportedViewport(conn, topic, rect) {

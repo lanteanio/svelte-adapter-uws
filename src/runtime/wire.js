@@ -198,7 +198,7 @@ export class ByteReader {
 
 	/** @returns {number} */
 	u8() {
-		if (this.pos >= this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos >= this._buf.length) throw new RangeError();
 		return this._buf[this.pos++];
 	}
 
@@ -206,7 +206,7 @@ export class ByteReader {
 	varint() {
 		// Fast path: single-byte varint (the common case for lengths/counts).
 		const first = this._buf[this.pos];
-		if (first === undefined) throw new RangeError('wire: read past end');
+		if (first === undefined) throw new RangeError();
 		if (first < 0x80) { this.pos++; return first; }
 		let result = first & 0x7f;
 		let mul = 128;
@@ -218,23 +218,23 @@ export class ByteReader {
 		// can overflow to Infinity / NaN.
 		for (let byteIndex = 1; byteIndex < 8; byteIndex++) {
 			const b = this._buf[this.pos++];
-			if (b === undefined) throw new RangeError('wire: read past end');
+			if (b === undefined) throw new RangeError();
 			if ((b & 0x80) === 0) {
 				if (b === 0 || (byteIndex === 7 && b > 0x0f)) {
-					throw new RangeError('wire: invalid varint');
+					throw new RangeError();
 				}
 				return result + b * mul;
 			}
-			if (byteIndex === 7) throw new RangeError('wire: varint overflow');
+			if (byteIndex === 7) throw new RangeError();
 			result += (b & 0x7f) * mul;
 			mul *= 128;
 		}
-		throw new RangeError('wire: varint overflow');
+		throw new RangeError();
 	}
 
 	/** @returns {number} big-endian float32 */
 	f32() {
-		if (this.pos + 4 > this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos + 4 > this._buf.length) throw new RangeError();
 		const v = this._view.getFloat32(this.pos, false);
 		this.pos += 4;
 		return v;
@@ -242,7 +242,7 @@ export class ByteReader {
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		if (this.pos + 8 > this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos + 8 > this._buf.length) throw new RangeError();
 		const v = this._view.getFloat64(this.pos, false);
 		this.pos += 8;
 		return v;
@@ -250,7 +250,7 @@ export class ByteReader {
 
 	/** @param {number} len @returns {number} */
 	_takeRange(len) {
-		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError('wire: read past end');
+		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError();
 		const start = this.pos;
 		this.pos = start + len;
 		return start;

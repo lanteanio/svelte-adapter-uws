@@ -45,7 +45,7 @@
  */
 
 function invalidKey() {
-	return new RangeError('wire: invalid key reference or stamp');
+	return new RangeError();
 }
 
 /** Default id-space size: 16-bit ids, evicted least-recently-used at the cap. */

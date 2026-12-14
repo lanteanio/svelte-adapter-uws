@@ -89,12 +89,12 @@ function resolveSmoothOptions(raw) {
  */
 
 /** Per-canvas worker host. @type {WeakMap<any, any> | null} */
-const canvasHosts = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+const canvasHosts = /* @__PURE__ */ (() => typeof WeakMap !== 'undefined' ? new WeakMap() : null)();
 
 /** Terminates a host's worker once its canvas element is unreachable. */
-const workerReaper = typeof FinalizationRegistry !== 'undefined'
+const workerReaper = /* @__PURE__ */ (() => typeof FinalizationRegistry !== 'undefined'
 	? new FinalizationRegistry((worker) => { try { worker.terminate(); } catch { /* already gone */ } })
-	: null;
+	: null)();
 
 /**
  * Pack a display-config color into 0xRRGGBBAA. Accepts a packed 32-bit
