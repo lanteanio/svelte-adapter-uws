@@ -75,6 +75,7 @@ class ReadyChunks {
 	/** @param {Uint8Array} bytes */
 	add(bytes) {
 		const size = bytes.byteLength;
+		if (size === 0) return;
 		if (size >= SMALL_CHUNK) {
 			this.seal();
 			this.parts.push(bytes);
@@ -118,11 +119,17 @@ export async function readReadyChunks(reader, first, second, limit, allowance, s
 	let total = first.byteLength + second.byteLength;
 	let done = false;
 	let pending = null;
+	let emptyReads = 0;
 	while (total <= limit && !state.aborted) {
 		const next = await readReady(reader, allowance);
 		if (next.pending) { pending = next.pending; break; }
 		if (next.done) { done = true; break; }
 		const bytes = responseChunkBytes(next.value);
+		if (bytes.byteLength === 0) {
+			if (++emptyReads > 1024) break;
+			continue;
+		}
+		emptyReads = 0;
 		total += bytes.byteLength;
 		chunks.add(bytes);
 	}

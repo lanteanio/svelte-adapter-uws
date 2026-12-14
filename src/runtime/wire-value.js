@@ -390,11 +390,11 @@ function writeNode(w, v, depth, policy, capture, fields) {
 				continue;
 			}
 			kept++;
+			reserveChildren(w, 1, depth);
 			if (policy) policy.name(w, key);
 			else w.str(key);
 			writeNode(w, val, depth + 1, policy, capture);
 		}
-		reserveChildren(w, kept, depth);
 		if (kept !== keys.length) {
 			const end = w.len;
 			w.len = countAt;

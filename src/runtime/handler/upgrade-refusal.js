@@ -48,17 +48,25 @@ export function discardUpgradeRefusal(result) {
  */
 export async function readUpgradeRefusal(response, holder) {
 	const { status, headers: source } = response;
-	try { assertResponseStatus(status); }
-	catch (error) { discardUpgradeRefusal(response); throw error; }
+	try {
+		assertResponseStatus(status);
+		if ((status === 204 || status === 205 || status === 304) && response.body !== null) {
+			throw new TypeError(`Status ${status} must not include a response body`);
+		}
+	} catch (error) {
+		discardUpgradeRefusal(response);
+		throw error;
+	}
 	const body = response.body ? await readResponseBytes(response.body, holder) : null;
 	const nominated = responseConnectionHeaders(source);
+	const hasGetSetCookie = typeof source.getSetCookie === 'function';
 	/** @type {Array<[string, string]>} */
 	const headers = [];
 	for (const [name, value] of source) {
-		if (name === 'set-cookie' || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
+		if ((name === 'set-cookie' && hasGetSetCookie) || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
 		headers.push([name, value]);
 	}
-	if (!nominated?.has('set-cookie')) {
+	if (hasGetSetCookie && !nominated?.has('set-cookie')) {
 		for (const cookie of source.getSetCookie()) headers.push(['set-cookie', cookie]);
 	}
 	return { status, headers, body, declaredLength: responseContentLength(source) };

@@ -109,7 +109,7 @@ function envFlag(name, fallback) {
 export function readBootSettings() {
 	// A decimal prefix counts, so 12ms is 12.
 	let reconnectDispersalMs = parseInt(env('RECONNECT_DISPERSAL_MS', '') || '5000', 10);
-	if (!Number.isFinite(reconnectDispersalMs) || reconnectDispersalMs < 0) {
+	if (!Number.isSafeInteger(reconnectDispersalMs) || reconnectDispersalMs < 0) {
 		reconnectDispersalMs = 5000;
 		const key = ENV_PREFIX + 'RECONNECT_DISPERSAL_MS';
 		warnOnce(key, `${key} does not start with a non-negative whole number of milliseconds. Using 5000.`);

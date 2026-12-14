@@ -594,13 +594,15 @@ function notModifiedLength(declared) {
  * @param {import('./runtime/handler/upgrade-refusal.js').UpgradeRefusal} refusal
  */
 function refusalBytes({ status, headers, body, declaredLength }) {
+	const bodyless = status === 204 || status === 205 || status === 304;
 	const length = status === 204 ? null
 		: status === 304 ? notModifiedLength(declaredLength)
-			: String(body?.byteLength ?? 0);
+			: String(bodyless ? 0 : (body?.byteLength ?? 0));
 	let head = 'HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? '') + '\r\n';
 	for (const [name, value] of headers) head += name + ': ' + value + '\r\n';
 	if (length !== null) head += 'content-length: ' + length + '\r\n';
-	return Buffer.concat([Buffer.from(head + 'connection: close\r\n\r\n', 'latin1'), body ?? Buffer.alloc(0)]);
+	const headBytes = Buffer.from(head + 'connection: close\r\n\r\n', 'latin1');
+	return bodyless || !body ? headBytes : Buffer.concat([headBytes, body]);
 }
 
 /**
