@@ -181,6 +181,7 @@ export function createMetricsCollections() {
 				// silently dropping out of the sum.
 				targets,
 				answeredThreads: new Set(),
+				missedThreads: new Set(),
 				expected: targets.size,
 				answered: 0,
 				pending: targets.size,
@@ -227,7 +228,7 @@ export function createMetricsCollections() {
 			// still reading green.
 			if (collectId !== open.collectId) return false;
 			if (!open.targets.has(threadId)) return false;
-			if (open.answeredThreads.has(threadId)) return false;
+			if (open.answeredThreads.has(threadId) || open.missedThreads.has(threadId)) return false;
 			open.answeredThreads.add(threadId);
 			open.answered++;
 			const reportSamples = Array.isArray(samples) ? samples : [];
@@ -264,7 +265,10 @@ export function createMetricsCollections() {
 			// is withdrawn here so the value is carried exactly once.
 			if (open !== null) {
 				const at = open.reports.findIndex((r) => r.worker === threadId);
-				if (at !== -1) open.reports.splice(at, 1);
+				if (at !== -1) {
+					open.reports.splice(at, 1);
+					if (open.answered > 0) open.answered--;
+				}
 			}
 			for (const sample of cumulativeSamplesOf(samples)) {
 				const key = keyOf(sample.name, sample.labels);
@@ -320,8 +324,8 @@ export function createMetricsCollections() {
 			// be counted off a second time, or `pending` reaches zero early and the
 			// workers still owed are dropped from the document.
 			if (threadId !== undefined) {
-				if (!open.targets.has(threadId) || open.answeredThreads.has(threadId)) return false;
-				open.answeredThreads.add(threadId);
+				if (!open.targets.has(threadId) || open.answeredThreads.has(threadId) || open.missedThreads.has(threadId)) return false;
+				open.missedThreads.add(threadId);
 			}
 			open.pending--;
 			return open.pending <= 0;

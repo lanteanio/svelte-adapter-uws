@@ -7,7 +7,7 @@ import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
 import {
-	TOPIC_PREFIX, advertiseTimeCap, cancelFrame, cursorStore, resolveViewportRect,
+	TOPIC_PREFIX, advertiseTimeCap, cancelFrame, cursorStore, releaseMovedTopic, resolveViewportRect,
 	scheduleFrame, selfChannels, selfReadable
 } from './cursor-store.js';
 
@@ -444,8 +444,17 @@ function cursorOnCanvas(topic, options) {
 		pumpSig = '';
 	}
 
+	let pageHidden = false;
+	let pendingPageShow = false;
+	let lastMainStatus = '';
+	/** @type {(() => void) | null} */
+	let pageLifecycleCleanup = null;
+
 	function stopWorkerMount() {
 		stopPump();
+		if (pageLifecycleCleanup) { pageLifecycleCleanup(); pageLifecycleCleanup = null; }
+		pageHidden = false;
+		pendingPageShow = false;
 		unwatchMotionPreference();
 		unwatchSelf();
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
@@ -458,11 +467,51 @@ function cursorOnCanvas(topic, options) {
 		host.activeTopic = null;
 		host.activeSink = null;
 		wireMismatch.set(null);
+		releaseMovedTopic(topic);
 	}
 
 	function mountWorker() {
 		host.activeTopic = topic;
 		host.activeSink = workerSink;
+		pageHidden = false;
+		pendingPageShow = false;
+		const onPageHide = () => {
+			if (pageHidden) return;
+			pageHidden = true;
+			pendingPageShow = false;
+			stopPump();
+			if (host.worker && initSent) {
+				try { host.worker.postMessage({ type: 'pagehide' }); } catch { /* worker already failed */ }
+			}
+		};
+		const onPageRestore = () => {
+			if (!pageHidden) return;
+			pageHidden = false;
+			if (lastMainStatus === 'open') {
+				if (host.worker && initSent) {
+					try { host.worker.postMessage({ type: 'pageshow' }); } catch { /* worker already failed */ }
+					startPump();
+				} else if (!initSent) {
+					sendInit();
+				}
+			} else {
+				pendingPageShow = true;
+			}
+		};
+		const onVisibilityChange = () => {
+			if (typeof document !== 'undefined' && !document.hidden) onPageRestore();
+		};
+		const win = typeof window !== 'undefined' ? window : null;
+		const doc = typeof document !== 'undefined' ? document : null;
+		win?.addEventListener?.('pagehide', onPageHide);
+		win?.addEventListener?.('pageshow', onPageRestore);
+		doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+		pageLifecycleCleanup = () => {
+			win?.removeEventListener?.('pagehide', onPageHide);
+			win?.removeEventListener?.('pageshow', onPageRestore);
+			doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+		};
+
 		// Init waits for the main connection's first 'open': by then the auth
 		// preflight has run (cookies are minted) and the endpoint is proven
 		// reachable, so the worker socket can dial the same URL cold.
@@ -470,8 +519,17 @@ function cursorOnCanvas(topic, options) {
 		let initialError;
 		let initialFailed = false;
 		statusUnsub = status.subscribe((s) => {
-			if (s !== 'open') return;
+			lastMainStatus = s;
+			if (s !== 'open' || pageHidden) return;
 			try {
+				if (pendingPageShow) {
+					pendingPageShow = false;
+					if (host.worker && initSent) {
+						host.worker.postMessage({ type: 'pageshow' });
+						startPump();
+						return;
+					}
+				}
 				sendInit();
 				workerAckUnsub?.();
 				const connection = clientConnection.get();
@@ -492,8 +550,7 @@ function cursorOnCanvas(topic, options) {
 		});
 		subscribing = false;
 		if (initialFailed) {
-			statusUnsub();
-			statusUnsub = null;
+			stopWorkerMount();
 			throw initialError;
 		}
 		return function teardown() {

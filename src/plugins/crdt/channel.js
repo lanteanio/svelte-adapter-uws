@@ -530,20 +530,41 @@ export function createCrdtChannel(options) {
 	}
 
 	// The status store delivers the current value on subscribe, so a channel
-	// constructed on an already-open connection syncs immediately. EVERY
-	// transition bumps the sync generation (an in-flight sync's reply
-	// describes a connection that no longer exists); a transition away from
-	// 'open' marks the channel un-synced so outbound updates pause, and the
-	// next 'open' runs the recovery exchange.
+	// constructed on an already-open connection syncs immediately. A healthy
+	// tab-visibility toggle (`open -> suspended -> open`) keeps the same live
+	// socket and preserves `synced = true` so refocus skips a redundant full
+	// state-vector resync (still healing if degraded or if pending causal gaps
+	// accumulated). Any real disconnect or pre-sync hide bumps `syncGen`,
+	// marks the channel un-synced, and resyncs on the next `open`.
 	const statusUnsub = status.subscribe((s) => {
-		const changed = s !== lastStatus;
+		const prev = lastStatus;
+		const changed = s !== prev;
 		lastStatus = s;
 		if (destroyed) return;
-		if (changed) syncGen++;
+		if (s === 'suspended') {
+			if (prev === 'open' && synced) return;
+			if (changed) syncGen++;
+			if (synced) {
+				synced = false;
+				notifyState();
+			}
+			return;
+		}
 		if (s === 'open') {
+			if (prev === 'suspended' && synced) {
+				if (degraded || doc.store.pendingStructs || doc.store.pendingDs) {
+					syncGen++;
+					resync();
+				}
+				return;
+			}
+			if (changed) syncGen++;
 			synced = false;
 			resync();
-		} else if (synced) {
+			return;
+		}
+		if (changed) syncGen++;
+		if (synced) {
 			synced = false;
 			notifyState();
 		}

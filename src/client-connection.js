@@ -753,6 +753,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let livenessSupported = false;
 	let livenessIdleMs = LIVENESS_IDLE_MS;
 	let probeExtensions = 0;
+	let probeLateGraceUsed = false;
+	let probeSentMono = 0;
+	let throttledSilenceStamp = -1;
+	let throttledSilenceAtMono = 0;
 	/** @type {ReturnType<typeof setTimer> | null} */
 	let livenessTimer = null;
 	let livenessDueWall = 0;
@@ -1063,8 +1067,13 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// fresh encoder dictionary on the new connection, so a stale client
 		// dictionary would resolve ids to the wrong keys.
 		frames?.wireIds.clear();
-		if (frames) frames.unsubscribeBatch = false;
+		if (frames) {
+			frames.unsubscribeBatch = false;
+			frames.leaseActive = false;
+			frames.lease = null;
+		}
 		plane?.reset();
+		resetThrottledSilence();
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
@@ -1111,6 +1120,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			reconnectAdvisory = null;
 			lastBeforeUnloadMono = -Infinity;
 			lastServerMessage = now();
+			resetThrottledSilence();
 			// Advertise client capabilities. Server stores these on the
 			// connection's userData and uses them to gate opt-in wire features:
 			// 'batch' for publishBatched frames, plus any registered binary wire
@@ -1120,24 +1130,26 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			resendHello();
 			if (ws !== sock) return;
 
+			// Resubscribe every tracked topic, with recovery for the window
+			// the disconnect missed, ahead of status subscribers and queued sends.
+			plane?.open();
+			if (ws !== sock) return;
+
 			failureStore.set(null);
 			if (ws !== sock) return;
 			setStatusOpen();
 			if (ws !== sock) return;
 			log('connected');
 
-			// Resubscribe every tracked topic, with recovery for the window
-			// the disconnect missed, ahead of anything queued below.
-			plane?.open();
-
 			// Flush queued messages. Each entry was already serialized by
 			// `serializeForSend` at enqueue time, so strings reach the wire
 			// as text frames and ArrayBuffer / ArrayBufferView entries reach
 			// the wire as binary frames - no per-flush type branching needed.
 			while (sendQueue.length > 0) {
+				if (ws !== sock) return;
 				const msg = sendQueue.shift();
 				log('flush ->', msg);
-				if (msg !== undefined) ws?.send(msg);
+				if (msg !== undefined) sock.send(msg);
 			}
 		}
 
@@ -1677,6 +1689,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		offlineSimulated = false;
 		readSuspendGap();
 		lastActivityTickWall = now();
+		resetThrottledSilence();
 		doConnect();
 	}
 
@@ -1697,10 +1710,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 	}
 
+	function resetThrottledSilence() {
+		throttledSilenceStamp = -1;
+		throttledSilenceAtMono = 0;
+	}
+
 	function clearLiveness() {
 		if (livenessTimer !== null) clearTimer(livenessTimer);
 		livenessTimer = null;
 		probeOutstanding = false;
+		probeLateGraceUsed = false;
+		probeSentMono = 0;
 		livenessSupported = false;
 		if (clockSync !== null) clockSync.onClose();
 	}
@@ -1713,10 +1733,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		livenessTimer = setTimer(livenessTick, ms);
 	}
 
-	function sendProbe() {
+	function sendProbe(isLateGrace = false) {
 		const sock = ws;
 		if (!sock || sock.readyState !== SOCKET_OPEN) return;
 		probeOutstanding = true;
+		probeLateGraceUsed = isLateGrace;
+		probeSentMono = monotonicNow();
 		messageStampAtProbe = lastServerMessage;
 		bufferedAtProbe = sock.bufferedAmount ?? 0;
 		probeExtensions = 0;
@@ -1729,17 +1751,21 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
 		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN || paused()) {
 			probeOutstanding = false;
+			probeLateGraceUsed = false;
 			return;
 		}
 		if (probeOutstanding) {
 			if (lastServerMessage !== messageStampAtProbe) {
 				probeOutstanding = false;
+				probeLateGraceUsed = false;
 			} else {
 				const buffered = ws.bufferedAmount ?? 0;
-				if (late) {
-					// Our own timers stalled, so the budget never really ran:
-					// ask again rather than condemn a socket we did not watch.
-					sendProbe();
+				if (late && (!probeLateGraceUsed || (monotonicNow() - probeSentMono) < LIVENESS_TIMEOUT_MS)) {
+					// Grant one grace probe when timers stalled (protects healthy
+					// sockets after laptop sleep wake). If a subsequent throttled
+					// tick still sees no inbound frame after LIVENESS_TIMEOUT_MS of
+					// awake monotonic time, fall through to drain/abandon.
+					sendProbe(true);
 					return;
 				}
 				if (buffered > 0 && (buffered < bufferedAtProbe || probeExtensions < LIVENESS_MAX_EXTENSIONS)) {
@@ -1754,6 +1780,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				}
 				log('liveness timeout', LIVENESS_TIMEOUT_MS);
 				probeOutstanding = false;
+				probeLateGraceUsed = false;
 				abandonSocket('liveness timeout');
 				return;
 			}
@@ -1772,6 +1799,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function rearmAfterWake() {
 		if (paused()) return;
 		lastActivityTickWall = now();
+		resetThrottledSilence();
 		if (activityTimer !== null) {
 			clearIntervalTimer(activityTimer);
 			activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
@@ -1969,19 +1997,43 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// the timeout. Read unconditionally so the reference stamps stay
 		// fresh even while disconnected.
 		const nowMs = now();
+		const monoMs = monotonicNow();
 		const suspendGap = readSuspendGap();
 		const silence = nowMs - lastServerMessage;
 		// If THIS tick fired much later than its interval, the browser
-		// throttled our timer (backgrounded tab): the "silence" is our own
-		// frozen loop, not a dead server. Suppress ONLY the pure-silence
-		// close in that case - a real OS sleep still reconnects via the
-		// suspend-gap branch (re-measured on the next on-cadence tick).
+		// throttled our timer (backgrounded tab). Grant one grace window so a
+		// healthy socket waking from sleep is not falsely dropped; if a
+		// subsequent throttled tick still sees no inbound frame after
+		// LIVENESS_TIMEOUT_MS of awake monotonic time, abandon the zombie socket.
 		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
 		lastActivityTickWall = nowMs;
-		if (ws?.readyState === SOCKET_OPEN
-			&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
+		if (ws?.readyState !== SOCKET_OPEN) {
+			resetThrottledSilence();
+			return;
+		}
+		if (suspendGap > SUSPEND_GAP_MS && silence > 5000) {
+			resetThrottledSilence();
 			log('silent', silence, suspendGap);
 			abandonSocket('server silent');
+			return;
+		}
+		if (silence > SERVER_TIMEOUT_MS) {
+			if (!timerThrottled) {
+				resetThrottledSilence();
+				log('silent', silence, suspendGap);
+				abandonSocket('server silent');
+				return;
+			}
+			if (throttledSilenceStamp !== lastServerMessage) {
+				throttledSilenceStamp = lastServerMessage;
+				throttledSilenceAtMono = monoMs;
+			} else if (monoMs - throttledSilenceAtMono >= LIVENESS_TIMEOUT_MS) {
+				resetThrottledSilence();
+				log('silent', silence, suspendGap);
+				abandonSocket('server silent');
+			}
+		} else {
+			resetThrottledSilence();
 		}
 	}
 	if (typeof window !== 'undefined') {

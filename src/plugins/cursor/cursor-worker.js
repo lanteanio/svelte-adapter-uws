@@ -75,6 +75,7 @@ const TOPIC_PREFIX = '__cursor:';
 const RECONNECT_BASE_MS = 3000;
 const RECONNECT_MAX_MS = 300000;
 const PROBE_TIMEOUT_MS = 15000;
+const HANDSHAKE_TIMEOUT_MS = 15000;
 const WELCOME_GRACE_MS = 1000;
 const SERVER_TIMEOUT_MS = 150000;
 const VIEWPORT_WIRE_MIN_INTERVAL_MS = 100;
@@ -349,6 +350,12 @@ export function attachCursorWorker(scope) {
 		ws = sock;
 		negotiated = false;
 		sock.binaryType = 'arraybuffer';
+		idleTimer = setTimer(() => {
+			idleTimer = null;
+			if (phase !== 'running' || ws !== sock || negotiated) return;
+			closeSocket();
+			scheduleReconnect();
+		}, HANDSHAKE_TIMEOUT_MS);
 		function refuseWelcome(revision) {
 			if (ws !== sock) return;
 			const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
@@ -363,6 +370,7 @@ export function attachCursorWorker(scope) {
 		}
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
+			clearIdle();
 			idleTimer = setTimer(admit, WELCOME_GRACE_MS);
 		};
 		// The adapter sends welcome first. Anything else comes from a custom
@@ -418,7 +426,7 @@ export function attachCursorWorker(scope) {
 		sock.onerror = () => { /* onclose follows and owns recovery */ };
 	}
 
-	function closeSocket() {
+	function closeSocket(code) {
 		clearIdle();
 		const sock = ws;
 		ws = null;
@@ -426,7 +434,10 @@ export function attachCursorWorker(scope) {
 			sock.onopen = null;
 			sock.onmessage = null;
 			sock.onclose = null;
-			try { sock.close(); } catch { /* already closed */ }
+			try {
+				if (code !== undefined) sock.close(code);
+				else sock.close();
+			} catch { /* already closed */ }
 		}
 	}
 
@@ -565,7 +576,7 @@ export function attachCursorWorker(scope) {
 		smoother?.reset();
 	}
 
-	function stopRuntime() {
+	function stopRuntime(closeCode) {
 		clearReconnect();
 		if (rosterTimer !== null) { clearIntervalTimer(rosterTimer); rosterTimer = null; }
 		if (sweepTimer !== null) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
@@ -573,7 +584,7 @@ export function attachCursorWorker(scope) {
 		if (viewportWireTimer !== null) { clearTimer(viewportWireTimer); viewportWireTimer = null; }
 		cancelFrame(frameHandle);
 		frameHandle = null;
-		closeSocket();
+		closeSocket(closeCode);
 		attempt = 0;
 		viewportWireSig = '';
 		viewportWireAt = 0;
@@ -725,6 +736,24 @@ export function attachCursorWorker(scope) {
 			reducedMotion = next;
 			if (smoother) smoother.reset();
 			markDirty();
+			return;
+		}
+
+		if (msg.type === 'pagehide') {
+			// Close the worker WebSocket cleanly for bfcache WITHOUT terminating
+			// the worker: transferControlToOffscreen() can only run once per canvas.
+			if (phase === 'running') {
+				stopRuntime(1000);
+				phase = 'pagehidden';
+			}
+			return;
+		}
+
+		if (msg.type === 'pageshow') {
+			if (phase === 'pagehidden') {
+				attempt = 0;
+				startRuntime();
+			}
 			return;
 		}
 

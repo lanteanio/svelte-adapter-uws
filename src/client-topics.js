@@ -415,9 +415,11 @@ function createTopicPlane(connection, link) {
 			if (debug) console.log('[ws] subscribe ->', topic);
 			_flowSend(() => {
 				if (!subscribedTopics.has(topic) || managedTopics.has(topic)) return;
+				const current = socket();
+				if (!current || current.readyState !== SOCKET_OPEN) return;
 				const ref = nextSubscribeRef++;
 				subscribeRefs.set(topic, ref);
-				socket().send(JSON.stringify({ type: 'subscribe', topic, ref }));
+				current.send(JSON.stringify({ type: 'subscribe', topic, ref }));
 			});
 			return;
 		}
@@ -956,11 +958,19 @@ function createTopicPlane(connection, link) {
 			clearSubscriptionRetries();
 			pendingUnsubscribes = null;
 		},
-		// A new socket: the server resets its codec state (the core drops the
-		// topic-ids it reassigns).
+		// A new socket: the server resets its codec state and per-connection
+		// flow-control lease state (the core drops the topic-ids it reassigns).
 		reset() {
 			resetWireDecoderStates();
+			pendingSubscribes = null;
 			pendingUnsubscribes = null;
+			_flowActive = false;
+			_flowAvail = 0;
+			_flowExpiresAt = 0;
+			_flowQueue.length = 0;
+			_flowReplenishSent = false;
+			_flowReportedQueue = 0;
+			_setFlowDegraded(false);
 		},
 		open() {
 			// Resubscribe every tracked topic, attaching per-topic recovery
