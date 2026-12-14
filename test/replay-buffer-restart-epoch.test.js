@@ -481,6 +481,78 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(replay.read(topic, 0, cursor.epoch).complete).toBe(false);
 	});
 
+	it('does not reissue a vacant token advertised by replay() after another buffer consumes and clears it', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('replay-advertised-vacant');
+		const ws = { send() { return 1; }, getUserData() { return {}; } };
+		const buf1 = createReplay();
+		const buf2 = createReplay();
+		const buf3 = createReplay();
+		const buf4 = createReplay();
+		publish(buf1, platform, topic, 1);
+		buf2.replay(ws, topic, 0, platform);
+		const v2 = platform.topicEpoch(topic);
+		publish(buf3, platform, topic, 1);
+		expect(buf3.currentEpoch(topic)).toBe(v2);
+		buf3.clearTopic(topic);
+		publish(buf4, platform, topic, 1);
+		publish(buf2, platform, topic, 1);
+		expect(buf2.currentEpoch(topic)).not.toBe(v2);
+		expect(buf2.read(topic, 1, v2)).toMatchObject({ complete: false, events: [], seq: 1 });
+	});
+
+	it('keeps the fence when a partial publisher becomes lastPlatform before clearTopic', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('partial-last-platform');
+		const buf1 = createReplay();
+		const buf2 = createReplay();
+		publish(buf1, platform, topic, 1);
+		const oldEpoch = buf1.currentEpoch(topic);
+		publish(buf1, { publish: platform.publish.bind(platform) }, topic, 1);
+		buf1.clearTopic(topic);
+		publish(buf2, platform, topic, 2);
+		expect(buf2.currentEpoch(topic)).not.toBe(oldEpoch);
+		expect(buf2.read(topic, 1, oldEpoch)).toMatchObject({ complete: false, events: [], seq: 2 });
+	});
+
+	it('falls back to sync when bumpTopicEpoch throws and survives a throwing sync accessor', () => {
+		const topicA = topicName('bump-throw-a');
+		const topicB = topicName('bump-throw-b');
+		let epoch = 777;
+		const provider = {
+			publish() { return true; },
+			topicEpoch() { return epoch; },
+			bumpTopicEpoch() { throw new Error('bump failed'); },
+			[WS_SYNC_TOPIC_EPOCH](_t, next) { epoch = next; }
+		};
+		const buf = createReplay();
+		buf.publish(provider, topicA, 'row', 1);
+		expect(epoch).toBe(777);
+		buf.clearTopic(topicA);
+		expect(epoch).not.toBe(777);
+
+		let failSync = false;
+		const throwingSync = {
+			publish() { return true; },
+			send() { return 1; },
+			topicEpoch() { return 888; },
+			get [WS_SYNC_TOPIC_EPOCH]() {
+				if (failSync) throw new Error('sync getter threw');
+				return () => {};
+			}
+		};
+		const buf2 = createReplay();
+		buf2.publish(throwingSync, topicA, 'row', 1);
+		buf2.publish(throwingSync, topicB, 'row', 1);
+		failSync = true;
+		expect(() => buf2.clear()).not.toThrow();
+		expect(buf2.seq(topicA)).toBe(0);
+		expect(buf2.seq(topicB)).toBe(0);
+		expect(() => buf2.replay({}, topicA, 0, throwingSync)).not.toThrow();
+	});
+
 	it('keeps 20,000 live rings and 2,000 cold subscribers aligned across 100,000 first publishes', async () => {
 		server = await createTestServer({});
 		const { platform } = server;

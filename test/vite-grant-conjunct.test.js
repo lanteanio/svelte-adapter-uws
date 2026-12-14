@@ -169,6 +169,19 @@ describe('dev-server grant conjunct (src/vite.js)', () => {
 		expect(platform.subscribers('early')).toBe(0);
 	});
 
+	it('preserves a later server grant after early wire join and leave in Vite dev', async () => {
+		const { ws } = await bootDev({}, {});
+		const platform = ws.getUserData()[WS_PLATFORM];
+		const joined = waitClientFrame(frame => frame?.type === 'subscribed' && frame.ref === 72);
+		client.send(JSON.stringify({ type: 'subscribe', topic: 'regranted-dev', ref: 72 }));
+		await joined;
+		client.send(JSON.stringify({ type: 'unsubscribe', topic: 'regranted-dev' }));
+		await new Promise(r => setTimeout(r, 20));
+		expect(await platform.subscribe(ws, 'regranted-dev')).toBeNull();
+		platform.authorizeWireSubscribe('strict');
+		expect(platform.subscribers('regranted-dev')).toBe(1);
+	});
+
 	it('denies an ungranted raw subscribe when the flat plugin option is armed', async () => {
 		await bootDev({ authorizeWireSubscribe: true }, {});
 		const denied = waitClientFrame(

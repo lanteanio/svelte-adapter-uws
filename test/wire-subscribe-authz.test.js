@@ -280,6 +280,46 @@ describeUWS('wire-subscribe authorization', () => {
 
 		ws.close();
 	});
+
+	it('preserves a later server grant for a topic a client joined and left before arming, and revokes 3+ early wire topics', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		server = await createTestServer({ handler: { open(ws) { capturedWs = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		// Join and leave before arming, then grant from the server.
+		ws.send(JSON.stringify({ type: 'subscribe', topic: 'regranted', ref: 40 }));
+		expect(await waitForAckTopic(frames, 40, 'regranted')).toMatchObject({ type: 'subscribed' });
+		ws.send(JSON.stringify({ type: 'unsubscribe', topic: 'regranted' }));
+		await new Promise(r => setTimeout(r, 20));
+		expect(await server.platform.subscribe(capturedWs, 'regranted')).toBeNull();
+
+		// Hold 3 simultaneous early wire topics to exercise inline-to-Map promotion.
+		ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['early:1', 'early:2', 'early:3'], ref: 41 }));
+		for (const topic of ['early:1', 'early:2', 'early:3']) {
+			expect(await waitForAckTopic(frames, 41, topic)).toMatchObject({ type: 'subscribed' });
+		}
+
+		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		await new Promise((resolve) => {
+			const started = Date.now();
+			const poll = () => {
+				if (frames.filter((f) => f.type === 'subscribe-denied' && f.ref === 41).length === 3) return resolve();
+				if (Date.now() - started > 2000) return resolve();
+				setTimeout(poll, 5);
+			};
+			poll();
+		});
+		expect(frames.filter((f) => f.type === 'subscribe-denied' && f.ref === 41).map((f) => f.topic).sort())
+			.toEqual(['early:1', 'early:2', 'early:3']);
+		expect(server.platform.subscribers('regranted')).toBe(1);
+		expect(server.platform.subscribers('early:1')).toBe(0);
+		expect(server.platform.subscribers('early:2')).toBe(0);
+		expect(server.platform.subscribers('early:3')).toBe(0);
+
+		ws.close();
+	});
 });
 
 function waitForAckTopic(frames, ref, topic) {

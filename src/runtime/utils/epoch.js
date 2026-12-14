@@ -122,6 +122,9 @@ function fallbackEpoch(topic) {
  * @returns {number}
  */
 export function topicEpochValue(topic) {
+	if (_topicEpochs.size === 0 && _evicted === null) {
+		return _processEpoch !== undefined ? _processEpoch : processEpoch();
+	}
 	const override = _topicEpochs.get(topic);
 	return override !== undefined ? override : fallbackEpoch(topic);
 }
@@ -155,7 +158,7 @@ const MAX_ENDED_DELIVERIES = 4096;
  * map is therefore bounded by the live rings.
  * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
  *
- * @param {{ topicEpoch: (topic: string) => number, forget: (topic: string) => void, bumpTopicEpoch?: unknown } | null} source
+ * @param {{ topicEpoch: (topic: string) => number, forget: (topic: string) => void } | null} source
  */
 export function createReplayAuthority(source) {
 	/** @type {Map<string, ReplayDelivery>} */
@@ -164,16 +167,17 @@ export function createReplayAuthority(source) {
 	const ended = new Set();
 
 	/**
-	 * Prune ended records for `topic` unless they still match `answered`.
-	 * @param {string} topic @param {number | undefined} answered
+	 * Prune ended records for `topic` unless they still match `answered`
+	 * (or `keepEnded` is set when the caller could not query the platform).
+	 * @param {string} topic @param {number | undefined} answered @param {boolean} [keepEnded]
 	 */
-	function prune(topic, answered) {
+	function prune(topic, answered, keepEnded = false) {
 		let head = null;
 		let tail = null;
 		let hasLive = false;
 		for (let entry = deliveries.get(topic) ?? null; entry !== null; ) {
 			const next = entry.older;
-			if (entry.refs > 0 || (answered !== undefined && entry.epoch === answered)) {
+			if (entry.refs > 0 || keepEnded || (answered !== undefined && entry.epoch === answered)) {
 				if (entry.refs > 0) hasLive = true;
 				entry.older = null;
 				if (tail === null) head = tail = entry;
@@ -208,7 +212,6 @@ export function createReplayAuthority(source) {
 
 	return {
 		topicEpoch: source?.topicEpoch,
-		bumpTopicEpoch: source?.bumpTopicEpoch,
 		deliveries,
 
 		/**
@@ -225,9 +228,10 @@ export function createReplayAuthority(source) {
 		/**
 		 * @param {string} topic @param {number} epoch @param {number} seq
 		 * @param {number | undefined} answered the epoch the platform answers now
+		 * @param {boolean} [keepEnded] preserve existing ended fences when answered is unknown
 		 * @returns {ReplayDelivery}
 		 */
-		record(topic, epoch, seq, answered) {
+		record(topic, epoch, seq, answered, keepEnded = false) {
 			ended.delete(topic);
 			for (let entry = deliveries.get(topic) ?? null; entry !== null; entry = entry.older) {
 				if (entry.epoch !== epoch) continue;
@@ -236,7 +240,7 @@ export function createReplayAuthority(source) {
 				return entry;
 			}
 			// Keep live earlier rings and whichever epoch the platform still advertises.
-			const older = deliveries.size === 0 ? null : prune(topic, answered).head;
+			const older = deliveries.size === 0 ? null : prune(topic, answered, keepEnded).head;
 			const entry = { epoch, seq, active: true, refs: 1, older };
 			deliveries.set(topic, entry);
 			return entry;
@@ -274,14 +278,19 @@ export function createReplayAuthority(source) {
 		},
 
 		/** Simulation and harness use only. */
-		reset() { deliveries.clear(); ended.clear(); }
+		reset() {
+			for (const head of deliveries.values()) {
+				for (let entry = head; entry !== null; entry = entry.older) entry.active = false;
+			}
+			deliveries.clear();
+			ended.clear();
+		}
 	};
 }
 
 export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
 	topicEpoch: topicEpochValue,
-	forget: forgetTopicEpoch,
-	bumpTopicEpoch: mintTopicEpoch
+	forget: forgetTopicEpoch
 });
 
 const _advertisedOwners = /* @__PURE__ */ new Set();
@@ -901,15 +910,31 @@ export function completeEnvelope(prefix, data, seq, jitterMs, epoch) {
  * @param {number | null | undefined} [epoch]
  * @returns {string}
  */
+let _lastEpochNum = -1;
+let _lastEpochSuffix = '';
+let _lastEpochClosed = '';
+
+/** @param {number} epoch */
+function cacheEpochStrings(epoch) {
+	_lastEpochNum = epoch;
+	_lastEpochSuffix = ',"epoch":' + epoch;
+	_lastEpochClosed = _lastEpochSuffix + '}';
+}
+
 export function completeSerializedEnvelope(body, seq, jitterMs, epoch) {
 	// The wire window is bounded in milliseconds. Non-positive and nonnumeric
 	// inputs keep the immediate default. Positive infinity saturates at the ceiling.
-	const tail = typeof jitterMs === 'number' && jitterMs > 0
-		? ',"j":' + Math.min(jitterMs, 60000) + '}'
-		: '}';
-	if (seq == null) return body + tail;
-	if (epoch != null) return body + ',"seq":' + seq + ',"epoch":' + epoch + tail;
-	return body + ',"seq":' + seq + tail;
+	const hasJitter = typeof jitterMs === 'number' && jitterMs > 0;
+	if (seq == null) return hasJitter ? body + ',"j":' + Math.min(jitterMs, 60000) + '}' : body + '}';
+	if (epoch != null) {
+		if (epoch !== _lastEpochNum) cacheEpochStrings(epoch);
+		return hasJitter
+			? body + ',"seq":' + seq + _lastEpochSuffix + ',"j":' + Math.min(jitterMs, 60000) + '}'
+			: body + ',"seq":' + seq + _lastEpochClosed;
+	}
+	return hasJitter
+		? body + ',"seq":' + seq + ',"j":' + Math.min(jitterMs, 60000) + '}'
+		: body + ',"seq":' + seq + '}';
 }
 
 /**
@@ -983,7 +1008,12 @@ export function completeSerializedGameEnvelope(body, seq, id) {
 /** Append the stamped seq, optional generation epoch, and an id tail serialized before the stamp. */
 export function finishGameEnvelope(body, seq, idTail, epoch) {
 	if (seq == null) return body + idTail + '}';
-	if (epoch != null) return body + ',"seq":' + seq + ',"epoch":' + epoch + idTail + '}';
+	if (epoch != null) {
+		if (epoch !== _lastEpochNum) cacheEpochStrings(epoch);
+		return idTail === ''
+			? body + ',"seq":' + seq + _lastEpochClosed
+			: body + ',"seq":' + seq + _lastEpochSuffix + idTail + '}';
+	}
 	return body + ',"seq":' + seq + idTail + '}';
 }
 

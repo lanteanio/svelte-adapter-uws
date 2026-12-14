@@ -600,24 +600,26 @@ export const WIRE_ID_BATCH_CHUNK_SIZE = 128;
  * @param {number} [maxEntries]
  * @returns {number[]}
  */
+const EMPTY_RETIRED_IDS = /* @__PURE__ */ Object.freeze([]);
+
 export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntries = MAX_ANNOUNCED_WIRE_IDS) {
 	const byName = ud[slotKey]?.byName;
-	if (!byName || byName.size <= maxEntries) return [];
+	if (!byName || byName.size <= maxEntries) return EMPTY_RETIRED_IDS;
 	const subs = ud[subSlotKey];
-	/** @type {number[]} */
-	const retired = [];
+	/** @type {number[] | null} */
+	let retired = null;
 	for (const [topic, entry] of byName) {
 		if (byName.size <= maxEntries) break;
 		if (subs && subs.has(topic)) continue;
 		if (typeof entry === 'number') {
 			byName.delete(topic);
-			retired.push(entry);
+			(retired ??= []).push(entry);
 		} else if (entry && !entry.gameJson) {
 			byName.delete(topic);
-			if (typeof entry.id === 'number') retired.push(entry.id);
+			if (typeof entry.id === 'number') (retired ??= []).push(entry.id);
 		}
 	}
-	return retired;
+	return retired ?? EMPTY_RETIRED_IDS;
 }
 
 /**

@@ -13,7 +13,7 @@ import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
 import { createTestServer } from './testing.js';
 import { WS_SUBSCRIPTIONS, WS_PLATFORM, WS_SYNC_TOPIC_EPOCH, resetProcessEpoch, processEpoch } from './runtime/utils.js';
 import { isReplayGenerationEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_AUTHORITY, createReplayAuthority, clearAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, createReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createDeliveryAuthorization, DELIVERY_REFUSED_CLOSE_CODE, DELIVERY_FAILED_CLOSE_CODE } from './runtime/utils/delivery-authorization.js';
 import { setOperationalEventSink } from './runtime/diagnostic.js';
 import { checkSubscriptionBookkeeping } from './runtime/invariants.js';
@@ -592,10 +592,9 @@ async function runClusterSim(config) {
 			};
 			server.platform[WS_REPLAY_AUTHORITY] = createReplayAuthority({
 				topicEpoch: server.platform.topicEpoch,
-				forget: server.platform.bumpTopicEpoch,
-				bumpTopicEpoch: server.platform.bumpTopicEpoch
+				forget: server.platform.bumpTopicEpoch
 			});
-			clearAdvertisedReplayAuthority();
+			releaseAdvertisedReplayAuthority(server.platform);
 			bus.register(id, server.platform.__relayReceive);
 			const wobj = { id, app, server, relay, epoch, clients: [], auditor: createSimAuditor(() => app) };
 			workers.set(id, wobj);

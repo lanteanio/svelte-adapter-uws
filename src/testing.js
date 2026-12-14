@@ -3365,7 +3365,7 @@ export async function createTestServer(input = {}) {
 					// its own hook installed the membership (a plugin join): read the
 					// provenance, and unwind a grant no live authority backs.
 					const heldVerdict = settleHeldSubscribe(ud, topic, token);
-					if (heldVerdict === 'ack') return null;
+					if (heldVerdict === 'ack') { confirmServerGrant(subs, topic); return null; }
 					if (heldVerdict === 'deny-unwind') {
 						unwindRevokedMembership(ws, topic);
 						runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
@@ -3379,7 +3379,8 @@ export async function createTestServer(input = {}) {
 			} else if (isClosePending(ws)) return null;
 			try { ws.subscribe(topic); }
 			catch { closedWsAbortsT++; return null; }
-			addLogicalSubscription(subs, topic);
+			confirmServerGrant(subs, topic);
+			addLogicalSubscription(subs, topic, true);
 			if (!isClosePending(ws)) {
 				const sharedEntry = resolveSharedTopicOnSubscribeT(topic);
 				if (sharedEntry !== undefined) joinCohortT(ws, ud, topic, sharedEntry);
@@ -5870,6 +5871,7 @@ export async function createTestServer(input = {}) {
 			// result is surfaced as `workerData` - null when unset, matching
 			// single-process mode which has no primary thread.
 			try {
+				advertiseReplayAuthority(platform);
 				if (metrics != null) bindMetricsT(metrics);
 				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'
@@ -5884,6 +5886,7 @@ export async function createTestServer(input = {}) {
 				});
 			} catch (err) {
 				lifecycleT = 'closed';
+				releaseAdvertisedReplayAuthority(platform);
 				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 				try { uWS.us_listen_socket_close(listenSocket); } catch {}
 				return reject(err);
@@ -5895,7 +5898,6 @@ export async function createTestServer(input = {}) {
 			// whole window. An app whose init hook probes its own readiness sees the
 			// same answer it would get from a real instance.
 			lifecycleT = 'ready';
-			advertiseReplayAuthority(platform);
 
 			async function shutdown() {
 				// A closed server never reports again: cancel the relay codec
@@ -6036,14 +6038,17 @@ export async function createTestServer(input = {}) {
 				}
 				wsConnections.clear();
 				gameFanoutSocketsT.clear();
-				closeFailedOpenConnections(failedOpenAttempts);
-				uWS.us_listen_socket_close(listenSocket);
-				// Accepting stops HERE, not when readiness flipped: the window
-				// between the two is what the drain delay exists for, and
-				// production moves the same state at the same point.
-				lifecycleT = 'closed';
-				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
-				releaseAdvertisedReplayAuthority(platform);
+				try {
+					closeFailedOpenConnections(failedOpenAttempts);
+					uWS.us_listen_socket_close(listenSocket);
+					// Accepting stops HERE, not when readiness flipped: the window
+					// between the two is what the drain delay exists for, and
+					// production moves the same state at the same point.
+					lifecycleT = 'closed';
+					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+				} finally {
+					releaseAdvertisedReplayAuthority(platform);
+				}
 			}
 
 			// Publish the shared result before shutdown can synchronously re-enter

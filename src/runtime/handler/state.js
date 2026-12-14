@@ -804,22 +804,6 @@ export function takeConfirmedGaps(streams, nowMs, graceMs, onResync) {
 export const topicPublishStats = new Map();
 
 /**
- * Live logical subscribers per topic on this worker, maintained by the
- * subscription accounting sink (handler.js) from the same exactly-once deltas
- * that drive `counters.totalSubscriptions` - every wire, platform, and
- * tracked-plugin membership mutation routes through the one choke in
- * utils/ws-symbols.js. This is the egress charge's recipient count. It is
- * deliberately NOT read through `app.numSubscribers`: the native read aborts
- * the process on an app whose WebSocket route was never registered (a state
- * imported-runtime harnesses legitimately hold), and the walk fan-outs
- * deliver by the logical registry anyway, so this map is the count that
- * matches what a walk will actually send. An entry is removed when its count
- * returns to zero, so the map's cardinality is bounded by live memberships.
- * @type {Map<string, number>}
- */
-export const topicSubscriberCounts = new Map();
-
-/**
  * Active resume-cutover live-frame buffers, keyed by topic. A connection that is
  * gap-filling a topic on subscribe (recover offset) registers a buffer here for
  * the duration of the async resume hook: every fan-out site that would deliver a

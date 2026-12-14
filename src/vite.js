@@ -2370,7 +2370,7 @@ export default function uws(options = {}) {
 						// its own hook installed the membership (a plugin join): read the
 						// provenance, and unwind a grant no live authority backs.
 						const heldVerdict = settleHeldSubscribe(ud, topic, tokenS);
-						if (heldVerdict === 'ack') return null;
+						if (heldVerdict === 'ack') { confirmServerGrant(subs, topic); return null; }
 						if (heldVerdict === 'deny-unwind') {
 							unwindRevokedMembership(ws, topic);
 							runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
@@ -2383,7 +2383,8 @@ export default function uws(options = {}) {
 				// The socket can close during the hook await. As in production, that
 				// is a counted abort with the success-shaped null, not a rejection.
 				try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
-				addLogicalSubscription(subs, topic);
+				confirmServerGrant(subs, topic);
+				addLogicalSubscription(subs, topic, true);
 				return null;
 			},
 			// `opts`, not `options`: the plugin-wide `options` is in scope here, and
@@ -3203,7 +3204,7 @@ export default function uws(options = {}) {
 		if (!state) return Promise.resolve();
 		if (state.stopping) return state.stopping;
 		state.closed = true;
-		releaseAdvertisedReplayAuthority(state.server);
+		releaseAdvertisedReplayAuthority(state);
 		state.startupUpdate?.release();
 		state.runnerLoads?.clear();
 		state.supersededFetches?.clear();
@@ -4758,7 +4759,6 @@ export default function uws(options = {}) {
 			});
 		},
 		async configureServer(server) {
-			advertiseReplayAuthority(server);
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
 				if (devSnapshots.get(server.config) === pendingSnapshot) devSnapshots.delete(server.config);
@@ -6770,6 +6770,7 @@ export default function uws(options = {}) {
 				ws.on('close', closeConnection);
 			});
 
+			advertiseReplayAuthority(state);
 			console.log(`[adapter-uws] Dev WebSocket endpoint at ${wsPath}`);
 			if (wsPath !== '/ws') {
 				console.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);

@@ -9,7 +9,7 @@ import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
-import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
+import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
@@ -995,7 +995,7 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	fatal(typeof event === 'string' && typeof key === 'string' && typeof json === 'string', 'relay.coalesced-frame-type', {
 		event: typeof event, key: typeof key, json: typeof json
 	});
-	if (!topicSubscriberCounts.has(topic)) return;
+	if (topicSubscribers.count(topic) === 0) return;
 	const data = JSON.parse(json);
 	const fullKey = topic + '\0' + key;
 	const fanout = deliveryAuthorization.begin();
@@ -1024,7 +1024,7 @@ export function signalRelayStreamReset(topic, previouslySequenced = false) {
 	if (topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) return;
 	if (!previouslySequenced && !maxSeenSeq.has(topic) && !hasRetiredRelaySequence(topic)) return;
 	// Idle topics need no connection walk, but an old offset must still fail.
-	if ((topicSubscriberCounts.get(topic) ?? 0) === 0) { mintTopicEpoch(topic); return; }
+	if (topicSubscribers.count(topic) === 0) { mintTopicEpoch(topic); return; }
 	signalRelayGaps([{ topic, count: 0, previouslySequenced }], true);
 }
 
@@ -1098,7 +1098,7 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 	}
 	if (byTopic.size === 0) return byTopic;
 	for (const [topic, entry] of byTopic) {
-		const jitterMs = Math.min(2000, topicSubscriberCounts.get(topic) ?? 0);
+		const jitterMs = Math.min(2000, topicSubscribers.count(topic));
 		entry.marker =
 			'{"topic":' + JSON.stringify('__replay:' + topic) +
 			(rehydrate ? ',"event":"rehydrate","data":{}' : ',"event":"gap","data":{"lost":' + entry.lost + '}') +

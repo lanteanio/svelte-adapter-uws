@@ -60,11 +60,15 @@ export function resolveSendEpoch(opt) {
  * @returns {number}
  */
 export function readPublishEpoch(platform, topic, fallback) {
-	if (platform != null && typeof platform.topicEpoch === 'function') {
-		try {
-			const value = platform.topicEpoch(topic);
-			if (isReplayGenerationEpoch(value)) return value;
-		} catch { /* fall back to the surface's epoch authority */ }
+	if (platform != null) {
+		const reader = platform.topicEpoch;
+		if (reader === fallback) return fallback(topic);
+		if (typeof reader === 'function') {
+			try {
+				const value = reader.call(platform, topic);
+				if (isReplayGenerationEpoch(value)) return value;
+			} catch { /* fall back to the surface's epoch authority */ }
+		}
 	}
 	return fallback(topic);
 }

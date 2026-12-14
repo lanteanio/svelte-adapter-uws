@@ -259,7 +259,7 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		const ud = {};
 		declareConnectionSlots(ud);
 		ud[WS_CAPS] = new Set(caps);
-		ud[WS_SUBSCRIPTIONS] = new Set();
+		ud[WS_SUBSCRIPTIONS] = state.topicSubscribers.createRegistry();
 		ud[WS_STATS] = { messagesOut: 0, bytesOut: 0 };
 		const subs = new Set();
 		const sent = [];
@@ -278,6 +278,7 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 			_ud: ud
 		};
 		state.wsConnections.add(ws);
+		state.topicSubscribers.attach(ws, ud[WS_SUBSCRIPTIONS]);
 		createdSockets.push(ws);
 		return ws;
 	}
@@ -292,9 +293,9 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 	afterEach(() => {
 		for (const ws of createdSockets.splice(0)) {
 			state.wsConnections.delete(ws);
+			state.topicSubscribers.detach(ws);
 		}
 		for (const topic of createdTopics.splice(0)) {
-			state.topicSubscriberCounts.delete(topic);
 			state.sharedTopics.delete(topic);
 		}
 		table._resetSharedWireIds();
@@ -313,8 +314,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		a._ud[WS_SUBSCRIPTIONS].add(t1);
 		a._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t1, 1);
-		state.topicSubscriberCounts.set(t2, 1);
 
 		cohort.joinSharedCohortsBatch(a, a._ud, [
 			{ topic: t1, entry: e1 },
@@ -332,28 +331,24 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		// Peer B joins t1 as well so t1 stays alive when A temporarily leaves.
 		b._ud[WS_SUBSCRIPTIONS].add(t1);
-		state.topicSubscriberCounts.set(t1, 2);
 		cohort.joinSharedCohort(b, b._ud, t1, e1);
 		expect(b._sent).toHaveLength(1);
 		expect(b._sent[0]).toEqual({ type: 'wire-id', topic: t1, id: id1 });
 
 		// A leaves t1 (still held by B) -> NO wire-id-retire, sharedTopics still keeps t1.
 		a._ud[WS_SUBSCRIPTIONS].delete(t1);
-		state.topicSubscriberCounts.set(t1, 1);
 		cohort.leaveSharedCohort(a, a._ud, t1, e1);
 		expect(a._sent).toHaveLength(1);
 		expect(state.sharedTopics.has(t1)).toBe(true);
 
 		// A re-enters t1 while ID is still live -> skips re-announcing completely!
 		a._ud[WS_SUBSCRIPTIONS].add(t1);
-		state.topicSubscriberCounts.set(t1, 2);
 		cohort.joinSharedCohort(a, a._ud, t1, e1);
 		expect(a._sent).toHaveLength(1);
 		expect(a._subs.has(e1.bin)).toBe(true);
 
 		// A leaves t2 (last subscriber) -> emits wire-id-retire AND eagerly prunes sharedTopics!
 		a._ud[WS_SUBSCRIPTIONS].delete(t2);
-		state.topicSubscriberCounts.delete(t2);
 		cohort.leaveSharedCohort(a, a._ud, t2, e2);
 		expect(a._sent).toHaveLength(2);
 		expect(a._sent[1]).toEqual({ type: 'wire-id-retire', ids: [id2] });
@@ -363,7 +358,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		// Clean up t1.
 		a._ud[WS_SUBSCRIPTIONS].delete(t1);
 		b._ud[WS_SUBSCRIPTIONS].delete(t1);
-		state.topicSubscriberCounts.delete(t1);
 		cohort.leaveSharedCohort(a, a._ud, t1, e1);
 		cohort.leaveSharedCohort(b, b._ud, t1, e1);
 		expect(state.sharedTopics.has(t1)).toBe(false);
@@ -382,22 +376,18 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 			entries.push({ topic, entry });
 			// Keeper holds every topic alive so roamer's unsubscribe does not retire dead IDs.
 			keeper._ud[WS_SUBSCRIPTIONS].add(topic);
-			state.topicSubscriberCounts.set(topic, 1);
 			cohort.joinSharedCohort(keeper, keeper._ud, topic, entry);
 		}
 
 		// Roamer subscribes to cell 0 and keeps it subscribed, then churns through 516 more cells.
 		roamer._ud[WS_SUBSCRIPTIONS].add(entries[0].topic);
-		state.topicSubscriberCounts.set(entries[0].topic, 2);
 		cohort.joinSharedCohort(roamer, roamer._ud, entries[0].topic, entries[0].entry);
 
 		for (let i = 1; i < entries.length; i++) {
 			const { topic, entry } = entries[i];
 			roamer._ud[WS_SUBSCRIPTIONS].add(topic);
-			state.topicSubscriberCounts.set(topic, 2);
 			cohort.joinSharedCohort(roamer, roamer._ud, topic, entry);
 			roamer._ud[WS_SUBSCRIPTIONS].delete(topic);
-			state.topicSubscriberCounts.set(topic, 1);
 			cohort.leaveSharedCohort(roamer, roamer._ud, topic, entry);
 		}
 
@@ -419,7 +409,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 				cohort.leaveSharedCohort(roamer, roamer._ud, topic, entry);
 			}
 			keeper._ud[WS_SUBSCRIPTIONS].delete(topic);
-			state.topicSubscriberCounts.delete(topic);
 			cohort.leaveSharedCohort(keeper, keeper._ud, topic, entry);
 		}
 		expect(state.sharedTopics.size).toBe(0);
@@ -434,7 +423,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		ws.end = vi.fn();
 		ws._ud[WS_ANNOUNCED_SHARED_IDS] = new Map([[topic, previous]]);
 		ws._ud[WS_SUBSCRIPTIONS].add(topic);
-		state.topicSubscriberCounts.set(topic, 1);
 		cohort.joinSharedCohortsBatch(ws, ws._ud, [{ topic, entry }]);
 		expect(ws.end).not.toHaveBeenCalled();
 		expect(ws._ud[WS_ANNOUNCED_SHARED_IDS].get(topic)).toBe(previous);
@@ -452,8 +440,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		const ws = makeFakeSocket([cap, WIRE_ID_BATCH_CAP], 2); // CONTROL_REFUSED
 		ws._ud[WS_SUBSCRIPTIONS].add(t1);
 		ws._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t1, 1);
-		state.topicSubscriberCounts.set(t2, 1);
 
 		cohort.joinSharedCohortsBatch(ws, ws._ud, [
 			{ topic: t1, entry: e1 },
@@ -473,8 +459,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		// Unsubscribing cleans up JSON cohorts and eagerly prunes both sharedTopics entries.
 		ws._ud[WS_SUBSCRIPTIONS].delete(t1);
 		ws._ud[WS_SUBSCRIPTIONS].delete(t2);
-		state.topicSubscriberCounts.delete(t1);
-		state.topicSubscriberCounts.delete(t2);
 		cohort.leaveSharedCohort(ws, ws._ud, t1, e1);
 		cohort.leaveSharedCohort(ws, ws._ud, t2, e2);
 		cohort.pruneSharedTopic(t1);
@@ -496,6 +480,8 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		let closeOnNextSend = false;
 		const ws = makeFakeSocket([capA, capB, WIRE_ID_BATCH_CAP], () => {
 			if (closeOnNextSend) {
+				state.wsConnections.delete(ws);
+				state.topicSubscribers.detach(ws);
 				accountClosedLogicalSubscriptions(ws._ud[WS_SUBSCRIPTIONS]);
 				return 2;
 			}
@@ -504,7 +490,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		// First join t2 while holding capB so t2 sits in WS_SHARED_COHORTS with refcount 1.
 		ws._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t2, 1);
 		cohort.joinSharedCohort(ws, ws._ud, t2, e2);
 		expect(table.sharedWireIdRefs(t2)).toBe(1);
 
@@ -513,9 +498,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		ws._ud[WS_CAPS].delete(capB);
 		ws._ud[WS_SUBSCRIPTIONS].add(t1);
 		ws._ud[WS_SUBSCRIPTIONS].add(t3);
-		state.topicSubscriberCounts.delete(t1);
-		state.topicSubscriberCounts.delete(t2);
-		state.topicSubscriberCounts.delete(t3);
 		closeOnNextSend = true;
 
 		cohort.joinSharedCohortsBatch(ws, ws._ud, [

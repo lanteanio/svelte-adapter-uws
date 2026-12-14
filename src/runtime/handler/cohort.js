@@ -14,7 +14,7 @@ import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CAP, WIRE_ID_BATCH_CHUNK_SIZE, wireIdAnnounce } from '../wire.js';
-import { counters, sharedTopics, topicSubscriberCounts, MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix } from './state.js';
+import { counters, sharedTopics, topicSubscribers, MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix } from './state.js';
 
 export { MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix };
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './control-egress.js';
@@ -43,7 +43,7 @@ function leaveJsonCohortRef(ud, topic) {
  * @param {string} topic
  */
 export function pruneSharedTopic(topic) {
-	if (sharedCohortRefs(topic) === 0 && (topicSubscriberCounts.get(topic) || 0) === 0) {
+	if (sharedCohortRefs(topic) === 0 && topicSubscribers.count(topic) === 0) {
 		sharedTopics.delete(topic);
 	}
 }

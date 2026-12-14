@@ -30,7 +30,7 @@ import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './handler/cursor-ingress.js';
 import { seqBound } from './handler/seq-bound.js';
 import { now, monotonicNow, processMonotonicNow, wallEpoch, randomUuid, randomFloat, randomU32, randomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer, microtask } from './runtime.js';
-import { statePool, staticCache, prerenderedDirStyle, wsConnections, topicSubscribers, failedOpenPendingCloses, topicPublishStats, topicSubscriberCounts, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
+import { statePool, staticCache, prerenderedDirStyle, wsConnections, topicSubscribers, failedOpenPendingCloses, topicPublishStats, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt, capCounts, gameFanoutSockets, decodeCache, counters, maxSeenSeq, divergenceDiagnostics, sharedTopics, sharedTopicPrefixes, subscribeAuth, originStreams, streamTracking, takeConfirmedGaps, GAP_CONFIRM_MS } from './handler/state.js';
 import { computeStateHash, partitionActiveTopics } from './invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-diagnostics.js';
 import { createConsistencyAuditor } from './auditor.js';
@@ -206,10 +206,9 @@ function debugUpgradeAdmitted(requestId, sessionId, carried) {
 // routes through add/removeLogicalSubscription. Keep the counter non-negative
 // even if a pre-existing mismatch is encountered; the assertion makes that
 // corruption visible while the clamp prevents it from poisoning pressure and
-// every subsequent close. The same exactly-once deltas maintain the per-topic
-// subscriber counts the egress charge reads (state.topicSubscriberCounts);
-// entries leave the map at zero so its cardinality tracks live memberships.
-function adjustTotalSubscriptions(delta, topic, excessDelta = 0) {
+// every subsequent close. Subscribers per topic are counted by the subscriber
+// index (state.topicSubscribers), which changes with the memberships themselves.
+function adjustTotalSubscriptions(delta, _topic, excessDelta = 0) {
 	const next = counters.totalSubscriptions + delta;
 	if (next < 0) {
 		assert(false, 'subs.total-negative', { totalSubscriptions: next });
@@ -221,11 +220,6 @@ function adjustTotalSubscriptions(delta, topic, excessDelta = 0) {
 		const nextExcess = counters.excessSubscriptions + excessDelta;
 		counters.excessSubscriptions = nextExcess < 0 ? 0 : nextExcess;
 	}
-	if (typeof topic !== 'string') return;
-	const held = topicSubscriberCounts.get(topic) || 0;
-	const nextHeld = held + delta;
-	if (nextHeld > 0) topicSubscriberCounts.set(topic, nextHeld);
-	else topicSubscriberCounts.delete(topic);
 }
 // A second handler copy in one worker takes the shared sink from the first.
 // Both keep their own counter and their own auditor, so the displaced one stops
@@ -2905,7 +2899,8 @@ if (WS_ENABLED) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							return;
 						}
-						if (subs.has(msg.topic) && !_wantsRecover) {
+						const heldNow = subs.has(msg.topic);
+						if (heldNow && !_wantsRecover) {
 							// Held is not enough: the membership may have been installed
 							// mid-await by THIS attempt's own hook after a revocation
 							// tombstoned it. settleHeldSubscribe reads the provenance -
@@ -2928,7 +2923,7 @@ if (WS_ENABLED) {
 						// fall-through above can now reach this line with the topic
 						// already a membership, and refusing that would answer
 						// RATE_LIMITED to a connection that is not growing at all.
-						if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+						if (exceedsSubscriptionCap({ held: heldNow, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 							settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 							returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 							sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
@@ -2948,34 +2943,37 @@ if (WS_ENABLED) {
 						// never yields, so the buffer stays empty and this is a no-op.
 						let _cap = null;
 						let _covered;
-						// A revocation can land while the authorization hook is parked, and
-						// this call serves the topic's REPLAY HISTORY. The tombstone below
-						// refuses the subscription, but it runs afterwards - by then the
-						// history has gone out. Checked here for the same reason the batch
-						// lane is. Under the grant model the current grant set is
-						// authoritative (a revoke followed by a re-grant is a topic the
-						// connection legitimately holds again); with the gate off the
-						// revocation epoch is the only signal there is.
-						// MEMBERSHIP FIRST - see the batch lane for why. The epoch is
-						// consulted only when the socket does not hold the topic, so a
-						// revoke followed by a re-grant inside one await window is served
-						// rather than acked-and-silently-dropped.
-						const _recoverRevoked = recoverIsRevoked({
-							held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-							wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
-							cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
-							topic: msg.topic
-						});
-						if (_recoverRevoked && _wantsRecover) {
-							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
-								unwindRevokedMembership(ws, msg.topic);
-								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+						let _recoverRevoked = false;
+						if (_wantsRecover) {
+							// A revocation can land while the authorization hook is parked, and
+							// this call serves the topic's REPLAY HISTORY. The tombstone below
+							// refuses the subscription, but it runs afterwards - by then the
+							// history has gone out. Checked here for the same reason the batch
+							// lane is. Under the grant model the current grant set is
+							// authoritative (a revoke followed by a re-grant is a topic the
+							// connection legitimately holds again); with the gate off the
+							// revocation epoch is the only signal there is.
+							// MEMBERSHIP FIRST - see the batch lane for why. The epoch is
+							// consulted only when the socket does not hold the topic, so a
+							// revoke followed by a re-grant inside one await window is served
+							// rather than acked-and-silently-dropped.
+							_recoverRevoked = recoverIsRevoked({
+								held: subs instanceof Set && heldNow && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
+								wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
+								cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
+								topic: msg.topic
+							});
+							if (_recoverRevoked) {
+								if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, heldNow) === 'deny-unwind') {
+									unwindRevokedMembership(ws, msg.topic);
+									runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+								}
+								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+								return;
 							}
-							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-							return;
 						}
 						try {
-							if (!_recoverRevoked && _wantsRecover) {
+							if (_wantsRecover && !_recoverRevoked) {
 								const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
 								_cap = beginResumeCapture([msg.topic], ws);
 								try {
@@ -3022,7 +3020,7 @@ if (WS_ENABLED) {
 								abortPending();
 								return;
 							}
-							if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic })) {
+							if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
 								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
@@ -3055,7 +3053,7 @@ if (WS_ENABLED) {
 						// shared-topic prefix) cohorts this new joiner into the right cohort
 						// (announcing the server-wide id now) so the next cohort-split publish
 						// reaches it without scanning live connections. No-op for an ordinary topic.
-						if (!isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
+						if ((sharedTopics.size > 0 || sharedTopicPrefixes.length > 0) && !isClosePending(ws) && !isSettledSubscriptionRegistry(subs) && subs.has(msg.topic)) {
 							const sharedEntry = resolveSharedTopicOnSubscribe(msg.topic);
 							if (sharedEntry !== undefined) joinSharedCohort(ws, pendingUd, msg.topic, sharedEntry);
 						}
@@ -3076,7 +3074,7 @@ if (WS_ENABLED) {
 					if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
 						(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
 						const isBatch = msg.type === 'unsubscribe-batch';
-						const topics = isBatch ? msg.topics : [msg.topic];
+						const topics = isBatch ? msg.topics : null;
 						const limit = isBatch ? Math.min(topics.length, 256) : 1;
 						const udSubs = ud[WS_SUBSCRIPTIONS];
 						assert(udSubs instanceof Set, 'subs.shape-unsubscribe', null);
@@ -3084,7 +3082,7 @@ if (WS_ENABLED) {
 						let retiredIds = null;
 						for (let i = 0; i < limit; i++) {
 							if (isBatch && (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs))) break;
-							const topic = topics[i];
+							const topic = isBatch ? topics[i] : msg.topic;
 							if (typeof topic !== 'string') continue;
 							// A client unsubscribing while its OWN subscribe for the same topic is
 							// still parked in an async authorization hook is the same TOCTOU

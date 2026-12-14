@@ -161,7 +161,7 @@ describeUWS('per-topic sequence registries at a configured ceiling', () => {
 			expect(state.maxSeenSeq.get(topic)).toBe(31);
 			client.close();
 			client = undefined;
-			await expect.poll(() => state.topicSubscriberCounts.has(topic)).toBe(false);
+			await expect.poll(() => state.topicSubscribers.count(topic)).toBe(0);
 			for (let i = 0; i <= CAP; i++) platform.publish(topic + ':other:' + i, 'sample', i);
 			expect(state.maxSeenSeq.has(topic)).toBe(false);
 			expect(state.originStreams.has(topic)).toBe(true);

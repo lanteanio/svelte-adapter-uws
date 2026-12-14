@@ -68,11 +68,20 @@ export function assertPublishTopic(topic) {
 	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket publish topic');
 }
 
+/** Internal fast-add hook for callers that already validated `topic`. */
+export const ADD_VALIDATED_TOPIC = /* @__PURE__ */ Symbol.for('adapter-uws.add-validated-topic');
+
 /** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
 export class LogicalSubscriptionSet extends Set {
 	add(topic) {
 		assertSubscriptionTopic(topic);
 		return super.add(topic);
+	}
+
+	[ADD_VALIDATED_TOPIC](topic) {
+		const size = this.size;
+		super.add(topic);
+		return this.size !== size;
 	}
 }
 

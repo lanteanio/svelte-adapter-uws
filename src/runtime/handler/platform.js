@@ -20,7 +20,7 @@ import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, W
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
-import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscriberCounts, topicSubscribers, wsConnections } from './state.js';
+import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscribers, wsConnections } from './state.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
@@ -277,7 +277,7 @@ function admitBatchEgress(messages, sharedRecipients) {
 	/** @type {Map<string, { m: number, d: number, topic: string }> | null} */
 	const perTenant = egressGate.tenantArmed ? new Map() : null;
 	for (const [t, c] of perTopic) {
-		const recipients = sharedRecipients === null ? (topicSubscriberCounts.get(t) || 0) : sharedRecipients;
+		const recipients = sharedRecipients === null ? topicSubscribers.count(t) : sharedRecipients;
 		const deliveries = c * recipients;
 		if (!admitTopicEgress(t, c, deliveries)) return false;
 		if (perTenant === null) continue;
@@ -389,7 +389,7 @@ function prepareSharedTopic(topic, capability, mayPromote = true) {
  * subscription when `topic` matches a registered `shared: true` prefix.
  *
  * Pre-registration only fires when this socket is the sole live subscriber
- * (`topicSubscriberCounts.get(topic) === 1`), so an earlier non-cohorted
+ * (`topicSubscribers.count(topic) === 1`), so an earlier non-cohorted
  * subscriber (subscribed before `registerWireCodec` ran, via another lane, or
  * during `MAX_SHARED_TOPICS` saturation) can never be stranded outside the
  * cohorts: leaving `sharedTopics` unset lets the first `publishWire` run its
@@ -405,7 +405,7 @@ export function resolveSharedTopicOnSubscribe(topic) {
 	if (sharedTopicPrefixes.length === 0) return undefined;
 	const capability = matchSharedTopicPrefix(sharedTopicPrefixes, topic);
 	if (capability === null) return undefined;
-	if ((topicSubscriberCounts.get(topic) || 0) !== 1) return undefined;
+	if (topicSubscribers.count(topic) !== 1) return undefined;
 	if (!sharedTopicAvailable(sharedTopics, topic, app, sharedCohortRefs)) return undefined;
 	entry = createSharedTopicEntry(topic, capability);
 	sharedTopics.set(topic, entry);
@@ -503,7 +503,7 @@ export const platform = {
 			// per logical publish; the ceiling decision runs BEFORE the sequence is
 			// stamped, so a refused publish leaves no client-visible seq gap and
 			// nothing reaches the native layer or the relay.
-			const recipients = topicSubscriberCounts.get(topic) || 0;
+			const recipients = topicSubscribers.count(topic);
 			let egressTenant = null;
 			if (egressGate.armed) {
 				egressTenant = resolvePublishTenant(topic);
@@ -745,7 +745,7 @@ export const platform = {
 			let recipients = 0;
 			let egressTenant = null;
 			if (!isRelay) {
-				recipients = topicSubscriberCounts.get(topic) || 0;
+				recipients = topicSubscribers.count(topic);
 				if (excludeOption !== undefined && excludeOption !== null && excludedRecipient(excludeOption, topic)) recipients--;
 				if (egressGate.armed) {
 					egressTenant = resolvePublishTenant(topic);
@@ -1373,7 +1373,7 @@ export const platform = {
 				// the ledger sees one logical publish per entry either way.
 				let admitOpts = opts;
 				if (egressGate.armed) {
-					const batchRecipients = topicSubscriberCounts.get(topic) || 0;
+					const batchRecipients = topicSubscribers.count(topic);
 					// Deliveries counted per RESOLVED entry - the same own-or-default
 					// resolution delivery performs. A one-shot estimate discounting
 					// the call-level exclusion for every entry would UNDER-estimate
@@ -1541,7 +1541,7 @@ export const platform = {
 			// envelope. Deliveries deduct each entry whose excluded socket actually
 			// holds the topic; the deduction array is reused by the byte charge in
 			// the stamping loop below.
-			const recipients = topicSubscriberCounts.get(topic) || 0;
+			const recipients = topicSubscribers.count(topic);
 			/** @type {Uint8Array | number[] | null} */
 			let exDeduct = null;
 			let deliveries = recipients * count;
@@ -2598,7 +2598,7 @@ export const platform = {
 				// a fresh post-revoke grant, deny a revoked one - unwinding the
 				// hook-installed membership when no live authority backs it.
 				const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
-				if (heldVerdict === 'ack') return null;
+				if (heldVerdict === 'ack') { confirmServerGrant(subs, topic); return null; }
 				if (heldVerdict === 'deny-unwind') {
 					unwindRevokedMembership(ws, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
@@ -2620,9 +2620,10 @@ export const platform = {
 		// fire-and-forget without per-site try/catch.
 		try { ws.subscribe(topic); }
 		catch { counters.closedWsAborts++; return null; }
-		addLogicalSubscription(subs, topic);
+		confirmServerGrant(subs, topic);
+		addLogicalSubscription(subs, topic, true);
 		// Programmatic join of an already-shared or prefix-registered shared topic cohorts the socket immediately.
-		if (!isClosePending(ws)) {
+		if ((sharedTopics.size > 0 || sharedTopicPrefixes.length > 0) && !isClosePending(ws)) {
 			const sharedEntry = resolveSharedTopicOnSubscribe(topic);
 			if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
 		}
@@ -2889,7 +2890,7 @@ export const platform = {
 		// is the one publish with a socket in hand - its tenant is the SENDER's
 		// frozen attribution, never the topic resolver: the client relaying
 		// through this lane is the party whose budget the fan-out spends.
-		let recipients = topicSubscriberCounts.get(topic) || 0;
+		let recipients = topicSubscribers.count(topic);
 		if (excludedRecipient(senderWs, topic)) recipients--;
 		let egressTenant = null;
 		if (egressGate.armed) {
@@ -3237,7 +3238,7 @@ export const platform = {
 				return;
 			}
 
-			const recipients = topicSubscriberCounts.get(messages[0].topic) || 0;
+			const recipients = topicSubscribers.count(messages[0].topic);
 			const gateArmed = egressGate.armed;
 			let egressTenant = null;
 			if (gateArmed) {
@@ -3661,10 +3662,12 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	// is the one publish with a socket in hand - its tenant is the SENDER's
 	// frozen attribution, never the topic resolver: the client relaying
 	// through this lane is the party whose budget the fan-out spends.
-	let recipients = topicSubscriberCounts.get(topic) || 0;
-	if (excludedRecipient(senderWs, topic)) recipients--;
+	let recipients = 0;
 	let egressTenant = null;
-	if (egressGate.armed) {
+	const gateArmed = egressGate.armed;
+	if (gateArmed) {
+		recipients = topicSubscribers.count(topic);
+		if (excludedRecipient(senderWs, topic)) recipients--;
 		if (egressGate.account !== null && egressGate.account.tenantEnabled) {
 			let att = null;
 			try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
@@ -3681,6 +3684,20 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	// and deliver in a direct live walk; if none exists, reuse the collected
 	// JSON targets so a JSON-only room never walks the membership twice.
 	const prepared = captured ?? prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
+	const members = topicSubscribers.members(topic);
+	const indexedMembers = Array.isArray(members);
+	if (!gateArmed) {
+		if (indexedMembers) {
+			const len = members.length;
+			if (len === 0) recipients = 0;
+			else if (len === 1) recipients = members[0] === senderWs ? 0 : 1;
+			else if (len === 2) recipients = (members[0] === senderWs || members[1] === senderWs) ? 1 : 2;
+			else recipients = len - (excludedRecipient(senderWs, topic) ? 1 : 0);
+		} else {
+			recipients = topicSubscribers.count(topic);
+			if (excludedRecipient(senderWs, topic)) recipients--;
+		}
+	}
 	/** @type {Uint8Array | null} */
 	let sharedPayload = prepared.payload;
 	/** @type {any[] | null} */
@@ -3704,7 +3721,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					gameWalkBusy = true;
 					usedScratch = true;
 				}
-				for (const ws of topicSubscribers.members(topic)) {
+				for (const ws of members) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -3768,8 +3785,26 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					}
 					catch { counters.closedWsAborts++; }
 				}
+			} else if (sharedPayload === null && indexedMembers && !deliveryAuthorization.armed) {
+				for (let i = 0, len = members.length; i < len; i++) {
+					const ws = members[i];
+					if (ws === senderWs) continue;
+					let ud;
+					try { ud = ws.getUserData(); } catch { continue; }
+					if (i > 0) {
+						const subs = ud[WS_SUBSCRIPTIONS];
+						if (!subs || !subs.has(topic)) continue;
+					}
+					try {
+						const result = deliveryAuthorization.armed
+							? deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache)
+							: ws.send(envelope, false, false);
+						if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; }
+					}
+					catch { counters.closedWsAborts++; }
+				}
 			} else if (sharedPayload === null) {
-				for (const ws of topicSubscribers.members(topic)) {
+				for (const ws of members) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -3779,7 +3814,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					catch { counters.closedWsAborts++; }
 				}
 			} else {
-				for (const ws of topicSubscribers.members(topic)) {
+				for (const ws of members) {
 					if (ws === senderWs) continue;
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
