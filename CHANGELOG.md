@@ -231,18 +231,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     page, WebSocket handshakes, and deployments using `ORIGIN` or
     `HOST_HEADER`) with the library's HTML `400 Bad Request` page and a closed
     connection, without draining a request body. Hosts containing a backslash,
-    `%`, or an invalid port still receive the adapter's own `400`.
+    a malformed `%`, or an invalid port still receive the adapter's own `400`
+    on header-reading lanes.
   - **Ambiguous framing across all routes**: empty or non-chunked
     `Transfer-Encoding`, `Transfer-Encoding` alongside `Content-Length`, an
     empty `Content-Length`, or two `Content-Length` headers with different
     values now receive the library's HTML `400` page and a closed connection
     on SSR, admin (replacing the JSON `{"error":"bad request"}` body),
     authentication, WebSocket handshakes, built assets, prerendered pages,
-    health probes, and the waiting-room holding page and admission poll. On
-    serving lanes whose response exceeds the 16 KiB cork buffer, the handler
-    flushes the `200` before the parser appends the native `400` page and
-    closes the connection; pipelined followers never run. An identical
-    repeated `Content-Length` is still served on non-reading lanes.
+    health probes, and the waiting-room holding page and admission poll.
+    Non-empty non-chunked `Transfer-Encoding` is intercepted by the route
+    framing guard before serving (never flushing `200`), whereas for empty
+    `Transfer-Encoding`, empty `Content-Length`, and differing repeated
+    `Content-Length` on non-reading serving lanes whose response exceeds the
+    16 KiB cork buffer, the handler flushes the `200` before the parser
+    appends the native `400` page and closes the connection; pipelined
+    followers never run. An identical repeated `Content-Length` is still served
+    on non-reading lanes.
   - **HTTP/1.0 and oversized headers**: HTTP/1.0 requests now return `400`
     instead of `505`, and header blocks over 4 KiB, over 100 headers, or with
     an empty header name return `400` instead of `431`. Operators alerting on
@@ -260,8 +265,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     increment `http_requests_total`, `http_request_duration_seconds`, or
     `upgrade_rejected_total` and produce no traces or `WS_DEBUG` logs.
     Post-handler framing refusals count as `http_requests_total{outcome="aborted"}`
-    on refusing lanes and `outcome="ok"` on built-asset, prerendered, probe,
-    and holding-page lanes.
+    on header-reading refusing lanes and for non-empty non-chunked
+    `Transfer-Encoding` on every route, and as `outcome="ok"` on built-asset,
+    prerendered, probe, and holding-page lanes for empty `Transfer-Encoding`,
+    empty `Content-Length`, and differing repeated `Content-Length`.
   - **Dedicated WebSocket compressors and chunked responses**: configured
     `DEDICATED_COMPRESSOR_*` sizes above 3 KB are now honored (20.69 ran all
     dedicated compressors at 3 KB, so higher sizes now use the documented
@@ -409,12 +416,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verification scripts work in checkouts reached through a directory link.
 - Binary strings and object keys preserve an initial U+FEFF, so distinct keys
   survive decoding. The protocol guide clarifies prerelease compatibility.
-- The default upstream parser refuses ambiguous request framing (empty or
-  non-chunked `Transfer-Encoding`, `Transfer-Encoding` beside `Content-Length`,
-  empty `Content-Length`, and differing repeated `Content-Length`) on static
-  assets, prerendered pages, health probes, and the waiting-room holding page
-  and admission poll without a JavaScript header walk. Identical repeated
-  `Content-Length` values remain served on those non-reading lanes.
+- The default upstream parser refuses ambiguous request framing (empty
+  `Transfer-Encoding`, `Transfer-Encoding` beside `Content-Length`, empty
+  `Content-Length`, and differing repeated `Content-Length`) on static assets,
+  prerendered pages, health probes, and the waiting-room holding page and
+  admission poll without a JavaScript header walk, while non-empty non-chunked
+  `Transfer-Encoding` continues to be intercepted by the route framing guard
+  before serving. Identical repeated `Content-Length` values remain served on
+  those non-reading lanes.
 - The migration guide imports `WS_SUBSCRIPTIONS` from the public testing entry.
   Installation guidance explains peer ranges, and the testing guide identifies
   commands that need a repository checkout.

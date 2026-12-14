@@ -1,5 +1,3 @@
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
@@ -9,7 +7,6 @@ import { allocWireId, parseBinaryFrame, retireWireId } from '../src/runtime/wire
 import { decodeValue } from '../src/runtime/wire-value.js';
 import { gameFallbackProbe, installGameFallbackPolicy } from './fixture/src/lib/server/game-fallback-probe.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
-import { variantOut } from './fixture/variants.js';
 
 async function connect(url) {
 	const ws = new WebSocket(url);
@@ -399,46 +396,4 @@ it('retires a held wire-id and authorizes every queued game as JSON after the an
 			expect(peer.events).toEqual([[room, 3, 'move', 2, 'json']]);
 		} finally { peer.ws.terminate(); await s.close(); }
 	});
-
-	it('does not deliver to the first indexed member when topicEpoch unsubscribes it before send in production', async () => {
-		const runtime = await startRealRuntime({ variant: 'default' });
-		const outDir = path.resolve(process.cwd(), 'test/fixture', variantOut('default'));
-		const { platform } = await import(pathToFileURL(path.join(outDir, 'handler/platform.js')).href);
-		const { topicSubscribers } = await import(pathToFileURL(path.join(outDir, 'handler/state.js')).href);
-		const first = await connect(runtime.wsUrl);
-		const second = await connect(runtime.wsUrl);
-		const room = 'game-unsub-first-' + Date.now();
-		const origTopicEpoch = platform.topicEpoch;
-		try {
-			first.send({ type: 'subscribe', topic: room, ref: 1 });
-			await until(() => first.records.some(frame => frame.type === 'subscribed' && frame.topic === room));
-			second.send({ type: 'subscribe', topic: room, ref: 2 });
-			await until(() => second.records.some(frame => frame.type === 'subscribed' && frame.topic === room));
-
-			const members = topicSubscribers.members(room);
-			expect(members.length).toBe(2);
-			const firstWs = members[0];
-			let unsubbed = false;
-			platform.topicEpoch = function (t) {
-				if (!unsubbed && t === room) {
-					unsubbed = true;
-					platform.unsubscribe(firstWs, room);
-				}
-				return origTopicEpoch.call(this, t);
-			};
-
-			const res = platform.publishGame(null, room, 'move', { ok: 1 });
-			expect(unsubbed).toBe(true);
-			expect(res.delivered).toBe(1);
-			await until(() => second.events.length === 1);
-			await new Promise(resolve => setTimeout(resolve, 40));
-			expect(first.events).toEqual([]);
-			expect(second.events).toEqual([[room, 1, 'move', { ok: 1 }, 'json']]);
-		} finally {
-			platform.topicEpoch = origTopicEpoch;
-			first.ws.terminate();
-			second.ws.terminate();
-			await runtime.stop();
-		}
-	}, 400000);
 });

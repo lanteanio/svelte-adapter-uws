@@ -182,17 +182,27 @@ body drain) at two points:
   empty header name (returning `400` instead of `431`); and raw target bytes outside
   visible ASCII (`0x21`-`0x7E`). Because no adapter handler runs, these refusals are
   not counted in metrics, traces, or `WS_DEBUG` logs.
-- **After the route handler returns**: an empty or non-chunked `Transfer-Encoding`,
-  an empty `Content-Length`, or two `Content-Length` headers with different values -
-  covering built assets, prerendered pages, liveness and readiness probes, and the
-  waiting room's holding page and admission poll as well as the header-reading lanes.
-  Responses that fit inside the 16 KiB cork buffer are discarded in favor of the
-  native `400` page and closed connection. On a non-reading serving lane whose
-  response exceeds 16 KiB (such as a larger uncompressed static file), the handler
-  flushes the `200` bytes before the parser appends the native `400` page and closes
-  the socket; a pipelined follower request never runs, and only the sender's own
-  connection is affected. Post-handler parser refusals count as `outcome="aborted"`
-  on refusing lanes and `outcome="ok"` on serving lanes (`http_requests_total`).
+- **After the route handler returns**:
+  - A **non-empty, non-chunked `Transfer-Encoding`** is intercepted by the
+    adapter's framing guard before any route handler runs (including built
+    assets, prerendered pages, probes, and the waiting room); uWebSockets.js
+    20.72 then rejects the request after the deferred refusal returns, sends
+    the native `400` page, closes the connection, never flushes a `200`, and
+    counts `http_requests_total{outcome="aborted"}` on every lane.
+  - An **empty `Transfer-Encoding`**, an **empty `Content-Length`**, or
+    **two `Content-Length` headers with different values** bypass the single-lookup
+    route guard on non-reading serving lanes (built assets, prerendered pages,
+    liveness and readiness probes, and the waiting room's holding page and
+    admission poll) and are rejected by the native parser after the handler
+    returns. Responses that fit inside the 16 KiB cork buffer are discarded in
+    favor of the native `400` page and closed connection. On a non-reading
+    serving lane whose response exceeds 16 KiB (such as a larger uncompressed
+    static file), the handler flushes the `200` bytes before the parser appends
+    the native `400` page and closes the socket; a pipelined follower request
+    never runs, and only the sender's own connection is affected. These
+    post-handler parser refusals count as `outcome="aborted"` on header-reading
+    refusing lanes and `outcome="ok"` on non-reading serving lanes
+    (`http_requests_total`).
 
 An **identical** repeated `Content-Length` is still accepted by the native parser
 and served on non-reading lanes (built assets, prerendered pages, probes, and the

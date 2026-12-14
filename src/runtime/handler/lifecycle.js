@@ -8,7 +8,7 @@ import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
-import { releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
+import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
@@ -554,6 +554,7 @@ export async function start(host, port, opts) {
 
 	// Make the served TLS host(s) hot-reloadable and (single-process) start
 	// watching the cert directory, now that the listen socket is bound.
+	advertiseReplayAuthority(platform);
 	initTlsReload();
 
 	// Fire the user's `init` hook (if exported) once per worker, after the

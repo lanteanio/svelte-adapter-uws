@@ -92,14 +92,7 @@ const checkHttpFraming = (handler) => (res, req) => {
 	// And the target, as production reads it on every route.
 	if (invalidRequestTarget(req.getUrl(), req.getQuery())) {
 		const headOnly = req.getMethod() === 'head';
-		refuseRequest(res, req, (close) => {
-			res.cork(() => {
-				res.writeStatus('400 Bad Request');
-				res.writeHeader('content-type', 'text/plain');
-				if (headOnly) res.endWithoutBody('Bad Request'.length, close);
-				else res.end('Bad Request', close);
-			});
-		});
+		refuseRequest(res, req, (close) => send400(res, headOnly, close));
 		return;
 	}
 	handler(res, req);

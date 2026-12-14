@@ -569,7 +569,7 @@ function resolveDocItemParent(item) {
  *   isContentType: boolean,
  *   isDeletedContent: boolean,
  *   minBytes: number,
- *   mergeableText: boolean
+ *   mergeableContent: boolean
  * }} NormalizedStruct
  */
 
@@ -628,25 +628,141 @@ function getDocItem(doc, id) {
 }
 
 /**
+ * Lazily build or retrieve a rank map (`Y.Item -> list index`) for the linked
+ * list containing `item`, cached on `rankCacheHolder.parentRankCache` until
+ * `rec.doc` mutates.
+ * @param {Y.Item} item
+ * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
+ * @returns {Map<Y.Item, number>}
+ */
+function getDocListRankMap(item, rankCacheHolder) {
+	const parent = item.parent;
+	const sub = item.parentSub;
+	let cache = rankCacheHolder ? rankCacheHolder.parentRankCache : null;
+	if (cache !== null) {
+		if (sub === null) {
+			const hit = cache.seq.get(parent);
+			if (hit !== undefined) return hit;
+		} else {
+			const bySub = cache.keyed.get(parent);
+			const hit = bySub !== undefined ? bySub.get(sub) : undefined;
+			if (hit !== undefined) return hit;
+		}
+	}
+	let head = null;
+	if (parent instanceof Y.AbstractType) {
+		head = sub === null ? parent._start : (parent._map.get(sub) ?? null);
+	}
+	if (head === null) head = item;
+	while (head.left !== null) head = head.left;
+	/** @type {Map<Y.Item, number>} */
+	const ranks = new Map();
+	let idx = 0;
+	for (let cur = head; cur !== null; cur = cur.right) {
+		ranks.set(cur, idx++);
+	}
+	if (rankCacheHolder !== null) {
+		if (cache === null) {
+			cache = { seq: new Map(), keyed: new Map() };
+			rankCacheHolder.parentRankCache = cache;
+		}
+		if (sub === null) {
+			cache.seq.set(parent, ranks);
+		} else {
+			let bySub = cache.keyed.get(parent);
+			if (bySub === undefined) {
+				bySub = new Map();
+				cache.keyed.set(parent, bySub);
+			}
+			bySub.set(sub, ranks);
+		}
+	}
+	return ranks;
+}
+
+/**
+ * Retrieve an already-populated rank map for `item`'s list without building it.
+ * @param {Y.Item} item
+ * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
+ * @returns {Map<Y.Item, number> | undefined}
+ */
+function peekDocListRankMap(item, rankCacheHolder) {
+	const cache = rankCacheHolder ? rankCacheHolder.parentRankCache : null;
+	if (cache === null) return undefined;
+	if (item.parentSub === null) return cache.seq.get(item.parent);
+	return cache.keyed.get(item.parent)?.get(item.parentSub);
+}
+
+/**
+ * Return true iff `aItem` lies strictly left of `bItem` in the same integrated
+ * linked list. Uses an O(1) cached rank lookup when present, otherwise a
+ * bounded bidirectional walk before lazily indexing the list once.
+ * @param {Y.Item} aItem
+ * @param {Y.Item} bItem
+ * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
+ * @returns {boolean}
+ */
+function isDocItemLeftOf(aItem, bItem, rankCacheHolder) {
+	if (aItem === bItem) return false;
+	if (aItem.right === bItem || bItem.left === aItem) return true;
+	if (aItem.left === bItem || bItem.right === aItem) return false;
+	const cached = peekDocListRankMap(bItem, rankCacheHolder);
+	if (cached !== undefined) {
+		const rA = cached.get(aItem);
+		const rB = cached.get(bItem);
+		return rA !== undefined && rB !== undefined && rA < rB;
+	}
+	let leftCur = bItem.left;
+	let rightCur = bItem.right;
+	for (let step = 0; step < 64; step++) {
+		if (leftCur === aItem) return true;
+		if (rightCur === aItem) return false;
+		if (leftCur === null) return false;
+		if (rightCur === null) break;
+		leftCur = leftCur.left;
+		rightCur = rightCur.right;
+	}
+	const ranks = getDocListRankMap(bItem, rankCacheHolder);
+	const rA = ranks.get(aItem);
+	const rB = ranks.get(bItem);
+	return rA !== undefined && rB !== undefined && rA < rB;
+}
+
+/**
+ * Whether `type` or any of its nested-container ancestors is already deleted.
+ * @param {Y.AbstractType} type
+ * @returns {boolean}
+ */
+function isTypeOrAncestorDeleted(type) {
+	/** @type {any} */
+	let cur = type;
+	while (cur instanceof Y.AbstractType && cur._item !== null) {
+		if (cur._item.deleted) return true;
+		cur = cur._item.parent;
+	}
+	return false;
+}
+
+/**
  * Verify YATA anchor ordering and non-skipping invariants when both endpoints
  * (when non-null) reside in `doc.store`:
  * - A null left anchor requires the right anchor to start at its own first
  *   clock and carry `origin === null`.
- * - A null right anchor requires the left anchor to end at its own last clock
- *   and carry `rightOrigin === null`.
+ * - A null right anchor requires the left anchor to carry `rightOrigin === null`.
  * - Equal item objects require an exact adjacent mid-item split
  *   (`leftClock + 1 === rightClock`).
- * - Distinct items require exact boundaries (`leftClock === last`, `rightClock === first`),
- *   `lItem` strictly left of `rItem`, and neither `rItem.origin` nor `lItem.rightOrigin`
- *   lying strictly between them.
+ * - Distinct items require `rightClock === rItem.id.clock`, `lItem` strictly
+ *   left of `rItem`, and neither `rItem.origin` nor `lItem.rightOrigin`
+ *   lying strictly between them (nor `rItem.origin` inside `lItem` past `leftClock`).
  * @param {Y.Doc} doc
  * @param {Y.Item | null} lItem
  * @param {number} leftClock
  * @param {Y.Item | null} rItem
  * @param {number} rightClock
+ * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} [rankCacheHolder]
  * @returns {boolean}
  */
-function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock) {
+function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, rankCacheHolder = null) {
 	if (lItem === null && rItem === null) return true;
 	if (lItem === null) {
 		return rightClock === rItem.id.clock && rItem.origin === null;
@@ -663,9 +779,10 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock) {
 	if (rightClock !== rItem.id.clock) {
 		return false;
 	}
+	const roItem = rItem.origin ? getDocItem(doc, rItem.origin) : null;
+	if (roItem === lItem && rItem.origin.clock > leftClock) return false;
 	if (lItem.right === rItem) return true;
 	if (lItem.right === null || rItem.left === null) return false;
-	const roItem = rItem.origin ? getDocItem(doc, rItem.origin) : null;
 	const lrItem = lItem.rightOrigin ? getDocItem(doc, lItem.rightOrigin) : null;
 	if (
 		(roItem !== null && roItem.right === rItem && roItem !== lItem) ||
@@ -673,12 +790,43 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock) {
 	) {
 		return false;
 	}
+	const cached = peekDocListRankMap(lItem, rankCacheHolder);
+	if (cached !== undefined) {
+		const rL = cached.get(lItem);
+		const rR = cached.get(rItem);
+		if (rL === undefined || rR === undefined || rL >= rR) return false;
+		if (roItem !== null) {
+			const rRo = cached.get(roItem);
+			if (rRo !== undefined && rL < rRo && rRo < rR) return false;
+		}
+		if (lrItem !== null) {
+			const rLr = cached.get(lrItem);
+			if (rLr !== undefined && rL < rLr && rLr < rR) return false;
+		}
+		return true;
+	}
 	let cur = lItem.right;
-	while (cur !== null && cur !== rItem) {
+	let steps = 0;
+	while (cur !== null && cur !== rItem && steps < 64) {
 		if (cur === roItem || cur === lrItem) return false;
 		cur = cur.right;
+		steps++;
 	}
-	return cur === rItem;
+	if (cur === rItem) return true;
+	if (cur === null) return false;
+	const ranks = getDocListRankMap(lItem, rankCacheHolder);
+	const rL = ranks.get(lItem);
+	const rR = ranks.get(rItem);
+	if (rL === undefined || rR === undefined || rL >= rR) return false;
+	if (roItem !== null) {
+		const rRo = ranks.get(roItem);
+		if (rRo !== undefined && rL < rRo && rRo < rR) return false;
+	}
+	if (lrItem !== null) {
+		const rLr = ranks.get(lrItem);
+		if (rLr !== undefined && rL < rLr && rLr < rR) return false;
+	}
+	return true;
 }
 
 /**
@@ -743,7 +891,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'skip', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableText: false
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
 			});
 			continue;
 		}
@@ -754,7 +902,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'gc', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableText: false
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
 			});
 			continue;
 		}
@@ -796,7 +944,11 @@ function normalizeStructsByClient(structs, filterSkips) {
 			isContentType: s.content instanceof Y.ContentType,
 			isDeletedContent: s.content instanceof Y.ContentDeleted,
 			minBytes: itemMinContentBytes(s),
-			mergeableText: s.content instanceof Y.ContentString && s.parentSub === null && s.rightOrigin === null
+			mergeableContent: (
+				s.content instanceof Y.ContentString ||
+				s.content instanceof Y.ContentAny ||
+				s.content instanceof Y.ContentJSON
+			) && s.parentSub === null
 		});
 	}
 	return byClient;
@@ -1081,7 +1233,7 @@ function readTextAnchor(u8, state, doc) {
  * @param {Y.Doc} doc
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc) {
+function isAnchoredTextInsert(u8, doc, rankCacheHolder = null) {
 	// Exactly one client section and one struct, with no pending retry work.
 	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
 	const state = { pos: 2 };
@@ -1097,7 +1249,9 @@ function isAnchoredTextInsert(u8, doc) {
 	const hasRight = (info & 64) !== 0;
 	const right = hasRight ? readTextAnchor(u8, state, doc) : null;
 	if (hasRight && (right === null || (hasLeft && left.parent !== right.parent))) return 0;
-	if (!isValidDocYataAnchors(doc, left ? left.item : null, left ? left.clock : -1, right ? right.item : null, right ? right.clock : -1)) {
+	const parent = left ? left.parent : right.parent;
+	if (isTypeOrAncestorDeleted(parent)) return 0;
+	if (!isValidDocYataAnchors(doc, left ? left.item : null, left ? left.clock : -1, right ? right.item : null, right ? right.clock : -1, rankCacheHolder)) {
 		return 0;
 	}
 	const length = readStrictVarUint(u8, state);
@@ -1107,9 +1261,11 @@ function isAnchoredTextInsert(u8, doc) {
 	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return 0;
 	const validUtf8 = length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
 	if (!validUtf8) return 0;
-	const canMerge = clock > 0 && hasLeft && !hasRight &&
+	const rightId = right ? { client: right.item.id.client, clock: right.clock } : null;
+	const canMerge = clock > 0 && hasLeft &&
 		left.item.id.client === client && left.clock === clock - 1 &&
-		left.item.content instanceof Y.ContentString && !left.item.deleted;
+		left.item.content instanceof Y.ContentString && !left.item.deleted &&
+		sameId(left.item.rightOrigin, rightId);
 	return (clock === 0 ? 2 + varUintLen(client) : 0) + (canMerge ? 0 : 2) + length;
 }
 
@@ -1141,10 +1297,10 @@ function isAnchoredTextInsert(u8, doc) {
  *   numDeleteRanges: number
  * }}
  */
-function analyzeUpdate(u8, doc) {
+function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
-	const textMinGrowth = isAnchoredTextInsert(u8, doc);
+	const textMinGrowth = isAnchoredTextInsert(u8, doc, rankCacheHolder);
 	if (textMinGrowth > 0) {
 		return textMinGrowth === 1 ? TEXT_INSERT_ANALYSIS : { ...TEXT_INSERT_ANALYSIS, minGrowthBytes: textMinGrowth };
 	}
@@ -1200,7 +1356,9 @@ function analyzeUpdate(u8, doc) {
 	 *   parentInfo: { parentKey: string | Y.AbstractType, parentSub: string | null } | null,
 	 *   origin: { client: number, clock: number } | null,
 	 *   rightOrigin: { client: number, clock: number } | null,
-	 *   docItem: Y.Item | null
+	 *   docItem: Y.Item | null,
+	 *   leftDoc: { item: Y.Item, clock: number } | null,
+	 *   rightDoc: { item: Y.Item, clock: number } | null
 	 * }>>}
 	 */
 	const virtualAdded = new Map();
@@ -1209,6 +1367,8 @@ function analyzeUpdate(u8, doc) {
 	let minGrowthBytes = 0;
 	/** @type {Set<number>} */
 	const countedNewClients = new Set();
+	/** @type {Map<any, Set<string>>} */
+	const seenKeyedByParent = new Map();
 
 	/** @param {number} client */
 	function vGetState(client, stateMap = virtualState) {
@@ -1269,27 +1429,9 @@ function analyzeUpdate(u8, doc) {
 	}
 
 	/**
-	 * Follow a virtual anchor chain (`origin` or `rightOrigin`) back to the
-	 * nearest `doc.store` item, returning `{ item, clock }` or `null`.
-	 * @param {{ client: number, clock: number } | null} startId
-	 * @param {'origin' | 'rightOrigin'} field
-	 * @param {typeof virtualAdded} addedMap
-	 */
-	function resolveVirtualDocAnchor(startId, field, addedMap) {
-		let curId = startId;
-		let hops = 0;
-		while (curId !== null && ++hops <= 1024) {
-			const entry = vLookupStruct(curId.client, curId.clock, addedMap);
-			if (!entry || !entry.isItem) return null;
-			if (entry.docItem !== null) return { item: entry.docItem, clock: curId.clock };
-			curId = entry[field];
-		}
-		return null;
-	}
-
-	/**
 	 * Check YATA anchor ordering & non-skipping invariants across `doc.store`
-	 * and `addedMap` for one live integrating Item.
+	 * and `addedMap` for one live integrating Item, using O(1) cached doc
+	 * endpoints on virtual entries.
 	 * @param {{ client: number, clock: number } | null} leftId
 	 * @param {{ client: number, clock: number } | null} rightId
 	 * @param {typeof virtualAdded} addedMap
@@ -1307,7 +1449,8 @@ function analyzeUpdate(u8, doc) {
 				L ? L.docItem : null,
 				leftId ? leftId.clock : -1,
 				R ? R.docItem : null,
-				rightId ? rightId.clock : -1
+				rightId ? rightId.clock : -1,
+				rankCacheHolder
 			);
 		}
 		if (L === null && R !== null) {
@@ -1320,31 +1463,41 @@ function analyzeUpdate(u8, doc) {
 			return leftId.clock + 1 === rightId.clock;
 		}
 		if (L.docItem === null && R.docItem !== null) {
-			const lDoc = resolveVirtualDocAnchor(L.origin, 'origin', addedMap);
-			return isValidDocYataAnchors(doc, lDoc ? lDoc.item : null, lDoc ? lDoc.clock : -1, R.docItem, rightId.clock);
-		}
-		if (L.docItem !== null && R.docItem === null) {
-			const rDoc = resolveVirtualDocAnchor(R.rightOrigin, 'rightOrigin', addedMap);
-			if (!isValidDocYataAnchors(doc, L.docItem, leftId.clock, rDoc ? rDoc.item : null, rDoc ? rDoc.clock : -1)) {
+			const lDoc = L.leftDoc;
+			if (lDoc !== null) {
+				if (!isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, R.docItem, rightId.clock, rankCacheHolder)) {
+					return false;
+				}
+			} else if (rightId.clock !== R.docItem.id.clock) {
 				return false;
 			}
-			const rLeftDoc = resolveVirtualDocAnchor(R.origin, 'origin', addedMap);
+			const lRightDoc = L.rightDoc;
+			if (lRightDoc !== null && !(lRightDoc.item === R.docItem && lRightDoc.clock >= rightId.clock)) {
+				// L's own right anchor must not lie strictly left of R.
+				if (lRightDoc.item === R.docItem) return false;
+				if (isDocItemLeftOf(lRightDoc.item, R.docItem, rankCacheHolder)) return false;
+			}
+			return true;
+		}
+		if (L.docItem !== null && R.docItem === null) {
+			const rDoc = R.rightDoc;
+			if (rDoc !== null && !isValidDocYataAnchors(doc, L.docItem, leftId.clock, rDoc.item, rDoc.clock, rankCacheHolder)) {
+				return false;
+			}
+			const rLeftDoc = R.leftDoc;
 			if (rLeftDoc !== null && !(rLeftDoc.item === L.docItem && rLeftDoc.clock <= leftId.clock)) {
 				// R's own left anchor must not lie strictly right of L.
 				if (rLeftDoc.item === L.docItem) return false;
-				let cur = L.docItem.right;
-				while (cur !== null) {
-					if (cur === rLeftDoc.item) return false;
-					cur = cur.right;
-				}
+				if (!isDocItemLeftOf(rLeftDoc.item, L.docItem, rankCacheHolder)) return false;
 			}
 			return true;
 		}
 		// Both L and R are in virtualAdded; verify their doc-level bounds do not cross.
-		const lDoc = resolveVirtualDocAnchor(L.origin, 'origin', addedMap);
-		const rDoc = resolveVirtualDocAnchor(R.rightOrigin, 'rightOrigin', addedMap);
-		if (lDoc !== null && rDoc !== null && lDoc.item !== rDoc.item) {
-			return isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, rDoc.item, rDoc.clock);
+		const lDoc = L.leftDoc;
+		const rDoc = R.rightDoc;
+		if (lDoc !== null && rDoc !== null) {
+			if (lDoc.item === rDoc.item) return lDoc.clock < rDoc.clock;
+			return isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, rDoc.item, rDoc.clock, rankCacheHolder);
 		}
 		return true;
 	}
@@ -1518,7 +1671,8 @@ function analyzeUpdate(u8, doc) {
 							list.push({
 								clock: localClock, end, isItem: false, isContentType: false,
 								isDeletedContent: false, parentInfo: null,
-								origin: null, rightOrigin: null, docItem: null
+								origin: null, rightOrigin: null, docItem: null,
+								leftDoc: null, rightDoc: null
 							});
 							stateMap.set(client, end);
 						} else {
@@ -1553,9 +1707,20 @@ function analyzeUpdate(u8, doc) {
 							) {
 								return { ok: false, restByClient };
 							}
-							if (res.resolvedParent !== null && res.resolvedParent.parentSub !== null && !hasComplexDelete) {
+							if (res.resolvedParent !== null && res.resolvedParent.parentSub !== null) {
+								let seenSubs = seenKeyedByParent.get(res.resolvedParent.parentKey);
+								if (seenSubs === undefined) {
+									seenSubs = new Set();
+									seenKeyedByParent.set(res.resolvedParent.parentKey, seenSubs);
+								}
+								const repeatKeyInUpdate = seenSubs.has(res.resolvedParent.parentSub);
+								seenSubs.add(res.resolvedParent.parentSub);
 								const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
-								if (liveType !== null) {
+								if (repeatKeyInUpdate || liveType === null) {
+									// Same-update overwrites or writes into a newly created nested
+									// map can delete and GC earlier payloads within this update.
+									implicitOverwriteCount++;
+								} else if (!hasComplexDelete) {
 									let cur = liveType._map.get(res.resolvedParent.parentSub);
 									if (cur !== undefined) {
 										implicitOverwriteCount++;
@@ -1574,13 +1739,34 @@ function analyzeUpdate(u8, doc) {
 								}
 							}
 							if (trackGrowth && offset === 0 && res.resolvedParent !== null && !stackHead.isDeletedContent && stackHead.minBytes > 0) {
-								if (Y.getState(doc.store, client) === 0 && !countedNewClients.has(client)) {
-									countedNewClients.add(client);
-									minGrowthBytes += 2 + varUintLen(client);
+								const liveParent = resolveLiveType(res.resolvedParent.parentKey, doc);
+								const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent);
+								const parentIsNewNested = typeof res.resolvedParent.parentKey === 'string' && res.resolvedParent.parentKey.startsWith('i:') && liveParent === null;
+								if (!parentDeleted && !parentIsNewNested) {
+									if (Y.getState(doc.store, client) === 0 && !countedNewClients.has(client)) {
+										countedNewClients.add(client);
+										minGrowthBytes += 2 + varUintLen(client);
+									}
+									const canMerge = stackHead.mergeableContent && localClock > 0 &&
+										effOrigin !== null && effOrigin.client === client && effOrigin.clock === localClock - 1;
+									minGrowthBytes += stackHead.minBytes + (canMerge ? 0 : 1);
 								}
-								const canMerge = stackHead.mergeableText && localClock > 0 &&
-									effOrigin !== null && effOrigin.client === client && effOrigin.clock === localClock - 1;
-								minGrowthBytes += stackHead.minBytes + (canMerge ? 0 : 1);
+							}
+							let leftDoc = null;
+							let rightDoc = null;
+							if (res.resolvedParent !== null) {
+								if (effOrigin !== null) {
+									const oEntry = vLookupStruct(effOrigin.client, effOrigin.clock, addedMap);
+									if (oEntry && oEntry.isItem) {
+										leftDoc = oEntry.docItem !== null ? { item: oEntry.docItem, clock: effOrigin.clock } : oEntry.leftDoc;
+									}
+								}
+								if (stackHead.rightOrigin !== null) {
+									const rEntry = vLookupStruct(stackHead.rightOrigin.client, stackHead.rightOrigin.clock, addedMap);
+									if (rEntry && rEntry.isItem) {
+										rightDoc = rEntry.docItem !== null ? { item: rEntry.docItem, clock: stackHead.rightOrigin.clock } : rEntry.rightDoc;
+									}
+								}
 							}
 							list.push({
 								clock: localClock,
@@ -1591,7 +1777,9 @@ function analyzeUpdate(u8, doc) {
 								parentInfo: res.resolvedParent,
 								origin: effOrigin,
 								rightOrigin: stackHead.rightOrigin,
-								docItem: null
+								docItem: null,
+								leftDoc,
+								rightDoc
 							});
 							stateMap.set(client, end);
 						}
@@ -2343,6 +2531,7 @@ export function createCrdtAuthority(options = {}) {
 	function unload(topic, rec) {
 		clearSchedule(rec);
 		rec.cachedEncoded = null;
+		rec.parentRankCache = null;
 		// Nothing is normally in flight here (a clean unload follows a settled
 		// store), but an erasure can land on top of live I/O: whatever it was
 		// reading or writing is about to be irrelevant, so cancel it.
@@ -2384,6 +2573,7 @@ export function createCrdtAuthority(options = {}) {
 			pendingBaseExact: false,
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
+			parentRankCache: null,
 			refs: 0,
 			loading: null,
 			loaded: false,
@@ -2721,6 +2911,7 @@ export function createCrdtAuthority(options = {}) {
 	 */
 	function recordAdmission(topic, rec, encoded = null) {
 		rec.cachedEncoded = null;
+		rec.parentRankCache = null;
 		rec.dirty = true;
 		rec.updatesSinceStore++;
 		if (rec.updatesSinceStore >= snapshotEvery) {
@@ -2774,7 +2965,7 @@ export function createCrdtAuthority(options = {}) {
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const analysis = analyzeUpdate(u8, rec.doc);
+		const analysis = analyzeUpdate(u8, rec.doc, rec);
 		if (!analysis.valid) {
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
@@ -2943,7 +3134,24 @@ export function createCrdtAuthority(options = {}) {
 		staged.clientID = rec.doc.clientID;
 		let committed = false;
 		try {
-			if (rec.doc.store.clients.size > 0 || rec.doc.store.pendingStructs || rec.doc.store.pendingDs) {
+			if (holdsPending) {
+				// Replicate the exact live integrated history and pending V2
+				// buffers onto `staged` so applying `u8` follows the identical
+				// incremental trajectory as live subscribers while keeping
+				// `rec.doc` untouched on refusal or error.
+				if (rec.doc.store.clients.size > 0) {
+					Y.applyUpdate(staged, encodeIntegrated(rec.doc), REMOTE_ORIGIN);
+				}
+				if (rec.doc.store.pendingStructs) {
+					staged.store.pendingStructs = {
+						missing: new Map(rec.doc.store.pendingStructs.missing),
+						update: new Uint8Array(rec.doc.store.pendingStructs.update)
+					};
+				}
+				if (rec.doc.store.pendingDs) {
+					staged.store.pendingDs = new Uint8Array(rec.doc.store.pendingDs);
+				}
+			} else if (rec.doc.store.clients.size > 0) {
 				let snap = rec.cachedEncoded;
 				if (snap === null) {
 					snap = refreshExactBytes(rec, true).encoded;
@@ -2961,7 +3169,7 @@ export function createCrdtAuthority(options = {}) {
 					return tx;
 				}, REMOTE_ORIGIN);
 			} catch {
-				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytes };
+				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
 			let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
 			// Integrating an already-deleted struct may advance a clock without
@@ -2972,47 +3180,27 @@ export function createCrdtAuthority(options = {}) {
 			if (!changed && sameBytes(pendingStructs, staged.store.pendingStructs?.update)
 				&& sameBytes(pendingDeletes, staged.store.pendingDs)) {
 				if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
-				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytes };
+				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
 			const next = measureDocument(staged);
 			if (next.totalBytes > maxDocumentBytes) {
 				return {
 					ok: false, applied: false, bytes: null, code: 'DOCUMENT_TOO_LARGE',
-					limit: maxDocumentBytes, actual: next.totalBytes, documentBytes: rec.docBytes
+					limit: maxDocumentBytes, actual: next.totalBytes, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound
 				};
 			}
-			let committedNext = next;
-			if (holdsPending || analysis.createsPending || analysis.touchesPending) {
-				// Keep rec.doc on the exact incremental apply trajectory rather than
-				// swapping in a snapshot-flattened staged doc whose pendingStructs
-				// mergeUpdates could diverge from live incremental subscribers.
-				try {
-					Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
-				} catch {
-					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytes };
-				}
-				const livePendingBytes = pendingBytesOf(rec.doc);
-				if (livePendingBytes !== next.pendingBytes) {
-					committedNext = {
-						...next,
-						pendingBytes: livePendingBytes,
-						totalBytes: next.encodedBytes + livePendingBytes
-					};
-				}
-			} else {
-				const previousDoc = rec.doc;
-				rec.doc = staged;
-				committed = true;
-				try { previousDoc.destroy(); } catch { /* ignore */ }
-			}
-			rec.encodedBytes = committedNext.encodedBytes;
-			rec.docBytes = committedNext.totalBytes;
-			rec.docBytesBound = committedNext.totalBytes;
+			const previousDoc = rec.doc;
+			rec.doc = staged;
+			committed = true;
+			try { previousDoc.destroy(); } catch { /* ignore */ }
+			rec.encodedBytes = next.encodedBytes;
+			rec.docBytes = next.totalBytes;
+			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
-			if (committedNext.pendingBytes) measurePendingBase(rec, committedNext.integratedBytes);
+			if (next.pendingBytes) measurePendingBase(rec, next.integratedBytes);
 			else rec.pendingBaseBytesBound = null;
-			recordAdmission(topic, rec, committedNext.encoded);
-			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: committedNext.totalBytes };
+			recordAdmission(topic, rec, next.encoded);
+			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
 			if (!committed) {
 				try { staged.destroy(); } catch { /* ignore */ }

@@ -192,14 +192,18 @@ function evictOldestIfAtCap(topics, maxTopics) {
 	const oldestKey = topics.keys().next().value;
 	if (oldestKey === undefined) return;
 	const state = topics.get(oldestKey);
+	topics.delete(oldestKey);
 	if (state) {
-		if (state.timer) clearTimer(state.timer);
+		if (state.timer) {
+			clearTimer(state.timer);
+			state.timer = null;
+		}
 		if (state.pending) {
 			const p = state.pending;
+			state.pending = null;
 			try { p.platform.publish(oldestKey, p.event, p.data, p.options); } catch {}
 		}
 	}
-	topics.delete(oldestKey);
 }
 
 /**
@@ -255,7 +259,7 @@ export function throttle(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'throttle');
 	const maxTopicLength = resolveMaxTopicLength(options, 'throttle');
 
-	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
+	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
 	const topics = new Map();
 
 	return {
@@ -268,40 +272,48 @@ export function throttle(interval, options) {
 			const isNew = !state;
 			if (isNew) {
 				evictOldestIfAtCap(topics, maxTopics);
-				state = { timer: null, pending: null };
+				state = { timer: null, pending: null, sending: false };
 				topics.set(topic, state);
 			}
 
-			if (!state.timer) {
-				// Idle: send immediately (leading edge), start cooldown. Remove a
-				// newly created entry if the leading publish throws synchronously.
+			if (!state.timer && !state.sending) {
+				// Idle: send immediately (leading edge), start cooldown. Guard
+				// re-entrancy so a nested publish on the same topic queues into
+				// `state.pending` instead of double-firing or leaking a timer.
+				state.sending = true;
+				let threw = false;
 				try {
 					platform.publish(topic, event, data, publishOptions);
 				} catch (err) {
-					if (isNew && topics.get(topic) === state && !state.timer) topics.delete(topic);
-					throw err;
-				}
-				if (topics.get(topic) !== state) return;
-				state.pending = null;
-				state.timer = setTimer(function tick() {
-					if (topics.get(topic) !== state) return;
-					if (state.pending) {
-						const p = state.pending;
-						state.pending = null;
-						try {
-							p.platform.publish(topic, p.event, p.data, p.options);
-						} catch {
-							// Contain trailing timer publish failures so one bad update
-							// cannot terminate the process or wedge this topic's cooldown.
-						}
-						if (topics.get(topic) === state) {
-							state.timer = setTimer(tick, interval);
-						}
-					} else {
-						state.timer = null;
+					threw = true;
+					if (isNew && topics.get(topic) === state && !state.timer && !state.pending) {
 						topics.delete(topic);
 					}
-				}, interval);
+					throw err;
+				} finally {
+					state.sending = false;
+					if (topics.get(topic) === state && !state.timer && (!threw || state.pending)) {
+						state.timer = setTimer(function tick() {
+							if (topics.get(topic) !== state) return;
+							if (state.pending) {
+								const p = state.pending;
+								state.pending = null;
+								try {
+									p.platform.publish(topic, p.event, p.data, p.options);
+								} catch {
+									// Contain trailing timer publish failures so one bad update
+									// cannot terminate the process or wedge this topic's cooldown.
+								}
+								if (topics.get(topic) === state) {
+									state.timer = setTimer(tick, interval);
+								}
+							} else {
+								state.timer = null;
+								topics.delete(topic);
+							}
+						}, interval);
+					}
+				}
 			} else {
 				// Cooling down: store latest value (overwrites previous)
 				state.pending = { platform, event, data, options: publishOptions };

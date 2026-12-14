@@ -199,17 +199,22 @@ parser rejects them:
   `upgrade_rejected_total{reason="ambiguous_framing"}` no longer counts
   `Transfer-Encoding` beside `Content-Length`), and no trace span or `WS_DEBUG`
   refusal line is emitted.
-- **Refused after the route handler returns** (empty or non-chunked
-  `Transfer-Encoding`, empty `Content-Length`, or differing repeated
-  `Content-Length`): on refusing lanes (SSR, admin, authentication), the
-  deferred adapter refusal sees an aborted response and counts as
-  `http_requests_total{outcome="aborted"}` rather than `client_error`; on
-  serving lanes that do not walk headers (built assets, prerendered pages,
-  probes, waiting-room holding page and admission poll), the handler finishes
-  its `200` before the parser rejects the framing, so `http_requests_total`
-  counts `outcome="ok"` even though the client receives the native `400` page
-  (or, past the 16 KiB cork buffer, the flushed `200` followed by the native
-  `400` page and an immediate close). WebSocket handshakes that reach the
-  upgrade callback with these shapes still increment
-  `upgrade_rejected_total{reason="ambiguous_framing"}`.
+- **Refused after the route handler returns**:
+  - A **non-empty, non-chunked `Transfer-Encoding`** is intercepted by the
+    adapter's route framing guard before any serving handler runs (across SSR,
+    admin, authentication, built assets, prerendered pages, probes, and the
+    waiting room); the deferred refusal sees an aborted response, never flushes
+    a `200`, and counts as `http_requests_total{outcome="aborted"}` on every
+    lane.
+  - An **empty `Transfer-Encoding`**, **empty `Content-Length`**, or
+    **differing repeated `Content-Length`** is refused on header-reading lanes
+    (SSR, admin, authentication) with `http_requests_total{outcome="aborted"}`
+    rather than `client_error`; on serving lanes that do not walk headers (built
+    assets, prerendered pages, probes, waiting-room holding page and admission
+    poll), the handler finishes its `200` before the parser rejects the framing,
+    so `http_requests_total` counts `outcome="ok"` even though the client
+    receives the native `400` page (or, past the 16 KiB cork buffer, the flushed
+    `200` followed by the native `400` page and an immediate close). WebSocket
+    handshakes that reach the upgrade callback with these shapes still increment
+    `upgrade_rejected_total{reason="ambiguous_framing"}`.
 

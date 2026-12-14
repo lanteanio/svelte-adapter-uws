@@ -305,6 +305,16 @@ describeUWS('real production runtime raw-socket OPTIONS * refusal', () => {
 			expect(withBody.status).toBe(400);
 			expect(withBody.body).toBe('Bad Request');
 
+			// Verify body drain preserves keep-alive on createTestServer by sending a
+			// second request over the same TCP socket after OPTIONS * with a body.
+			const keepAliveRes = await rawExchange(
+				testServer.port,
+				`OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nContent-Length: 5\r\n\r\nhello` +
+				`GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nConnection: close\r\n\r\n`
+			);
+			expect(keepAliveRes.raw).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/);
+			expect(keepAliveRes.raw).toContain('HTTP/1.1 200 OK\r\n');
+
 			const health = await rawExchange(
 				testServer.port,
 				`GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${testServer.port}\r\nConnection: close\r\n\r\n`

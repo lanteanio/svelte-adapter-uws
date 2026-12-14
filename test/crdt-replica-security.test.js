@@ -471,4 +471,324 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			}
 		}
 	});
+
+	it('admits honest 3-client offline-reconnect updates with tail- and head-anchored virtual items', async () => {
+		// Case A (L in doc, R virtual with rDoc === null):
+		// Server has [1:0('a'), 1:1('b', origin=1:0, rightOrigin=3:0), 3:0('c')].
+		// Offline client 2 inserts 'x' (2:0), syncs server, inserts 'y' (2:1, origin=1:1, rightOrigin=2:0),
+		// and uploads [2:0, 2:1] in one update.
+		{
+			const d1 = new Y.Doc(); d1.clientID = 1;
+			const d2 = new Y.Doc(); d2.clientID = 2;
+			const d3 = new Y.Doc(); d3.clientID = 3;
+			d1.getText('t').insert(0, 'a');
+			d3.getText('t').insert(0, 'c');
+			Y.applyUpdate(d1, Y.encodeStateAsUpdate(d3));
+			d1.getText('t').insert(1, 'b'); // 'abc' -> 1:1 has origin=1:0, rightOrigin=3:0
+			const serverState = Y.encodeStateAsUpdate(d1);
+
+			d2.getText('t').insert(0, 'x'); // 2:0 origin=null, rightOrigin=null
+			Y.applyUpdate(d2, serverState); // [1:0 'a', 1:1 'b', 2:0 'x', 3:0 'c']
+			expect(d2.getText('t').toString()).toBe('abxc');
+			const svServer = Y.encodeStateVector(d1);
+			d2.getText('t').insert(2, 'y'); // 2:1 origin=1:1, rightOrigin=2:0
+			const diff2 = Y.encodeStateAsUpdate(d2, svServer);
+
+			const auth = createCrdtAuthority({ maxDocumentBytes: 1 << 20 });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', serverState).ok).toBe(true);
+				const res = auth.admitUpdate('t', diff2);
+				expect(res).toMatchObject({ ok: true, applied: true });
+				const check = new Y.Doc();
+				Y.applyUpdate(check, auth.diff('t'));
+				expect(check.getText('t').toString()).toBe(d2.getText('t').toString());
+				check.destroy();
+			} finally {
+				auth.destroy();
+				d1.destroy(); d2.destroy(); d3.destroy();
+			}
+		}
+
+		// Case B (symmetric: L virtual with lDoc === null, R in doc):
+		// Server has [1:0('a'), 1:1('b'), 3:0('c')]. Offline client 0 inserts 'x' (0:0),
+		// syncs server (['x', 'a', 'b', 'c']), inserts 'y' between 'x' and 'a'
+		// (0:1, origin=0:0, rightOrigin=1:0), and uploads [0:0, 0:1] in one update.
+		{
+			const d0 = new Y.Doc(); d0.clientID = 0;
+			const d1 = new Y.Doc(); d1.clientID = 1;
+			const d3 = new Y.Doc(); d3.clientID = 3;
+			d1.getText('t').insert(0, 'a');
+			d3.getText('t').insert(0, 'c');
+			Y.applyUpdate(d1, Y.encodeStateAsUpdate(d3));
+			d1.getText('t').insert(1, 'b'); // 'abc'
+			const serverState = Y.encodeStateAsUpdate(d1);
+
+			d0.getText('t').insert(0, 'x'); // 0:0 origin=null, rightOrigin=null
+			Y.applyUpdate(d0, serverState); // 'xabc'
+			expect(d0.getText('t').toString()).toBe('xabc');
+			const svServer = Y.encodeStateVector(d1);
+			d0.getText('t').insert(1, 'y'); // 0:1 origin=0:0, rightOrigin=1:0
+			const diff0 = Y.encodeStateAsUpdate(d0, svServer);
+
+			const auth = createCrdtAuthority({ maxDocumentBytes: 1 << 20 });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', serverState).ok).toBe(true);
+				const res = auth.admitUpdate('t', diff0);
+				expect(res).toMatchObject({ ok: true, applied: true });
+				const check = new Y.Doc();
+				Y.applyUpdate(check, auth.diff('t'));
+				expect(check.getText('t').toString()).toBe(d0.getText('t').toString());
+				check.destroy();
+			} finally {
+				auth.destroy();
+				d0.destroy(); d1.destroy(); d3.destroy();
+			}
+		}
+	});
+
+	it('admits legitimate offline edits exceeding 1,024 chained non-merging items', async () => {
+		const d1 = new Y.Doc(); d1.clientID = 1;
+		const d2 = new Y.Doc(); d2.clientID = 2;
+		const d3 = new Y.Doc(); d3.clientID = 3;
+		d1.getArray('a').insert(0, [new Uint8Array([1])]);
+		Y.applyUpdate(d2, Y.encodeStateAsUpdate(d1));
+		d2.getArray('a').insert(1, [new Uint8Array([2])]); // 2:0 has origin=1:0
+		const serverState = Y.encodeStateAsUpdate(d2);
+		const svServer = Y.encodeStateVector(d2);
+
+		Y.applyUpdate(d3, serverState);
+		// Insert 1,050 non-merging ContentBinary items sequentially between 1:0 and 2:0,
+		// plus a prepended chain of 1,050 items before 2:0.
+		d3.transact(() => {
+			const arr = d3.getArray('a');
+			for (let i = 0; i < 1050; i++) arr.insert(1 + i, [new Uint8Array([i & 255])]);
+		});
+		const forwardUpdate = Y.encodeStateAsUpdate(d3, svServer);
+
+		const auth = createCrdtAuthority({ maxUpdateBytes: 1 << 20, maxDocumentBytes: 1 << 21 });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', serverState).ok).toBe(true);
+			const res = auth.admitUpdate('t', forwardUpdate);
+			expect(res).toMatchObject({ ok: true, applied: true });
+			const check = new Y.Doc();
+			Y.applyUpdate(check, auth.diff('t'));
+			expect(check.getArray('a').length).toBe(1052);
+			check.destroy();
+		} finally {
+			auth.destroy();
+			d1.destroy(); d2.destroy(); d3.destroy();
+		}
+	});
+
+	it('does not falsely refuse exact-cap updates that merge mid-document strings, ContentAny, or overwrite new nested map keys', async () => {
+		// (a) Mid-document ContentString merge: doc has 1:0 ('z') and 1:1 ('a', rightOrigin=1:0);
+		// inserting 'b' at index 1 merges into 1:1 with +1 byte total growth.
+		{
+			const d = new Y.Doc(); d.clientID = 1;
+			d.getText('t').insert(0, 'z');
+			d.getText('t').insert(0, 'a');
+			const baseSnap = Y.encodeStateAsUpdate(d);
+			let insertB = null;
+			d.once('update', (u) => { insertB = u; });
+			d.getText('t').insert(1, 'b');
+			const exactAfter = Y.encodeStateAsUpdate(d).byteLength;
+			expect(exactAfter).toBe(baseSnap.byteLength + 1);
+
+			const auth = createCrdtAuthority({ maxDocumentBytes: exactAfter });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', baseSnap).ok).toBe(true);
+				const res = auth.admitUpdate('t', /** @type {Uint8Array} */ (insertB));
+				expect(res).toMatchObject({ ok: true, applied: true });
+			} finally {
+				auth.destroy();
+				d.destroy();
+			}
+		}
+
+		// (b) ContentAny merge: doc has [true] at 1:0; pushing [true] merges with +1 byte growth.
+		{
+			const d = new Y.Doc(); d.clientID = 1;
+			d.getArray('a').insert(0, [true]);
+			const baseSnap = Y.encodeStateAsUpdate(d);
+			let pushNext = null;
+			d.once('update', (u) => { pushNext = u; });
+			d.getArray('a').insert(1, [true]);
+			const exactAfter = Y.encodeStateAsUpdate(d).byteLength;
+			expect(exactAfter).toBe(baseSnap.byteLength + 1);
+
+			const auth = createCrdtAuthority({ maxDocumentBytes: exactAfter });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', baseSnap).ok).toBe(true);
+				const res = auth.admitUpdate('t', /** @type {Uint8Array} */ (pushNext));
+				expect(res).toMatchObject({ ok: true, applied: true });
+			} finally {
+				auth.destroy();
+				d.destroy();
+			}
+		}
+
+		// (c) Same-update map key overwrite on newly created nested Y.Map (gc: true):
+		// 90-byte binary value is overwritten and GC'd in the same update, so final doc
+		// fits under the 150-byte cap even though baseDoc (80 B) + 90 B > 150 B.
+		{
+			const seed = new Y.Doc({ gc: true }); seed.clientID = 1;
+			seed.getText('pad').insert(0, 'x'.repeat(70));
+			const seedSnap = Y.encodeStateAsUpdate(seed);
+
+			const d5 = new Y.Doc({ gc: true }); d5.clientID = 5;
+			const d6 = new Y.Doc({ gc: true }); d6.clientID = 6;
+			const nested = new Y.Map();
+			d5.getMap('m').set('sub', nested);
+			const createSub = Y.encodeStateAsUpdate(d5);
+			Y.applyUpdate(d6, createSub);
+			nested.set('k', new Uint8Array(90));
+			/** @type {Y.Map<any>} */ (d6.getMap('m').get('sub')).set('k', 1);
+			const combined = Y.mergeUpdates([Y.encodeStateAsUpdate(d5), Y.encodeStateAsUpdate(d6)]);
+			const verify = new Y.Doc({ gc: true });
+			Y.applyUpdate(verify, seedSnap);
+			Y.applyUpdate(verify, combined);
+			const finalBytes = Y.encodeStateAsUpdate(verify).byteLength;
+			const ceiling = 150;
+			expect(combined.byteLength).toBeLessThanOrEqual(ceiling);
+			expect(seedSnap.byteLength + 90).toBeGreaterThan(ceiling);
+			expect(finalBytes).toBeLessThanOrEqual(ceiling);
+
+			const auth = createCrdtAuthority({ maxDocumentBytes: ceiling, gc: true });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', seedSnap).ok).toBe(true);
+				const res = auth.admitUpdate('t', combined);
+				expect(res).toMatchObject({ ok: true, applied: true });
+			} finally {
+				auth.destroy();
+				verify.destroy();
+				seed.destroy();
+				d5.destroy(); d6.destroy();
+			}
+		}
+	});
+
+	it('strictly enforces maxDocumentBytes during exact staging with pending buffers and never partially mutates rec.doc', async () => {
+		const d1 = new Y.Doc(); d1.clientID = 1;
+		const d2 = new Y.Doc(); d2.clientID = 2;
+		const u1a = (() => { let out; d1.once('update', (u) => { out = u; }); d1.getText('t').insert(0, 'seed'); return out; })();
+		// Create an out-of-order parked update for client 2 (skip clock 0..3, send clock 4..23).
+		d2.getText('t').insert(0, 'abcd');
+		let parked2 = null;
+		d2.once('update', (u) => { parked2 = u; });
+		d2.getText('t').insert(4, 'X'.repeat(20));
+
+		// Measure exact doc+pending size after u1a + parked2, and set ceiling right below what an extra 40-byte update needs.
+		const ref = new Y.Doc();
+		Y.applyUpdate(ref, u1a);
+		Y.applyUpdate(ref, /** @type {Uint8Array} */ (parked2));
+		const baseTotal = Y.encodeStateAsUpdate(ref).byteLength + (ref.store.pendingStructs?.update.byteLength ?? 0);
+		const ceiling = baseTotal + 10;
+
+		const auth = createCrdtAuthority({ maxDocumentBytes: ceiling });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', u1a).ok).toBe(true);
+			expect(auth.admitUpdate('t', /** @type {Uint8Array} */ (parked2)).ok).toBe(true);
+			const beforeDiff = auth.diff('t');
+
+			// Attempt an update that pushes exact integrated + pending bytes over ceiling.
+			const d3 = new Y.Doc(); d3.clientID = 3;
+			let big3 = null;
+			d3.once('update', (u) => { big3 = u; });
+			d3.getText('t').insert(0, 'Z'.repeat(40));
+			const refused = auth.admitUpdate('t', /** @type {Uint8Array} */ (big3));
+			expect(refused).toMatchObject({ ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE', limit: ceiling });
+			expect(refused.actual).toBeGreaterThan(ceiling);
+			// Authority state must be byte-identical to before the refusal.
+			expect(Buffer.from(auth.diff('t'))).toEqual(Buffer.from(beforeDiff));
+			d3.destroy();
+		} finally {
+			auth.destroy();
+			ref.destroy();
+			d1.destroy(); d2.destroy();
+		}
+	});
+
+	it('rejects crafted mid-item leftClock skipping rItem.origin inside the same merged item', async () => {
+		// Build doc with merged item 4:0..1 ('ab') followed by 2:0 ('c', origin=4:1, rightOrigin=null).
+		const d4 = new Y.Doc(); d4.clientID = 4;
+		d4.getText('t').insert(0, 'ab'); // 4:0..1
+		const d2 = new Y.Doc(); d2.clientID = 2;
+		Y.applyUpdate(d2, Y.encodeStateAsUpdate(d4));
+		d2.getText('t').insert(2, 'c'); // 2:0 has origin=4:1
+		const serverState = Y.encodeStateAsUpdate(d2);
+
+		// Craft update from client 9: item 9:0 ('x') with origin=4:0 and rightOrigin=2:0
+		// (skips 4:1, which is 2:0's own origin inside the merged 4:0..1 item!).
+		const e = enc.createEncoder();
+		enc.writeVarUint(e, 1); // 1 client
+		enc.writeVarUint(e, 1); // 1 struct
+		enc.writeVarUint(e, 9); // client 9
+		enc.writeVarUint(e, 0); // clock 0
+		enc.writeUint8(e, 4 | 128 | 64); // ContentString + hasOrigin + hasRightOrigin
+		enc.writeVarUint(e, 4); enc.writeVarUint(e, 0); // origin = 4:0
+		enc.writeVarUint(e, 2); enc.writeVarUint(e, 0); // rightOrigin = 2:0
+		enc.writeVarString(e, 'x');
+		enc.writeVarUint(e, 0); // empty DeleteSet
+		const crafted = enc.toUint8Array(e);
+
+		const auth = createCrdtAuthority({ maxDocumentBytes: 1 << 20 });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', serverState).ok).toBe(true);
+			const res = auth.admitUpdate('t', crafted);
+			expect(res).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
+		} finally {
+			auth.destroy();
+			d4.destroy(); d2.destroy();
+		}
+	});
+
+	it('handles wide-span anchor checks without quadratic O(K * N) blowup', async () => {
+		const base = new Y.Doc(); base.clientID = 1;
+		// Create 2,500 distinct non-merging items in one Y.Array.
+		base.transact(() => {
+			const arr = base.getArray('a');
+			for (let i = 0; i < 2500; i++) arr.insert(i, [new Uint8Array([i & 255])]);
+		});
+		const snap = Y.encodeStateAsUpdate(base);
+
+		// Craft a frame with 1,500 items each spanning from item 0 to item 2499.
+		const e = enc.createEncoder();
+		enc.writeVarUint(e, 1);
+		enc.writeVarUint(e, 1500);
+		enc.writeVarUint(e, 77);
+		enc.writeVarUint(e, 0);
+		for (let i = 0; i < 1500; i++) {
+			enc.writeUint8(e, 4 | 128 | 64);
+			enc.writeVarUint(e, 1); enc.writeVarUint(e, 0);
+			enc.writeVarUint(e, 1); enc.writeVarUint(e, 2499);
+			enc.writeVarString(e, 'a');
+		}
+		enc.writeVarUint(e, 0);
+		const wideFrame = enc.toUint8Array(e);
+
+		const auth = createCrdtAuthority({ maxUpdateBytes: 1 << 20, maxDocumentBytes: snap.byteLength + 16 });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', snap).ok).toBe(true);
+			const t0 = performance.now();
+			for (let r = 0; r < 5; r++) {
+				const res = auth.admitUpdate('t', wideFrame);
+				expect(res.ok).toBe(false);
+			}
+			const elapsed = performance.now() - t0;
+			// Without lazy rank caching this would do 5 * 1500 * 2500 = 18.75M linked-list hops.
+			expect(elapsed).toBeLessThan(1500);
+		} finally {
+			auth.destroy();
+			base.destroy();
+		}
+	});
 });

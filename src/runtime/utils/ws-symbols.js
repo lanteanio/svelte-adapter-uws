@@ -823,7 +823,7 @@ export function observeSubscriptionRemovals(ws, listener) {
 // grant for an already held topic takes ownership of that membership.
 // Up to two simultaneous topics live inline in a single per-socket record to
 // avoid Map traffic on single-topic and roaming churn; a third promotes to Map.
-const EARLY_WIRE = Symbol.for('adapter-uws.early-wire-subscriptions');
+const EARLY_WIRE = /* @__PURE__ */ Symbol.for('adapter-uws.early-wire-subscriptions');
 
 export function addWireSubscription(subs, topic, ref, armed) {
 	if (!addLogicalSubscription(subs, topic, true) || armed) return;

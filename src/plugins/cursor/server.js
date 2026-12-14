@@ -1438,9 +1438,10 @@ export function createCursor(options = {}) {
 							const p = finitePosition(e.data);
 							if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
 								e.lastBroadcast = monotonicNow();
-								e.lastSentPos = p;
-								try { broadcast(topic, key, e.data, platform); }
-								catch { /* A failed ephemeral frame must not terminate the process. */ }
+								try {
+									broadcast(topic, key, e.data, platform);
+									e.lastSentPos = p;
+								} catch { /* A failed ephemeral frame must not terminate the process. */ }
 							}
 						}, settleMs);
 					}
@@ -1473,13 +1474,13 @@ export function createCursor(options = {}) {
 						e.lastBroadcast = monotonicNow();
 						e.timer = null;
 						// Record the position actually broadcast (the latest stored
-						// data, which may be newer than this call's), never a dropped one.
-						if (minMove > 0) {
-							const p = finitePosition(e.data);
+						// data, which may be newer than this call's), never a dropped or
+						// failed one.
+						const p = minMove > 0 ? finitePosition(e.data) : null;
+						try {
+							broadcast(topic, key, e.data, platform);
 							if (p) e.lastSentPos = p;
-						}
-						try { broadcast(topic, key, e.data, platform); }
-						catch { /* A failed ephemeral frame must not terminate the process. */ }
+						} catch { /* A failed ephemeral frame must not terminate the process. */ }
 					}
 				}, throttleMs - (now - entry.lastBroadcast));
 			}

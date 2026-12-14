@@ -319,7 +319,7 @@ function flushRelayBatch(commit) {
 				// envelope, so it stringifies) - but a defensive fallback
 				// must not silently drop a publish: ship this one via the
 				// structured-clone path.
-				if (postPublishBatch([m], commit !== undefined) && m === commit) committed = true;
+				if (postPublishBatch([m], m === commit ? commit : undefined)) committed = true;
 				continue;
 			}
 			if (ringWriter.write(frame) !== false) {
@@ -330,27 +330,30 @@ function flushRelayBatch(commit) {
 		if (wroteAny) ringWriter.notify();
 		return committed;
 	}
-	return postPublishBatch(admitted, commit !== undefined) && commit !== undefined && admitted.includes(commit);
+	return postPublishBatch(admitted, commit);
 }
 
-/** @param {RelayQueued[]} messages @param {boolean} report */
-function postPublishBatch(messages, report) {
+/** @param {RelayQueued[]} messages @param {RelayQueued | undefined} commit */
+function postPublishBatch(messages, commit) {
 	if (parentPort === null) return false;
 	try {
 		parentPort.postMessage({ type: 'publish-batch', messages });
-		return true;
+		return commit !== undefined && messages.includes(commit);
 	} catch {
-		if (report) return false;
-		// Contain structured-clone errors on the async batch flush so one
+		// Contain structured-clone errors on the batch flush so one
 		// uncloneable wire payload never terminates the worker or drops healthy
-		// siblings; retry each entry and strip non-cloneable wire data to its
-		// already-serialized JSON envelope when needed.
+		// siblings; retry each entry individually, stripping non-cloneable wire
+		// data to its already-serialized JSON envelope for async entries while
+		// leaving a failing commit entry unstripped so the caller sees `false`
+		// without double-sending.
+		let committed = false;
 		for (let i = 0; i < messages.length; i++) {
 			const m = messages[i];
 			try {
 				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
+				if (m === commit) committed = true;
 			} catch {
-				if (m.coalesced !== true && m.data !== undefined && m.envelope !== undefined) {
+				if (m !== commit && m.coalesced !== true && m.data !== undefined && m.envelope !== undefined) {
 					try {
 						parentPort.postMessage({
 							type: 'publish-batch',
@@ -360,7 +363,7 @@ function postPublishBatch(messages, report) {
 				}
 			}
 		}
-		return false;
+		return committed;
 	}
 }
 

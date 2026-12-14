@@ -150,12 +150,17 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			for (let i = 0; i < 400; i++) baseDoc.getText('doc-' + i).insert(0, 'x'.repeat(20));
 		});
 		const snap = Y.encodeStateAsUpdate(baseDoc);
-		const ceiling = snap.byteLength + 4;
+		const primer = captureUpdate(baseDoc, () => { baseDoc.getText('doc-0').insert(20, 'p'); });
+		const ceiling = Y.encodeStateAsUpdate(baseDoc).byteLength + 4;
 
+		// Seed a small fast-path update under a generous headroom first so
+		// `rec.docBytesExact === false` when the over-cap loop begins, genuinely
+		// exercising the single tightening encode alongside 99 zero-encode refusals.
 		const auth = createCrdtAuthority({ maxDocumentBytes: ceiling });
 		await auth.acquire('t');
 		try {
 			expect(auth.admitUpdate('t', snap).applied).toBe(true);
+			expect(auth.admitUpdate('t', primer).applied).toBe(true);
 
 			// Prepare 50 distinct tiny over-cap direct text inserts from distinct clients.
 			const overCapDirect = [];
@@ -163,6 +168,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 				const peer = new Y.Doc();
 				peer.clientID = 5000 + i;
 				Y.applyUpdate(peer, snap);
+				Y.applyUpdate(peer, primer);
 				overCapDirect.push(captureUpdate(peer, () => { peer.getText('doc-0').insert(0, 'hello'); }));
 				peer.destroy();
 			}
