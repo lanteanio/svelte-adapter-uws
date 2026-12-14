@@ -790,15 +790,16 @@ export async function createTestServer(input = {}) {
 		}
 		mirrorTx.commit();
 		preAttachUpgradeAdmittedT.flush(mUpgradeAdmittedT);
-		attachAdmissionMetrics();
 		preAttachUpgradeRejectedT.flush(mUpgradeRejectedT);
 		preAttachUpgradeDeferredRejectedT.flush(mUpgradeDeferredRejectedT);
 		preAttachMessageAdmissionRejectedT.flush(mMessageAdmissionRejectedT);
 		preAttachEgressRefusedT.flush(mEgressRefusedT);
 		preAttachEgressEvictedT.flush(mEgressEvictedT);
-		if (prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry) {
-			replayBuiltInAdapterMetrics(prevActive, METRICS_T);
+		const replacingBuiltIn = prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry;
+		if (replacingBuiltIn) {
+			replayBuiltInAdapterMetrics(prevActive, METRICS_T, registry);
 		}
+		attachAdmissionMetrics(replacingBuiltIn);
 		gConnectionHeadroomT?.set(admission.connectionHeadroom);
 		if (gUpgradeDeferredDepthT !== undefined || gUpgradeDeferredOldestAgeT !== undefined) {
 			admission.setDeferredObserver((depth, oldestAgeMs) => {
@@ -2280,12 +2281,17 @@ export async function createTestServer(input = {}) {
 			messages = collapseByCoalesceKey(messages);
 			if (messages.length === 0) return;
 
+			const msgTopics = new Array(messages.length);
+			const msgEvents = new Array(messages.length);
 			const msgSeqs = new Array(messages.length);
 			const msgEpochs = new Array(messages.length);
 			const msgJitters = new Array(messages.length);
 			const msgCompress = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
-				const o = messages[i].options;
+				const m = messages[i];
+				msgTopics[i] = m.topic;
+				msgEvents[i] = m.event;
+				const o = m.options;
 				msgSeqs[i] = resolveReceivedSeq(o != null ? o.seq : undefined);
 				msgEpochs[i] = resolvePublishEpoch(o != null ? o.epoch : undefined);
 				msgJitters[i] = o != null ? o.jitterMs : undefined;
@@ -2294,12 +2300,12 @@ export async function createTestServer(input = {}) {
 
 			if (deliveryAuthorization.deciding) {
 				const captured = messages.map((message, i) => ({
-					topic: message.topic,
-					event: message.event,
+					topic: msgTopics[i],
+					event: msgEvents[i],
 					data: message.data,
 					options: {
 						seq: msgSeqs[i] === null ? false : msgSeqs[i],
-						epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, message.topic, topicEpochValue)) : null,
+						epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, msgTopics[i], topicEpochValue)) : null,
 						jitterMs: msgJitters[i],
 						compress: msgCompress[i]
 					}
@@ -2314,17 +2320,16 @@ export async function createTestServer(input = {}) {
 				const batchBodies = deferredBodies(messages);
 				const bodies = new Array(messages.length);
 				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
-					bodies[i] = batchBodies ? batchBodies[i] : envelopeBody(m.topic, m.event, m.data);
+					bodies[i] = batchBodies ? batchBodies[i] : envelopeBody(msgTopics[i], msgEvents[i], messages[i].data);
 				}
 
-				const firstTopic = messages[0].topic;
-				const firstEvent = messages[0].event;
+				const firstTopic = msgTopics[0];
+				const firstEvent = msgEvents[0];
 				let allSameTopic = true;
 				let allSameEvent = true;
 				for (let i = 1; i < messages.length; i++) {
-					if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
-					if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
+					if (msgTopics[i] !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+					if (allSameEvent && msgEvents[i] !== firstEvent) allSameEvent = false;
 				}
 				let allSeeAll = true;
 				let everyoneCapable = true;
@@ -2333,7 +2338,7 @@ export async function createTestServer(input = {}) {
 				let batchTopics = null;
 				if (!allSameTopic) {
 					batchTopics = new Set();
-					for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+					for (let i = 0; i < messages.length; i++) batchTopics.add(msgTopics[i]);
 				}
 				const connCount = wsConnections.size;
 				const hoistPeers = allSameTopic ? capCountsT.count(BATCH_HOIST_CAP) : 0;
@@ -2380,13 +2385,13 @@ export async function createTestServer(input = {}) {
 							compress: msgCompress[i]
 						};
 						rememberPreparedBody(entryOpts, bodies[i]);
-						builtinDeliverReceived.call(platform, m.topic, m.event, m.data, entryOpts);
+						builtinDeliverReceived.call(platform, msgTopics[i], msgEvents[i], m.data, entryOpts);
 					}
 					return;
 				}
 				const events = new Array(messages.length);
 				for (let i = 0; i < messages.length; i++) {
-					const topic = messages[i].topic;
+					const topic = msgTopics[i];
 					const seq = msgSeqs[i];
 					const epoch = seq !== null ? (msgEpochs[i] ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 					const env = completeSerializedEnvelope(bodies[i], seq, msgJitters[i], epoch);
@@ -2440,7 +2445,7 @@ export async function createTestServer(input = {}) {
 						}
 					}
 				} else {
-					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
+					const fanoutTopic = firstTopic;
 					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
 						? wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent)
 						: wrapBatchEnvelopes(targetSlice);
@@ -3985,7 +3990,7 @@ export async function createTestServer(input = {}) {
 						}
 					}
 				} else {
-					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
+					const fanoutTopic = firstTopic;
 					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
 						? wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent)
 						: wrapBatchEnvelopes(targetSlice);

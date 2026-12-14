@@ -1460,8 +1460,8 @@ export function createCursor(options = {}) {
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
-				if (pos) entry.lastSentPos = pos;
 				broadcast(topic, state.key, data, platform);
+				if (pos) entry.lastSentPos = pos;
 				return;
 			}
 

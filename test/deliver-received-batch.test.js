@@ -219,6 +219,35 @@ describe('platform.deliverReceivedBatch', () => {
 				{ topic: 'dev:room', event: 'b', data: 2, seq: 51, epoch: 9 }
 			]
 		});
+
+		// Fallback per-entry path (!allSameTopic && !allSeeAll) must still preserve `this` so topicEpoch override applies.
+		const c2 = await connectRaw(wsUrl, ['batch']);
+		cleanups.push(() => c2.ws.terminate());
+		c2.send({ type: 'subscribe', topic: 'dev:other', ref: 2 });
+		await c2.waitFor((f) => f.type === 'subscribed' && f.ref === 2);
+
+		const origTopicEpoch = devPlatform.topicEpoch;
+		devPlatform.topicEpoch = () => 77;
+		try {
+			const c1Before = client.rawFrames.length;
+			const c2Before = c2.rawFrames.length;
+			const mutatingMsg = {
+				topic: 'dev:room',
+				event: 'mut',
+				data: { toJSON() { mutatingMsg.topic = 'dev:other'; return 123; } },
+				options: { seq: 60 }
+			};
+			devPlatform.deliverReceivedBatch([
+				mutatingMsg,
+				{ topic: 'dev:other', event: 'b', data: 2, options: { seq: 61 } }
+			]);
+			await expect.poll(() => client.rawFrames.length - c1Before).toBe(1);
+			await expect.poll(() => c2.rawFrames.length - c2Before).toBe(1);
+			expect(client.parsed[c1Before]).toEqual({ topic: 'dev:room', event: 'mut', data: 123, seq: 60, epoch: 77 });
+			expect(c2.parsed[c2Before]).toEqual({ topic: 'dev:other', event: 'b', data: 2, seq: 61, epoch: 77 });
+		} finally {
+			devPlatform.topicEpoch = origTopicEpoch;
+		}
 	});
 
 	describeUWS('built production runtime deliverReceivedBatch', () => {

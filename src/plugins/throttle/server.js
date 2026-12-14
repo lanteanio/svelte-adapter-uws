@@ -269,11 +269,16 @@ export function throttle(interval, options) {
 			validateTopic(topic, maxTopicLength, 'throttle');
 			validateEvent(event, 'throttle');
 			let state = topics.get(topic);
-			const isNew = !state;
+			let isNew = !state;
 			if (isNew) {
 				evictOldestIfAtCap(topics, maxTopics);
-				state = { timer: null, pending: null, sending: false };
-				topics.set(topic, state);
+				state = topics.get(topic);
+				if (state) {
+					isNew = false;
+				} else {
+					state = { timer: null, pending: null, sending: false };
+					topics.set(topic, state);
+				}
 			}
 
 			if (!state.timer && !state.sending) {
@@ -382,8 +387,11 @@ export function debounce(interval, options) {
 			let state = topics.get(topic);
 			if (!state) {
 				evictOldestIfAtCap(topics, maxTopics);
-				state = { timer: null, pending: null };
-				topics.set(topic, state);
+				state = topics.get(topic);
+				if (!state) {
+					state = { timer: null, pending: null };
+					topics.set(topic, state);
+				}
 			}
 
 			// Always overwrite pending and restart timer

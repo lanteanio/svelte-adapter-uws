@@ -541,19 +541,47 @@ export function readBuiltInCustomSamples(registry) {
  * @param {any} builtIn
  * @param {any} mirroredTarget
  */
-export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget) {
+export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegistry = null) {
 	const state = builtIn != null ? builtInRegistryStates().get(builtIn) : undefined;
 	const rawMap = mirroredTarget?.[RAW_INSTRUMENTS];
 	if (state === undefined || !state.builtIn || !(rawMap instanceof Map)) return;
+	const targetState = targetRegistry != null ? builtInRegistryStates().get(targetRegistry) : undefined;
 	for (const [name, family] of state.families) {
-		if (!SIGNALS_BY_NAME.has(name) || family.type !== 'counter') continue;
-		const target = rawMap.get(name);
-		if (target === undefined || target.kind !== 'counter' || typeof target.instrument?.inc !== 'function') continue;
-		for (const entry of family.series.values()) {
-			if (entry.value > 0) {
-				try {
-					target.instrument.inc({ ...entry.labels }, entry.value);
-				} catch { /* contained, matching containMetricInstrument */ }
+		if (!SIGNALS_BY_NAME.has(name)) continue;
+		if (family.type === 'counter') {
+			const target = rawMap.get(name);
+			if (target === undefined || target.kind !== 'counter' || typeof target.instrument?.inc !== 'function') continue;
+			for (const entry of family.series.values()) {
+				if (entry.value > 0) {
+					try {
+						target.instrument.inc({ ...entry.labels }, entry.value);
+					} catch { /* contained, matching containMetricInstrument */ }
+				}
+			}
+		} else if (family.type === 'histogram' && targetState !== undefined) {
+			const targetFamily = targetState.families.get(name);
+			if (targetFamily === undefined || targetFamily.type !== 'histogram') continue;
+			for (const [key, entry] of family.series) {
+				if (entry.histogram.count <= 0) continue;
+				const dst = targetFamily.series.get(key);
+				if (dst === undefined) {
+					targetFamily.series.set(key, {
+						labels: { ...entry.labels },
+						histogram: {
+							buckets: entry.histogram.buckets.slice(),
+							counts: entry.histogram.counts.slice(),
+							count: entry.histogram.count,
+							sum: entry.histogram.sum
+						}
+					});
+				} else if (dst.histogram.buckets.length === entry.histogram.buckets.length &&
+					dst.histogram.buckets.every((b, i) => b === entry.histogram.buckets[i])) {
+					for (let i = 0; i < dst.histogram.counts.length; i++) {
+						dst.histogram.counts[i] += entry.histogram.counts[i];
+					}
+					dst.histogram.count += entry.histogram.count;
+					dst.histogram.sum += entry.histogram.sum;
+				}
 			}
 		}
 	}
@@ -1071,16 +1099,21 @@ export function registerAdmissionMetrics(registry, admission) {
 	const budget = containMetricInstrument(registry.gauge('upgrade_per_tick_budget', 'Configured upgrade handoffs per tick (zero disables pacing)'));
 	const saturated = containMetricInstrument(registry.gauge('upgrade_admission_saturated', 'Workers awaiting a free upgrade slot after an over-capacity refusal'));
 	const recoveries = containMetricInstrument(registry.counter('upgrade_admission_recoveries_total', 'Concurrent upgrade capacity recoveries after a refusal'));
-	return () => {
+	return (rebind = false) => {
 		limit?.set(admission.maxConcurrent);
 		budget?.set(admission.perTickBudget);
 		let lastFull;
-		let lastTotal = 0;
+		/** @type {number | undefined} */
+		let lastTotal = rebind ? undefined : 0;
 		admission.setFlightObserver((value, full, total) => {
 			count?.set(value);
 			if (lastFull !== full) {
 				lastFull = full;
 				saturated?.set(full ? 1 : 0);
+			}
+			if (lastTotal === undefined) {
+				lastTotal = total;
+				return;
 			}
 			if (total !== lastTotal) {
 				const delta = total - lastTotal;

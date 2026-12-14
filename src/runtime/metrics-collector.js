@@ -108,26 +108,36 @@ export function createMetricsCollections() {
 						sum: sample.histogram.sum
 					}
 				});
-			} else if (signal === undefined && sample.custom === true && sample.empty !== true) {
+			} else if (signal === undefined && sample.custom === true && sample.empty !== true &&
+				typeof sample.name === 'string' && /^[a-zA-Z_:][a-zA-Z0-9_:]*$/.test(sample.name)) {
+				const labels = {};
+				if (sample.labels !== null && typeof sample.labels === 'object') {
+					for (const [k, v] of Object.entries(sample.labels)) {
+						if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)) labels[k] = String(v);
+					}
+				}
 				if (sample.type === 'counter') {
-					if (typeof sample.value !== 'number' || Number.isNaN(sample.value)) continue;
+					if (typeof sample.value !== 'number' || !Number.isFinite(sample.value)) continue;
 					out.push({
 						name: sample.name,
 						custom: true,
 						type: 'counter',
 						help: typeof sample.help === 'string' ? sample.help : '',
-						labels: sample.labels !== null && typeof sample.labels === 'object' ? sample.labels : {},
+						labels,
 						value: sample.value
 					});
 				} else if (sample.type === 'histogram' && sample.histogram !== null &&
 					typeof sample.histogram === 'object' && Array.isArray(sample.histogram.buckets) &&
-					Array.isArray(sample.histogram.counts)) {
+					Array.isArray(sample.histogram.counts) &&
+					sample.histogram.buckets.length === sample.histogram.counts.length &&
+					typeof sample.histogram.count === 'number' && Number.isFinite(sample.histogram.count) &&
+					typeof sample.histogram.sum === 'number' && Number.isFinite(sample.histogram.sum)) {
 					out.push({
 						name: sample.name,
 						custom: true,
 						type: 'histogram',
 						help: typeof sample.help === 'string' ? sample.help : '',
-						labels: sample.labels !== null && typeof sample.labels === 'object' ? sample.labels : {},
+						labels,
 						histogram: {
 							buckets: sample.histogram.buckets.slice(),
 							counts: sample.histogram.counts.slice(),
@@ -141,10 +151,13 @@ export function createMetricsCollections() {
 		return out;
 	};
 
-	/** @param {Record<string, string>} labels */
+	const LABEL_SEP = String.fromCharCode(0);
+	const MAX_RETIRED_SERIES = 4096;
+
+	/** @param {string} name @param {Record<string, string>} labels */
 	const keyOf = (name, labels) => {
 		const keys = Object.keys(labels).sort();
-		return name + '|' + keys.map((k) => k + '=' + labels[k]).join(',');
+		return name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
 	};
 
 	return {
@@ -257,9 +270,11 @@ export function createMetricsCollections() {
 				const key = keyOf(sample.name, sample.labels);
 				const existing = retired.get(key);
 				if (existing === undefined) {
-					retired.set(key, sample);
+					if (retired.size < MAX_RETIRED_SERIES) retired.set(key, sample);
 				} else if (sample.histogram !== undefined && existing.histogram !== undefined) {
-					if (existing.histogram.counts.length === sample.histogram.counts.length) {
+					if (existing.histogram.buckets.length === sample.histogram.buckets.length &&
+						existing.histogram.counts.length === sample.histogram.counts.length &&
+						existing.histogram.buckets.every((b, i) => b === sample.histogram.buckets[i])) {
 						for (let i = 0; i < existing.histogram.counts.length; i++) {
 							existing.histogram.counts[i] += sample.histogram.counts[i];
 						}

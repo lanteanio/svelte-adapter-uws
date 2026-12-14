@@ -1210,10 +1210,11 @@ if (WS_ENABLED) {
 			preAttachUpgradeRejected.flush(mUpgradeRejected);
 			preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
 			preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
-			if (prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry) {
-				replayBuiltInAdapterMetrics(prevActive, METRICS);
+			const replacingBuiltIn = prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry;
+			if (replacingBuiltIn) {
+				replayBuiltInAdapterMetrics(prevActive, METRICS, registry);
 			}
-			attachAdmissionMetrics();
+			attachAdmissionMetrics(replacingBuiltIn);
 			if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
 				admission.setDeferredObserver((depth, oldestAgeMs) => {
 					gUpgradeDeferredDepth?.set(depth);

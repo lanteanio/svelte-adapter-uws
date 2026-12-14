@@ -641,13 +641,18 @@ export const platform = {
 		messages = collapseByCoalesceKey(messages);
 		if (messages.length === 0) return;
 
+		const msgTopics = new Array(messages.length);
+		const msgEvents = new Array(messages.length);
 		const msgSeqs = new Array(messages.length);
 		const msgEpochs = new Array(messages.length);
 		const msgJitters = new Array(messages.length);
 		const msgCompress = new Array(messages.length);
 		let allCompress = true;
 		for (let i = 0; i < messages.length; i++) {
-			const o = messages[i].options;
+			const m = messages[i];
+			msgTopics[i] = m.topic;
+			msgEvents[i] = m.event;
+			const o = m.options;
 			msgSeqs[i] = resolveReceivedSeq(o != null ? o.seq : undefined);
 			msgEpochs[i] = resolvePublishEpoch(o != null ? o.epoch : undefined);
 			msgJitters[i] = o != null ? o.jitterMs : undefined;
@@ -658,12 +663,12 @@ export const platform = {
 
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map((message, i) => ({
-				topic: message.topic,
-				event: message.event,
+				topic: msgTopics[i],
+				event: msgEvents[i],
 				data: message.data,
 				options: {
 					seq: msgSeqs[i] === null ? false : msgSeqs[i],
-					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, message.topic, topicEpochValue)) : null,
+					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, msgTopics[i], topicEpochValue)) : null,
 					jitterMs: msgJitters[i],
 					compress: msgCompress[i]
 				}
@@ -678,17 +683,16 @@ export const platform = {
 			const batchBodies = operation ? deferredBodies(messages) : undefined;
 			const bodies = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				bodies[i] = batchBodies ? batchBodies[i] : envelopePrefix(m.topic, m.event) + envelopeData(m.data);
+				bodies[i] = batchBodies ? batchBodies[i] : envelopePrefix(msgTopics[i], msgEvents[i]) + envelopeData(messages[i].data);
 			}
 
-			const firstTopic = messages[0].topic;
-			const firstEvent = messages[0].event;
+			const firstTopic = msgTopics[0];
+			const firstEvent = msgEvents[0];
 			let allSameTopic = true;
 			let allSameEvent = true;
 			for (let i = 1; i < messages.length; i++) {
-				if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
-				if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
+				if (msgTopics[i] !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+				if (allSameEvent && msgEvents[i] !== firstEvent) allSameEvent = false;
 			}
 
 			let allSeeAll = true;
@@ -699,7 +703,7 @@ export const platform = {
 			let batchTopics = null;
 			if (!allSameTopic) {
 				batchTopics = new Set();
-				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				for (let i = 0; i < messages.length; i++) batchTopics.add(msgTopics[i]);
 			}
 			const connCount = wsConnections.size;
 			const hoistPeers = allSameTopic ? capCounts.count(BATCH_HOIST_CAP) : 0;
@@ -747,7 +751,7 @@ export const platform = {
 						compress: msgCompress[i]
 					};
 					rememberPreparedBody(entryOpts, bodies[i]);
-					builtinDeliverReceived.call(platform, m.topic, m.event, m.data, entryOpts);
+					builtinDeliverReceived.call(platform, msgTopics[i], msgEvents[i], m.data, entryOpts);
 				}
 				return;
 			}
@@ -755,7 +759,7 @@ export const platform = {
 			/** @type {Array<{ topic: string, env: string, seq: number | null, epoch: number | null }>} */
 			const events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
-				const topic = messages[i].topic;
+				const topic = msgTopics[i];
 				const seq = msgSeqs[i];
 				if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
 				const epoch = seq !== null ? (msgEpochs[i] ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -770,7 +774,7 @@ export const platform = {
 				}
 			}
 
-			const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
+			const fanoutTopic = firstTopic;
 			const compressBatch = WS_COMPRESSION_ON && allCompress;
 			const slice = new Array(events.length);
 			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
@@ -3732,14 +3736,11 @@ export const platform = {
 	},
 
 	/**
-	 * The metrics registry configured via `websocket.metrics` (a module path
-	 * whose default export is the registry), or `null` when unset. The adapter
-	 * populates it with admission/posture instruments; expose its
-	 * Prometheus-text output from a scrape route, e.g.
-	 * `new Response(platform.metrics.serialize())`. On a plugin-built bundle a
-	 * direct import of the metrics module reads this same instance; on the
-	 * standalone fallback bundle (built without the Vite plugin, which warns)
-	 * this property is the only read point that reaches the populated copy.
+	 * The active metrics registry: either the registry configured via
+	 * `websocket.metrics` / `platform.setMetrics()`, or the adapter's lazily
+	 * created built-in Prometheus registry. The adapter populates it with
+	 * admission/posture instruments; expose its Prometheus-text output from a
+	 * scrape route, e.g. `new Response(platform.metrics.serialize())`.
 	 */
 	get metrics() {
 		const active = counters.activeMetricsRegistry ?? metricsRegistry;
@@ -3793,13 +3794,16 @@ export const platform = {
 	 * (counters and per-worker quantities add; process-wide readings and
 	 * saturation take the worst; freshness takes the stalest).
 	 *
-	 * Resolves to `null` when no `metrics` registry is configured. It does NOT
-	 * need `serialize()`: the snapshot is built from the values the adapter
-	 * wrote, not from rendered text. One collection runs at a time across the
-	 * cluster; a caller arriving while one is open joins it.
+	 * Lazily activates the built-in metrics registry when no custom registry
+	 * has been configured, so the returned promise always resolves to a
+	 * Prometheus text document. It does NOT need `serialize()` on a custom
+	 * registry: the snapshot is built from the values the adapter wrote and any
+	 * custom instruments registered on the built-in registry. One collection
+	 * runs at a time across the cluster; a caller arriving while one is open
+	 * joins it.
 	 *
 	 * @param {{ timeoutMs?: number }} [options]
-	 * @returns {Promise<string | null>}
+	 * @returns {Promise<string>}
 	 */
 	metricsSnapshot(options) {
 		return metricsSnapshot(options);

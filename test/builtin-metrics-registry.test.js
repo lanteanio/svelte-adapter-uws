@@ -2,6 +2,7 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
 import {
 	createMetricRegistry,
 	hasBuiltInUserMetrics,
@@ -165,6 +166,86 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 		expect(await captured.metricsSnapshot()).toContain('vite_zero_total 2');
 		const replacement = { counter: () => ({ inc() {} }), gauge: () => ({ set() {} }) };
 		expect(() => captured.setMetrics(replacement)).toThrow(/Cannot replace the built-in metrics registry/);
+	});
+
+	it('does not double-count upgrade_admission_recoveries_total when setMetrics replaces an untouched built-in registry', async () => {
+		let releaseUpgrade = null;
+		const server = await createTestServer({
+			upgradeAdmission: { maxConcurrent: 1 },
+			handler: {
+				async upgrade() {
+					if (releaseUpgrade === null) {
+						await new Promise((resolve) => { releaseUpgrade = resolve; });
+					}
+					return {};
+				}
+			}
+		});
+		cleanups.push(() => server.close());
+
+		// Activate the built-in registry without registering custom metrics.
+		void server.platform.metrics;
+		const first = new WebSocket(server.wsUrl);
+		cleanups.push(() => first.terminate());
+		await expect.poll(() => releaseUpgrade !== null).toBe(true);
+
+		// Trigger an over-capacity refusal while slot 1 is held.
+		const rejected = await new Promise((resolve) => {
+			const ws = new WebSocket(server.wsUrl);
+			ws.on('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode); });
+			ws.on('error', () => {});
+		});
+		expect(rejected).toBe(503);
+
+		// Release slot 1 so admission records 1 recovery.
+		releaseUpgrade();
+		await new Promise((resolve, reject) => {
+			first.once('open', resolve);
+			first.once('error', reject);
+		});
+
+		const userReg = createMetricRegistry();
+		server.platform.setMetrics(userReg);
+
+		expect(userReg.serialize()).toContain('upgrade_admission_recoveries_total 1');
+		expect(await server.platform.metricsSnapshot()).toContain('upgrade_admission_recoveries_total 1');
+	});
+
+	it('keeps custom label values with commas or equals distinct and rejects incompatible retired histogram buckets', () => {
+		const merged = mergeSamples([
+			{
+				worker: 1,
+				samples: [
+					{ name: 'custom_events_total', custom: true, type: 'counter', help: 'Custom', labels: { a: 'x,b=y' }, value: 3 },
+					{ name: 'custom_events_total', custom: true, type: 'counter', help: 'Custom', labels: { a: 'x', b: 'y' }, value: 7 }
+				]
+			}
+		], { expected: 1, answered: 1, stale: 0 });
+		expect(merged).toContain('custom_events_total{a="x,b=y"} 3');
+		expect(merged).toContain('custom_events_total{a="x",b="y"} 7');
+
+		const collector = createMetricsCollections();
+		collector.begin('req', 1, [1]);
+		collector.note(1, 1, [
+			{ name: 'custom_events_total', custom: true, type: 'counter', help: 'Custom', labels: { a: 'x,b=y' }, value: 2 },
+			{ name: 'custom_events_total', custom: true, type: 'counter', help: 'Custom', labels: { a: 'x', b: 'y' }, value: 5 },
+			{ name: 'custom_hist', custom: true, type: 'histogram', help: 'H', labels: {}, histogram: { buckets: [1, 2], counts: [1, 2], count: 2, sum: 3 } }
+		]);
+		collector.retire(1);
+		collector.take();
+
+		collector.begin('req', 2, [2]);
+		collector.note(2, 2, [
+			{ name: 'custom_hist', custom: true, type: 'histogram', help: 'H', labels: {}, histogram: { buckets: [5, 10], counts: [4, 4], count: 4, sum: 20 } }
+		]);
+		collector.retire(2);
+		collector.take();
+
+		const report = collector.retiredReport();
+		const byKey = new Map(report.samples.map((s) => [s.name + JSON.stringify(s.labels), s]));
+		expect(byKey.get('custom_events_total{"a":"x,b=y"}').value).toBe(2);
+		expect(byKey.get('custom_events_total{"a":"x","b":"y"}').value).toBe(5);
+		expect(byKey.get('custom_hist{}').histogram).toEqual({ buckets: [1, 2], counts: [1, 2], count: 2, sum: 3 });
 	});
 
 	describeUWS('built production runtime lazy built-in registry', () => {

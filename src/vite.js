@@ -1302,12 +1302,17 @@ export default function uws(options = {}) {
 		messages = collapseByCoalesceKey(messages);
 		if (messages.length === 0) return;
 
+		const msgTopics = new Array(messages.length);
+		const msgEvents = new Array(messages.length);
 		const msgSeqs = new Array(messages.length);
 		const msgEpochs = new Array(messages.length);
 		const msgJitters = new Array(messages.length);
 		const msgCompress = new Array(messages.length);
 		for (let i = 0; i < messages.length; i++) {
-			const o = messages[i].options;
+			const m = messages[i];
+			msgTopics[i] = m.topic;
+			msgEvents[i] = m.event;
+			const o = m.options;
 			msgSeqs[i] = resolveReceivedSeq(o != null ? o.seq : undefined);
 			msgEpochs[i] = resolvePublishEpoch(o != null ? o.epoch : undefined);
 			msgJitters[i] = o != null ? o.jitterMs : undefined;
@@ -1315,19 +1320,20 @@ export default function uws(options = {}) {
 		}
 
 		if (deliveryAuthorization.deciding) {
+			const receiver = this;
 			const captured = messages.map((message, i) => ({
-				topic: message.topic,
-				event: message.event,
+				topic: msgTopics[i],
+				event: msgEvents[i],
 				data: message.data,
 				options: {
 					seq: msgSeqs[i] === null ? false : msgSeqs[i],
-					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, message.topic, topicEpochValue)) : null,
+					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(receiver, msgTopics[i], topicEpochValue)) : null,
 					jitterMs: msgJitters[i],
 					compress: msgCompress[i]
 				}
 			}));
 			captureDeferredBodies(captured, ({ topic, event, data }) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-			deliveryAuthorization.deferOperation(() => deliverReceivedBatch(captured, { compress: defaultCompress }));
+			deliveryAuthorization.deferOperation(() => deliverReceivedBatch.call(receiver, captured, { compress: defaultCompress }));
 			return;
 		}
 
@@ -1336,23 +1342,22 @@ export default function uws(options = {}) {
 			const batchBodies = deferredBodies(messages);
 			const bodies = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				bodies[i] = batchBodies ? batchBodies[i] : '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data);
+				bodies[i] = batchBodies ? batchBodies[i] : '{"topic":' + esc(msgTopics[i]) + ',"event":' + esc(msgEvents[i]) + ',"data":' + envelopeData(messages[i].data);
 			}
 
-			const firstTopic = messages[0].topic;
-			const firstEvent = messages[0].event;
+			const firstTopic = msgTopics[0];
+			const firstEvent = msgEvents[0];
 			let allSameTopic = true;
 			let allSameEvent = true;
 			for (let i = 1; i < messages.length; i++) {
-				if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
-				if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
+				if (msgTopics[i] !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
+				if (allSameEvent && msgEvents[i] !== firstEvent) allSameEvent = false;
 			}
 			let allSeeAll = allSameTopic;
 			let batchTopics = null;
 			if (!allSameTopic) {
 				batchTopics = new Set();
-				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				for (let i = 0; i < messages.length; i++) batchTopics.add(msgTopics[i]);
 				allSeeAll = true;
 				for (const [ws, topics] of subscriptions) {
 					if (ws.readyState !== 1 || topics.size === 0) continue;
@@ -1375,14 +1380,14 @@ export default function uws(options = {}) {
 						compress: msgCompress[i]
 					};
 					rememberPreparedBody(entryOpts, bodies[i]);
-					deliverReceived(m.topic, m.event, m.data, entryOpts);
+					deliverReceived.call(this, msgTopics[i], msgEvents[i], m.data, entryOpts);
 				}
 				return;
 			}
 
 			const events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
-				const topic = messages[i].topic;
+				const topic = msgTopics[i];
 				const seq = msgSeqs[i];
 				const epoch = seq !== null ? (msgEpochs[i] ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 				const env = completeSerializedEnvelope(bodies[i], seq, msgJitters[i], epoch);

@@ -198,7 +198,14 @@ function startVitePreview(viteCli, cwd) {
 			if (m && !settled) {
 				settled = true;
 				clearTimeout(timer);
-				resolveStart({ url: m[0], close: () => new Promise((r) => { proc.once('exit', () => r()); proc.kill(); }) });
+				resolveStart({
+					url: m[0],
+					close: () => new Promise((r) => {
+						if (proc.exitCode !== null || proc.signalCode !== null) return r();
+						proc.once('exit', () => r());
+						proc.kill();
+					})
+				});
 			}
 		};
 		proc.stdout.on('data', onChunk);
