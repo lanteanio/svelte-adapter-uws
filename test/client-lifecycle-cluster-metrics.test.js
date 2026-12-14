@@ -206,6 +206,34 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			expect(syncCalls).toBe(1);
 			expect(channel.synced).toBe(true);
 
+			// In-flight reconcile settling while suspended (synced === true) still delivers accessChanged.
+			let resolveSuspendedSync;
+			let syncStep = 0;
+			const channel2 = crdtMod.createCrdtChannel({
+				transport: {
+					sendUpdate: () => {},
+					sync: async () => {
+						if (syncStep++ === 0) {
+							return { topic: '__crdt:doc2', diff: null, sv: emptySv, access: { read: true, write: true, comment: true } };
+						}
+						return await new Promise((r) => { resolveSuspendedSync = r; });
+					}
+				},
+				reconcileIntervalMs: 30
+			});
+			const states2 = [];
+			channel2.onState((st) => states2.push(st));
+			await new Promise((r) => setTimeout(r, 55)); // initial sync settles + background reconcile starts
+			expect(channel2.synced).toBe(true);
+			emitVisibility(true);
+			expect(get(conn.status)).toBe('suspended');
+			resolveSuspendedSync({ topic: '__crdt:doc2', diff: null, sv: emptySv, access: { read: true, write: false, comment: false } });
+			await new Promise((r) => setTimeout(r, 25));
+			expect(states2.at(-1)?.access?.write).toBe(false);
+			expect(channel2.readOnly).toBe(true);
+			channel2.destroy();
+			emitVisibility(false);
+
 			// Real disconnect while hidden -> reconnect -> refocus MUST clear synced and resync.
 			emitVisibility(true);
 			first.drop(1006);
@@ -318,6 +346,7 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			expect(degraded.at(-1)).toBe(true);
 
 			s1.drop(1006);
+			expect(degraded.at(-1)).toBe(false);
 			await new Promise((r) => setTimeout(r, 30));
 			const s2 = instances.at(-1);
 			expect(s2).not.toBe(s1);
@@ -449,6 +478,16 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			expect(scrape3.reports).toHaveLength(1);
 			expect(scrape3.answered).toBe(1);
 			expect(col.retiredReport()?.samples.some((s) => s.name === 'ws_messages_total' && s.value === 42)).toBe(true);
+
+			// Warming-up worker 3 answers with empty [] (absent from lastByThread), then retires -> still withdrawn & answered decrements.
+			col.begin('req', 'c4', [2, 3]);
+			col.note('c4', 2, w2Samples);
+			col.note('c4', 3, []);
+			col.retire(3);
+			col.retire(3);
+			const scrape4 = col.take();
+			expect(scrape4.reports).toHaveLength(1);
+			expect(scrape4.answered).toBe(1);
 		});
 	});
 });

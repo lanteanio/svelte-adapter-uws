@@ -252,17 +252,12 @@ export function createMetricsCollections() {
 		 * Idempotent: a second call for the same thread has nothing left to fold.
 		 */
 		retire(threadId) {
-			const samples = lastByThread.get(threadId);
-			if (samples === undefined) return;
-			lastByThread.delete(threadId);
 			// A worker that dies inside the collection window has already been
 			// pushed into the open collection's reports (Node delivers its
-			// `message` before its `exit`). Folding those same totals into the
-			// carried set while they are ALSO in the live reports counts them
-			// twice for this scrape and once for every scrape after - so the
-			// series would spike and then fall back, which is the counter
-			// decrease this whole mechanism exists to prevent. Its live report
-			// is withdrawn here so the value is carried exactly once.
+			// `message` before its `exit`). Withdraw its live report unconditionally
+			// (even when its report was empty and absent from lastByThread) so
+			// `open.answered` matches live reports and non-empty totals are carried
+			// exactly once below.
 			if (open !== null) {
 				const at = open.reports.findIndex((r) => r.worker === threadId);
 				if (at !== -1) {
@@ -270,6 +265,9 @@ export function createMetricsCollections() {
 					if (open.answered > 0) open.answered--;
 				}
 			}
+			const samples = lastByThread.get(threadId);
+			if (samples === undefined) return;
+			lastByThread.delete(threadId);
 			for (const sample of cumulativeSamplesOf(samples)) {
 				const key = keyOf(sample.name, sample.labels);
 				const existing = retired.get(key);

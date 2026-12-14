@@ -496,9 +496,9 @@ export function createCrdtChannel(options) {
 						}
 					}
 				}
-				if (lastStatus !== 'open') {
-					// Settled while disconnected: the data applied (correct
-					// either way), but the connection it described is gone -
+				if (lastStatus !== 'open' && !(lastStatus === 'suspended' && synced)) {
+					// Settled while disconnected (or pre-sync hidden): the data applied
+					// (correct either way), but the connection it described is gone -
 					// outbound sends stay paused and the next open resyncs.
 					return;
 				}

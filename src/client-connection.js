@@ -1074,6 +1074,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 		plane?.reset();
 		resetThrottledSilence();
+		if (ws !== sock) return;
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
@@ -1146,7 +1147,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// as text frames and ArrayBuffer / ArrayBufferView entries reach
 			// the wire as binary frames - no per-flush type branching needed.
 			while (sendQueue.length > 0) {
-				if (ws !== sock) return;
+				if (ws !== sock || sock.readyState !== SOCKET_OPEN) return;
 				const msg = sendQueue.shift();
 				log('flush ->', msg);
 				if (msg !== undefined) sock.send(msg);
@@ -1339,8 +1340,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (ws !== sock && ws !== opening) return;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
-			resetSocketState();
 			ws = null;
+			resetSocketState();
 			const generation = connectionGeneration;
 			log('disconnected');
 			const code = lastCloseCode = event?.code || 0;
@@ -1613,6 +1614,14 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function resetSocketState() {
 		clearSubscriptionRetries();
 		clearLiveness();
+		resetThrottledSilence();
+		frames?.wireIds.clear();
+		if (frames) {
+			frames.unsubscribeBatch = false;
+			frames.leaseActive = false;
+			frames.lease = null;
+		}
+		plane?.reset();
 		serverMaxPayloadLength = null;
 		serverCaps = null;
 		baseEpochMs = null;
@@ -1653,11 +1662,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function holdConnection(code) {
 		cancelAttempt();
 		clearReconnect(true);
-		resetSocketState();
 		reconnectAdvisory = null;
 		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
+		resetSocketState();
 		if (!intentionallyClosed && !terminalClosed) {
 			statusStore.set('disconnected');
 			if (!intentionallyClosed && !terminalClosed) failureStore.set(null);
@@ -1829,7 +1838,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		intentionallyClosed = true;
 		cancelAttempt();
 		clearReconnect();
-		resetSocketState();
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
@@ -1840,6 +1848,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
+		resetSocketState();
 		if (leave) {
 			try { sock?.close(LEAVE_CLOSE_CODE); } catch { /* already closing */ }
 		} else {

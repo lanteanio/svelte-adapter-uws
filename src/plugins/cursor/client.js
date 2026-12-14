@@ -484,6 +484,34 @@ function cursorOnCanvas(topic, options) {
 				try { host.worker.postMessage({ type: 'pagehide' }); } catch { /* worker already failed */ }
 			}
 		};
+		const activateWorkerOnOpen = (sync) => {
+			try {
+				if (pendingPageShow) {
+					pendingPageShow = false;
+					if (host.worker && initSent) {
+						host.worker.postMessage({ type: 'pageshow' });
+						startPump();
+						return;
+					}
+				}
+				sendInit();
+				workerAckUnsub?.();
+				const connection = clientConnection.get();
+				workerAckUnsub = connection._onSubscribeAck?.((ack) => {
+					if (ack.type === 'subscribed' && ack.topic === topic && connection._hasWireTopic?.(topic) && !managedTopics.has(topic)) {
+						host.worker?.postMessage({ type: 'subscribe-base' });
+					}
+				}) ?? null;
+			} catch (error) {
+				if (sync) { initialFailed = true; initialError = error; }
+				else {
+					stopWorkerMount();
+					refCount = 0;
+					activeTeardown = null;
+					microtask(() => { throw error; });
+				}
+			}
+		};
 		const onPageRestore = () => {
 			if (!pageHidden) return;
 			pageHidden = false;
@@ -492,7 +520,7 @@ function cursorOnCanvas(topic, options) {
 					try { host.worker.postMessage({ type: 'pageshow' }); } catch { /* worker already failed */ }
 					startPump();
 				} else if (!initSent) {
-					sendInit();
+					activateWorkerOnOpen(false);
 				}
 			} else {
 				pendingPageShow = true;
@@ -521,32 +549,7 @@ function cursorOnCanvas(topic, options) {
 		statusUnsub = status.subscribe((s) => {
 			lastMainStatus = s;
 			if (s !== 'open' || pageHidden) return;
-			try {
-				if (pendingPageShow) {
-					pendingPageShow = false;
-					if (host.worker && initSent) {
-						host.worker.postMessage({ type: 'pageshow' });
-						startPump();
-						return;
-					}
-				}
-				sendInit();
-				workerAckUnsub?.();
-				const connection = clientConnection.get();
-				workerAckUnsub = connection._onSubscribeAck?.((ack) => {
-					if (ack.type === 'subscribed' && ack.topic === topic && connection._hasWireTopic?.(topic) && !managedTopics.has(topic)) {
-						host.worker?.postMessage({ type: 'subscribe-base' });
-					}
-				}) ?? null;
-			} catch (error) {
-				if (subscribing) { initialFailed = true; initialError = error; }
-				else {
-					stopWorkerMount();
-					refCount = 0;
-					activeTeardown = null;
-					microtask(() => { throw error; });
-				}
-			}
+			activateWorkerOnOpen(subscribing);
 		});
 		subscribing = false;
 		if (initialFailed) {
