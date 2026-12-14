@@ -211,6 +211,8 @@
 		"examples",
 		"!examples/*.svelte",
 		"docs",
+		"!docs/prereleases.md",
+		"!docs/early-prereleases.md",
 		"scripts/preflight.js",
 		"scripts/script-entry.js",
 		"scripts/doctor.js",

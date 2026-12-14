@@ -211,6 +211,26 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxClusterUpdateBytes?: number;
 	/**
+	 * Maximum distinct root types (`doc.share` keys, including pending updates)
+	 * allowed per document. Bounds Yjs's O(R^2) root-type lookup during full
+	 * document encodes. Positive safe integer, or `Infinity` to opt out.
+	 * Default 1024.
+	 */
+	maxRootTypes?: number;
+	/**
+	 * Maximum concurrent inserts targeting the same YATA insertion anchor
+	 * (within a frame or across an existing sibling conflict chain). Blunts
+	 * O(K^2) same-position insert bombs. Positive safe integer, or `Infinity`
+	 * to opt out. Default 256.
+	 */
+	maxSamePositionInserts?: number;
+	/**
+	 * Maximum Yjs structs allowed in a single client update (`source: 'client'`).
+	 * Does not limit `source: 'cluster'` or `persist.load`. Positive safe
+	 * integer, or `Infinity` to opt out. Default 4096.
+	 */
+	maxUpdateStructs?: number;
+	/**
 	 * Observe persist I/O failures (the schedule retries; this is the operator
 	 * signal). A store aborted by a flush deadline surfaces here too, as
 	 * whatever the host's client throws on abort - the host really did run out
@@ -239,6 +259,8 @@ export interface CrdtApplyOptions {
 export type CrdtRefusalCode =
 	| 'UPDATE_TOO_LARGE'
 	| 'DOCUMENT_TOO_LARGE'
+	| 'ROOT_TYPES_LIMIT_EXCEEDED'
+	| 'UPDATE_TOO_COMPLEX'
 	| 'MALFORMED_UPDATE'
 	| 'UNLOADED'
 	| 'DESTROYED';
@@ -271,21 +293,25 @@ export type CrdtApplyResult =
 
 /**
  * Typed error raised when `persist.load` returns malformed bytes or a document
- * exceeding `maxDocumentBytes`.
+ * exceeding `maxDocumentBytes` or `maxRootTypes`.
  */
 export class CrdtAuthorityError extends Error {
 	constructor(
-		code: 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE',
+		code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE',
 		message: string,
 		details?: { limit?: number; actual?: number }
 	);
-	readonly code: 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE';
+	readonly code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE';
 	readonly limit?: number;
 	readonly actual?: number;
 }
 
 /** Detect document budget and typed admission support through a namespace import. */
-export const features: Readonly<{ documentBudget: true }>;
+export const features: Readonly<{
+	documentBudget: true;
+	rootTypesLimit: true;
+	samePositionInsertLimit: true;
+}>;
 
 /**
  * The server-side document authority: per-topic authoritative replicas,

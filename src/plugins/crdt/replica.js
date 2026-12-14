@@ -62,7 +62,8 @@ import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_
 
 const OPTION_KEYS = new Set([
 	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError',
-	'maxUpdateBytes', 'maxDocumentBytes', 'maxClusterUpdateBytes'
+	'maxUpdateBytes', 'maxDocumentBytes', 'maxClusterUpdateBytes',
+	'maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs'
 ]);
 const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
 const APPLY_OPTION_KEYS = new Set(['source']);
@@ -71,19 +72,29 @@ const APPLY_OPTION_KEYS = new Set(['source']);
 const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
 /** Default ceiling on a topic's retained + pending CRDT state (1 MiB). */
 const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
+/** Default ceiling on distinct root types per CRDT document (bounds Yjs O(R^2) encode). */
+const DEFAULT_MAX_ROOT_TYPES = 1024;
+/** Default ceiling on concurrent inserts targeting one YATA position (blunts O(K^2) sibling scans). */
+const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
+/** Default ceiling on structs in a single client update frame. */
+const DEFAULT_MAX_UPDATE_STRUCTS = 4096;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
 /** Detect document budget and typed admission support through a namespace import. */
-export const features = /* @__PURE__ */ Object.freeze({ documentBudget: true });
+export const features = /* @__PURE__ */ Object.freeze({
+	documentBudget: true,
+	rootTypesLimit: true,
+	samePositionInsertLimit: true
+});
 
 /**
  * Typed error raised when a CRDT persistence load violates structural
- * validation or the configured document byte budget.
+ * validation or the configured document budget.
  */
 export class CrdtAuthorityError extends Error {
 	/**
-	 * @param {'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE'} code
+	 * @param {'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE'} code
 	 * @param {string} message
 	 * @param {{ limit?: number, actual?: number }} [details]
 	 */
@@ -384,133 +395,219 @@ function scanContentDocOpts(u8, state) {
  * - exact Skip tag (info === 10), valid content tags (1..9), safe ContentDoc opts
  * - unique DeleteSet clients with strictly ascending non-overlapping ranges
  * - zero trailing bytes past the DeleteSet
+ * - optional O(frame) enforcement of maxUpdateStructs, maxRootTypes, and
+ *   per-frame same-position concurrent inserts before Yjs decodes structs
  * @param {Uint8Array} u8
- * @returns {boolean}
+ * @param {{
+ *   doc?: Y.Doc | null,
+ *   knownRoots?: Set<string> | null,
+ *   maxRootTypes?: number,
+ *   maxSamePositionInserts?: number,
+ *   maxUpdateStructs?: number
+ * }} [limits]
+ * @returns {{
+ *   ok: boolean,
+ *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
+ *   limit?: number,
+ *   actual?: number,
+ *   newRoots?: Set<string> | null
+ * }}
  */
-function scanUpdateV1(u8) {
+function scanUpdateV1(u8, limits = undefined) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
-	if (numClients < 0 || numClients > u8.length - state.pos) return false;
+	if (numClients < 0 || numClients > u8.length - state.pos) return { ok: false };
+	const knownRoots = limits?.knownRoots ?? null;
+	const maxRootTypes = limits?.maxRootTypes ?? Infinity;
+	const maxSamePositionInserts = limits?.maxSamePositionInserts ?? Infinity;
+	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
+	const docStore = limits?.doc ? limits.doc.store : null;
+	const trackRoots = knownRoots !== null;
+	const checkRootCap = Number.isFinite(maxRootTypes);
+	const checkSlotCap = Number.isFinite(maxSamePositionInserts);
+	const checkStructCap = Number.isFinite(maxUpdateStructs);
+	/** @type {Set<string> | null} */
+	let newRoots = null;
+	/** @type {Map<string, number> | null} */
+	let slotCounts = null;
+	let totalStructs = 0;
 	/** @type {Set<number> | null} */
 	const seenStructClients = numClients > 1 ? new Set() : null;
 	for (let c = 0; c < numClients; c++) {
 		const numberOfStructs = readStrictVarUint(u8, state);
-		if (numberOfStructs <= 0 || numberOfStructs > u8.length - state.pos) return false;
+		if (numberOfStructs <= 0 || numberOfStructs > u8.length - state.pos) return { ok: false };
+		totalStructs += numberOfStructs;
+		if (checkStructCap && totalStructs > maxUpdateStructs) {
+			return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxUpdateStructs, actual: totalStructs };
+		}
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenStructClients?.has(client)) return false;
+		if (client < 0 || seenStructClients?.has(client)) return { ok: false };
 		seenStructClients?.add(client);
 		let clock = readStrictVarUint(u8, state);
-		if (clock < 0) return false;
+		if (clock < 0) return { ok: false };
+		const baseClock = docStore ? Y.getState(docStore, client) : 0;
 		for (let i = 0; i < numberOfStructs; i++) {
-			if (state.pos >= u8.length) return false;
+			if (state.pos >= u8.length) return { ok: false };
 			const info = u8[state.pos++];
 			const tag = info & 31;
 			if (tag === 0) {
 				const len = readStrictVarUint(u8, state);
-				if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 			} else if (tag === 10) {
-				if (info !== 10) return false;
+				if (info !== 10) return { ok: false };
 				const len = readStrictVarUint(u8, state);
-				if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 			} else if (tag >= 1 && tag <= 9) {
 				const hasOrigin = (info & 128) !== 0;
 				const hasRightOrigin = (info & 64) !== 0;
+				let oClient = -1;
+				let oClock = -1;
+				let rClient = -1;
+				let rClock = -1;
 				if (hasOrigin) {
-					if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) return false;
+					oClient = readStrictVarUint(u8, state);
+					oClock = readStrictVarUint(u8, state);
+					if (oClient < 0 || oClock < 0) return { ok: false };
 				}
 				if (hasRightOrigin) {
-					if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) return false;
+					rClient = readStrictVarUint(u8, state);
+					rClock = readStrictVarUint(u8, state);
+					if (rClient < 0 || rClock < 0) return { ok: false };
 				}
+				let rootName = null;
+				let parentClient = -1;
+				let parentClock = -1;
+				let parentSub = null;
 				if (!hasOrigin && !hasRightOrigin) {
 					const parentInfo = readStrictVarUint(u8, state);
-					if (parentInfo !== 0 && parentInfo !== 1) return false;
+					if (parentInfo !== 0 && parentInfo !== 1) return { ok: false };
 					if (parentInfo === 1) {
-						if (!skipVarBytes(u8, state)) return false;
-					} else if (readStrictVarUint(u8, state) < 0 || readStrictVarUint(u8, state) < 0) {
-						return false;
+						const nameLen = readStrictVarUint(u8, state);
+						if (nameLen < 0 || state.pos + nameLen > u8.length) return { ok: false };
+						if (trackRoots || checkSlotCap) {
+							rootName = UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + nameLen));
+						}
+						state.pos += nameLen;
+						if (trackRoots && rootName !== null && !knownRoots.has(rootName)) {
+							if (newRoots === null) newRoots = new Set();
+							if (!newRoots.has(rootName)) {
+								newRoots.add(rootName);
+								const totalRoots = knownRoots.size + newRoots.size;
+								if (checkRootCap && totalRoots > maxRootTypes) {
+									return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
+								}
+							}
+						}
+					} else {
+						parentClient = readStrictVarUint(u8, state);
+						parentClock = readStrictVarUint(u8, state);
+						if (parentClient < 0 || parentClock < 0) return { ok: false };
 					}
-					if ((info & 32) !== 0 && !skipVarBytes(u8, state)) return false;
+					if ((info & 32) !== 0) {
+						const subLen = readStrictVarUint(u8, state);
+						if (subLen < 0 || state.pos + subLen > u8.length) return { ok: false };
+						if (checkSlotCap) {
+							parentSub = UTF8_DECODER.decode(u8.subarray(state.pos, state.pos + subLen));
+						}
+						state.pos += subLen;
+					}
+				}
+				if (checkSlotCap && tag >= 2 && (baseClock === 0 || clock >= baseClock)) {
+					let slotKey;
+					if (hasOrigin || hasRightOrigin) {
+						slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
+					} else {
+						const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
+						slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
+					}
+					if (slotCounts === null) slotCounts = new Map();
+					const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
+					if (nextCount > maxSamePositionInserts) {
+						return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
+					}
+					slotCounts.set(slotKey, nextCount);
 				}
 				switch (tag) {
 					case 1: { // ContentDeleted
 						const len = readStrictVarUint(u8, state);
-						if (len <= 0 || !Number.isSafeInteger(clock + len)) return false;
+						if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 						clock += len;
 						break;
 					}
 					case 2: { // ContentJSON
 						const len = readStrictVarUint(u8, state);
-						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return false;
+						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return { ok: false };
 						for (let k = 0; k < len; k++) {
-							if (!skipVarBytes(u8, state)) return false;
+							if (!skipVarBytes(u8, state)) return { ok: false };
 						}
 						clock += len;
 						break;
 					}
 					case 3: // ContentBinary
 					case 5: // ContentEmbed
-						if (!skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						if (!skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 					case 4: { // ContentString
 						const byteLen = readStrictVarUint(u8, state);
-						if (byteLen <= 0 || state.pos + byteLen > u8.length) return false;
+						if (byteLen <= 0 || state.pos + byteLen > u8.length) return { ok: false };
 						state.pos += byteLen;
 						// Exact UTF-16 length overflow is checked after decoding.
 						break;
 					}
 					case 6: // ContentFormat
-						if (!skipVarBytes(u8, state) || !skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						if (!skipVarBytes(u8, state) || !skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 					case 7: { // ContentType
 						const typeRef = readStrictVarUint(u8, state);
-						if (typeRef < 0 || typeRef > 6) return false;
-						if ((typeRef === 3 || typeRef === 5) && !skipVarBytes(u8, state)) return false;
-						if (!Number.isSafeInteger(clock + 1)) return false;
+						if (typeRef < 0 || typeRef > 6) return { ok: false };
+						if ((typeRef === 3 || typeRef === 5) && !skipVarBytes(u8, state)) return { ok: false };
+						if (!Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 					}
 					case 8: { // ContentAny
 						const len = readStrictVarUint(u8, state);
-						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return false;
+						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return { ok: false };
 						for (let k = 0; k < len; k++) {
-							if (!skipAny(u8, state)) return false;
+							if (!skipAny(u8, state)) return { ok: false };
 						}
 						clock += len;
 						break;
 					}
 					case 9: // ContentDoc
-						if (!skipVarBytes(u8, state) || !scanContentDocOpts(u8, state) || !Number.isSafeInteger(clock + 1)) return false;
+						if (!skipVarBytes(u8, state) || !scanContentDocOpts(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 				}
 			} else {
-				return false;
+				return { ok: false };
 			}
 		}
 	}
 	const numDsClients = readStrictVarUint(u8, state);
-	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return false;
+	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return { ok: false };
 	/** @type {Set<number> | null} */
 	const seenDsClients = numDsClients > 1 ? new Set() : null;
 	for (let c = 0; c < numDsClients; c++) {
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenDsClients?.has(client)) return false;
+		if (client < 0 || seenDsClients?.has(client)) return { ok: false };
 		seenDsClients?.add(client);
 		const numDels = readStrictVarUint(u8, state);
-		if (numDels < 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return false;
+		if (numDels < 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return { ok: false };
 		let prevEnd = 0;
 		for (let i = 0; i < numDels; i++) {
 			const dClock = readStrictVarUint(u8, state);
 			const dLen = readStrictVarUint(u8, state);
-			if (dClock < prevEnd || dLen <= 0 || !Number.isSafeInteger(dClock + dLen)) return false;
+			if (dClock < prevEnd || dLen <= 0 || !Number.isSafeInteger(dClock + dLen)) return { ok: false };
 			prevEnd = dClock + dLen;
 		}
 	}
-	return state.pos === u8.length;
+	if (state.pos !== u8.length) return { ok: false };
+	return { ok: true, newRoots };
 }
 
 /**
@@ -1233,7 +1330,7 @@ function readTextAnchor(u8, state, doc) {
  * @param {Y.Doc} doc
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc, rankCacheHolder = null) {
+function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = false) {
 	// Exactly one client section and one struct, with no pending retry work.
 	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
 	const state = { pos: 2 };
@@ -1249,6 +1346,13 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null) {
 	const hasRight = (info & 64) !== 0;
 	const right = hasRight ? readTextAnchor(u8, state, doc) : null;
 	if (hasRight && (right === null || (hasLeft && left.parent !== right.parent))) return 0;
+	if (checkConflict) {
+		const adjacent = hasLeft
+			? ((hasRight && left.item === right.item && left.clock + 1 === right.clock) ||
+				(left.clock === left.item.id.clock + left.item.length - 1 && left.item.right === (hasRight ? right.item : null)))
+			: (right.clock === right.item.id.clock && right.item.left === null);
+		if (!adjacent) return 0;
+	}
 	const parent = left ? left.parent : right.parent;
 	if (isTypeOrAncestorDeleted(parent)) return 0;
 	if (!isValidDocYataAnchors(doc, left ? left.item : null, left ? left.clock : -1, right ? right.item : null, right ? right.clock : -1, rankCacheHolder)) {
@@ -1297,14 +1401,22 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null) {
  *   numDeleteRanges: number
  * }}
  */
-function analyzeUpdate(u8, doc, rankCacheHolder = null) {
+function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
-	const textMinGrowth = isAnchoredTextInsert(u8, doc, rankCacheHolder);
+	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
+	const checkSamePos = Number.isFinite(maxSamePos);
+	const textMinGrowth = isAnchoredTextInsert(u8, doc, rankCacheHolder, checkSamePos);
 	if (textMinGrowth > 0) {
 		return textMinGrowth === 1 ? TEXT_INSERT_ANALYSIS : { ...TEXT_INSERT_ANALYSIS, minGrowthBytes: textMinGrowth };
 	}
-	if (!scanUpdateV1(u8)) return INVALID_UPDATE_ANALYSIS;
+	const scan = scanUpdateV1(u8, limits ? { ...limits, doc } : undefined);
+	if (!scan.ok) {
+		if (scan.refusalCode) {
+			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: scan.refusalCode, limit: scan.limit, actual: scan.actual };
+		}
+		return INVALID_UPDATE_ANALYSIS;
+	}
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -1369,6 +1481,27 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 	const countedNewClients = new Set();
 	/** @type {Map<any, Set<string>>} */
 	const seenKeyedByParent = new Map();
+	/** @type {Map<string, number> | null} */
+	let frameAnchorCounts = null;
+	/** @type {Map<any, number> | null} */
+	let parentIds = null;
+	let nextParentId = 1;
+	let frameConflictSteps = 0;
+	const maxConflictSteps = checkSamePos ? maxSamePos * 64 : Infinity;
+	/** @type {{ code: 'UPDATE_TOO_COMPLEX', limit: number, actual: number } | null} */
+	let complexityRefusal = null;
+
+	/** @param {string | Y.AbstractType} parentKey */
+	function anchorParentTag(parentKey) {
+		if (typeof parentKey === 'string') return parentKey;
+		if (parentIds === null) parentIds = new Map();
+		let id = parentIds.get(parentKey);
+		if (id === undefined) {
+			id = nextParentId++;
+			parentIds.set(parentKey, id);
+		}
+		return 'o:' + id;
+	}
 
 	/** @param {number} client */
 	function vGetState(client, stateMap = virtualState) {
@@ -1697,6 +1830,85 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 								if (!vCheckYataAnchors(effOrigin, stackHead.rightOrigin, addedMap)) {
 									return { ok: false, restByClient };
 								}
+								if (checkSamePos && !stackHead.isDeletedContent) {
+									const pTag = anchorParentTag(res.resolvedParent.parentKey);
+									const subTag = res.resolvedParent.parentSub !== null ? '\0' + res.resolvedParent.parentSub : '';
+									const oTag = effOrigin !== null ? effOrigin.client + ':' + effOrigin.clock : '';
+									const rTag = stackHead.rightOrigin !== null ? stackHead.rightOrigin.client + ':' + stackHead.rightOrigin.clock : '';
+									const slotKey = pTag + subTag + '|' + oTag + '>' + rTag;
+									if (frameAnchorCounts === null) frameAnchorCounts = new Map();
+									const slotCount = (frameAnchorCounts.get(slotKey) ?? 0) + 1;
+									frameAnchorCounts.set(slotKey, slotCount);
+									if (slotCount > maxSamePos) {
+										complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: slotCount };
+										return { ok: false, restByClient };
+									}
+									const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
+									if (liveType !== null) {
+										const oDoc = effOrigin !== null ? getDocItem(doc, effOrigin) : null;
+										const rDoc = stackHead.rightOrigin !== null ? getDocItem(doc, stackHead.rightOrigin) : null;
+										const sub = res.resolvedParent.parentSub;
+										if (sub === null) {
+											const isAdjacent = oDoc !== null
+												? ((rDoc === oDoc && stackHead.rightOrigin !== null && effOrigin.clock + 1 === stackHead.rightOrigin.clock) ||
+													(effOrigin.clock === oDoc.id.clock + oDoc.length - 1 && oDoc.right === rDoc))
+												: (rDoc === null ? liveType._start === null : (rDoc.left === null && stackHead.rightOrigin.clock === rDoc.id.clock));
+											if (!isAdjacent) {
+												// Walk the exact conflict window Yjs Item.integrate() scans:
+												// count siblings sharing `effOrigin` and total conflict steps.
+												let cur = oDoc !== null ? oDoc.right : liveType._start;
+												let sameOrigin = 0;
+												while (cur !== null && cur !== rDoc) {
+													if (++frameConflictSteps > maxConflictSteps) {
+														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
+														return { ok: false, restByClient };
+													}
+													if (sameId(cur.origin, effOrigin)) {
+														sameOrigin++;
+														if (sameOrigin + slotCount > maxSamePos) {
+															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + slotCount };
+															return { ok: false, restByClient };
+														}
+													}
+													cur = cur.right;
+												}
+											}
+										} else {
+											const mapTail = liveType._map.get(sub) ?? null;
+											const isAdjacent = (oDoc === null && mapTail === null) || (oDoc !== null && oDoc === mapTail && rDoc === null);
+											if (!isAdjacent && mapTail !== null) {
+												let cur;
+												if (oDoc !== null) {
+													cur = oDoc.right;
+												} else {
+													cur = mapTail;
+													while (cur.left !== null) {
+														if (++frameConflictSteps > maxConflictSteps) {
+															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
+															return { ok: false, restByClient };
+														}
+														cur = cur.left;
+													}
+												}
+												let sameOrigin = 0;
+												while (cur !== null && cur !== rDoc) {
+													if (++frameConflictSteps > maxConflictSteps) {
+														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: frameConflictSteps };
+														return { ok: false, restByClient };
+													}
+													if (sameId(cur.origin, effOrigin)) {
+														sameOrigin++;
+														if (sameOrigin + slotCount > maxSamePos) {
+															complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + slotCount };
+															return { ok: false, restByClient };
+														}
+													}
+													cur = cur.right;
+												}
+											}
+										}
+									}
+								}
 							}
 							if (
 								res.resolvedParent !== null &&
@@ -1820,7 +2032,12 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 	}
 
 	const pass1 = simulateIntegrate(incomingByClient);
-	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
+	if (!pass1.ok) {
+		if (complexityRefusal !== null) {
+			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
+		}
+		return INVALID_UPDATE_ANALYSIS;
+	}
 
 	// Whether applying this update would touch the retained pending buffers
 	// or move past their charge (pendingChargeOf): a pending delete range
@@ -1900,6 +2117,9 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 			}
 			if (retry) {
 				if (!simulateIntegrate(retryByClient, virtualState, virtualAdded, false).ok) {
+					if (complexityRefusal !== null) {
+						return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
+					}
 					return INVALID_UPDATE_ANALYSIS;
 				}
 			} else {
@@ -1907,6 +2127,9 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 				const dryAdded = new Map();
 				for (const [c, list] of virtualAdded) dryAdded.set(c, list.slice());
 				if (!simulateIntegrate(retryByClient, dryState, dryAdded, false).ok) {
+					if (complexityRefusal !== null) {
+						return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
+					}
 					return INVALID_UPDATE_ANALYSIS;
 				}
 				// Yjs will NOT retry pendingStructs when retry is false, but
@@ -1997,13 +2220,9 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null) {
 		cascadeItems,
 		numStructs: decoded.structs.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
-		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0
+		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
+		newRoots: scan.newRoots ?? null
 	};
-}
-
-/** @param {Uint8Array} u8 @param {Y.Doc} doc */
-function isValidUpdate(u8, doc) {
-	return analyzeUpdate(u8, doc).valid;
 }
 
 /**
@@ -2103,6 +2322,21 @@ function checkByteCeiling(v, label, min = 1) {
 }
 
 /**
+ * Validate a positive-integer ceiling option that also allows `Infinity` as an
+ * explicit opt-out.
+ * @param {any} v @param {string} label
+ * @returns {number | undefined}
+ */
+function checkPositiveCapOrInfinity(v, label) {
+	if (v === undefined) return undefined;
+	if (v === Infinity) return Infinity;
+	if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) {
+		throw new Error('crdt: ' + label + ' must be a positive safe integer or Infinity');
+	}
+	return v;
+}
+
+/**
  * Validate per-call update options and return the normalized origin class.
  * @param {any} options
  * @returns {'client' | 'cluster'}
@@ -2180,6 +2414,9 @@ export function createCrdtAuthority(options = {}) {
 	const maxDocumentBytes = checkByteCeiling(options.maxDocumentBytes, 'maxDocumentBytes', EMPTY_DOC_ENCODED_BYTES) ?? DEFAULT_MAX_DOCUMENT_BYTES;
 	const maxUpdateBytes = checkByteCeiling(options.maxUpdateBytes, 'maxUpdateBytes', 1) ?? Math.min(DEFAULT_MAX_UPDATE_BYTES, maxDocumentBytes);
 	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes;
+	const maxRootTypes = checkPositiveCapOrInfinity(options.maxRootTypes, 'maxRootTypes') ?? DEFAULT_MAX_ROOT_TYPES;
+	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;
+	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? DEFAULT_MAX_UPDATE_STRUCTS;
 	const persistOnEmpty = options.persistOnEmpty !== false;
 	const gc = options.gc !== false;
 	const onError = options.onError;
@@ -2574,6 +2811,7 @@ export function createCrdtAuthority(options = {}) {
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			parentRankCache: null,
+			knownRootTypes: new Set(),
 			refs: 0,
 			loading: null,
 			loaded: false,
@@ -2627,7 +2865,24 @@ export function createCrdtAuthority(options = {}) {
 						);
 					}
 					const bytes = norm.bytes;
-					if (bytes.length === 0 || !isValidUpdate(bytes, rec.doc)) {
+					if (bytes.length === 0) {
+						throw new CrdtAuthorityError(
+							'MALFORMED_UPDATE',
+							'crdt: persist.load returned malformed CRDT bytes'
+						);
+					}
+					const loadAnalysis = analyzeUpdate(bytes, rec.doc, rec, {
+						knownRoots: rec.knownRootTypes,
+						maxRootTypes
+					});
+					if (!loadAnalysis.valid) {
+						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
+							throw new CrdtAuthorityError(
+								'ROOT_TYPES_LIMIT_EXCEEDED',
+								'crdt: persist.load document exceeds maxRootTypes',
+								{ limit: loadAnalysis.limit, actual: loadAnalysis.actual }
+							);
+						}
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
 							'crdt: persist.load returned malformed CRDT bytes'
@@ -2641,6 +2896,17 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
+					if (rec.doc.share.size > maxRootTypes) {
+						throw new CrdtAuthorityError(
+							'ROOT_TYPES_LIMIT_EXCEEDED',
+							'crdt: persist.load document exceeds maxRootTypes',
+							{ limit: maxRootTypes, actual: rec.doc.share.size }
+						);
+					}
+					if (loadAnalysis.newRoots) {
+						for (const name of loadAnalysis.newRoots) rec.knownRootTypes.add(name);
+					}
+					for (const name of rec.doc.share.keys()) rec.knownRootTypes.add(name);
 					const loaded = measureDocument(rec.doc);
 					if (loaded.totalBytes > maxDocumentBytes) {
 						throw new CrdtAuthorityError(
@@ -2909,7 +3175,10 @@ export function createCrdtAuthority(options = {}) {
 	 * @param {TopicRecord} rec
 	 * @param {Uint8Array | null} [encoded]
 	 */
-	function recordAdmission(topic, rec, encoded = null) {
+	function recordAdmission(topic, rec, encoded = null, newRoots = null) {
+		if (newRoots) {
+			for (const name of newRoots) rec.knownRootTypes.add(name);
+		}
 		rec.cachedEncoded = null;
 		rec.parentRankCache = null;
 		rec.dirty = true;
@@ -2965,8 +3234,24 @@ export function createCrdtAuthority(options = {}) {
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const analysis = analyzeUpdate(u8, rec.doc, rec);
+		const analysis = analyzeUpdate(u8, rec.doc, rec, {
+			knownRoots: rec.knownRootTypes,
+			maxRootTypes,
+			maxSamePositionInserts,
+			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity
+		});
 		if (!analysis.valid) {
+			if (analysis.refusalCode) {
+				return {
+					ok: false,
+					applied: false,
+					bytes: null,
+					code: analysis.refusalCode,
+					limit: analysis.limit,
+					actual: analysis.actual,
+					documentBytes: reportedBytes
+				};
+			}
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
 		if (analysis.noop) {
@@ -3064,7 +3349,7 @@ export function createCrdtAuthority(options = {}) {
 					rec.docBytesBound += expansion;
 					rec.docBytesExact = false;
 				}
-				recordAdmission(topic, rec);
+				recordAdmission(topic, rec, null, analysis.newRoots);
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
 			// O(frame) sound lower-bound refusal for non-delete inserts once exact
@@ -3109,7 +3394,7 @@ export function createCrdtAuthority(options = {}) {
 					rec.pendingChargeBytes = preview.charge;
 					rec.docBytesBound = effectiveBase + preview.charge;
 					rec.docBytesExact = false;
-					recordAdmission(topic, rec);
+					recordAdmission(topic, rec, null, analysis.newRoots);
 					return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
 				if (effectiveBase !== null) {
@@ -3199,7 +3484,7 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytesExact = true;
 			if (next.pendingBytes) measurePendingBase(rec, next.integratedBytes);
 			else rec.pendingBaseBytesBound = null;
-			recordAdmission(topic, rec, next.encoded);
+			recordAdmission(topic, rec, next.encoded, analysis.newRoots);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
 			if (!committed) {

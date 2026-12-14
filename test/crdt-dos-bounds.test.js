@@ -1,0 +1,313 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { createCrdtAuthority, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
+
+/** @param {Y.Doc} doc @param {() => void} fn */
+function captureUpdate(doc, fn) {
+	let out = null;
+	const onUpdate = (u) => { out = u; };
+	doc.on('update', onUpdate);
+	doc.transact(fn);
+	doc.off('update', onUpdate);
+	return out;
+}
+
+/** Build one Yjs update containing `count` distinct root types starting at `offset`. */
+function buildRootTypesUpdate(count, offset = 0, clientID = 100) {
+	const doc = new Y.Doc();
+	doc.clientID = clientID;
+	doc.transact(() => {
+		for (let i = 0; i < count; i++) {
+			doc.getText('r-' + (offset + i)).insert(0, 'a');
+		}
+	});
+	const bytes = Y.encodeStateAsUpdate(doc);
+	doc.destroy();
+	return bytes;
+}
+
+/** Build one Yjs update containing `count` concurrent inserts at the same empty root position. */
+function buildSamePositionBomb(count, startClientId = 1, rootName = 't') {
+	const updates = [];
+	for (let i = 0; i < count; i++) {
+		const peer = new Y.Doc();
+		peer.clientID = startClientId + i;
+		peer.getText(rootName).insert(0, 'x');
+		updates.push(Y.encodeStateAsUpdate(peer));
+		peer.destroy();
+	}
+	return Y.mergeUpdates(updates);
+}
+
+describe('CRDT authority root-type and same-position insert DoS bounds', () => {
+	it('exposes feature flags and validates maxRootTypes, maxSamePositionInserts, and maxUpdateStructs options', () => {
+		expect(features).toMatchObject({
+			documentBudget: true,
+			rootTypesLimit: true,
+			samePositionInsertLimit: true
+		});
+
+		for (const opt of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs']) {
+			expect(() => createCrdtAuthority({ [opt]: 0 })).toThrow(/positive safe integer or Infinity/);
+			expect(() => createCrdtAuthority({ [opt]: -5 })).toThrow(/positive safe integer or Infinity/);
+			expect(() => createCrdtAuthority({ [opt]: 1.5 })).toThrow(/positive safe integer or Infinity/);
+			expect(() => createCrdtAuthority({ [opt]: Number.NaN })).toThrow(/positive safe integer or Infinity/);
+			const a = createCrdtAuthority({ [opt]: Infinity });
+			a.destroy();
+		}
+	});
+
+	it('enforces default maxRootTypes (1024), refuses atomically without polluting known roots, and supports opt-out', async () => {
+		const auth = createCrdtAuthority({ maxUpdateBytes: 1024 * 1024, maxDocumentBytes: 2 * 1024 * 1024 });
+		await auth.acquire('doc');
+		try {
+			const atCap = buildRootTypesUpdate(1024, 0, 1);
+			expect(auth.admitUpdate('doc', atCap)).toMatchObject({ ok: true, applied: true });
+
+			// Duplicate arrival of already-known roots stays DUPLICATE, not ROOT_TYPES_LIMIT_EXCEEDED.
+			expect(auth.admitUpdate('doc', atCap)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+
+			// One additional root type pushes total to 1025 -> refused with typed code and zero mutation.
+			const overCap = buildRootTypesUpdate(1, 1024, 2);
+			expect(auth.admitUpdate('doc', overCap)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 1024,
+				actual: 1025
+			});
+
+			// Huge single-frame root-type bomb is refused quickly without mutating replica state.
+			const bomb = buildRootTypesUpdate(5000, 2000, 3);
+			const t0 = performance.now();
+			const bombRes = auth.admitUpdate('doc', bomb, { source: 'cluster' });
+			const elapsedMs = performance.now() - t0;
+			expect(bombRes).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 1024
+			});
+			expect(elapsedMs).toBeLessThan(200);
+
+			// Existing root type edits continue to succeed cleanly.
+			const peer = new Y.Doc();
+			peer.clientID = 4;
+			Y.applyUpdate(peer, atCap);
+			const existingRootEdit = captureUpdate(peer, () => { peer.getText('r-0').insert(1, 'b'); });
+			peer.destroy();
+			expect(auth.admitUpdate('doc', existingRootEdit)).toMatchObject({ ok: true, applied: true });
+		} finally {
+			auth.destroy();
+		}
+
+		// Explicit opt-out via Infinity admits > 1024 root types.
+		const unbounded = createCrdtAuthority({
+			maxRootTypes: Infinity,
+			maxUpdateBytes: 1024 * 1024,
+			maxDocumentBytes: 2 * 1024 * 1024
+		});
+		await unbounded.acquire('doc');
+		try {
+			const many = buildRootTypesUpdate(1100, 0, 10);
+			expect(unbounded.admitUpdate('doc', many)).toMatchObject({ ok: true, applied: true });
+		} finally {
+			unbounded.destroy();
+		}
+	});
+
+	it('counts parked pending root types against maxRootTypes and rejects oversized persist.load snapshots', async () => {
+		const auth = createCrdtAuthority({ maxRootTypes: 4 });
+		await auth.acquire('doc');
+		try {
+			// Create 4 parked root types (clock gap: skip clock 0 for each client).
+			for (let i = 0; i < 4; i++) {
+				const peer = new Y.Doc();
+				peer.clientID = 50 + i;
+				peer.getText('seed').insert(0, 'a');
+				const parked = captureUpdate(peer, () => { peer.getText('p-' + i).insert(0, 'b'); });
+				peer.destroy();
+				expect(auth.admitUpdate('doc', parked)).toMatchObject({ ok: true, applied: true });
+			}
+			// 5th parked root type exceeds maxRootTypes: 4.
+			const peer5 = new Y.Doc();
+			peer5.clientID = 99;
+			peer5.getText('seed').insert(0, 'a');
+			const parked5 = captureUpdate(peer5, () => { peer5.getText('p-4').insert(0, 'b'); });
+			peer5.destroy();
+			expect(auth.admitUpdate('doc', parked5)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 4,
+				actual: 5
+			});
+		} finally {
+			auth.destroy();
+		}
+
+		// persist.load exceeding maxRootTypes throws CrdtAuthorityError('ROOT_TYPES_LIMIT_EXCEEDED').
+		const snap = buildRootTypesUpdate(10, 0, 20);
+		const loader = createCrdtAuthority({
+			maxRootTypes: 5,
+			persist: { load: async () => snap }
+		});
+		try {
+			await expect(loader.acquire('doc')).rejects.toMatchObject({
+				name: 'CrdtAuthorityError',
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 5
+			});
+			try {
+				await loader.acquire('doc');
+			} catch (err) {
+				expect(err).toBeInstanceOf(CrdtAuthorityError);
+			}
+		} finally {
+			loader.destroy();
+		}
+	});
+
+	it('refuses single-frame and multi-frame same-position concurrent insert bombs (including anchored text and Y.Map)', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 32, maxUpdateBytes: 1024 * 1024 });
+		await auth.acquire('doc');
+		try {
+			// Single-frame bomb: 500 concurrent inserts at root 't' origin=null.
+			const singleBomb = buildSamePositionBomb(500, 1, 't');
+			const t0 = performance.now();
+			const res = auth.admitUpdate('doc', singleBomb);
+			expect(res).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 32 });
+			expect(performance.now() - t0).toBeLessThan(200);
+			// Replica remains untouched after refusal.
+			expect(auth.documentBytes('doc')).toBe(2);
+
+			// Multi-frame bomb: 32 separate frames succeed, 33rd is refused.
+			for (let i = 0; i < 32; i++) {
+				const peer = new Y.Doc();
+				peer.clientID = 1000 + i;
+				peer.getText('t').insert(0, 'a');
+				const u = Y.encodeStateAsUpdate(peer);
+				peer.destroy();
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			const peer33 = new Y.Doc();
+			peer33.clientID = 2000;
+			peer33.getText('t').insert(0, 'a');
+			const u33 = Y.encodeStateAsUpdate(peer33);
+			peer33.destroy();
+			expect(auth.admitUpdate('doc', u33)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 32,
+				actual: 33
+			});
+
+			// Multi-frame anchored single-item text insert bomb (exercises isAnchoredTextInsert fallback).
+			const seedDoc = new Y.Doc();
+			seedDoc.clientID = 1;
+			seedDoc.getText('anchored').insert(0, 'X');
+			const seedBytes = Y.encodeStateAsUpdate(seedDoc);
+			seedDoc.destroy();
+			expect(auth.admitUpdate('doc', seedBytes)).toMatchObject({ ok: true, applied: true });
+			for (let i = 0; i < 32; i++) {
+				const peer = new Y.Doc();
+				peer.clientID = 3000 + i;
+				Y.applyUpdate(peer, seedBytes);
+				const u = captureUpdate(peer, () => { peer.getText('anchored').insert(1, 'z'); });
+				peer.destroy();
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			const anchoredOver = new Y.Doc();
+			anchoredOver.clientID = 4000;
+			Y.applyUpdate(anchoredOver, seedBytes);
+			const uAnchoredOver = captureUpdate(anchoredOver, () => { anchoredOver.getText('anchored').insert(1, 'z'); });
+			anchoredOver.destroy();
+			expect(auth.admitUpdate('doc', uAnchoredOver)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 32,
+				actual: 33
+			});
+
+			// Y.Map same-key concurrent bomb: 32 succeed, 33rd refused.
+			for (let i = 0; i < 32; i++) {
+				const peer = new Y.Doc();
+				peer.clientID = 5000 + i;
+				peer.getMap('m').set('k', i);
+				const u = Y.encodeStateAsUpdate(peer);
+				peer.destroy();
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			const mapOver = new Y.Doc();
+			mapOver.clientID = 6000;
+			mapOver.getMap('m').set('k', 999);
+			const uMapOver = Y.encodeStateAsUpdate(mapOver);
+			mapOver.destroy();
+			expect(auth.admitUpdate('doc', uMapOver)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 32,
+				actual: 33
+			});
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('allows legitimate sequential appends, prepends, middle inserts, and explicit opt-out without false positives', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 16 });
+		await auth.acquire('doc');
+		try {
+			const editor = new Y.Doc();
+			editor.clientID = 77;
+			const text = editor.getText('body');
+			// 100 sequential appends, 100 sequential prepends, 50 middle inserts (all > 16!).
+			for (let i = 0; i < 100; i++) {
+				const u = captureUpdate(editor, () => { text.insert(text.length, 'a'); });
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			for (let i = 0; i < 100; i++) {
+				const u = captureUpdate(editor, () => { text.insert(0, 'p'); });
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			for (let i = 0; i < 50; i++) {
+				const u = captureUpdate(editor, () => { text.insert(Math.floor(text.length / 2), 'm'); });
+				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			}
+			editor.destroy();
+		} finally {
+			auth.destroy();
+		}
+
+		// maxUpdateStructs applies to client source and is bypassed for cluster source or Infinity opt-out.
+		const structCapped = createCrdtAuthority({ maxUpdateStructs: 10, maxSamePositionInserts: Infinity });
+		await structCapped.acquire('doc');
+		try {
+			const big = buildSamePositionBomb(12, 10, 's');
+			expect(structCapped.admitUpdate('doc', big)).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'UPDATE_TOO_COMPLEX',
+				limit: 10
+			});
+			expect(structCapped.admitUpdate('doc', big, { source: 'cluster' })).toMatchObject({
+				ok: true,
+				applied: true
+			});
+		} finally {
+			structCapped.destroy();
+		}
+	});
+
+	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
+		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+		expect(pkg.files).toContain('!docs/prereleases.md');
+		expect(pkg.files).toContain('!docs/early-prereleases.md');
+		expect(pkg.files).toContain('scripts/doctor.js');
+		expect(pkg.files).toContain('scripts/preflight.js');
+	});
+});

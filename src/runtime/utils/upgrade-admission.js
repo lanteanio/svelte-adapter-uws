@@ -103,6 +103,7 @@ export function createUpgradeAdmission(opts) {
 	let inFlight = 0;
 	let saturated = false;
 	let recoveries = 0;
+	/** @type {((inFlight: number, saturated: boolean, recoveries: number) => void) | null} */
 	let flightObserver = null;
 	function notifyFlight() {
 		if (flightObserver !== null) flightObserver(inFlight, saturated, recoveries);
@@ -531,7 +532,8 @@ export function createWaitingRoomRequest(req) {
 	const pathname = typeof req?.getUrl === 'function' ? String(req.getUrl() || '/') : '/';
 	const query = typeof req?.getQuery === 'function' ? String(req.getQuery() || '') : '';
 	const snapshot = Object.create(null);
-	if (typeof req?.forEach === 'function') collectRequestHeaders(req, snapshot);
+	if (typeof req?.forEach === 'function') collectRequestHeaders(/** @type {any} */ (req), snapshot);
+	/** @param {string} name */
 	const get = (name) => {
 		if (typeof name !== 'string' || !/^[a-z0-9-]+$/i.test(name)) return null;
 		const key = name.toLowerCase();
@@ -578,7 +580,7 @@ function applyWaitingRoomDocumentLanguage(body, lang, dir) {
  * @returns {{ body: string, lang: string, dir: 'ltr' | 'rtl' | 'auto', headers: Array<[string, string]>, varyAcceptLanguage: true }}
  */
 function normalizeWaitingRoomRendererResult(value, options = {}) {
-	if (!value || typeof value !== 'object' || typeof value.then === 'function') {
+	if (!value || typeof value !== 'object' || typeof /** @type {any} */ (value).then === 'function') {
 		throw new TypeError('waiting-room renderer must synchronously return { body, lang, dir, headers? }.');
 	}
 	const result = /** @type {Record<string, unknown>} */ (value);
@@ -604,6 +606,7 @@ function normalizeWaitingRoomRendererResult(value, options = {}) {
 	) {
 		throw new TypeError('waiting-room renderer result.headers must be a string record.');
 	}
+	/** @type {Array<[string, string]>} */
 	const headers = [];
 	for (const [rawName, rawValue] of Object.entries(result.headers || {})) {
 		const name = rawName.toLowerCase();
@@ -975,14 +978,14 @@ function waitingRoomTemplateValues(ctx) {
 export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	const ua = upgradeAdmission;
 	const wr = ua && ua.waitingRoom;
-	if (!(ua && (ua.maxConcurrent > 0 || ua.maxConnections > 0 || ua.perTickBudget > 0) && wr !== false)) return null;
+	if (!(ua && ((ua.maxConcurrent ?? 0) > 0 || (ua.maxConnections ?? 0) > 0 || (ua.perTickBudget ?? 0) > 0) && wr !== false)) return null;
 
 	const cfg = (wr && typeof wr === 'object') ? wr : {};
 	const path = typeof cfg.path === 'string' ? cfg.path : '/__waiting-room';
 	const admitCheckPath = typeof cfg.admitCheckPath === 'string' ? cfg.admitCheckPath : '/__admit-check';
-	const pollIntervalMs = Number.isFinite(cfg.pollIntervalMs) && cfg.pollIntervalMs > 0
+	const pollIntervalMs = typeof cfg.pollIntervalMs === 'number' && Number.isFinite(cfg.pollIntervalMs) && cfg.pollIntervalMs > 0
 		? Math.floor(cfg.pollIntervalMs) : 2000;
-	const retryAfterSeconds = Number.isFinite(cfg.retryAfterSeconds) && cfg.retryAfterSeconds > 0
+	const retryAfterSeconds = typeof cfg.retryAfterSeconds === 'number' && Number.isFinite(cfg.retryAfterSeconds) && cfg.retryAfterSeconds > 0
 		? Math.floor(cfg.retryAfterSeconds) : Math.max(1, Math.round(pollIntervalMs / 1000));
 	// Trimmed at the boundary: a whitespace-only value must behave like an
 	// absent one, not render a dangling-dash title or an empty identity line.
@@ -999,7 +1002,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	// cannot survive the build-time options serialization, so the documented
 	// option is a string.
 	const templateStr = typeof cfg.template === 'string' ? cfg.template : null;
-	const templateFn = typeof cfg.template === 'function' ? cfg.template : null;
+	const templateFn = typeof cfg.template === 'function' ? /** @type {(ctx: any) => string} */ (cfg.template) : null;
 	const compiledTemplate = templateStr !== null
 		? compileAccessibleWaitingRoomTemplate(templateStr)
 		: null;
@@ -1016,9 +1019,11 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	let rendererFailureReported = false;
 	// First-render document-validation memos: the parse5 accessibility walk
 	// runs once per surface, not per request.
+	/** @type {{ lang: string, dir: 'ltr' | 'rtl' | 'auto' } | null} */
 	let templateFnDocument = null;
 	let rendererDocumentValidated = false;
 
+	/** @param {number | undefined} queueDepth */
 	const renderContext = (queueDepth) => {
 		const normalizedDepth = Math.max(0, Math.floor(Number(queueDepth) || 0));
 		return {
@@ -1041,11 +1046,12 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		: null;
 	assertAccessibleWaitingDocument(buildWaitingRoomPage(renderContext(0)), 'built-in waiting-room page');
 
+	/** @param {any} ctx @param {boolean} [varyAcceptLanguage] */
 	const builtInResponse = (ctx, varyAcceptLanguage = false) => ({
 		body: buildWaitingRoomPage(ctx),
 		lang: 'en',
 		dir: 'ltr',
-		headers: [],
+		headers: /** @type {Array<[string, string]>} */ ([]),
 		varyAcceptLanguage
 	});
 
@@ -1117,7 +1123,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		 */
 		renderResponse(queueDepth, request) {
 			const ctx = renderContext(queueDepth);
-			if (compiledTemplate) {
+			if (compiledTemplate && templateDocument) {
 				return {
 					body: compiledTemplate(waitingRoomTemplateValues(ctx)),
 					lang: templateDocument.lang,

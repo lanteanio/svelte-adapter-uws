@@ -30,11 +30,11 @@ export function assertAccessibleWaitingDocument(document, source = 'waiting-room
 	}
 
 	const parsed = parse(document, { sourceCodeLocationInfo: true });
-	const children = parsed.childNodes || [];
+	const children = /** @type {any[]} */ (parsed.childNodes || []);
 	const doctype = children.find((node) => node.nodeName === '#documentType' && node.name === 'html');
 	const html = children.find((node) => node.tagName === 'html');
-	const head = html?.childNodes?.find((node) => node.tagName === 'head');
-	const body = html?.childNodes?.find((node) => node.tagName === 'body');
+	const head = html?.childNodes?.find((/** @type {any} */ node) => node.tagName === 'head');
+	const body = html?.childNodes?.find((/** @type {any} */ node) => node.tagName === 'body');
 	const missing = [];
 	if (!doctype?.sourceCodeLocation) missing.push('<!doctype html>');
 	if (!html?.sourceCodeLocation?.startTag) missing.push('an explicit <html> root');
@@ -59,7 +59,7 @@ export function assertAccessibleWaitingDocument(document, source = 'waiting-room
 		missing.push('html[dir="ltr"|"rtl"|"auto"]');
 	}
 
-	const title = head?.childNodes?.find((node) => node.tagName === 'title');
+	const title = head?.childNodes?.find((/** @type {any} */ node) => node.tagName === 'title');
 	if (!title?.sourceCodeLocation?.startTag || renderedText(title) === '') {
 		missing.push('a non-empty <title>');
 	}
@@ -102,7 +102,7 @@ export function assertAccessibleWaitingDocument(document, source = 'waiting-room
 
 /** @param {any} node */
 function attributesOf(node) {
-	return new Map((node?.attrs || []).map((attribute) => [
+	return new Map((node?.attrs || []).map((/** @type {any} */ attribute) => [
 		String(attribute.name).toLowerCase(),
 		String(attribute.value)
 	]));

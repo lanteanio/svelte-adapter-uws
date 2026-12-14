@@ -470,7 +470,7 @@ remove the direct dependency from a 0.5 app unless you select your own build.
 
 Read the [0.5 to 0.6 upgrade guide](./docs/migrations/0.5-to-0.6.md)
 for changes to defaults and application code. For individual builds,
-see the [0.6 prerelease history](./docs/prereleases.md).
+see the [0.6 prerelease history](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/prereleases.md).
 
 ## [0.5.12] - 2026-10-23
 
