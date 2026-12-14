@@ -59,6 +59,7 @@ import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSIO
 import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
 /** The keys createCursor reads; anything else draws one unknown-key warning. */
@@ -536,6 +537,35 @@ export function createCursor(options = {}) {
 	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
+	const settleQueue = minMove > 0
+		? createFixedDelayQueue(settleMs, (entry, meta) => {
+			const e = meta.topicMap.get(meta.key);
+			if (e !== entry) return;
+			e.settleTimer = null;
+			const p = finitePosition(e.data);
+			if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+				e.lastBroadcast = monotonicNow();
+				try {
+					broadcast(meta.topic, meta.key, e.data, meta.platform);
+					e.lastSentPos = p;
+				} catch { /* A failed ephemeral frame must not terminate the process. */ }
+			}
+		})
+		: null;
+	const trailingQueue = createDeadlineQueue((entry, meta) => {
+		const e = meta.topicMap.get(meta.key);
+		if (e !== entry) return;
+		e.lastBroadcast = monotonicNow();
+		e.timer = null;
+		// Record the position actually broadcast (the latest stored
+		// data, which may be newer than this call's), never a dropped or
+		// failed one.
+		const p = minMove > 0 ? finitePosition(e.data) : null;
+		try {
+			broadcast(meta.topic, meta.key, e.data, meta.platform);
+			if (p) e.lastSentPos = p;
+		} catch { /* A failed ephemeral frame must not terminate the process. */ }
+	});
 
 	/**
 	 * Per-topic aggregate flush state.
@@ -1220,8 +1250,8 @@ export function createCursor(options = {}) {
 		const platform = roomPlatforms.get(topic);
 		forgetRoom(topic);
 		for (const [key, entry] of entries) {
-			if (entry.timer) clearTimer(entry.timer);
-			if (entry.settleTimer) clearTimer(entry.settleTimer);
+			if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
+			if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
 			entry.memberships.delete(topic);
 			publishRemoval(topic, key, platform);
 		}
@@ -1315,8 +1345,8 @@ export function createCursor(options = {}) {
 
 			const entry = topicMap.get(state.key);
 			if (entry) {
-				if (entry.timer) clearTimer(entry.timer);
-				if (entry.settleTimer) clearTimer(entry.settleTimer);
+				if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
+				if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
 				topicMap.delete(state.key);
 				if (topicMap.size === 0) {
 					forgetRoom(topic);
@@ -1415,7 +1445,7 @@ export function createCursor(options = {}) {
 			if (minMove > 0) {
 				// Re-arm point for the debounced settle: clear any pending timer; a
 				// drop below re-arms it, a real broadcast leaves it cleared.
-				if (entry.settleTimer) { clearTimer(entry.settleTimer); entry.settleTimer = null; }
+				if (entry.settleTimer) { settleQueue.cancel(entry); entry.settleTimer = null; }
 				pos = finitePosition(data);
 				if (
 					pos && entry.lastSentPos &&
@@ -1430,20 +1460,8 @@ export function createCursor(options = {}) {
 					// position differs from the last broadcast, so an exact repeat
 					// (minMove: 1) stays dropped.
 					if (!entry.timer) {
-						const key = state.key;
-						entry.settleTimer = setTimer(() => {
-							const e = topicMap.get(key);
-							if (!e) return;
-							e.settleTimer = null;
-							const p = finitePosition(e.data);
-							if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
-								e.lastBroadcast = monotonicNow();
-								try {
-									broadcast(topic, key, e.data, platform);
-									e.lastSentPos = p;
-								} catch { /* A failed ephemeral frame must not terminate the process. */ }
-							}
-						}, settleMs);
+						entry.settleTimer = true;
+						settleQueue.schedule(entry, { topic, topicMap, key: state.key, platform });
 					}
 					return;
 				}
@@ -1456,7 +1474,7 @@ export function createCursor(options = {}) {
 			// Leading edge: broadcast immediately if throttle window passed
 			if (now - entry.lastBroadcast >= throttleMs) {
 				if (entry.timer) {
-					clearTimer(entry.timer);
+					trailingQueue.cancel(entry);
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
@@ -1467,22 +1485,13 @@ export function createCursor(options = {}) {
 
 			// Trailing edge: schedule a broadcast for the end of the window
 			if (!entry.timer) {
-				const key = state.key;
-				entry.timer = setTimer(() => {
-					const e = topicMap.get(key);
-					if (e) {
-						e.lastBroadcast = monotonicNow();
-						e.timer = null;
-						// Record the position actually broadcast (the latest stored
-						// data, which may be newer than this call's), never a dropped or
-						// failed one.
-						const p = minMove > 0 ? finitePosition(e.data) : null;
-						try {
-							broadcast(topic, key, e.data, platform);
-							if (p) e.lastSentPos = p;
-						} catch { /* A failed ephemeral frame must not terminate the process. */ }
-					}
-				}, throttleMs - (now - entry.lastBroadcast));
+				entry.timer = true;
+				trailingQueue.schedule(entry, throttleMs - (now - entry.lastBroadcast), {
+					topic,
+					topicMap,
+					key: state.key,
+					platform
+				});
 			}
 		},
 
@@ -1598,6 +1607,8 @@ export function createCursor(options = {}) {
 
 		clear() {
 			for (const topic of topics.keys()) removeRoom(topic);
+			trailingQueue.clear();
+			settleQueue?.clear();
 			if (rosterTimer !== null) { clearTimer(rosterTimer); rosterTimer = null; }
 			rosterSweep = null;
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }

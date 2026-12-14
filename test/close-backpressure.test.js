@@ -334,14 +334,15 @@ describe('guardCloseFrames backpressure deferral', () => {
 		expect(isClosePending(first.ws)).toBe(true);
 		expect(isClosePending(second.ws)).toBe(true);
 		expect(isClosePending(third.ws)).toBe(true);
-		expect(vi.getTimerCount()).toBe(3);
+		// All three share the same timeoutMs and therefore one shared deadline timer.
+		expect(vi.getTimerCount()).toBe(1);
 
 		clearPendingClose(first.ws);
 		expect(isClosePending(first.ws)).toBe(false);
 		expect(isClosePending(second.ws)).toBe(true);
 		expect(isClosePending(third.ws)).toBe(true);
 		expect(flushPendingClose(first.ws)).toBe(false);
-		expect(vi.getTimerCount()).toBe(2);
+		expect(vi.getTimerCount()).toBe(1);
 
 		second.ws._buffered = 0;
 		expect(flushPendingClose(second.ws)).toBe(true);

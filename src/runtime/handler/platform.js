@@ -20,6 +20,7 @@ import { BATCH_HOIST_CAP, FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, W
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
+import { createCoarseTimingWheel } from '../utils/timing-wheel.js';
 import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq, divergenceDiagnostics, pressureListeners, pressureSnapshot, publishRateListeners, recordSeen, recordStampedSeen, resumeBuffers, sharedTopics, sharedTopicPrefixes, registerSharedCodecPrefixes, matchSharedTopicPrefix, subscribeAuth, topicSeqs, topicSubscribers, wsConnections } from './state.js';
 import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
@@ -311,6 +312,16 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 	);
 }
 
+const requestTimeoutWheel = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });
+
+/**
+ * Cancel a pending `requestSocket` timeout handle.
+ * @param {any} handle
+ */
+export function cancelRequestTimer(handle) {
+	requestTimeoutWheel.cancel(handle);
+}
+
 function requestSocket(ws, event, data, options, topic) {
 	let userData;
 	try { userData = ws.getUserData(); }
@@ -336,9 +347,9 @@ function requestSocket(ws, event, data, options, topic) {
 	const ref = counters.nextRequestRef++;
 	const timeoutMs = (options && options.timeoutMs) || 5000;
 	return new Promise((resolve, reject) => {
-		const timer = setTimer(() => {
+		const timer = requestTimeoutWheel.schedule(timeoutMs, () => {
 			if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-		}, timeoutMs);
+		});
 		const entry = { resolve, reject, timer, status: 2, held: false };
 		pending.set(ref, entry);
 		const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
@@ -350,7 +361,7 @@ function requestSocket(ws, event, data, options, topic) {
 		try { entry.status = deliveryAuthorization.send(ws, payload, false, false, topic, null, entry); }
 		catch {
 			counters.closedWsAborts++;
-			clearTimer(timer);
+			cancelRequestTimer(timer);
 			pending.delete(ref);
 			reject(new Error(adapterErrorMessage(
 				ADAPTER_ERROR_IDS.REQUEST_CLOSED,

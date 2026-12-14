@@ -40,6 +40,7 @@ registerDerivedTopicPrefix(TOPIC_PREFIX);
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
+import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
@@ -777,6 +778,9 @@ export function createPresence(options = {}) {
 	 * @type {Map<object, { topic: string, key: string, platform: any }>}
 	 */
 	const heldMembers = new Map();
+	const holdQueue = graceMs > 0
+		? createFixedDelayQueue(graceMs, (existing, meta) => expireHeld(meta.topic, meta.key, existing, meta.platform), { unref: true })
+		: null;
 
 	/**
 	 * Sync-observer interest: Map<ws, Set<topic>>. A socket becomes an observer
@@ -1029,9 +1033,10 @@ export function createPresence(options = {}) {
 				// connection with the same key joins before the timer.
 				existing.count = 0;
 				const key = entry.key;
-				existing.held = setTimer(() => expireHeld(topic, key, existing, platform), graceMs);
-				if (existing.held && existing.held.unref) existing.held.unref();
-				heldMembers.set(existing, { topic, key, platform });
+				const meta = { topic, key, platform };
+				existing.held = true;
+				heldMembers.set(existing, meta);
+				holdQueue.schedule(existing, meta);
 			} else {
 				removeMember(topic, users, entry.key, existing, platform);
 			}
@@ -1083,7 +1088,7 @@ export function createPresence(options = {}) {
 	 */
 	function cancelHold(existing) {
 		if (!heldMembers.delete(existing)) return;
-		clearTimer(existing.held);
+		holdQueue?.cancel(existing);
 		existing.held = null;
 	}
 

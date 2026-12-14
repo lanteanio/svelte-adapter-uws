@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
-import { setTimer, clearTimer } from '../runtime.js';
+import { createFixedDelayQueue } from './timing-wheel.js';
 
 // What `ws.end(code, reason)` may put in a close frame, on every surface.
 //
@@ -207,6 +207,60 @@ function closeFrameWireBytes(code, sent) {
  * @param {CloseGuardConfig} cfg
  * @param {number | undefined} code
  * @param {string | Uint8Array | undefined} sent
+/** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */
+const closeDeadlineQueues = new Map();
+
+/**
+ * Drop an empty per-timeout queue so distinct test timeouts do not accumulate.
+ * @param {number} timeoutMs
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ */
+function releaseCloseDeadlineQueue(timeoutMs, queue) {
+	if (queue.size === 0 && closeDeadlineQueues.get(timeoutMs) === queue) {
+		closeDeadlineQueues.delete(timeoutMs);
+	}
+}
+
+/**
+ * Shared fixed-delay queue for all backpressure-deferred closes sharing a timeout.
+ * @param {number} timeoutMs
+ */
+function getCloseDeadlineQueue(timeoutMs) {
+	let queue = closeDeadlineQueues.get(timeoutMs);
+	if (queue !== undefined) return queue;
+	queue = createFixedDelayQueue(timeoutMs, (ws, entry) => {
+		if (pendingCloses.get(ws) !== entry) {
+			releaseCloseDeadlineQueue(timeoutMs, queue);
+			return;
+		}
+		pendingCloses.delete(ws);
+		pendingClosesState.count--;
+		entry.queue = null;
+		releaseCloseDeadlineQueue(timeoutMs, queue);
+		const proto = entry.proto;
+		if (typeof proto.close === 'function') {
+			const previousRecovery = activeDeferredRecoveryWs;
+			const previousDeadlineClose = activeDeadlineClose;
+			if (entry.recovery) activeDeferredRecoveryWs = ws;
+			if (entry.code !== undefined) activeDeadlineClose = { ws, code: entry.code, sent: entry.sent };
+			try { proto.close.call(ws); }
+			catch { /* socket already closed */ }
+			finally {
+				activeDeferredRecoveryWs = previousRecovery;
+				activeDeadlineClose = previousDeadlineClose;
+			}
+		}
+	});
+	closeDeadlineQueues.set(timeoutMs, queue);
+	return queue;
+}
+
+/**
+ * @param {object} ws
+ * @param {any} proto
+ * @param {CloseGuardConfig} cfg
+ * @param {number | undefined} code
+ * @param {string | Uint8Array | undefined} sent
  * @param {number} neededBytes
  */
 function deferClose(ws, proto, cfg, code, sent, neededBytes) {
@@ -242,34 +296,20 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 		? sent
 		: closeReasonDecoder.decode(sent);
 
+	const queue = getCloseDeadlineQueue(timeoutMs);
 	const entry = {
 		code,
 		sent: frozenSent,
 		neededBytes,
 		maxBackpressure: cfg.maxBackpressure,
 		recovery,
-		timer: null
+		proto,
+		timeoutMs,
+		queue
 	};
 	if (!pendingCloses.has(ws)) pendingClosesState.count++;
 	pendingCloses.set(ws, entry);
-	entry.timer = setTimer(() => {
-		if (pendingCloses.get(ws) !== entry) return;
-		pendingCloses.delete(ws);
-		pendingClosesState.count--;
-		entry.timer = null;
-		if (typeof proto.close === 'function') {
-			const previousRecovery = activeDeferredRecoveryWs;
-			const previousDeadlineClose = activeDeadlineClose;
-			if (entry.recovery) activeDeferredRecoveryWs = ws;
-			if (entry.code !== undefined) activeDeadlineClose = { ws, code: entry.code, sent: entry.sent };
-			try { proto.close.call(ws); }
-			catch { /* socket already closed */ }
-			finally {
-				activeDeferredRecoveryWs = previousRecovery;
-				activeDeadlineClose = previousDeadlineClose;
-			}
-		}
-	}, timeoutMs);
+	queue.schedule(ws, entry);
 	if (typeof cfg.onDeferClose === 'function') {
 		try { cfg.onDeferClose(ws); } catch { /* best-effort backlog cancel */ }
 	}
@@ -403,9 +443,11 @@ export function clearPendingClose(ws) {
 	if (entry === undefined) return;
 	pendingCloses.delete(ws);
 	pendingClosesState.count--;
-	if (entry.timer !== null) {
-		clearTimer(entry.timer);
-		entry.timer = null;
+	if (entry.queue !== null) {
+		const queue = entry.queue;
+		entry.queue = null;
+		queue.cancel(ws);
+		releaseCloseDeadlineQueue(entry.timeoutMs, queue);
 	}
 }
 

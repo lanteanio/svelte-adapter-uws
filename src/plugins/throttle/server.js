@@ -19,7 +19,7 @@
  * @module svelte-adapter-uws/plugins/throttle
  */
 
-import { setTimer, clearTimer } from '../../runtime/runtime.js';
+import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { esc } from '../../runtime/utils.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
@@ -27,15 +27,18 @@ import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 const OPTION_KEYS = new Set(['maxTopics', 'maxTopicLength']);
 
 /**
- * Send pending data for a topic and clean up its timer.
+ * Send pending data for a topic and clean up its scheduled entry.
  * @param {Map<string, any>} topics
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
  * @param {string} topic
  */
-function flushOne(topics, topic) {
+function flushOne(topics, queue, topic) {
 	const state = topics.get(topic);
 	if (!state) return;
-	if (state.timer) clearTimer(state.timer);
-	state.timer = null;
+	if (state.armed) {
+		queue.cancel(topic);
+		state.armed = false;
+	}
 	const p = state.pending;
 	state.pending = null;
 	topics.delete(topic);
@@ -43,18 +46,19 @@ function flushOne(topics, topic) {
 }
 
 /**
- * Send all pending data and clean up all timers.
+ * Send all pending data and clean up all scheduled entries.
  * @param {Map<string, any>} topics
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
  */
-function flushAll(topics) {
+function flushAll(topics, queue) {
 	const entries = [...topics.entries()];
 	topics.clear();
+	queue.clear();
 	let firstError;
 	let hasError = false;
 	for (let i = 0; i < entries.length; i++) {
 		const [t, state] = entries[i];
-		if (state.timer) clearTimer(state.timer);
-		state.timer = null;
+		state.armed = false;
 		const p = state.pending;
 		state.pending = null;
 		if (!p) continue;
@@ -71,26 +75,30 @@ function flushAll(topics) {
 }
 
 /**
- * Discard pending data for a topic and clean up its timer.
+ * Discard pending data for a topic and clean up its scheduled entry.
  * @param {Map<string, any>} topics
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
  * @param {string} topic
  */
-function cancelOne(topics, topic) {
+function cancelOne(topics, queue, topic) {
 	const state = topics.get(topic);
 	if (!state) return;
-	if (state.timer) clearTimer(state.timer);
+	if (state.armed) {
+		queue.cancel(topic);
+		state.armed = false;
+	}
 	topics.delete(topic);
 }
 
 /**
- * Discard all pending data and clean up all timers.
+ * Discard all pending data and clean up all scheduled entries.
  * @param {Map<string, any>} topics
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
  */
-function cancelAll(topics) {
-	for (const [, state] of topics) {
-		if (state.timer) clearTimer(state.timer);
-	}
+function cancelAll(topics, queue) {
+	for (const [, state] of topics) state.armed = false;
 	topics.clear();
+	queue.clear();
 }
 
 /**
@@ -184,19 +192,20 @@ function validateEvent(event, name) {
  * trailing-edge contract still holds for that topic, just earlier than
  * its scheduled fire time.
  *
- * @param {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} topics
+ * @param {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} topics
+ * @param {ReturnType<typeof createFixedDelayQueue>} queue
  * @param {number} maxTopics
  */
-function evictOldestIfAtCap(topics, maxTopics) {
+function evictOldestIfAtCap(topics, queue, maxTopics) {
 	if (topics.size < maxTopics) return;
 	const oldestKey = topics.keys().next().value;
 	if (oldestKey === undefined) return;
 	const state = topics.get(oldestKey);
 	topics.delete(oldestKey);
 	if (state) {
-		if (state.timer) {
-			clearTimer(state.timer);
-			state.timer = null;
+		if (state.armed) {
+			queue.cancel(oldestKey);
+			state.armed = false;
 		}
 		if (state.pending) {
 			const p = state.pending;
@@ -259,8 +268,31 @@ export function throttle(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'throttle');
 	const maxTopicLength = resolveMaxTopicLength(options, 'throttle');
 
-	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
+	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
 	const topics = new Map();
+	const queue = createFixedDelayQueue(interval, (topic, state) => {
+		if (topics.get(topic) !== state) return;
+		state.armed = false;
+		if (state.pending) {
+			const p = state.pending;
+			state.pending = null;
+			state.sending = true;
+			try {
+				p.platform.publish(topic, p.event, p.data, p.options);
+			} catch {
+				// Contain trailing timer publish failures so one bad update
+				// cannot terminate the process or wedge this topic's cooldown.
+			} finally {
+				state.sending = false;
+				if (topics.get(topic) === state && !state.armed) {
+					state.armed = true;
+					queue.schedule(topic, state);
+				}
+			}
+		} else {
+			topics.delete(topic);
+		}
+	});
 
 	return {
 		interval,
@@ -271,17 +303,17 @@ export function throttle(interval, options) {
 			let state = topics.get(topic);
 			let isNew = !state;
 			if (isNew) {
-				evictOldestIfAtCap(topics, maxTopics);
+				evictOldestIfAtCap(topics, queue, maxTopics);
 				state = topics.get(topic);
 				if (state) {
 					isNew = false;
 				} else {
-					state = { timer: null, pending: null, sending: false };
+					state = { armed: false, pending: null, sending: false };
 					topics.set(topic, state);
 				}
 			}
 
-			if (!state.timer && !state.sending) {
+			if (!state.armed && !state.sending) {
 				// Idle: send immediately (leading edge), start cooldown. Guard
 				// re-entrancy so a nested publish on the same topic queues into
 				// `state.pending` instead of double-firing or leaking a timer.
@@ -291,35 +323,15 @@ export function throttle(interval, options) {
 					platform.publish(topic, event, data, publishOptions);
 				} catch (err) {
 					threw = true;
-					if (isNew && topics.get(topic) === state && !state.timer && !state.pending) {
+					if (isNew && topics.get(topic) === state && !state.armed && !state.pending) {
 						topics.delete(topic);
 					}
 					throw err;
 				} finally {
 					state.sending = false;
-					if (topics.get(topic) === state && !state.timer && (!threw || state.pending)) {
-						state.timer = setTimer(function tick() {
-							if (topics.get(topic) !== state) return;
-							state.timer = null;
-							if (state.pending) {
-								const p = state.pending;
-								state.pending = null;
-								state.sending = true;
-								try {
-									p.platform.publish(topic, p.event, p.data, p.options);
-								} catch {
-									// Contain trailing timer publish failures so one bad update
-									// cannot terminate the process or wedge this topic's cooldown.
-								} finally {
-									state.sending = false;
-									if (topics.get(topic) === state && !state.timer) {
-										state.timer = setTimer(tick, interval);
-									}
-								}
-							} else {
-								topics.delete(topic);
-							}
-						}, interval);
+					if (topics.get(topic) === state && !state.armed && (!threw || state.pending)) {
+						state.armed = true;
+						queue.schedule(topic, state);
 					}
 				}
 			} else {
@@ -329,13 +341,13 @@ export function throttle(interval, options) {
 		},
 
 		flush(topic) {
-			if (topic != null) return flushOne(topics, topic);
-			flushAll(topics);
+			if (topic != null) return flushOne(topics, queue, topic);
+			flushAll(topics, queue);
 		},
 
 		cancel(topic) {
-			if (topic != null) return cancelOne(topics, topic);
-			cancelAll(topics);
+			if (topic != null) return cancelOne(topics, queue, topic);
+			cancelAll(topics, queue);
 		}
 	};
 }
@@ -378,8 +390,23 @@ export function debounce(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'debounce');
 	const maxTopicLength = resolveMaxTopicLength(options, 'debounce');
 
-	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
+	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
 	const topics = new Map();
+	const queue = createFixedDelayQueue(interval, (topic, state) => {
+		if (topics.get(topic) !== state) return;
+		const p = state.pending;
+		state.pending = null;
+		state.armed = false;
+		topics.delete(topic);
+		if (p) {
+			try {
+				p.platform.publish(topic, p.event, p.data, p.options);
+			} catch {
+				// Contain timer publish failures so one bad deferred payload
+				// cannot terminate the process.
+			}
+		}
+	});
 
 	return {
 		interval,
@@ -389,42 +416,28 @@ export function debounce(interval, options) {
 			validateEvent(event, 'debounce');
 			let state = topics.get(topic);
 			if (!state) {
-				evictOldestIfAtCap(topics, maxTopics);
+				evictOldestIfAtCap(topics, queue, maxTopics);
 				state = topics.get(topic);
 				if (!state) {
-					state = { timer: null, pending: null };
+					state = { armed: false, pending: null };
 					topics.set(topic, state);
 				}
 			}
 
-			// Always overwrite pending and restart timer
+			// Always overwrite pending and refresh deadline in O(1)
 			state.pending = { platform, event, data, options: publishOptions };
-			if (state.timer) clearTimer(state.timer);
-			state.timer = setTimer(() => {
-				if (topics.get(topic) !== state) return;
-				const p = state.pending;
-				state.pending = null;
-				state.timer = null;
-				topics.delete(topic);
-				if (p) {
-					try {
-						p.platform.publish(topic, p.event, p.data, p.options);
-					} catch {
-						// Contain timer publish failures so one bad deferred payload
-						// cannot terminate the process.
-					}
-				}
-			}, interval);
+			state.armed = true;
+			queue.schedule(topic, state);
 		},
 
 		flush(topic) {
-			if (topic != null) return flushOne(topics, topic);
-			flushAll(topics);
+			if (topic != null) return flushOne(topics, queue, topic);
+			flushAll(topics, queue);
 		},
 
 		cancel(topic) {
-			if (topic != null) return cancelOne(topics, topic);
-			cancelAll(topics);
+			if (topic != null) return cancelOne(topics, queue, topic);
+			cancelAll(topics, queue);
 		}
 	};
 }
