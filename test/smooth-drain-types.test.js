@@ -97,10 +97,15 @@ import {
 	type CrdtUpdateSource
 } from '../src/plugins/crdt/replica.js';
 const budgetFlag: true = features.documentBudget;
+const rootLimitFlag: true = features.rootTypesLimit;
+const samePosFlag: true = features.samePositionInsertLimit;
 const auth = createCrdtAuthority({
 	maxUpdateBytes: 1024,
 	maxDocumentBytes: 4096,
-	maxClusterUpdateBytes: 2048
+	maxClusterUpdateBytes: 2048,
+	maxRootTypes: 1024,
+	maxSamePositionInserts: 256,
+	maxUpdateStructs: 4096
 });
 const src: CrdtUpdateSource = 'cluster';
 const res: CrdtApplyResult = auth.admitUpdate('doc', new Uint8Array([0, 0]), { source: src });
@@ -120,11 +125,11 @@ if (res.applied) {
 	void refusal; void limit; void actual;
 }
 const bytes: number | null = auth.documentBytes('doc');
-const err = new CrdtAuthorityError('DOCUMENT_TOO_LARGE', 'too large', { limit: 4096, actual: 5000 });
-const errCode: 'DOCUMENT_TOO_LARGE' | 'MALFORMED_UPDATE' = err.code;
+const err = new CrdtAuthorityError('ROOT_TYPES_LIMIT_EXCEEDED', 'too many roots', { limit: 1024, actual: 1025 });
+const errCode: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE' = err.code;
 // @ts-expect-error source must be 'client' or 'cluster'.
 auth.admitUpdate('doc', new Uint8Array([0, 0]), { source: 'peer' });
-void budgetFlag; void bytes; void errCode;
+void budgetFlag; void rootLimitFlag; void samePosFlag; void bytes; void errCode;
 `;
 	checkTypes(new URL('./crdt-replica-consumer.mts', import.meta.url), source);
 }, 30_000);
