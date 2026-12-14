@@ -22,23 +22,25 @@ async function startProxy(targetPort) {
 			client.destroy();
 			return;
 		}
-		const upstream = net.connect(targetPort, '127.0.0.1');
-		upstream.on('error', () => client.destroy());
-		const pair = { client, upstream, isWs: false };
+		const pair = { client, upstream: null, isWs: false };
 		pairs.add(pair);
 		client.once('data', (chunk) => {
 			const head = chunk.toString('latin1');
 			if (head.startsWith('GET /__e2e-download ')) {
-				upstream.destroy();
 				client.end(
 					'HTTP/1.1 200 OK\r\n' +
-					'Content-Type: text/plain\r\n' +
+					'Content-Type: application/octet-stream\r\n' +
 					'Content-Disposition: attachment; filename="report.txt"\r\n' +
 					'Content-Length: 2\r\n' +
 					'Connection: close\r\n\r\nok'
 				);
 				return;
 			}
+			const upstream = net.connect(targetPort, '127.0.0.1');
+			pair.upstream = upstream;
+			upstream.on('error', () => client.destroy());
+			upstream.on('close', () => client.destroy());
+			upstream.pipe(client);
 			if (/\r\nupgrade: websocket\r\n/i.test(head)) {
 				pair.isWs = true;
 				const entry = { closed: false };
@@ -48,9 +50,7 @@ async function startProxy(targetPort) {
 			upstream.write(chunk);
 			client.pipe(upstream);
 		});
-		client.on('close', () => { pairs.delete(pair); upstream.destroy(); });
-		upstream.on('close', () => client.destroy());
-		upstream.pipe(client);
+		client.on('close', () => { pairs.delete(pair); pair.upstream?.destroy(); });
 	});
 	await new Promise((resolve, reject) => {
 		server.once('error', reject);
@@ -62,11 +62,11 @@ async function startProxy(targetPort) {
 		sockets,
 		cut() {
 			reachable = false;
-			for (const { client, upstream } of pairs) { client.destroy(); upstream.destroy(); }
+			for (const { client, upstream } of pairs) { client.destroy(); upstream?.destroy(); }
 		},
 		dropHttp() {
 			for (const pair of pairs) {
-				if (!pair.isWs) { pair.client.destroy(); pair.upstream.destroy(); }
+				if (!pair.isWs) { pair.client.destroy(); pair.upstream?.destroy(); }
 			}
 		},
 		restore() { reachable = true; },
@@ -180,6 +180,7 @@ test('clicking a plain download link keeps the page live without a 3-second reco
 		const link = document.createElement('a');
 		link.id = 'e2e-download-link';
 		link.href = '/__e2e-download';
+		link.setAttribute('data-sveltekit-reload', '');
 		link.textContent = 'Download';
 		document.body.appendChild(link);
 	});
