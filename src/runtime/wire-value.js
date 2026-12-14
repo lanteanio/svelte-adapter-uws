@@ -28,7 +28,9 @@
  *   0x0A..0x3F RESERVED    -                           unassigned (decoders throw RangeError)
  *   0x40..0x5F INLINE_STR  [utf8 (tag & 0x1f) bytes]   UTF-8 string of 0..31 bytes
  *   0x60..0x6F INLINE_ARR  [value * (tag & 0x0f)]      array of 0..15 elements
- *   0x70..0x7F RESERVED    -                           unassigned (decoders throw RangeError)
+ *   0x70       SHAPE_DEF   [count][key...][value...]   define frame-local object shape and values
+ *   0x71       SHAPE_REF   [shapeId][value...]         object matching previously defined shape
+ *   0x72..0x7F RESERVED    -                           unassigned (decoders throw RangeError)
  *   0x80..0xFF INLINE_INT  -                           signed integer (tag - 0xA0), -32..95
  *
  * JSON parity rules, applied so binary == JSON round trip on JSON values:
@@ -72,6 +74,10 @@ const INLINE_STR_END = 0x5f;
 export const INLINE_ARR_BASE = 0x60;
 export const INLINE_ARR_MAX = 15;
 const INLINE_ARR_END = 0x6f;
+
+export const TAG_SHAPE_DEF = 0x70;
+export const TAG_SHAPE_REF = 0x71;
+export const MAX_SHAPES = 256;
 
 export const INLINE_INT_BASE = 0x80;
 export const INLINE_INT_BIAS = 0xa0;
@@ -194,12 +200,17 @@ export function stringifyState(key, value, capture) {
 }
 
 /**
+ * @typedef {{ shapeIntern?: boolean }} WriteValueOptions
+ */
+
+/**
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
+ * @param {WriteValueOptions} [options]
  */
-export function writeValue(w, v) {
-	writeRoot(w, v);
+export function writeValue(w, v, options) {
+	writeRoot(w, v, undefined, undefined, undefined, options?.shapeIntern ? new Map() : null);
 }
 
 /** A valid state needs its enclosing JSON key or escaping rules. */
@@ -230,10 +241,18 @@ export function writeStateValue(w, v, capture, fields) {
 	writeRoot(w, v, statePolicy, capture, fields);
 }
 
-function writeRoot(w, v, policy, capture, fields) {
+/**
+ * @param {ByteWriter} w
+ * @param {any} v
+ * @param {typeof statePolicy} [policy]
+ * @param {StateReads} [capture]
+ * @param {{keys: string[], values: any[]}} [fields]
+ * @param {Map<string, number> | null} [shapes]
+ */
+function writeRoot(w, v, policy, capture, fields, shapes = null) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, fields ?? v, 0, policy, capture, fields);
+	writeNode(w, fields ?? v, 0, policy, capture, fields, shapes);
 }
 
 // Remember what was read. A later sibling may still need JSON, and an
@@ -309,8 +328,40 @@ export function writeStateName(w, name) {
 	w.str(name);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] */
-function writeNode(w, v, depth, policy, capture, fields) {
+/**
+ * Write a UTF-8 string value directly into `w._buf` without allocating an
+ * intermediate `Uint8Array`.
+ * @param {ByteWriter} w
+ * @param {string} s
+ */
+function writeStringValue(w, s) {
+	if (writeAscii(w, s, INLINE_STR_BASE, INLINE_STR_MAX)) return;
+	const len = s.length;
+	// Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so strings longer
+	// than INLINE_STR_MAX always use TAG_STRING.
+	if (len > INLINE_STR_MAX) {
+		w.u8(TAG_STRING);
+		w.str(s);
+		return;
+	}
+	// Non-ASCII string with <= 31 code units: at most 93 UTF-8 bytes, so any
+	// TAG_STRING length varint is guaranteed to be a single byte.
+	w._ensure(2 + len * 3);
+	const start = w.len;
+	const { written } = ENC.encodeInto(s, w._buf.subarray(start + 1));
+	if (written <= INLINE_STR_MAX) {
+		w._buf[start] = INLINE_STR_BASE | written;
+		w.len = start + 1 + written;
+	} else {
+		w._buf.copyWithin(start + 2, start + 1, start + 1 + written);
+		w._buf[start] = TAG_STRING;
+		w._buf[start + 1] = written;
+		w.len = start + 2 + written;
+	}
+}
+
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] @param {Map<string, number> | null} [shapes] */
+function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -340,14 +391,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 	if (t === 'string' && policy?.text(w, v)) return;
 	policy?.check(v, t, capture);
 	if (t === 'string') {
-		const bytes = ENC.encode(v);
-		if (bytes.byteLength <= INLINE_STR_MAX) {
-			w.u8(INLINE_STR_BASE | bytes.byteLength);
-		} else {
-			w.u8(TAG_STRING);
-			w.varint(bytes.byteLength);
-		}
-		w.bytes(bytes);
+		writeStringValue(w, v);
 		return;
 	}
 	if ((!policy || capture?.lenient) && isBytes(v)) {
@@ -366,7 +410,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 			w.u8(TAG_ARRAY);
 			w.varint(length);
 		}
-		for (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture) : v[i], depth + 1, policy, capture);
+		for (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture) : v[i], depth + 1, policy, capture, undefined, shapes);
 		return;
 	}
 	if (t === 'object') {
@@ -375,6 +419,60 @@ function writeNode(w, v, depth, policy, capture, fields) {
 		// only if some fields were omitted, as in JSON.stringify.
 		reserveChildren(w, 0, depth);
 		const keys = fields ? fields.keys : Object.keys(v);
+		if (shapes !== null && shapes !== undefined) {
+			/** @type {string[]} */
+			const keptKeys = [];
+			/** @type {any[]} */
+			const keptVals = [];
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
+				const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];
+				const vt = typeof val;
+				if (val === undefined || vt === 'symbol') continue;
+				if (vt === 'function') {
+					if (policy) policy.check(val, vt, capture);
+					continue;
+				}
+				keptKeys.push(key);
+				keptVals.push(val);
+			}
+			const n = keptKeys.length;
+			reserveChildren(w, n, depth);
+			if (n === 0) {
+				w.u8(TAG_OBJECT);
+				w.u8(0);
+				return;
+			}
+			let sig = '';
+			for (let i = 0; i < n; i++) {
+				const k = keptKeys[i];
+				sig += k.length + ':' + k + ',';
+			}
+			const existing = shapes.get(sig);
+			if (existing !== undefined) {
+				w.u8(TAG_SHAPE_REF);
+				w.varint(existing);
+				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
+			} else if (shapes.size < MAX_SHAPES) {
+				shapes.set(sig, shapes.size);
+				w.u8(TAG_SHAPE_DEF);
+				w.varint(n);
+				for (let i = 0; i < n; i++) {
+					if (policy) policy.name(w, keptKeys[i]);
+					else w.str(keptKeys[i]);
+				}
+				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
+			} else {
+				w.u8(TAG_OBJECT);
+				w.varint(n);
+				for (let i = 0; i < n; i++) {
+					if (policy) policy.name(w, keptKeys[i]);
+					else w.str(keptKeys[i]);
+					writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
+				}
+			}
+			return;
+		}
 		w.u8(TAG_OBJECT);
 		const countAt = w.len;
 		w.varint(keys.length);
@@ -393,7 +491,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 			reserveChildren(w, 1, depth);
 			if (policy) policy.name(w, key);
 			else w.str(key);
-			writeNode(w, val, depth + 1, policy, capture);
+			writeNode(w, val, depth + 1, policy, capture, undefined, shapes);
 		}
 		if (kept !== keys.length) {
 			const end = w.len;
@@ -425,7 +523,13 @@ function reserveChildren(w, count, depth) {
 export function readValue(r) {
 	if (r.valueNodes >= MAX_VALUE_NODES) throw new RangeError('wire-value: node limit exceeded');
 	r.valueNodes++;
-	return readNode(r, 0);
+	const prevShapes = r._shapes;
+	r._shapes = null;
+	try {
+		return readNode(r, 0);
+	} finally {
+		r._shapes = prevShapes;
+	}
 }
 
 /**
@@ -446,11 +550,75 @@ function readNode(r, depth) {
 	return readOtherNode(r, depth, tag);
 }
 
+/**
+ * Decode `TAG_SHAPE_DEF`: register a frame-local key tuple and decode its values.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @returns {Record<string, any>}
+ */
+function readShapeDef(r, depth) {
+	let shapes = r._shapes;
+	if (shapes !== null && shapes.length >= MAX_SHAPES) {
+		throw new RangeError('wire-value: shape table limit exceeded');
+	}
+	const n = readCount(r, depth, 2);
+	/** @type {string[]} */
+	const keys = new Array(n);
+	for (let i = 0; i < n; i++) keys[i] = r.str();
+	if (shapes === null) {
+		shapes = [];
+		r._shapes = shapes;
+	}
+	shapes.push(keys);
+	return readShapeValues(r, keys, depth);
+}
+
+/**
+ * Decode `TAG_SHAPE_REF`: look up a previously defined shape and decode its values.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @returns {Record<string, any>}
+ */
+function readShapeRef(r, depth) {
+	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
+	const shapeId = r.varint();
+	const shapes = r._shapes;
+	if (shapes === null || shapeId >= shapes.length) {
+		throw new RangeError('wire-value: unknown shape id ' + shapeId);
+	}
+	const keys = shapes[shapeId];
+	reserveReadCount(r, keys.length, depth, 1);
+	return readShapeValues(r, keys, depth);
+}
+
+/**
+ * @param {ByteReader} r
+ * @param {string[]} keys
+ * @param {number} depth
+ * @returns {Record<string, any>}
+ */
+function readShapeValues(r, keys, depth) {
+	/** @type {Record<string, any>} */
+	const out = {};
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		const val = readNode(r, depth + 1);
+		if (key === '__proto__') {
+			Object.defineProperty(out, key, { value: val, enumerable: true, writable: true, configurable: true });
+		} else {
+			out[key] = val;
+		}
+	}
+	return out;
+}
+
 /** @param {ByteReader} r @param {number} depth @param {number} tag */
 function readOtherNode(r, depth, tag) {
 	if (tag >= INLINE_STR_BASE) {
 		if (tag <= INLINE_STR_END) return r.utf8(tag & 0x1f);
 		if (tag <= INLINE_ARR_END) return readArray(r, tag & 0x0f, depth);
+		if (tag === TAG_SHAPE_DEF) return readShapeDef(r, depth);
+		if (tag === TAG_SHAPE_REF) return readShapeRef(r, depth);
 		throw new RangeError('wire-value: unknown tag ' + tag);
 	}
 	switch (tag) {
@@ -499,11 +667,12 @@ function readOtherNode(r, depth, tag) {
 /**
  * Encode a single value to an exact-length byte buffer.
  * @param {any} v
+ * @param {WriteValueOptions} [options]
  * @returns {Uint8Array}
  */
-export function encodeValue(v) {
+export function encodeValue(v, options) {
 	const w = new ByteWriter(32);
-	writeValue(w, v);
+	writeValue(w, v, options);
 	return w.take();
 }
 

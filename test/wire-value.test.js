@@ -16,8 +16,12 @@ import {
 	TAG_FLOAT,
 	TAG_STRING,
 	TAG_ARRAY,
+	TAG_OBJECT,
 	TAG_BYTES,
 	TAG_F32,
+	TAG_SHAPE_DEF,
+	TAG_SHAPE_REF,
+	MAX_SHAPES,
 	INLINE_STR_BASE,
 	INLINE_ARR_BASE,
 	INLINE_INT_BIAS,
@@ -223,11 +227,11 @@ describe('wire-value robustness', () => {
 		expect(() => decodeValue(full.subarray(0, 2))).toThrow(RangeError);
 	});
 
-	it('throws on every unassigned tag byte (0x0A..0x3F and 0x70..0x7F)', () => {
+	it('throws on every unassigned tag byte (0x0A..0x3F and 0x72..0x7F)', () => {
 		for (let tag = 0x0a; tag <= 0x3f; tag++) {
 			expect(() => decodeValue(new Uint8Array([tag]))).toThrow('wire-value: unknown tag ' + tag);
 		}
-		for (let tag = 0x70; tag <= 0x7f; tag++) {
+		for (let tag = 0x72; tag <= 0x7f; tag++) {
 			expect(() => decodeValue(new Uint8Array([tag]))).toThrow('wire-value: unknown tag ' + tag);
 		}
 	});
@@ -493,5 +497,148 @@ describe('wire-value v2 compact tags', () => {
 		// v1 long-form empty string and empty array
 		expect(decodeValue(Uint8Array.of(TAG_STRING, 0))).toBe('');
 		expect(decodeValue(Uint8Array.of(TAG_ARRAY, 0))).toEqual([]);
+	});
+
+	it('encodes ASCII and multi-byte strings across inline and varint boundaries', () => {
+		const cases = [
+			{ value: '', inline: true, bytes: 0 },
+			{ value: 'a'.repeat(31), inline: true, bytes: 31 },
+			{ value: 'a'.repeat(32), inline: false, bytes: 32 },
+			{ value: 'a'.repeat(127), inline: false, bytes: 127 },
+			{ value: 'a'.repeat(128), inline: false, bytes: 128 },
+			{ value: 'a'.repeat(300), inline: false, bytes: 300 },
+			// Non-ASCII <= 31 UTF-8 bytes stays INLINE_STR
+			{ value: 'caf\u00e9', inline: true, bytes: 5 },
+			{ value: '\u20ac'.repeat(10), inline: true, bytes: 30 },
+			// Non-ASCII <= 31 UTF-16 code units but > 31 UTF-8 bytes promotes to TAG_STRING
+			{ value: '\u20ac'.repeat(11), inline: false, bytes: 33 },
+			{ value: '\u20ac'.repeat(31), inline: false, bytes: 93 },
+			// Non-ASCII > 31 UTF-16 code units (> 127 UTF-8 bytes too)
+			{ value: '\u20ac'.repeat(50), inline: false, bytes: 150 },
+			// Surrogate pairs (emoji)
+			{ value: '\ud83d\ude80'.repeat(7), inline: true, bytes: 28 },
+			{ value: '\ud83d\ude80'.repeat(8), inline: false, bytes: 32 }
+		];
+		for (const c of cases) {
+			const encoded = encodeValue(c.value);
+			if (c.inline) {
+				expect(encoded[0]).toBe(INLINE_STR_BASE | c.bytes);
+				expect(encoded.byteLength).toBe(1 + c.bytes);
+			} else {
+				expect(encoded[0]).toBe(TAG_STRING);
+			}
+			expect(decodeValue(encoded)).toBe(c.value);
+		}
+	});
+});
+
+describe('wire-value opt-in shape interning (TAG_SHAPE_DEF / TAG_SHAPE_REF)', () => {
+	it('keeps default encoding unchanged and shrinks repeated object arrays when shapeIntern is enabled', () => {
+		const rows = Array.from({ length: 40 }, (_, i) => ({
+			id: i,
+			username: 'user_' + i,
+			score: i * 10,
+			active: i % 2 === 0
+		}));
+		const plain = encodeValue(rows);
+		const interned = encodeValue(rows, { shapeIntern: true });
+		expect(plain.includes(TAG_SHAPE_DEF)).toBe(false);
+		expect(plain.includes(TAG_SHAPE_REF)).toBe(false);
+		expect(interned.includes(TAG_SHAPE_DEF)).toBe(true);
+		expect(interned.includes(TAG_SHAPE_REF)).toBe(true);
+		expect(interned.byteLength).toBeLessThan(plain.byteLength * 0.65);
+		expect(decodeValue(interned)).toEqual(rows);
+	});
+
+	it('handles nested distinct shapes, self-similar trees, delimiter keys, omitted fields, and empty objects', () => {
+		let getterCalls = 0;
+		const payload = {
+			tree: { id: 1, next: { id: 2, next: { id: 3, next: null } } },
+			tricky: [
+				{ 'a:1,b': 1, 'c\0d': 2 },
+				{ a: 1, b: 2 },
+				{ 'a:1,b': 3, 'c\0d': 4 }
+			],
+			omitted: [
+				{ get x() { getterCalls++; return 7; }, skip: undefined, fn: () => {} },
+				{ x: 8 }
+			],
+			empties: [{}, {}]
+		};
+		const bytes = encodeValue(payload, { shapeIntern: true });
+		expect(getterCalls).toBe(1);
+		expect(decodeValue(bytes)).toEqual({
+			tree: { id: 1, next: { id: 2, next: { id: 3, next: null } } },
+			tricky: [
+				{ 'a:1,b': 1, 'c\0d': 2 },
+				{ a: 1, b: 2 },
+				{ 'a:1,b': 3, 'c\0d': 4 }
+			],
+			omitted: [{ x: 7 }, { x: 8 }],
+			empties: [{}, {}]
+		});
+	});
+
+	it('falls back to TAG_OBJECT past MAX_SHAPES in encoder and rejects excess shapes in decoder', () => {
+		const many = Array.from({ length: MAX_SHAPES + 4 }, (_, i) => ({ ['k' + i]: i }));
+		const bytes = encodeValue(many, { shapeIntern: true });
+		expect(decodeValue(bytes)).toEqual(many);
+
+		// Raw wire frame attempting MAX_SHAPES + 1 TAG_SHAPE_DEF entries must fail.
+		const w = new ByteWriter(1024);
+		w.u8(TAG_ARRAY);
+		w.varint(MAX_SHAPES + 1);
+		for (let i = 0; i <= MAX_SHAPES; i++) {
+			w.u8(TAG_SHAPE_DEF);
+			w.u8(1);
+			w.str('a');
+			w.u8(INLINE_INT_BIAS);
+		}
+		expect(() => decodeValue(w.take())).toThrow('shape table limit exceeded');
+	});
+
+	it('enforces prototype safety, unknown shape id, depth, remaining bytes, and node bounds', () => {
+		const protoArr = [
+			JSON.parse('{"__proto__":{"polluted":1},"ok":true}'),
+			JSON.parse('{"__proto__":{"polluted":2},"ok":false}')
+		];
+		const decoded = decodeValue(encodeValue(protoArr, { shapeIntern: true }));
+		expect(Object.getPrototypeOf(decoded[0])).toBe(Object.prototype);
+		expect(Object.getPrototypeOf(decoded[1])).toBe(Object.prototype);
+		expect(Object.prototype.hasOwnProperty.call(decoded[0], '__proto__')).toBe(true);
+		expect(Object.prototype.hasOwnProperty.call(decoded[1], '__proto__')).toBe(true);
+		expect(decoded[0]['__proto__']).toEqual({ polluted: 1 });
+		expect(decoded[1]['__proto__']).toEqual({ polluted: 2 });
+		expect(({}).polluted).toBeUndefined();
+
+		// Undefined shape id
+		expect(() => decodeValue(Uint8Array.of(TAG_SHAPE_REF, 0))).toThrow('unknown shape id');
+		// Truncated TAG_SHAPE_DEF count exceeding remaining bytes
+		expect(() => decodeValue(Uint8Array.of(TAG_SHAPE_DEF, 2, 0))).toThrow('container count exceeds remaining input');
+
+		// Shape ref node-budget enforcement
+		const w = new ByteWriter(64);
+		w.u8(INLINE_ARR_BASE | 2);
+		w.u8(TAG_SHAPE_DEF);
+		w.u8(2);
+		w.str('a');
+		w.str('b');
+		w.u8(INLINE_INT_BIAS);
+		w.u8(INLINE_INT_BIAS);
+		w.u8(TAG_SHAPE_REF);
+		w.u8(0);
+		w.u8(INLINE_INT_BIAS);
+		w.u8(INLINE_INT_BIAS);
+		const reader = new ByteReader(w.take());
+		reader.valueNodes = 65536 - 6;
+		expect(() => readValue(reader)).toThrow('node limit exceeded');
+
+		// Separate readValue calls on one ByteReader do not leak shapes across values
+		const multiW = new ByteWriter(64);
+		writeValue(multiW, [{ a: 1 }, { a: 2 }], { shapeIntern: true });
+		writeValue(multiW, [{ b: 3 }, { b: 4 }], { shapeIntern: true });
+		const multiR = new ByteReader(multiW.take());
+		expect(readValue(multiR)).toEqual([{ a: 1 }, { a: 2 }]);
+		expect(readValue(multiR)).toEqual([{ b: 3 }, { b: 4 }]);
 	});
 });

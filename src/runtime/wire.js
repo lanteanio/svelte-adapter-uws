@@ -252,6 +252,8 @@ export class ByteReader {
 		this.pos = 0;
 		// Slots reserved by the compact JSON-value decoder across this frame.
 		this.valueNodes = 0;
+		/** @type {string[][] | null} */
+		this._shapes = null;
 	}
 
 	get remaining() {
