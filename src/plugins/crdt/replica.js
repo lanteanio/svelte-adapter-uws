@@ -478,32 +478,21 @@ function scanUpdateV1(u8, limits = undefined) {
 					rClock = readStrictVarUint(u8, state);
 					if (rClient < 0 || rClock < 0) return { ok: false };
 				}
-				let rootName = null;
+				/** @type {Uint8Array | null} */
+				let nameSlice = null;
 				let parentClient = -1;
 				let parentClock = -1;
-				let parentSub = null;
+				/** @type {Uint8Array | null} */
+				let subSlice = null;
 				if (!hasOrigin && !hasRightOrigin) {
 					const parentInfo = readStrictVarUint(u8, state);
 					if (parentInfo !== 0 && parentInfo !== 1) return { ok: false };
 					if (parentInfo === 1) {
 						const nameLen = readStrictVarUint(u8, state);
 						if (nameLen < 0 || state.pos + nameLen > u8.length) return { ok: false };
-						const nameSlice = u8.subarray(state.pos, state.pos + nameLen);
+						nameSlice = u8.subarray(state.pos, state.pos + nameLen);
 						if (!isUtf8(nameSlice)) return { ok: false };
-						if (trackRoots || checkSlotCap) {
-							rootName = UTF8_DECODER.decode(nameSlice);
-						}
 						state.pos += nameLen;
-						if (trackRoots && rootName !== null && !knownRoots.has(rootName)) {
-							if (newRoots === null) newRoots = new Set();
-							if (!newRoots.has(rootName)) {
-								newRoots.add(rootName);
-								const totalRoots = knownRoots.size + newRoots.size;
-								if (checkRootCap && totalRoots > maxRootTypes) {
-									return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
-								}
-							}
-						}
 					} else {
 						parentClient = readStrictVarUint(u8, state);
 						parentClock = readStrictVarUint(u8, state);
@@ -512,28 +501,10 @@ function scanUpdateV1(u8, limits = undefined) {
 					if ((info & 32) !== 0) {
 						const subLen = readStrictVarUint(u8, state);
 						if (subLen < 0 || state.pos + subLen > u8.length) return { ok: false };
-						const subSlice = u8.subarray(state.pos, state.pos + subLen);
+						subSlice = u8.subarray(state.pos, state.pos + subLen);
 						if (!isUtf8(subSlice)) return { ok: false };
-						if (checkSlotCap) {
-							parentSub = UTF8_DECODER.decode(subSlice);
-						}
 						state.pos += subLen;
 					}
-				}
-				if (checkSlotCap && tag >= 1 && (baseClock === 0 || clock >= baseClock)) {
-					let slotKey;
-					if (hasOrigin || hasRightOrigin) {
-						slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
-					} else {
-						const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
-						slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
-					}
-					if (slotCounts === null) slotCounts = new Map();
-					const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
-					if (nextCount > maxSamePositionInserts) {
-						return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
-					}
-					slotCounts.set(slotKey, nextCount);
 				}
 				switch (tag) {
 					case 1: { // ContentDeleted
@@ -597,6 +568,42 @@ function scanUpdateV1(u8, limits = undefined) {
 						if (!skipVarBytes(u8, state) || !scanContentDocOpts(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
+				}
+				// Only structs extending past the client's already-integrated clock can
+				// introduce new root types or new same-position inserts; skipping UTF-8
+				// decoding and set/map lookups on fully covered duplicate structs keeps
+				// duplicate-update admission fast even on documents with hundreds of roots.
+				if (baseClock === 0 || clock > baseClock) {
+					let rootName = null;
+					if (nameSlice !== null && (trackRoots || checkSlotCap)) {
+						rootName = UTF8_DECODER.decode(nameSlice);
+						if (trackRoots && !knownRoots.has(rootName)) {
+							if (newRoots === null) newRoots = new Set();
+							if (!newRoots.has(rootName)) {
+								newRoots.add(rootName);
+								const totalRoots = knownRoots.size + newRoots.size;
+								if (checkRootCap && totalRoots > maxRootTypes) {
+									return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
+								}
+							}
+						}
+					}
+					if (checkSlotCap) {
+						let slotKey;
+						if (hasOrigin || hasRightOrigin) {
+							slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
+						} else {
+							const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
+							const parentSub = subSlice !== null ? UTF8_DECODER.decode(subSlice) : null;
+							slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
+						}
+						if (slotCounts === null) slotCounts = new Map();
+						const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
+						if (nextCount > maxSamePositionInserts) {
+							return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
+						}
+						slotCounts.set(slotKey, nextCount);
+					}
 				}
 			} else {
 				return { ok: false };
