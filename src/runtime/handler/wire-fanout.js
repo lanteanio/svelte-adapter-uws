@@ -1,4 +1,4 @@
-import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';
+import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
@@ -247,6 +247,35 @@ export function deliverStatefulWireBatch(io) {
 
 	const sendJsonFrom = (start) => {
 		let result = 1;
+		if (!io.send && canCorkPreparedBatch(io.ws)) {
+			/** @type {string[]} */
+			const preparedEnvs = [];
+			/** @type {any[]} */
+			const preparedCaches = [];
+			for (let i = start; i < io.datas.length; i++) {
+				if (ex !== null && ex[i] === io.ws) continue;
+				preparedEnvs.push(jsonEnvAt(i));
+				preparedCaches.push(jsonCacheAt(i));
+			}
+			if (preparedEnvs.length > 1) {
+				try {
+					io.ws.cork(() => {
+						for (let i = 0; i < preparedEnvs.length; i++) {
+							result = send(io, io.ws, preparedEnvs[i], false, preparedCaches[i]);
+							if (result === SEND_THROWN) break;
+						}
+					});
+				} catch {
+					io.counters.closedWsAborts++;
+					return SEND_THROWN;
+				}
+				return result;
+			}
+			if (preparedEnvs.length === 1) {
+				return send(io, io.ws, preparedEnvs[0], false, preparedCaches[0]);
+			}
+			return result;
+		}
 		for (let i = start; i < io.datas.length; i++) {
 			if (ex !== null && ex[i] === io.ws) continue;
 			result = sendJsonEntry(i);

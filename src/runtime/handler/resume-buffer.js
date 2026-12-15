@@ -1,4 +1,4 @@
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, canCorkPreparedBatch } from './delivery-authorization.js';
 import { resumeBuffers, maxSeenSeq, counters } from './state.js';
 import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './pressure-metrics.js';
@@ -133,17 +133,32 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 		let needsSignal = entry.buffer.overflow;
 		let signalled = needsSignal && deliver(truncationMarker(), false, true);
 		const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
-		for (const f of entry.buffer.frames) {
-			if (gone) break;
-			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-			const payload = f.envelope;
-			if (!deliver(payload, WS_COMPRESSION_ON && f.compress)) {
-				// Same consequence as the overflow above - an uncoverable hole - so it
-				// earns the same signal. Stop here rather than keep feeding a socket
-				// that is discarding everything.
-				if (!gone) needsSignal = true;
-				break;
+		const frames = entry.buffer.frames;
+		let pendingCount = 0;
+		for (let i = 0; i < frames.length; i++) {
+			const seq = frames[i].seq;
+			if (seq === null || seq > floor) pendingCount++;
+		}
+		const flushBufferedFrames = () => {
+			for (let i = 0; i < frames.length; i++) {
+				if (gone) break;
+				const f = frames[i];
+				if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
+				const payload = f.envelope;
+				if (!deliver(payload, WS_COMPRESSION_ON && f.compress)) {
+					// Same consequence as the overflow above - an uncoverable hole - so it
+					// earns the same signal. Stop here rather than keep feeding a socket
+					// that is discarding everything.
+					if (!gone) needsSignal = true;
+					break;
+				}
 			}
+		};
+		if (pendingCount > 1 && canCorkPreparedBatch(ws)) {
+			try { ws.cork(flushBufferedFrames); }
+			catch { counters.closedWsAborts++; gone = true; }
+		} else {
+			flushBufferedFrames();
 		}
 		if (needsSignal && !signalled && !gone) {
 			// Either the overflow marker above was itself dropped, or the flush was

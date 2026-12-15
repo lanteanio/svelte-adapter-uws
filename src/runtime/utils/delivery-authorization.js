@@ -3,6 +3,7 @@ import { setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 import { isClosePending } from './close-frame.js';
+import { MIN_COMPRESS_TEXT_BYTES, MIN_COMPRESS_BINARY_BYTES } from './ws-compress.js';
 
 // Recipient delivery authorization: an opt-in, worker-wide policy that every
 // adapter-built application frame passes on its way to one socket.
@@ -445,8 +446,16 @@ export function createDeliveryAuthorization(surface = {}) {
 	// A receipt is the caller's record of one frame: `held` while the gate keeps
 	// the frame back, then the transport's status once it was handed over. A
 	// frame refused or dropped while held is never handed over.
+	function compressFrame(compress, payload, binary) {
+		if (!compress) return false;
+		if (binary || typeof payload !== 'string') {
+			return payload != null && payload.byteLength >= MIN_COMPRESS_BINARY_BYTES;
+		}
+		return Buffer.byteLength(payload) >= MIN_COMPRESS_TEXT_BYTES;
+	}
+
 	function transmit(ws, payload, binary, compress, receipt) {
-		const status = ws.send(payload, binary, compress);
+		const status = ws.send(payload, binary, compressFrame(compress, payload, binary));
 		if (receipt !== null) {
 			receipt.held = false;
 			receipt.status = status;
@@ -868,7 +877,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * the frame is handed over; without a policy the caller has the status.
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
-			if (authorize === null) return ws.send(payload, binary, compress);
+			if (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			if (inPolicy > 0) {
@@ -890,7 +899,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * newest value until the idle handler runs.
 		 */
 		sendReplaceable(ws, payload, compress = false) {
-			if (authorize === null) return ws.send(payload, false, compress);
+			if (authorize === null) return ws.send(payload, false, compressFrame(compress, payload, false));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return 2;
 			// Refused while a decision runs too, so the caller keeps only its
@@ -911,7 +920,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * never checked, only ordered behind held frames.
 		 */
 		control(ws, payload, compress = false, receipt = null, binary = false) {
-			if (authorize === null) return ws.send(payload, binary, compress);
+			if (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
 			// A shared reader can only join binary fan-out after the socket
@@ -941,7 +950,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * operation being decided.
 		 */
 		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null) {
-			if (authorize === null) return app.publish(topic, payload, binary, compress);
+			if (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary));
 			if (app.numSubscribers(topic) === 0) return false;
 			if (inPolicy > 0) {
 				defer(() => {

@@ -50,7 +50,7 @@ import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_head
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
-import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
+import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
@@ -3647,10 +3647,8 @@ if (WS_ENABLED) {
 								if (pendingCohortJoins !== null && !controlGone && !isClosePending(ws) && !isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS]) && wsConnections.has(ws)) {
 									joinSharedCohortsBatch(ws, userData, pendingCohortJoins);
 								}
-								if (deferredSubscribedAcks !== null) {
-									for (let j = 0; j < deferredSubscribedAcks.length; j++) {
-										if (!controlGone && sendSubscribed(ws, deferredSubscribedAcks[j], ref) === CONTROL_GONE) controlGone = true;
-									}
+								if (deferredSubscribedAcks !== null && !controlGone) {
+									if (sendSubscribedBatch(ws, deferredSubscribedAcks, ref) === CONTROL_GONE) controlGone = true;
 								}
 							} finally {
 								deliveryAuthorization.finish(fanout);

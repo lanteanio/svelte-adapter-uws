@@ -1,5 +1,6 @@
 /* global WS_OPTIONS */
 import { createDeliveryAuthorization } from '../utils/delivery-authorization.js';
+import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { counters } from './state.js';
 
@@ -30,14 +31,15 @@ export function captureTransportSend(ws) {
 export function canCorkPreparedBatch(ws) {
 	return transportSend !== undefined && !deliveryAuthorization.armed
 		&& !Object.hasOwn(ws, 'send') && ws.send === transportSend
-		&& typeof ws.cork === 'function' && !deliveryAuthorization.armed;
+		&& typeof ws.cork === 'function';
 }
 
 // Only the original synchronous transport call can consume a borrowed frame.
 // Even reading the current method can invoke a getter that installs a policy.
 export function sendBorrowedFrame(ws, frame, compress, topic) {
 	const send = ws.send;
-	if (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, compress, topic);
-	if (send === transportSend) return send.call(ws, frame, true, compress);
-	return Reflect.apply(send, ws, [frame.slice(), true, compress]);
+	const shouldCompress = shouldCompressFrame(compress, frame, true);
+	if (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, shouldCompress, topic);
+	if (send === transportSend) return send.call(ws, frame, true, shouldCompress);
+	return Reflect.apply(send, ws, [frame.slice(), true, shouldCompress]);
 }

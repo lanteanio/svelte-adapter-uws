@@ -3148,7 +3148,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
 		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
-			'\t\t\tif (authorize === null) return ws.send(payload, binary, compress);';
+			'\t\t\tif (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));';
 		expect(GATE_SOURCE).toContain(entryLine);
 		expect(GATE_SOURCE).toContain(sendHead);
 		for (const renamed of [
@@ -3269,7 +3269,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		expect(() => assertDeliveryGateCopyAuthority(parseFirst)).toThrow('binary branch');
 
 		// The consumers trust the boundary only under its imported name.
-		const fanoutImport = "import { deliveryAuthorization, sendBorrowedFrame } from './delivery-authorization.js';";
+		const fanoutImport = "import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';";
 		const importLine = "import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';";
 		expect(PLATFORM_SOURCE).toContain(importLine);
 		expect(FANOUT_SOURCE).toContain(fanoutImport);

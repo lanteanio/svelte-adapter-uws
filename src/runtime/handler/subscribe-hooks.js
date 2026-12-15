@@ -6,7 +6,7 @@ import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry,
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
-import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
+import { sendControl, sendControlBatch, CONTROL_DELIVERED } from './control-egress.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
@@ -193,8 +193,7 @@ export function hasUserSubscribeHook() {
  * @param {number | string | null} ref
  * @returns {0 | 1 | 2}
  */
-export function sendSubscribed(ws, topic, ref) {
-	if (ref === null) return CONTROL_DELIVERED;
+function buildSubscribedFrame(ws, topic, ref) {
 	// epoch is an additive best-effort field. A throw in the live topicEpoch
 	// delegate (a per-topic store authority can be wired here in a cluster)
 	// must not block the ack or be charged to counters.closedWsAborts - that counter is
@@ -206,7 +205,32 @@ export function sendSubscribed(ws, topic, ref) {
 		const p = ws.getUserData()[WS_PLATFORM];
 		if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 	} catch { epoch = topicEpochValue(topic); }
-	return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
+	return JSON.stringify({ type: 'subscribed', topic, ref, epoch });
+}
+
+export function sendSubscribed(ws, topic, ref) {
+	if (ref === null) return CONTROL_DELIVERED;
+	return sendControl(ws, buildSubscribedFrame(ws, topic, ref));
+}
+
+/**
+ * Send a batch of `subscribed` ack frames, pre-building all frames outside
+ * `ws.cork()` and grouping the pure transport writes into one cork callback
+ * when more than one frame is ready and corking is safe.
+ *
+ * @param {import('uWebSockets.js').WebSocket<any>} ws
+ * @param {string[]} topics
+ * @param {number | string | null} ref
+ * @returns {0 | 1 | 2}
+ */
+export function sendSubscribedBatch(ws, topics, ref) {
+	if (ref === null || topics.length === 0) return CONTROL_DELIVERED;
+	if (topics.length === 1) return sendSubscribed(ws, topics[0], ref);
+	const frames = new Array(topics.length);
+	for (let i = 0; i < topics.length; i++) {
+		frames[i] = buildSubscribedFrame(ws, topics[i], ref);
+	}
+	return sendControlBatch(ws, frames);
 }
 
 /**

@@ -31,7 +31,7 @@
 // a correctness bug, so a connection over its budget is told and closed.
 
 import { counters } from './state.js';
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, canCorkPreparedBatch } from './delivery-authorization.js';
 import { monotonicNow } from '../runtime.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import { WS_CONTROL_BUDGET, WS_PLATFORM } from '../utils/ws-symbols.js';
@@ -123,6 +123,79 @@ export function sendControl(ws, payload, receipt = null, binary = false) {
 	if (result === 2) return CONTROL_REFUSED;
 	if (userData !== null) bumpOutUserData(userData, payload);
 	return CONTROL_DELIVERED;
+}
+
+/**
+ * Send a pre-serialized batch of text control frames, charging control-egress
+ * budgets and handling flood cutoff strictly outside `ws.cork()` while grouping
+ * the pure transport writes into one cork callback when safe.
+ *
+ * @param {import('uWebSockets.js').WebSocket<any>} ws
+ * @param {string[]} payloads
+ * @returns {0 | 1 | 2} CONTROL_DELIVERED, CONTROL_REFUSED or CONTROL_GONE
+ */
+export function sendControlBatch(ws, payloads) {
+	if (payloads.length === 0) return CONTROL_DELIVERED;
+	if (payloads.length === 1 || !canCorkPreparedBatch(ws)) {
+		let status = CONTROL_DELIVERED;
+		for (let i = 0; i < payloads.length; i++) {
+			const s = sendControl(ws, payloads[i]);
+			if (s === CONTROL_GONE) return CONTROL_GONE;
+			status = s;
+		}
+		return status;
+	}
+	if (isClosePending(ws)) return CONTROL_GONE;
+	let userData = null;
+	try { userData = ws.getUserData(); }
+	catch {
+		// No connection left to charge; the send below fails and increments closedWsAborts.
+	}
+	let admitted = 0;
+	let flooded = false;
+	for (let i = 0; i < payloads.length; i++) {
+		const frameBytes = controlFrameBytes(payloads[i]);
+		if (userData !== null && !chargeControlEgressUserData(userData, frameBytes)) {
+			flooded = true;
+			break;
+		}
+		admitted++;
+	}
+	let status = CONTROL_DELIVERED;
+	let gone = false;
+	const writeAdmitted = () => {
+		for (let i = 0; i < admitted; i++) {
+			const payload = payloads[i];
+			let result;
+			try { result = deliveryAuthorization.control(ws, payload, false, null, false); }
+			catch {
+				counters.closedWsAborts++;
+				gone = true;
+				status = CONTROL_GONE;
+				return;
+			}
+			if (result === 2) {
+				status = CONTROL_REFUSED;
+			} else {
+				if (userData !== null) bumpOutUserData(userData, payload);
+				status = CONTROL_DELIVERED;
+			}
+		}
+	};
+	if (admitted > 1) {
+		try { ws.cork(writeAdmitted); }
+		catch {
+			counters.closedWsAborts++;
+			return CONTROL_GONE;
+		}
+	} else if (admitted === 1) {
+		writeAdmitted();
+	}
+	if (flooded && !gone) {
+		refuseControlFlood(ws, userData);
+		return CONTROL_GONE;
+	}
+	return status;
 }
 
 /**

@@ -276,16 +276,17 @@ describe('platform.deliverReceivedBatch', () => {
 				return origPublish(t, msg, bin, compress);
 			};
 
+			const pad = 'p'.repeat(140);
 			try {
-				// Both entries opt into compress: true -> shared batch frame compresses when WS_COMPRESSION_ON.
+				// Both entries opt into compress: true -> shared batch frame compresses when WS_COMPRESSION_ON (and above the text floor).
 				platform.deliverReceivedBatch([
-					{ topic, event: 'x', data: { n: 1 }, options: { seq: 300, epoch: 12, jitterMs: 15, compress: true } },
-					{ topic, event: 'y', data: { n: 2 }, options: { seq: 301, epoch: 12, compress: true } }
+					{ topic, event: 'x', data: { n: 1, pad }, options: { seq: 300, epoch: 12, jitterMs: 15, compress: true } },
+					{ topic, event: 'y', data: { n: 2, pad }, options: { seq: 301, epoch: 12, compress: true } }
 				]);
 				// Mixed compress: true and false -> shared batch frame stays uncompressed so opt-out is honored.
 				platform.deliverReceivedBatch([
-					{ topic, event: 'z', data: { n: 3 }, options: { seq: 302, epoch: 12, compress: true } },
-					{ topic, event: 'w', data: { n: 4 }, options: { seq: 303, epoch: 12, compress: false } }
+					{ topic, event: 'z', data: { n: 3, pad }, options: { seq: 302, epoch: 12, compress: true } },
+					{ topic, event: 'w', data: { n: 4, pad }, options: { seq: 303, epoch: 12, compress: false } }
 				]);
 			} finally {
 				app.publish = origPublish;
@@ -297,15 +298,15 @@ describe('platform.deliverReceivedBatch', () => {
 			expect(client.parsed[framesBefore]).toEqual({
 				type: 'batch',
 				events: [
-					{ topic, event: 'x', data: { n: 1 }, seq: 300, epoch: 12, j: 15 },
-					{ topic, event: 'y', data: { n: 2 }, seq: 301, epoch: 12 }
+					{ topic, event: 'x', data: { n: 1, pad }, seq: 300, epoch: 12, j: 15 },
+					{ topic, event: 'y', data: { n: 2, pad }, seq: 301, epoch: 12 }
 				]
 			});
 			expect(client.parsed[framesBefore + 1]).toEqual({
 				type: 'batch',
 				events: [
-					{ topic, event: 'z', data: { n: 3 }, seq: 302, epoch: 12 },
-					{ topic, event: 'w', data: { n: 4 }, seq: 303, epoch: 12 }
+					{ topic, event: 'z', data: { n: 3, pad }, seq: 302, epoch: 12 },
+					{ topic, event: 'w', data: { n: 4, pad }, seq: 303, epoch: 12 }
 				]
 			});
 		}, 400000);
