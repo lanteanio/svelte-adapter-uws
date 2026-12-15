@@ -65,8 +65,10 @@ export function readTestServerOptions(input) {
 	if (host !== undefined && (typeof host !== 'string' || host.length === 0)) {
 		throw new TypeError('createTestServer host must be a non-empty string');
 	}
-	if (!handler || (typeof handler !== 'object' && typeof handler !== 'function') || Array.isArray(handler)) {
-		throw new TypeError('createTestServer handler must be an object of WebSocket hooks');
+	if (handler === null || (typeof handler !== 'object' && typeof handler !== 'function') || Array.isArray(handler)) {
+		const problem = 'createTestServer handler must be an object of WebSocket hooks';
+		if (handler === null) throw new TypeError(problem);
+		warnings.push(problem);
 	}
 	// The harness never mounts the production worker pool or upgrade limiter.
 	// Report mistakes in a forwarded production config without blocking tests.

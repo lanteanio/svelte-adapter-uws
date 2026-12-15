@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/runtime/sim-inmemory.js';
-import { hasUWS } from './helpers/real-runtime.js';
+import { connectRealClient, hasUWS } from './helpers/real-runtime.js';
 
 function simulated(options, listen) {
 	const app = createInMemoryApp({});
@@ -172,8 +172,25 @@ describe('createTestServer startup', () => {
 
 	it('diagnoses an invalid options bag, handler or primaryInit', async () => {
 		await expect(createTestServer(null)).rejects.toThrow(/createTestServer.*options.*object/);
-		await expect(simulated({ handler: [] })).rejects.toThrow(/handler.*object/);
+		await expect(simulated({ handler: null })).rejects.toThrow(/handler.*object/);
 		await expectWarning({ primaryInit: 'file.js' }, /primaryInit.*function/);
+	});
+
+	it.runIf(hasUWS).each([[false], [''], [0], [[]]])('warns and delivers with handler %j', async handler => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const server = await createTestServer({ handler });
+		let client;
+		try {
+			expect(warn.mock.calls.flat().join(' ')).toMatch(/handler.*object/);
+			client = await connectRealClient(server.wsUrl);
+			client.send({ type: 'subscribe', topic: 'clock', ref: 1 });
+			expect(await client.waitFor(m => m?.type === 'subscribed' && m.topic === 'clock')).toBeTruthy();
+			server.platform.publish('clock', 'tick', 42);
+			expect((await client.waitFor(m => m?.event === 'tick'))?.parsed).toMatchObject({ topic: 'clock', data: 42 });
+		} finally {
+			client?.close();
+			await server.close();
+		}
 	});
 
 	it('keeps the original cause of a thrown bind error and names the requested endpoint', async () => {

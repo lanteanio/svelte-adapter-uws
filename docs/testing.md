@@ -73,7 +73,9 @@ server = await createTestServer({
 
 `createTestServer` warns about unknown options and hook names. For example, `upgradeAdmission.maxConections` leaves the connection limit unset. The warning suggests `upgradeAdmission.maxConnections`. You can pass production WebSocket settings for validation even when the harness ignores them. Use `wsPath` to change the test endpoint. The production `path` option has no effect here.
 
-Supply functions for `primaryInit` and your handler hooks. Conditional hooks can be null or false. The server warns about other non-function hooks and numeric ports outside the supported range. A non-empty string port is an error.
+Supply functions for `primaryInit` and your handler hooks. Conditional hooks can be null or false. To omit the entire handler, use `undefined`. A conditional `handler: enabled && hooks` still starts with a warning when disabled. A null handler is an error.
+
+The server warns about other non-function hooks and numeric ports outside the supported range. A non-empty string port is an error.
 
 A `message` hook supplied through a getter or proxy is resolved when each connection opens.
 
