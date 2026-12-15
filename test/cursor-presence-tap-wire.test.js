@@ -55,10 +55,12 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		server = null;
 	});
 
-	async function startServer() {
+	async function startServer(snapshotRateLimit) {
 		const { createTestServer } = await import('../src/testing.js');
-		const presence = createPresence({ key: 'id', select: (ud) => ({ id: ud.id, name: ud.name }) });
-		const cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (ud) => ({ id: ud.id, name: ud.name }) });
+		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
+		const presence = createPresence(options);
+		const cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });
+		const sockets = [];
 		clients = [];
 
 		server = await createTestServer({
@@ -68,6 +70,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 					const id = new URL('http://x' + url).searchParams.get('id') || 'anon';
 					return { id, name: id };
 				},
+				open(ws) { sockets.push(ws); },
 				// Authorization gate. Used by wire-subscribes AND by
 				// platform.checkSubscribe (which the snapshot handshakes call), so
 				// the topic 'private' is unreachable via either path.
@@ -91,7 +94,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 				}
 			}
 		});
-		return server;
+		return { presence, cursor, sockets };
 	}
 
 	async function client(id) {
@@ -108,6 +111,99 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		})).toBe(true));
 		c.clear();
 	}
+
+	function snapshots(c, event) {
+		return c.frames.map(raw => JSON.parse(raw)).filter(frame => frame.event === event);
+	}
+
+	function requestBoth(c, topic) {
+		c.send({ type: 'presence-snapshot', topic });
+		c.send({ type: 'cursor-snapshot', topic });
+	}
+
+	it('serves every room on both sockets when a 100-room gallery reconnects', async () => {
+		await startServer();
+		const rooms = Array.from({ length: 100 }, (_, i) => 'room-' + i);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const c = await client('viewer');
+			for (const [ref, topic] of rooms.entries()) c.send({ type: 'subscribe', topic, ref: ref + 1 });
+			await vi.waitFor(() => expect(c.frames.filter(raw => JSON.parse(raw).type === 'subscribed')).toHaveLength(100));
+			for (const topic of rooms) requestBoth(c, topic);
+			await vi.waitFor(() => {
+				for (const [event, prefix] of [['state', '__presence:'], ['bulk', '__cursor:']]) {
+					expect(snapshots(c, event).map(row => row.topic).sort()).toEqual(rooms.map(topic => prefix + topic).sort());
+				}
+			});
+			c.ws.close();
+		}
+	});
+
+	it('combines quick remounts into a fresh snapshot of each tap', async () => {
+		await startServer({ cooldownMs: 300 });
+		const c = await client('viewer');
+		await subscribeBase(c, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => expect(snapshots(c, 'bulk')).toHaveLength(1));
+		expect(snapshots(c, 'state')).toHaveLength(1);
+		for (let i = 0; i < 4; i++) requestBoth(c, 'room');
+		c.send({ type: 'presence-join', topic: 'room' });
+		c.send({ type: 'cursor', topic: 'room', data: { x: 7, y: 3 } });
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state').at(1)?.data).toHaveProperty('viewer');
+			expect(snapshots(c, 'bulk').at(1)?.data).toMatchObject([{ data: { x: 7, y: 3 } }]);
+		});
+	});
+
+	it('serves a new subscription after cancelling a queued refresh for the old one', async () => {
+		await startServer({ cooldownMs: 400 });
+		const c = await client('viewer');
+		await subscribeBase(c, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => expect(snapshots(c, 'bulk')).toHaveLength(1));
+		requestBoth(c, 'room');
+		c.send({ type: 'unsubscribe', topic: 'room' });
+		await subscribeBase(c, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		});
+	});
+
+	it('shares the burst across topics but leaves another socket and server calls independent', async () => {
+		const { presence, cursor, sockets } = await startServer({ cooldownMs: 0, burst: 1, refillPerSec: 0.01 });
+		const a = await client('a');
+		const b = await client('b');
+		await subscribeBase(a, 'first');
+		await subscribeBase(a, 'next');
+		await subscribeBase(b, 'next');
+		requestBoth(a, 'first');
+		requestBoth(a, 'next');
+		requestBoth(b, 'next');
+		await vi.waitFor(() => {
+			expect(snapshots(a, 'bulk')).toHaveLength(1);
+			expect(snapshots(b, 'bulk')).toHaveLength(1);
+		});
+		await presence.sync(sockets[0], 'next', server.platform);
+		await cursor.snapshot(sockets[0], 'next', server.platform);
+		await vi.waitFor(() => {
+			for (const [event, prefix] of [['state', '__presence:'], ['bulk', '__cursor:']]) {
+				expect(snapshots(a, event).map(row => row.topic)).toEqual([prefix + 'first', prefix + 'next']);
+				expect(snapshots(b, event).map(row => row.topic)).toEqual([prefix + 'next']);
+			}
+		});
+	});
+
+	it('allows immediate repeat requests when the snapshot limit is disabled', async () => {
+		await startServer(false);
+		const c = await client('viewer');
+		await subscribeBase(c, 'room');
+		for (let i = 0; i < 3; i++) requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(3);
+			expect(snapshots(c, 'bulk')).toHaveLength(3);
+		});
+	});
 
 	describe('presence', () => {
 		it('a co-resident sync-observer keeps receiving roster diffs after the participant role leaves', async () => {

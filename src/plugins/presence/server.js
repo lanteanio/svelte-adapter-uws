@@ -45,6 +45,7 @@ import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markS
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
+import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
 export { PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION };
 
@@ -52,11 +53,12 @@ export { PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION };
 const PRESENCE_OPTION_KEYS = new Set([
 	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
 	'topicThrottle', 'maxFieldsBytes', 'maxTotalFieldsBytes', 'maxTopicsPerConnection', 'clientUpdateFields',
-	'grace'
+	'grace', 'snapshotRateLimit'
 ]);
 
 /**
  * @typedef {Object} PresenceOptions
+ * @property {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [snapshotRateLimit] - Limits client snapshot requests on each socket.
  * @property {string} [key='id'] - Field in the selected data that uniquely identifies a user.
  *   Used for multi-tab dedup: if two connections share the same key value, they count as one
  *   presence entry. If the field is missing from the data, each connection is tracked separately.
@@ -391,8 +393,10 @@ export function createPresence(options = {}) {
 	options = readPluginOptions(options, {
 		factory: 'createPresence',
 		types: 'PresenceOptions in svelte-adapter-uws/plugins/presence',
-		known: PRESENCE_OPTION_KEYS
+		known: PRESENCE_OPTION_KEYS,
+		nested: { snapshotRateLimit: SNAPSHOT_RATE_LIMIT_KEYS }
 	});
+	const snapshots = createSnapshotRateLimit('presence', options.snapshotRateLimit);
 	// Checked here rather than at the first join, where a non-function select
 	// would only fail once a user is already connecting.
 	if (options.select !== undefined && typeof options.select !== 'function') {
@@ -1229,6 +1233,7 @@ export function createPresence(options = {}) {
 	 * @param {boolean} graceful
 	 */
 	function leaveAll(ws, platform, graceful) {
+		snapshots?.close(ws);
 		capturePlatform(platform);
 		if (evictingJoins.length > 0) {
 			for (let i = 0; i < evictingJoins.length; i++) {
@@ -1263,7 +1268,7 @@ export function createPresence(options = {}) {
 	 * refused, so the wire subscribe hook can deny the tap with it.
 	 * @returns {Promise<string | null>}
 	 */
-	async function observe(ws, topic, platform) {
+	async function observe(ws, topic, platform, limited = false) {
 		// Client snapshot topics are application topics. Never let an
 		// internal tap minted by this plugin self-authorize a second,
 		// doubly-prefixed tap.
@@ -1281,9 +1286,13 @@ export function createPresence(options = {}) {
 		// while this await is parked must cancel the tap, not be undone by it.
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		let reason = null;
-		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
-			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
-		);
+		const wait = limited ? snapshots?.request(ws, topic) : undefined;
+		if (wait === false) return 'RATE_LIMITED';
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {
+			if (wait && !await wait) return 'RATE_LIMITED';
+			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
+			return reason;
+		});
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
@@ -1612,6 +1621,7 @@ export function createPresence(options = {}) {
 		},
 
 		clear() {
+			snapshots?.clear();
 			clearEpoch++;
 			if (heartbeatTimer) {
 				clearIntervalTimer(heartbeatTimer);
@@ -1670,24 +1680,8 @@ export function createPresence(options = {}) {
 				if (connTopics) leaveTopic(ws, topic, connTopics, platform);
 			},
 			message(ws, ctx) {
-				// Client-initiated reconnect snapshot. The presence client sends
-				// `{type:'presence-snapshot', topic}` on every status==='open'
-				// (initial connect + reconnect); re-emit the current `state` to the
-				// requesting connection via `sync` - the same path a fresh subscribe
-				// takes. Without this, board-scoped presence stayed stale across a
-				// reconnect: the client missed any `diff` during the disconnect
-				// window and its local map kept whatever it last knew.
-				//
-				// The envelope reaches this hook in one of three shapes; resolve
-				// all three so the snapshot fires under every wiring: the adapter's
-				// direct message hook passes the parsed envelope as `msg` (raw bytes
-				// in `data`); an app routing through `onUnhandled` / `onJsonMessage`
-				// passes the already-parsed object as `data`; a caller may also pass
-				// the raw frame bytes as `data`. Returns true when it owns the frame
-				// so an app can chain it with the cursor hook through one message
-				// handler. (The Redis-backed presence variant does the same
-				// `sync`-on-snapshot but reads only a pre-parsed object; this hook is
-				// the superset and is not drop-in identical to it.)
+				// The store requests a fresh roster on reconnect. Accept the
+				// adapter's parsed msg, a router's parsed data or the raw bytes.
 				const { msg, platform } = ctx;
 				let env = (msg && typeof msg === 'object') ? msg : null;
 				if (!env) {
@@ -1699,7 +1693,7 @@ export function createPresence(options = {}) {
 					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
-					tracker.sync(ws, env.topic, platform);
+					observe(ws, env.topic, platform, true).catch(() => {});
 					return true;
 				}
 				if (env && env.type === 'presence-update' && typeof env.topic === 'string' && env.fields && typeof env.fields === 'object') {

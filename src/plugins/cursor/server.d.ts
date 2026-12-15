@@ -3,6 +3,13 @@ import type { WebSocket } from 'uWebSockets.js';
 
 export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	/**
+	 * Client snapshot requests share a token bucket per socket. Defaults to
+	 * 240 requests, refilling at 40 per second, with a 250 ms cooldown per
+	 * topic. Repeated requests share one pending refresh. Set false to disable.
+	 */
+	snapshotRateLimit?: boolean | { cooldownMs?: number; burst?: number; refillPerSec?: number };
+
+	/**
 	 * Minimum milliseconds between broadcasts per user per topic.
 	 * A trailing-edge timer ensures the final position is always sent.
 	 *
@@ -337,20 +344,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * as a `time` + `you` + `catalog` + `bulk` sequence (server clock
 	 * seed, the requester's own roster key, the roster, then positions).
 	 *
-	 * Call this from your `message` handler when the client sends a
-	 * `{ type: 'cursor-snapshot', topic }` request. The `cursor()` client
-	 * store sends this automatically on subscribe, so late joiners see
-	 * existing cursors immediately without waiting for the next move event.
-	 *
-	 * Sends an empty `catalog` and `bulk` when the topic has no active
-	 * cursors.
-	 *
-	 * @example
-	 * ```js
-	 * if (msg.type === 'cursor-snapshot') {
-	 *   await cursors.snapshot(ws, msg.topic, platform);
-	 * }
-	 * ```
+	 * This server call runs immediately, including for an empty room.
+	 * Route client `cursor-snapshot` requests through `hooks.message`
+	 * to apply `snapshotRateLimit`.
 	 */
 	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
 

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Presence and cursor now pace client snapshot requests per socket. A
+  remounted store receives one fresh snapshot after the topic cooldown.
+  Configure `snapshotRateLimit` on either plugin to tune or disable it.
 - A `Response` returned from the `upgrade` hook now refuses the handshake and
   is sent as the answer with its status, headers and body. It used to open the
   connection without any user data. A returned `Error` answers 500 as a thrown

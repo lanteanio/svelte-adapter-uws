@@ -3,6 +3,13 @@ import type { WebSocket } from 'uWebSockets.js';
 
 export interface PresenceOptions<UserData = unknown, Selected extends Record<string, any> = Record<string, any>> {
 	/**
+	 * Client snapshot requests share a token bucket per socket. Defaults to
+	 * 240 requests, refilling at 40 per second, with a 250 ms cooldown per
+	 * topic. Repeated requests share one pending refresh. Set false to disable.
+	 */
+	snapshotRateLimit?: boolean | { cooldownMs?: number; burst?: number; refillPerSec?: number };
+
+	/**
 	 * Field in the selected data that uniquely identifies a user.
 	 * Used for multi-tab dedup: if two connections share the same key value,
 	 * they count as one presence entry. The second tab bumps a ref count
@@ -426,19 +433,15 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * `unsubscribe` removes the user from a single topic's presence when the
 	 * client unsubscribes without disconnecting.
 	 * `message` handles the client's `{type:'presence-snapshot', topic}` reconnect
-	 * frame by re-emitting the current `state` via `sync`; it accepts the envelope
+	 * frame by sending the current `state` under `snapshotRateLimit`. It accepts the envelope
 	 * pre-parsed (`ctx.msg`, or a parsed object in `ctx.data`) or as raw frame
 	 * bytes (`ctx.data`), and returns `true` when it owns the frame (so it can be
 	 * chained with the cursor hook through one message handler) and `undefined`
 	 * otherwise. Wire `message` into your message hook for late-join / reconnect
 	 * snapshots to work (see the destructure example below).
 	 *
-	 * Authorization note: like `subscribe`, `message` does not gate topic access -
-	 * a client can request any topic's roster by sending that topic in the
-	 * snapshot frame (the roster only ever carries `select`-stripped public
-	 * fields, never credentials). If a topic must be limited to a subset of users,
-	 * wrap `message` (or `subscribe`) with your own gate, the same way the
-	 * `subscribe` example does.
+	 * Both snapshot paths check observer access to the base topic with
+	 * `platform.checkSubscribe` before installing the tap or sending the roster.
 	 * `close` removes the connection from all topics, holding a member for
 	 * `grace` ms only after a close code a drop or a navigation produces (see
 	 * `grace`). Pass it the whole close context.

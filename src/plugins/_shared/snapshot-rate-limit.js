@@ -1,0 +1,117 @@
+import { monotonicNow } from '../../runtime/runtime.js';
+import { createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
+import { assertTimerCeiling } from './options.js';
+
+export const SNAPSHOT_RATE_LIMIT_KEYS = new Set(['cooldownMs', 'burst', 'refillPerSec']);
+
+/**
+ * A remounted store needs a new snapshot even when its socket is still open.
+ * Serve the first request immediately and keep one trailing request per topic.
+ * The caller waits inside the normal subscription check so a leave cancels it.
+ * @param {string} label
+ * @param {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [option]
+ */
+export function createSnapshotRateLimit(label, option) {
+	if (option === false) return null;
+	if (option !== undefined && option !== true && (!option || typeof option !== 'object' || Array.isArray(option))) {
+		throw new Error(`${label}: snapshotRateLimit must be a boolean or an object`);
+	}
+	const settings = option === true ? undefined : option;
+	const cooldownMs = settings?.cooldownMs ?? 250;
+	const burst = settings?.burst ?? 240;
+	const refillPerSec = settings?.refillPerSec ?? 40;
+	assertTimerCeiling(`${label}: snapshotRateLimit.cooldownMs`, cooldownMs);
+	if (!Number.isSafeInteger(burst) || burst < 1) throw new Error(`${label}: snapshotRateLimit.burst must be a positive integer`);
+	if (!Number.isFinite(refillPerSec) || refillPerSec <= 0) throw new Error(`${label}: snapshotRateLimit.refillPerSec must be a positive number`);
+
+	const capacity = Math.min(4096, Math.max(512, burst * 2));
+	let sockets = new WeakMap();
+	const scheduled = new Map();
+	const queue = createDeadlineQueue(drain, { unref: true });
+
+	function delay(bucket, topic, now) {
+		const elapsed = now - bucket.at;
+		bucket.tokens = Math.min(burst, bucket.tokens + elapsed * refillPerSec / 1000);
+		bucket.at = now;
+		// Insertion order is expiry order. A full table can reuse the
+		// oldest slot only once its cooldown has elapsed.
+		const until = bucket.topics.get(topic) ?? (bucket.topics.size === capacity ? bucket.topics.values().next().value : 0);
+		const wait = Math.max((1 - bucket.tokens) * 1000 / refillPerSec, until - now);
+		if (wait > 0) return wait;
+		bucket.tokens--;
+		if (cooldownMs) {
+			bucket.topics.delete(topic);
+			if (bucket.topics.size === capacity) bucket.topics.delete(bucket.topics.keys().next().value);
+			bucket.topics.set(topic, now + cooldownMs);
+		}
+		return 0;
+	}
+
+	function schedule(bucket, now, wait) {
+		const ms = Math.min(0x7fffffff, Math.ceil(wait));
+		if ((scheduled.get(bucket) ?? Infinity) <= now + ms) return;
+		scheduled.set(bucket, now + ms);
+		queue.schedule(bucket, ms, null);
+	}
+
+	function drain(bucket) {
+		scheduled.delete(bucket);
+		const now = monotonicNow();
+		for (const [topic, resolve] of bucket.waiting) {
+			const wait = delay(bucket, topic, now);
+			if (wait > 0) schedule(bucket, now, wait);
+			else {
+				bucket.waiting.delete(topic);
+				resolve(true);
+			}
+			// No other topic can run before the next token.
+			if (bucket.tokens < 1 && bucket.waiting.size) {
+				schedule(bucket, now, (1 - bucket.tokens) * 1000 / refillPerSec);
+				break;
+			}
+		}
+		if (!bucket.waiting.size) bucket.waiting = null;
+	}
+
+	function cancel(bucket) {
+		if (!scheduled.delete(bucket)) return;
+		queue.cancel(bucket);
+		for (const resolve of bucket.waiting.values()) resolve(false);
+		bucket.waiting.clear();
+	}
+
+	return {
+		/** @returns {false | Promise<boolean> | undefined} */
+		request(ws, topic) {
+			const now = monotonicNow();
+			let bucket = sockets.get(ws);
+			if (!bucket) {
+				bucket = { tokens: burst, at: now, topics: new Map(), waiting: null };
+				sockets.set(ws, bucket);
+			}
+			// A store can unsubscribe and subscribe again while waiting.
+			// Keep the newest subscription check at the original deadline.
+			const previous = bucket.waiting?.get(topic);
+			if (previous) {
+				previous(false);
+				return new Promise(resolve => bucket.waiting.set(topic, resolve));
+			}
+			const wait = delay(bucket, topic, now);
+			if (!wait) return;
+			const waiting = bucket.waiting ??= new Map();
+			if (waiting.size === capacity) return false;
+			return new Promise(resolve => {
+				waiting.set(topic, resolve);
+				schedule(bucket, now, wait);
+			});
+		},
+		close(ws) {
+			cancel(sockets.get(ws));
+			sockets.delete(ws);
+		},
+		clear() {
+			for (const bucket of scheduled.keys()) cancel(bucket);
+			sockets = new WeakMap();
+		}
+	};
+}

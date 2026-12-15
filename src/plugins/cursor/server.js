@@ -61,12 +61,13 @@ import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
 /** The keys createCursor reads; anything else draws one unknown-key warning. */
 const CURSOR_OPTION_KEYS = new Set([
 	'throttle', 'topicThrottle', 'select', 'maxConnections', 'maxTopics', 'maxTopicLength',
 	'maxDataBytes', 'binary', 'dictionary', 'backpressure', 'position', 'minMove', 'viewport',
-	'maxMovers'
+	'maxMovers', 'snapshotRateLimit'
 ]);
 
 /**
@@ -79,6 +80,7 @@ const DEFAULT_MAX_MOVERS = 64;
 /** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
 let maxMoversInertWarned = false;
 const CURSOR_NESTED_OPTION_KEYS = {
+	snapshotRateLimit: SNAPSHOT_RATE_LIMIT_KEYS,
 	viewport: new Set(['enabled', 'padding', 'cell']),
 	backpressure: new Set(['enabled', 'maxBufferedBytes'])
 };
@@ -164,6 +166,7 @@ const EVENTS = Object.freeze({
 
 /**
  * @typedef {Object} CursorOptions
+ * @property {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [snapshotRateLimit] - Limits client snapshot requests on each socket.
  * @property {number} [throttle=16] - Minimum milliseconds between broadcasts
  *   per user per topic. A trailing-edge timer fires to ensure the final
  *   position is always sent. Default 16 (~60 Hz) suits collaborative
@@ -215,14 +218,11 @@ const EVENTS = Object.freeze({
  *   Get current cursor positions for a topic. Use in load() functions for SSR.
  *   Returns deep copies (via structuredClone) when data is JSON-serializable.
  *   Falls back to shared references for non-cloneable data.
- * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} snapshot -
+ * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => Promise<void>} snapshot -
  *   Send current cursor positions for a topic to a single connection as a
  *   `time` + `you` + `catalog` + `bulk` sequence (server clock seed, the
- *   requester's own roster key, the roster, then positions). Call from
- *   your `message` handler when the client sends `{type:
- *   'cursor-snapshot', topic}`. The `cursor()` client store sends this
- *   automatically on subscribe so late joiners see existing cursors
- *   immediately.
+ *   requester's own roster key, the roster, then positions). Route client
+ *   `cursor-snapshot` requests through `hooks.message` for rate limiting.
  * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => Promise<void>} attach -
  *   Server-side join: authorize the topic, subscribe the connection to its
  *   tap and send the snapshot. Throws TypeError for an invalid name,
@@ -314,6 +314,7 @@ export function createCursor(options = {}) {
 		nested: CURSOR_NESTED_OPTION_KEYS
 	});
 	const throttleMs = options.throttle ?? 16;
+	const snapshots = createSnapshotRateLimit('cursor', options.snapshotRateLimit);
 	const topicThrottleMs = options.topicThrottle ?? 16;
 	const select = options.select || defaultCursorSelect;
 	const maxConnections = options.maxConnections ?? 1_000_000;
@@ -1134,9 +1135,10 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
+	 * @param {Promise<boolean>} [wait]
 	 * @returns {Promise<string | null>}
 	 */
-	async function admitTap(ws, topic, platform, check) {
+	async function admitTap(ws, topic, platform, check, wait) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		const tap = TOPIC_PREFIX + topic;
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
@@ -1147,9 +1149,11 @@ export function createCursor(options = {}) {
 		// any point before the lane closes cancels the attach, and the lane
 		// releases a tap it already installed.
 		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
-			const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>
-				(reason = await platform.checkSubscribe(ws, topic, check))
-			);
+			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
+				if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';
+				reason = await platform.checkSubscribe(ws, topic, check);
+				return reason;
+			});
 			// A detach, or a revocation of the base topic, since the lane
 			// opened: nothing is installed.
 			if (!authorized || cancelled()) return false;
@@ -1214,12 +1218,15 @@ export function createCursor(options = {}) {
 	 * @param {any} ws
 	 * @param {unknown} topic
 	 * @param {any} platform
+	 * @param {boolean} [limited]
 	 * @returns {Promise<string | null>}
 	 */
-	async function observe(ws, topic, platform) {
+	async function observe(ws, topic, platform, limited = false) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);
+		const wait = limited ? snapshots?.request(ws, room) : undefined;
+		if (wait === false) return 'RATE_LIMITED';
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 		sendSnapshot(ws, room, platform);
 		return null;
@@ -1335,6 +1342,7 @@ export function createCursor(options = {}) {
 	}
 
 	function removeConnection(ws, platform = undefined) {
+		snapshots?.close(ws);
 		const state = wsState.get(ws);
 		if (!state) return;
 
@@ -1608,6 +1616,7 @@ export function createCursor(options = {}) {
 		},
 
 		clear() {
+			snapshots?.clear();
 			for (const topic of topics.keys()) removeRoom(topic);
 			trailingQueue.clear();
 			settleQueue?.clear();
@@ -1701,11 +1710,9 @@ export function createCursor(options = {}) {
 					return true;
 				}
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
-					// No isSubscribed gate here: the snapshot IS the authorized
-					// membership-establishing handshake (it runs checkSubscribe and
-					// subscribes the socket). It is async; run it fire-and-forget
-					// (it self-contains its errors) so the message hook stays sync.
-					tracker.snapshot(ws, parsed.topic, platform);
+					// The snapshot installs the tap. Keep message dispatch synchronous
+					// even if the request has to wait for the next refresh.
+					observe(ws, parsed.topic, platform, true).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
