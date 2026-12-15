@@ -27,7 +27,7 @@ import { readResponseBytes, discardResponseBody } from './runtime/handler/respon
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
+import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
@@ -6274,9 +6274,7 @@ export default function uws(options = {}) {
 										/** @type {{ count: number, ttlMs: number } | undefined} */
 										let leaseGrantV;
 										if (caps.has('lease') && !ud[WS_LEASE]) {
-											const gate = createLeaseState({ now: monotonicNow, requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
-											gate.grant();
-											ud[WS_LEASE] = { gate, saturation: 0 };
+											ud[WS_LEASE] = { granted: DEFAULT_GRANT.requestCount, saturation: 0 };
 											leaseGrantV = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 										}
 										if (caps.has(HELLO_OK_CAP)) {
@@ -6683,12 +6681,7 @@ export default function uws(options = {}) {
 									const ud = /** @type {any} */ (ws).__userData;
 									const slot = ud && ud[WS_LEASE];
 									if (slot) {
-										// The frame's reported backlog is the saturation reading
-										// (mirror of the production handler): the mirror gate
-										// never consumes a permit, so reading it here would
-										// always say 0.
-										slot.saturation = leaseReportedSaturation(msg.queued, slot.gate.granted());
-										slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
+										slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
 										sendControlV(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
 									}
 									return;

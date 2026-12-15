@@ -23,7 +23,7 @@ import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
-import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, createLeaseState, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
+import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
 import { clonePlatform } from './utils/platform-clone.js';
@@ -3735,17 +3735,10 @@ if (WS_ENABLED) {
 						let leaseGrant = null;
 						let leaseSlot = null;
 						if (caps.has('lease') && !ud[WS_LEASE]) {
-							// The server is grant-and-observe, not enforcing: it sizes
-							// and hands out windows the client paces itself against. It
-							// never consumes a permit (no tryAcquire here) - the same
-							// state machine's acquire/enqueue surface is the CLIENT's,
-							// where the flood risk lives and the pacing is enforced.
-							// The worker saturation scalar therefore comes from the
-							// client's reported backlog on request-n, not this mirror.
+							// Only the client queues sends or checks the deadline. The
+							// server needs the last grant for backlog reporting.
 							const g = grantSizeFor(ws);
-							const window = createLeaseState({ now: monotonicNow, requestCount: g.count, ttlMs: g.ttlMs });
-							window.grant();
-							const slot = { gate: window, saturation: 0, saturationTick: -1, regrant: false };
+							const slot = { granted: g.count, saturation: 0, saturationTick: -1, regrant: false };
 							ud[WS_LEASE] = slot;
 							leaseGrant = g;
 							leaseSlot = slot;
@@ -3880,7 +3873,7 @@ if (WS_ENABLED) {
 							// counters.leaseSaturationWindowSum against live wsConnections.size
 							// on the tick so open-report-close churn deducts cleanly before
 							// sampling and cannot latch a stale peak.
-							const reported = leaseReportedSaturation(msg.queued, slot.gate.granted());
+							const reported = leaseReportedSaturation(msg.queued, slot.granted);
 							const tick = counters.leaseSaturationTick;
 							if (slot.saturationTick !== tick) {
 								slot.saturationTick = tick;
@@ -3891,7 +3884,7 @@ if (WS_ENABLED) {
 								slot.saturation = reported;
 							}
 							const g = grantSizeFor(ws);
-							slot.gate.requestN(g.count, g.ttlMs);
+							slot.granted = g.count;
 							sendLeaseGrant(ws, slot, g);
 						}
 						return;
@@ -3971,7 +3964,7 @@ if (WS_ENABLED) {
 			const lease = drainUd[WS_LEASE];
 			if (lease && lease.regrant) {
 				const g = grantSizeFor(ws);
-				lease.gate.requestN(g.count, g.ttlMs);
+				lease.granted = g.count;
 				sendLeaseGrant(ws, lease, g);
 			}
 			flushWireRetirements(ws, sendControl);

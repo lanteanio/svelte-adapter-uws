@@ -17,7 +17,7 @@ import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchComm
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
@@ -5032,9 +5032,7 @@ export async function createTestServer(input = {}) {
 								let leaseGrantT = null;
 								let leaseSlotT = null;
 								if (caps.has('lease') && !helloUd[WS_LEASE]) {
-									const window = createLeaseState({ now: monotonicNow, requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
-									window.grant();
-									const slot = { gate: window, saturation: 0, regrant: false };
+									const slot = { granted: DEFAULT_GRANT.requestCount, saturation: 0, regrant: false };
 									helloUd[WS_LEASE] = slot;
 									leaseGrantT = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 									leaseSlotT = slot;
@@ -5452,12 +5450,7 @@ export async function createTestServer(input = {}) {
 							if (msg.type === 'request-n') {
 								const slot = ws.getUserData()[WS_LEASE];
 								if (slot) {
-									// The frame's reported backlog is the saturation reading
-									// (mirror of the production handler): the mirror gate
-									// never consumes a permit, so reading it here would
-									// always say 0.
-									slot.saturation = leaseReportedSaturation(msg.queued, slot.gate.granted());
-									slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
+									slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
 									sendLeaseGrantT(ws, slot);
 								}
 								return;
@@ -5530,7 +5523,6 @@ export async function createTestServer(input = {}) {
 			// backpressure, then the app drain hook inside its boundary.
 			const lease = ws.getUserData()[WS_LEASE];
 			if (lease && lease.regrant) {
-				lease.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);
 				sendLeaseGrantT(ws, lease);
 			}
 			flushWireRetirements(ws, sendControlStatusT);

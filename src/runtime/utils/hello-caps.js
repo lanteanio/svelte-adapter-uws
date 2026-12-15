@@ -34,6 +34,10 @@ export const KNOWN_CAPABILITIES = new Set([
 	'wire.noseq:1'
 ]);
 
+// Keep a single copy of each built-in string, even when it came from
+// JSON.parse. The negotiated Set itself belongs to one socket.
+const BUILTIN_NAMES = new Map(Array.from(KNOWN_CAPABILITIES, name => [name, name]));
+
 /** Max total capability tokens accepted per socket. */
 export const MAX_HELLO_CAPS = 64;
 /** Max unregistered custom capability tokens accepted per socket. */
@@ -81,22 +85,25 @@ function isValidUnknownCap(cap) {
 export function filterHelloCaps(rawCaps, capCounts, isRegisteredCodec, prevCaps) {
 	/** @type {Set<string>} */
 	const caps = new Set();
-	/** @type {Set<string>} */
-	const unknownCandidates = new Set();
+	/** @type {Set<string> | undefined} */
+	let unknownCandidates;
 	const hasReg = typeof isRegisteredCodec === 'function';
 
 	// Pass 1: admit all known and server-registered capabilities first.
 	for (let i = 0; i < rawCaps.length; i++) {
 		const raw = rawCaps[i];
 		if (typeof raw !== 'string') continue;
-		if (KNOWN_CAPABILITIES.has(raw) || (hasReg && isRegisteredCodec(raw))) {
-			if (caps.size < MAX_HELLO_CAPS) caps.add(raw);
-		} else if (unknownCandidates.size < MAX_UNKNOWN_CAPS_PER_SOCKET && isValidUnknownCap(raw)) {
+		const name = BUILTIN_NAMES.get(raw);
+		if (name !== undefined || (hasReg && isRegisteredCodec(raw))) {
+			if (caps.size < MAX_HELLO_CAPS) caps.add(name ?? raw);
+		} else if ((!unknownCandidates || unknownCandidates.size < MAX_UNKNOWN_CAPS_PER_SOCKET) && isValidUnknownCap(raw)) {
+			unknownCandidates ??= new Set();
 			unknownCandidates.add(raw);
 		}
 	}
 
 	// Pass 2: admit bounded unregistered capabilities (for custom wire codecs not yet registered).
+	if (!unknownCandidates) return caps;
 	let unknownAdded = 0;
 	let globalUnknown = capCounts && typeof capCounts.unknownSize === 'number' ? capCounts.unknownSize : 0;
 	for (const cap of unknownCandidates) {

@@ -13,6 +13,7 @@
 //      frame the app surface can read.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { WS_CAPS, WS_LEASE } from '../src/runtime/utils/ws-symbols.js';
 import {
 	createLeaseState,
 	leasePressureValue,
@@ -521,6 +522,34 @@ describeUWS('send gate over the wire', () => {
 	afterEach(async () => {
 		await server?.close();
 		server = null;
+	});
+
+	it('keeps the grant count and negotiated capabilities local to each peer', async () => {
+		const peers = [];
+		server = await createTestServer({ handler: {
+			open(ws) { peers.push(ws.getUserData()); }
+		} });
+		const caps = [GATE_CAP, 'batch', 'custom:1'];
+		const a = await connectClient(server.wsUrl, caps);
+		const first = await a.waitFor(f => f.parsed?.type === 'lease');
+		const b = await connectClient(server.wsUrl, caps);
+		await b.waitFor(f => f.parsed?.type === 'lease');
+
+		// The server observes grants. Only the client needs a queue and deadline.
+		const slot = peers[0][WS_LEASE];
+		expect(slot.granted).toBe(first.parsed.count);
+		expect(slot).not.toHaveProperty('gate');
+		a.send({ type: 'request-n', n: 1, queued: 50000 });
+		await a.waitFor(f => f !== first && f.parsed?.type === 'lease');
+		expect(slot.saturation).toBe(1);
+		expect(peers[1][WS_LEASE].saturation).toBe(0);
+
+		const own = peers[0][WS_CAPS];
+		own.delete('batch');
+		own.delete('custom:1');
+		expect([...peers[1][WS_CAPS]]).toEqual(caps);
+		own.add('batch');
+		own.add('custom:1');
 	});
 
 	it('keeps every internal accounting token off the app-visible frames', async () => {
