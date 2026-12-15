@@ -48,6 +48,22 @@ generates a fresh id when it is absent or invalid. With the optional top-level
 `tracestate`, starts vendor-neutral spans for native HTTP and WebSocket work,
 keeps context isolated across async operations, and exposes capture/injection on
 `platform.trace`. The provider may return an OpenTelemetry Span directly.
+
+`trustTraceparent` controls automatic parent selection for HTTP requests and
+WebSocket upgrades. The default `'always'` accepts valid browser traces even
+without a proxy. Use `'proxy'` to accept them only when `TRUSTED_PROXIES` is
+configured and the transport peer passes the forwarded-header checks.
+`'never'` starts independent traces. Applications can still read the headers
+and explicitly extract a context with `platform.trace.extract()`.
+
+Each WebSocket message starts a root span. A provider receives `parent: null`
+and, when available, the upgrade context in `links` as a one-element array of
+W3C contexts. Map that entry to a span link in your tracer. Child operations
+inside the message inherit its span. Cluster relays carry the active context
+of each publish to the receiving worker, including when several publishes
+share a flush. Explicit contexts travel even without a provider. Use
+`platform.trace.withContext(null, fn)` to detach work.
+
 When recording a span failure, including one in a WebSocket message or
 authentication hook or in an HTTP handler, the adapter passes the configured
 provider a new Error with the name and optional code bounded to 80 UTF-16 code

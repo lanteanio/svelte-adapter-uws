@@ -34,6 +34,7 @@ export default {
 			readinessCheckPath: variant.readinessCheckPath,
 			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
+			trustTraceparent: variant.trustTraceparent,
 			precompress: variant.precompress,
 			staticDotfiles: variant.staticDotfiles,
 			staticLastModified: variant.staticLastModified,

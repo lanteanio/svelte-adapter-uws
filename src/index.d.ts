@@ -350,6 +350,12 @@ export interface AdapterOptions {
 	 * @example './src/lib/server/tracing.js'
 	 */
 	tracing?: string;
+	/**
+	 * Accept incoming W3C trace context from all peers (default), only
+	 * through a proxy listed in TRUSTED_PROXIES, or never. This affects
+	 * native HTTP and WebSocket ingress when tracing is enabled.
+	 */
+	trustTraceparent?: 'always' | 'proxy' | 'never';
 
 	/**
 	 * Enable WebSocket support.

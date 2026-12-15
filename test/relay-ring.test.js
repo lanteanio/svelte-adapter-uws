@@ -16,6 +16,8 @@ import {
 	RingWriter,
 	RingReader,
 	encodePublishFrame,
+	encodePublishFrameScratch,
+	appendRelayTrace,
 	encodePublishBatchedFrame,
 	decodeRelayFrame
 } from '../src/runtime/relay-ring.js';
@@ -85,6 +87,26 @@ describe('a length prefix with bit 31 set', () => {
 });
 
 describe('relay frame codec', () => {
+	it('keeps a full trace trailer separate from all publish fields across the scratch limit', () => {
+		const traceContext = {
+			traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+			tracestate: 'a=' + 'x'.repeat(256) + ',b=' + 'y'.repeat(251)
+		};
+		const data = 'z'.repeat(65300);
+		const envelope = JSON.stringify({ data });
+		const encode = () => encodePublishFrameScratch('t', envelope, true, 9, 'v1', 'e', data, 3, 5, 100, 2, 4, true);
+		const plain = encode();
+		expect(plain.length).toBeLessThan(65536);
+		const frame = appendRelayTrace(plain, traceContext);
+		expect(frame.length).toBe(plain.length + 567);
+		expect(new DataView(frame.buffer, frame.byteOffset).getUint32(0, true)).toBe(frame.length - 4);
+		expect(decodeRelayFrame(frame)).toEqual({
+			type: 'publish', topic: 't', envelope, compress: true, seq: 9, capability: 'v1', event: 'e', data,
+			origin: 3, ord: 5, birth: 100, generation: 2, epoch: 4, traceContext
+		});
+		expect(decodeRelayFrame(encode())).not.toHaveProperty('traceContext');
+	});
+
 	it('round-trips generation identity separately from an unchanged physical birth', () => {
 		for (const generation of [1, 2, Number.MAX_SAFE_INTEGER]) {
 			const frame = encodePublishFrame('room', '{}', false, 7, undefined, undefined, undefined, 3, 5, 100, generation);

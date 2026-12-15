@@ -2,7 +2,8 @@ import { parentPort, threadId } from 'node:worker_threads';
 import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { envelopePrefixCache, streamTracking } from './state.js';
-import { encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
+import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
+import { appendRelayTrace, encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**
  * Per-topic outbound relay streams: what this worker has handed to the relay.
@@ -56,7 +57,7 @@ function nextRelayOrdinal(topic) {
  * One queued relay message. A coalesced entry (`coalesced: true`) carries the
  * caller's key and the value's JSON instead of an envelope; the primary
  * forwards it as `publish-coalesced` and it takes no stream ordinal.
- * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, epoch?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, epoch?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string, traceContext?: ReturnType<typeof activeTraceContext>}} RelayQueued
  */
 
 /** @type {Array<RelayQueued> | null} */
@@ -219,6 +220,10 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
 
 /** @param {RelayQueued} message @param {boolean} commit */
 function queueRelay(message, commit) {
+	// The flush inherits the first caller's context, which may differ from
+	// every later entry (including an explicitly detached publish).
+	const context = activeTraceContext();
+	if (context) message.traceContext = normalizeTraceContext(context);
 	if (commit) {
 		if (relayTimer !== null) {
 			clearImmediateTimer(relayTimer);
@@ -314,6 +319,7 @@ function flushRelayBatch(commit) {
 					}
 					frame = encodePublishFrameScratch(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch, dataInEnvelope);
 				}
+				if (m.traceContext) frame = appendRelayTrace(frame, m.traceContext);
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -467,32 +473,31 @@ export function relayBatched(events, compress) {
 			events[i].generation = stream.generation;
 		}
 	}
+	const traceContext = normalizeTraceContext(activeTraceContext());
 	if (ringWriter !== null) {
 		let frame;
 		try {
 			frame = encodePublishBatchedFrameScratch(events, compress);
-		} catch {
-			if (parentPort === null) return false;
-			try {
-				parentPort.postMessage({ type: 'publish-batched', events, compress });
-				streamBatch?.commit();
-				return true;
-			} catch {
+			if (maxRelayEnvelopeBytes !== Infinity && frame.byteLength - 4 > maxRelayEnvelopeBytes * 4) {
+				refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', frame.byteLength - 4, maxRelayEnvelopeBytes * 4);
 				return false;
 			}
+			if (traceContext) frame = appendRelayTrace(frame, traceContext);
+		} catch {
+			frame = null; // Fall back to the structured-clone path below.
 		}
-		if (maxRelayEnvelopeBytes !== Infinity && frame.byteLength - 4 > maxRelayEnvelopeBytes * 4) {
-			refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', frame.byteLength - 4, maxRelayEnvelopeBytes * 4);
-			return false;
+		if (frame !== null) {
+			if (ringWriter.write(frame) === false) return false;
+			streamBatch?.commit();
+			ringWriter.notify();
+			return true;
 		}
-		if (ringWriter.write(frame) === false) return false;
-		streamBatch?.commit();
-		ringWriter.notify();
-		return true;
 	}
 	if (parentPort === null) return false;
 	try {
-		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		const message = { type: 'publish-batched', events, compress };
+		if (traceContext) message.traceContext = traceContext;
+		parentPort.postMessage(message);
 		streamBatch?.commit();
 		return true;
 	} catch {

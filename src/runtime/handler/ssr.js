@@ -28,7 +28,8 @@ import { platform } from './platform.js';
 import { clonePlatform } from '../utils/platform-clone.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
-import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
 // read an answer into the sharing buffer at once (ssrHeld).
@@ -669,20 +670,21 @@ export function readBody(res, limit, state, contentLength) {
  * @param {string} [directAddress] - Direct socket peer, checked alongside the effective address for ADDRESS_HEADER
  */
 export function handleSSR(res, method, url, headers, remoteAddress, state, directAddress = remoteAddress) {
+	const directPeerTrusted = isTrustedProxyPeer(directAddress, remoteAddress);
 	if (!tracingEnabled) {
-		return handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, null);
+		return handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, directPeerTrusted, null);
 	}
 	return traceOperation('adapter.http.ssr', {
 		kind: 'server',
-		parent: extractTraceContext(headers),
+		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {
 			'http.request.method': method,
 			'network.protocol.name': 'http'
 		}
-	}, (span) => handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, span));
+	}, (span) => handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, directPeerTrusted, span));
 }
 
-async function handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, span) {
+async function handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, directPeerTrusted, span) {
 	const requestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 	const headOnly = method === 'HEAD';
 	try {
@@ -692,7 +694,6 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// is written once a body still coming has been read and discarded,
 		// within the drain limit. It takes the abort callback, which only a
 		// body reader needs, so the lane can hand its state back at once.
-		const directPeerTrusted = isTrustedProxyPeer(directAddress, remoteAddress);
 		let base_origin;
 		try {
 			base_origin = origin || get_origin(headers, directPeerTrusted);

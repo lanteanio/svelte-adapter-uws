@@ -8,7 +8,8 @@ import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets
 import { handleSSR } from './ssr.js';
 import { requestDone } from './lifecycle.js';
 import { adminRouteMounted } from './admin.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 import { windowsReservedPath } from '../utils/windows-path.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { entersExactMount, entersPlainMount } from './route-registry.js';
@@ -42,11 +43,11 @@ const RESOLUTION_BASE = 'http://a';
 // prefix is configured, so the check is one comparison away from off.
 const ADMIN_PREFIX = ADMIN_PATH === false ? null : ADMIN_PATH + '/';
 
-function requestTraceContext(req) {
-	return extractTraceContext({
+function requestTraceContext(req, res) {
+	return incomingTraceContext({
 		traceparent: req.getHeader('traceparent'),
 		tracestate: req.getHeader('tracestate')
-	});
+	}, res);
 }
 
 /**
@@ -119,7 +120,7 @@ export function handleRequest(res, req) {
 		}
 		return traceOperation('adapter.http.static', {
 			kind: 'server',
-			parent: requestTraceContext(req),
+			parent: requestTraceContext(req, res),
 			attributes: { 'http.request.method': method, 'http.route.type': 'static' }
 		}, () => serveStatic(
 			res, staticFile,
@@ -238,7 +239,7 @@ export function handleRequest(res, req) {
 		const served = tracingEnabled
 			? traceOperation('adapter.http.prerendered', {
 				kind: 'server',
-				parent: requestTraceContext(req),
+				parent: requestTraceContext(req, res),
 				attributes: { 'http.request.method': METHOD, 'http.route.type': 'prerendered' }
 			}, () => tryPrerendered(res, pathname, query ? `?${query}` : '',
 				req.getHeader('accept-encoding'), req.getHeader('if-none-match'), METHOD === 'HEAD',
@@ -272,7 +273,7 @@ export function handleRequest(res, req) {
 			}
 			return traceOperation('adapter.http.static', {
 				kind: 'server',
-				parent: requestTraceContext(req),
+				parent: requestTraceContext(req, res),
 				attributes: { 'http.request.method': METHOD, 'http.route.type': 'static' }
 			}, () => serveStatic(
 				res, encodedFile,

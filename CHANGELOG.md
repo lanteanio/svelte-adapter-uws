@@ -62,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Traced WebSocket messages start independent spans linked to the upgrade.
+  Cluster relays preserve each publish's trace context. Set `trustTraceparent`
+  to `'proxy'` or `'never'` to restrict incoming trace parents. The default
+  `'always'` continues to accept valid browser traces.
+
 - The [Vite dashboard](./docs/dev-dashboard.md) allows up to 32 live event
   streams per server. Slow readers skip snapshots while their output drains.
   When the browser sends fetch metadata, the dashboard accepts direct

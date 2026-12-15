@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { variantOut } from './fixture/variants.js';
 import { freePort } from './helpers/real-runtime.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -142,6 +143,34 @@ describeReal('real clustered relay frame ceiling', () => {
 			`could not place two clients on distinct workers - 12 connections all landed on thread ${aThread}`
 		);
 	}
+
+	it.each([
+		['0', 'traceproxy'], ['64', 'traceproxy'],
+		['0', 'traceplain'], ['64', 'traceplain']
+	])('carries each operation context between workers with a %s KiB ring on %s', async (size, variant) => {
+		expect(buildFixtureOnce(variant)).toBe(true);
+		const { port } = await boot({ CLUSTER_RELAY_RING_KB: size, CLUSTER_RELAY_MAX_FRAME_KB: '1' }, path.join(fixtureDir, variantOut(variant), 'index.js'));
+		const { a, b } = await connectOnDistinctWorkers(port);
+		try {
+			b.send({ type: 'subscribe', topic: 'traced', ref: 1 });
+			await b.until(f => f.type === 'subscribed' && f.topic === 'traced', 'traced subscription');
+			const first = { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', tracestate: 'app=west' };
+			const second = { traceparent: '00-78166b3993464b47b8e4b730bf619f4c-9a9be04ce5c8224a-00' };
+			a.send({ type: 'publish-traced', contexts: [first, second] });
+			for (const event of ['single', 'latest', 'detached', 'group']) {
+				const delivered = await b.until(f => f.event === event && f.topic === 'traced', event);
+				expect(JSON.stringify(delivered)).not.toContain('traceparent');
+				if (event === 'single') expect(delivered.data).toHaveLength(930);
+			}
+			b.send({ type: 'observed' });
+			const observed = await b.until(f => f.event === 'observed', 'delivery contexts');
+			expect(observed.data).toHaveLength(4);
+			expect(Object.fromEntries(observed.data)).toEqual({ single: first, latest: second, detached: null, group: first });
+		} finally {
+			a.close();
+			b.close();
+		}
+	}, 400000);
 
 	// One deterministic scenario for any lane configuration. The negative
 	// assertion rides the relay's own ordering guarantee: frames from one

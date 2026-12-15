@@ -889,7 +889,7 @@ describe('an unknown top-level adapter option is reported with the closest docum
 		// declaration and holds the set equal to it.
 		expect([...KNOWN_ADAPTER_OPTION_KEYS].sort()).toEqual([
 			'bodyLimits', 'envPrefix', 'healthCheckPath', 'out', 'precompress', 'readinessCheckPath',
-			'staticCacheControl', 'staticDotfiles', 'staticHeaders', 'staticLastModified', 'tracing', 'warmup', 'websocket'
+			'staticCacheControl', 'staticDotfiles', 'staticHeaders', 'staticLastModified', 'tracing', 'trustTraceparent', 'warmup', 'websocket'
 		]);
 	});
 });

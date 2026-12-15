@@ -9,7 +9,7 @@ import { env, readBootSettings } from 'ENV';
 import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
 import { monotonicNow, wallEpoch, randomUuid, randomBytes as runtimeRandomBytes, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, setImmediateTimer } from './runtime.js';
-import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame } from './relay-ring.js';
+import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame, MAX_RELAY_TRACE_BYTES } from './relay-ring.js';
 import { createRelaySpillQuarantine, attributeRelayIncident, relayEligible, relayRingEligible } from './relay-spill-policy.js';
 import { createStateHashDetector } from './state-hash-detector.js';
 import { buildDivergenceDiagnostic, DIVERGENCE_DIAGNOSTIC_LIMIT, DIVERGENCE_TOPIC_LIMIT } from './divergence-diagnostics.js';
@@ -818,8 +818,9 @@ if (is_primary) {
 				// stamps, so it is legitimately a multiple of the envelope it was
 				// measured from. This bounds unbounded growth rather than fitting
 				// tightly - a frame this far past it means a peer not applying the
-				// ceiling, or a corrupt stream.
-				maxFrameBytes: relay_frame_max_bytes > 0 ? relay_frame_max_bytes * 4 : Infinity,
+				// ceiling, or a corrupt stream. The optional W3C trailer is
+				// independent of the envelope budget, even without a provider.
+				maxFrameBytes: relay_frame_max_bytes > 0 ? relay_frame_max_bytes * 4 + MAX_RELAY_TRACE_BYTES : Infinity,
 				onOversized: (event) => {
 					emitOperationalEvent({
 						source: 'svelte-adapter-uws',
@@ -988,10 +989,11 @@ if (is_primary) {
 				// coalesced value (platform.relayCoalesced) shares this batch so
 				// it keeps its place in the sender's order, and is forwarded as
 				// its own message type.
-				for (const { topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation, coalesced, key, json } of msg.messages) {
+				for (const { topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation, coalesced, key, json, traceContext } of msg.messages) {
 					const relay = coalesced === true
 						? { type: 'publish-coalesced', topic, event, key, json }
 						: { type: 'publish', topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation };
+					if (traceContext) relay.traceContext = traceContext;
 					for (const [w, m] of workers) {
 						if (w !== worker && relayEligible(m)) {
 							try { w.postMessage(relay); } catch { /* worker exiting; keep forwarding to peers */ }
@@ -1533,7 +1535,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
+	const { start, shutdown, drain, getDescriptor, trace, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
@@ -1966,18 +1968,35 @@ if (is_primary) {
 		function dispatchControl(msg) {
 			if (msg.type === 'shutdown') {
 				graceful_shutdown('shutdown');
-			} else if (msg.type === 'publish') {
-				relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
-			} else if (msg.type === 'publish-batched') {
-				relayPublishBatched(msg.events, msg.compress);
-			} else if (msg.type === 'publish-coalesced') {
-				relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			} else if (msg.type === 'tls-reload') {
 				// Primary detected a renewed cert on disk and broadcast a reload.
 				// Swap this worker app's SNI context in place (validated before the
 				// swap; a bad cert keeps the previous one). No-op unless is_tls +
 				// ssl_watch, so a non-TLS or opted-out worker ignores it.
 				reloadTls();
+			} else {
+				receiveRelay(msg);
+			}
+		}
+
+		const tracingEnabled = trace.enabled;
+		function receiveRelay(msg) {
+			// Explicit contexts also work without a provider. Leave the common
+			// untraced delivery free of callbacks and context allocations.
+			if (tracingEnabled || msg.traceContext || trace.current()) {
+				trace.withContext(msg.traceContext, () => deliverRelay(msg));
+			} else {
+				deliverRelay(msg);
+			}
+		}
+
+		function deliverRelay(msg) {
+			if (msg.type === 'publish') {
+				relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
+			} else if (msg.type === 'publish-batched') {
+				relayPublishBatched(msg.events, msg.compress);
+			} else if (msg.type === 'publish-coalesced') {
+				relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			}
 		}
 		parentPort.on('message', (msg) => {
@@ -2134,14 +2153,7 @@ if (is_primary) {
 			}));
 			relayReader = new RingReader(workerData.relayRing.down, (frame) => {
 				const msg = decodeRelayFrame(frame);
-				if (msg === null) return;
-				if (msg.type === 'publish') {
-					relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
-				} else if (msg.type === 'publish-batched') {
-					relayPublishBatched(msg.events, msg.compress);
-				} else if (msg.type === 'publish-coalesced') {
-					relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
-				}
+				if (msg !== null) receiveRelay(msg);
 			});
 			relayReader.start();
 		}

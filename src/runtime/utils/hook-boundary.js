@@ -90,7 +90,8 @@ export function runMessageHook(hook, ws, context) {
 	}
 	return traceOperation('adapter.websocket.message', {
 		kind: 'server',
-		parent: context?.platform?.traceContext,
+		parent: null,
+		link: context?.platform?.connectionTraceContext,
 		attributes: { 'network.protocol.name': 'websocket' }
 	}, async (span) => {
 		await invokeMessageHook(hook, ws, context, span);

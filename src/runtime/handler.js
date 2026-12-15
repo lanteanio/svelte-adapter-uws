@@ -83,9 +83,10 @@ import {
 	WS_MESSAGE_DURATION_BUCKETS,
 	WS_CONNECTION_DURATION_BUCKETS
 } from './transport-metrics.js';
-import { activeTraceContext, extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from './tracing.js';
+import { activeTraceContext, recordTraceException, traceOperation, tracingEnabled } from './tracing.js';
+import { incomingTraceContext } from './handler/trace-parent.js';
 
-function traceUpgradeRejection(req, headers, reason) {
+function traceUpgradeRejection(req, headers, reason, peer) {
 	if (!tracingEnabled) return;
 	// `req` is optional: a caller that has already left the uWS tick passes null
 	// rather than a handle whose every read throws. A null `headers` short-
@@ -94,10 +95,10 @@ function traceUpgradeRejection(req, headers, reason) {
 	// becoming a TypeError instead of a missing trace parent.
 	const parent = headers === null
 		? null
-		: extractTraceContext(headers ?? {
+		: incomingTraceContext(headers ?? {
 			traceparent: req?.getHeader('traceparent'),
 			tracestate: req?.getHeader('tracestate')
-		});
+		}, peer);
 	traceOperation('adapter.websocket.admission', {
 		kind: 'server',
 		parent,
@@ -258,6 +259,7 @@ import { requestDone, trackPendingResponse, isDraining, lifecycleState, noteUpgr
 // (src/runtime/index.js), which is the shape this list exists to end.
 export { drain, start, shutdown, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
 export { setRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
+export { trace } from './tracing.js';
 export { collectLocalMetrics, resolveMetricsSnapshot } from './handler/metrics-snapshot.js';
 export { markRelayAttached } from './handler/state.js';
 export { warmSSR, runWarmup } from './handler/warmup.js';
@@ -1942,7 +1944,7 @@ if (WS_ENABLED) {
 			if (tracingEnabled) {
 				traceOperation('adapter.http.websocket-authenticate', {
 					kind: 'server',
-					parent: extractTraceContext(authHeaders),
+					parent: incomingTraceContext(authHeaders, directPeerTrusted),
 					attributes: {
 						'http.request.method': method,
 						'network.protocol.name': 'http'
@@ -2058,7 +2060,7 @@ if (WS_ENABLED) {
 	const refusedForFraming = (res, req) => {
 		if (scanFraming(req) === null) return false;
 		mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
-		traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+		traceUpgradeRejection(req, undefined, 'ambiguous_framing', res);
 		if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 		sendFramingRefusal(res);
 		return true;
@@ -2079,7 +2081,7 @@ if (WS_ENABLED) {
 			// refusal on the way there (refusedForFraming).
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
-				traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+				traceUpgradeRejection(req, undefined, 'ambiguous_framing', res);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 				sendFramingRefusal(res);
 				return;
@@ -2115,7 +2117,7 @@ if (WS_ENABLED) {
 				if (headers !== null) {
 					if (!hasFramingAmbiguity()) return false;
 					mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
-					traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+					traceUpgradeRejection(req, undefined, 'ambiguous_framing', res);
 					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 					sendFramingRefusal(res);
 					return true;
@@ -2126,7 +2128,7 @@ if (WS_ENABLED) {
 			if (handshakeRefusal !== null) {
 				if (rejectFramingEarly()) return;
 				mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
-				traceUpgradeRejection(req, undefined, 'malformed_handshake');
+				traceUpgradeRejection(req, undefined, 'malformed_handshake', res);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), handshakeRefusal, 'malformed_handshake');
 				sendHandshakeRefusal(res, handshakeRefusal);
 				return;
@@ -2170,7 +2172,7 @@ if (WS_ENABLED) {
 				if (rejectFramingEarly()) return;
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
-				traceUpgradeRejection(req, undefined, 'siege');
+				traceUpgradeRejection(req, undefined, 'siege', res);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
 				return;
@@ -2189,7 +2191,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
 				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejected?.inc({ reason });
-				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity');
+				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity', res);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
 				return;
@@ -2216,7 +2218,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
 				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
-				traceUpgradeRejection(null, hdrs, 'deferred_overflow');
+				traceUpgradeRejection(null, hdrs, 'deferred_overflow', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2229,7 +2231,7 @@ if (WS_ENABLED) {
 				}
 				const reason = recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 				mUpgradeRejected?.inc({ reason });
-				traceUpgradeRejection(req, undefined, 'connection_capacity');
+				traceUpgradeRejection(req, undefined, 'connection_capacity', res);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2249,12 +2251,12 @@ if (WS_ENABLED) {
 				// cannot fold to a string leaves this door unchecked.
 				if (isFramingHeader(ambiguousUpgradeHeader)) {
 					mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
-					traceUpgradeRejection(req, null, 'ambiguous_framing');
+					traceUpgradeRejection(req, null, 'ambiguous_framing', res);
 					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
 					sendFramingRefusal(res);
 				} else {
 					mUpgradeRejected?.inc({ reason: 'duplicate_header' });
-					traceUpgradeRejection(req, null, 'duplicate_header');
+					traceUpgradeRejection(req, null, 'duplicate_header', res);
 					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'duplicate_header');
 					send400(res, false, false);
 				}
@@ -2292,7 +2294,7 @@ if (WS_ENABLED) {
 					// never escalate the protection posture toward siege.
 					if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
 					mUpgradeRejected?.inc({ reason: 'ip_rate_limit' });
-					traceUpgradeRejection(req, headers, 'ip_rate_limit');
+					traceUpgradeRejection(req, headers, 'ip_rate_limit', directPeerTrusted);
 					if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 429, 'ip_rate_limit');
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
@@ -2375,7 +2377,7 @@ if (WS_ENABLED) {
 				hasUpgradeHook: !!wsModule.upgrade
 			})) {
 				mUpgradeRejected?.inc({ reason: 'bad_origin' });
-				traceUpgradeRejection(req, headers, 'bad_origin');
+				traceUpgradeRejection(req, headers, 'bad_origin', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 403, 'bad_origin');
 				res.cork(() => {
 					res.writeStatus('403 Forbidden');
@@ -2392,7 +2394,7 @@ if (WS_ENABLED) {
 			// other code can name; the `open` hook promotes it into the
 			// per-connection platform clone.
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
-			const wsTraceParent = tracingEnabled ? extractTraceContext(headers) : null;
+			const wsTraceParent = tracingEnabled ? incomingTraceContext(headers, directPeerTrusted) : null;
 
 			// No user upgrade handler - accept synchronously (no microtask yield,
 			// no cookie parsing). Inject remoteAddress so plugins/ratelimit can
@@ -2473,7 +2475,7 @@ if (WS_ENABLED) {
 					if (!aborted && !responseStarted) {
 						responseStarted = true;
 						mUpgradeRejected?.inc({ reason: 'auth_timeout' });
-						traceUpgradeRejection(req, headers, 'auth_timeout');
+						traceUpgradeRejection(req, headers, 'auth_timeout', directPeerTrusted);
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 504, 'auth_timeout');
 						res.cork(() => {
 							res.writeStatus('504 Gateway Timeout');
@@ -2539,7 +2541,7 @@ if (WS_ENABLED) {
 							clearTimer(timer);
 							if (aborted || timedOut || responseStarted) return;
 							mUpgradeRejected?.inc({ reason: 'auth_rejected' });
-							traceUpgradeRejection(req, headers, 'auth_rejected');
+							traceUpgradeRejection(req, headers, 'auth_rejected', directPeerTrusted);
 							if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), answer.status, 'auth_rejected');
 							responseStarted = true;
 							writeUpgradeRefusal(res, answer);
@@ -2549,7 +2551,7 @@ if (WS_ENABLED) {
 					clearTimer(timer);
 					if (result === false) {
 						mUpgradeRejected?.inc({ reason: 'auth_rejected' });
-						traceUpgradeRejection(req, headers, 'auth_rejected');
+						traceUpgradeRejection(req, headers, 'auth_rejected', directPeerTrusted);
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 401, 'auth_rejected');
 						responseStarted = true;
 						res.cork(() => {
@@ -2662,7 +2664,7 @@ if (WS_ENABLED) {
 					if (!aborted && !timedOut && !responseStarted) {
 						responseStarted = true;
 						mUpgradeRejected?.inc({ reason: 'hook_error' });
-						traceUpgradeRejection(req, headers, 'hook_error');
+						traceUpgradeRejection(req, headers, 'hook_error', directPeerTrusted);
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 500, 'hook_error');
 						res.cork(() => {
 							res.writeStatus('500 Internal Server Error');
@@ -4152,7 +4154,7 @@ if (WS_ENABLED) {
 		if (isWebSocketUpgradeAttempt(readUwsHandshake(req))) {
 			if (refusedForFraming(res, req)) return;
 			mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
-			traceUpgradeRejection(req, undefined, 'malformed_handshake');
+			traceUpgradeRejection(req, undefined, 'malformed_handshake', res);
 			if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'malformed_handshake');
 			send400(res);
 			return;

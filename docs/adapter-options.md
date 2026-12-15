@@ -19,10 +19,16 @@ adapter({
   // Readiness probe, GET or HEAD - 200 when ready, 503 during graceful shutdown so a load balancer drains this instance (false to disable)
   readinessCheckPath: "/readyz", // default: '/readyz'
 
+  // Optional span provider module and incoming trace policy
+  // tracing: "./src/lib/server/tracing.js",
+  trustTraceparent: "always", // default: 'always', also 'proxy' or 'never'
+
   // WebSocket configuration
   websocket: true, // or false, or an options object (see below)
 });
 ```
+
+See [trace context](./observability.md#correlation-and-trace-context) for provider links and how `trustTraceparent` uses `TRUSTED_PROXIES`.
 
 Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. A relative path resolves from the working directory where you run the build, even with a separate Vite root. Absolute paths and shared output folders such as `../../dist/web` work too. You can build through a linked parent directory. If the output itself is a link, the build replaces it with a directory. Empty paths, the project and working directories, and their parents are refused.
 

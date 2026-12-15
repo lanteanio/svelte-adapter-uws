@@ -95,22 +95,26 @@ function finishSpan(span) {
  *
  * @template T
  * @param {string} name
- * @param {{ kind?: 'server' | 'consumer' | 'producer' | 'internal', parent?: unknown, attributes?: Record<string, string | number | boolean> }} options
+ * @param {{ kind?: 'server' | 'consumer' | 'producer' | 'internal', parent?: unknown, link?: unknown, attributes?: Record<string, string | number | boolean> }} options
  * @param {(span: unknown) => T} fn
  * @returns {T}
  */
 export function traceOperation(name, options, fn) {
 	if (provider === null) return fn(null);
-	const parent = normalizeTraceContext(options?.parent) ?? activeTraceContext();
+	const requested = options?.parent;
+	const parent = requested === null ? null : normalizeTraceContext(requested) ?? activeTraceContext();
 	let span = null;
 	try {
-		span = provider.startSpan(name, {
+		const spanOptions = {
 			kind: options?.kind ?? 'internal',
 			parent,
 			attributes: options?.attributes ?? {}
-		});
+		};
+		const link = normalizeTraceContext(options?.link);
+		if (link) spanOptions.links = [link];
+		span = provider.startSpan(name, spanOptions);
 	} catch {
-		return parent === null ? fn(null) : active.run(parent, () => fn(null));
+		return active.run(parent, () => fn(null));
 	}
 	const context = contextFromSpan(span, parent);
 	const execute = () => {
@@ -126,7 +130,7 @@ export function traceOperation(name, options, fn) {
 		finishSpan(span);
 		return result;
 	};
-	return context === null ? execute() : active.run(context, execute);
+	return active.run(context, execute);
 }
 
 export const trace = Object.freeze({

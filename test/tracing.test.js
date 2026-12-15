@@ -136,6 +136,7 @@ describe('vendor-neutral tracing provider', () => {
 		expect(() => adapter({ tracing: '   ' })).toThrow('tracing must be a non-empty module path string');
 		expect(adapter({ tracing: './src/lib/server/tracing.js' }).name).toBe('adapter-uws');
 		expect(adapter({ tracing: ' ./src/lib/server/tracing.js ' }).name).toBe('adapter-uws');
+		expect(() => adapter({ trustTraceparent: 'sometimes' })).toThrow(/trustTraceparent/);
 	});
 
 	it('keeps an OpenTelemetry-shaped span context active through await', async () => {
@@ -243,6 +244,7 @@ describe('explicit trace context boundaries', () => {
 					expect(trace.current()).toBeNull();
 					expect(trace.inject({})).toEqual({});
 				}));
+				trace.run('message', { parent: null }, () => expect(trace.current()).toBeNull());
 				expect(trace.current()).toEqual(PARENT);
 			}
 		});

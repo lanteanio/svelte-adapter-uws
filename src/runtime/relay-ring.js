@@ -815,6 +815,8 @@ const KIND_PUBLISH_COALESCED = 3;
 // `"data":` field, so the sender skips a second `JSON.stringify(data)` and duplicate
 // UTF-8 payload bytes; the receiver extracts `JSON.parse(envelope).data` once.
 const KIND_PUBLISH_WIRE = 4;
+const TRACEPARENT_BYTES = 55;
+export const MAX_RELAY_TRACE_BYTES = TRACEPARENT_BYTES + 512;
 
 /** Keep non-string TextEncoder coercion at its original position. @param {any} value @returns {string | Uint8Array} */
 function prepareRelayText(value) { return typeof value === 'string' ? value : textEncoder.encode(value); }
@@ -1035,6 +1037,34 @@ export function encodePublishCoalescedFrameScratch(topic, event, key, json) {
 }
 
 /**
+ * All payload fields are length-delimited. Only traced publishes append a
+ * normalized version-00 traceparent (55 ASCII bytes) and optional tracestate.
+ * Reuse the encoder's scratch space unless the extra bytes require growth.
+ * @param {Uint8Array} frame
+ * @param {{ traceparent: string, tracestate?: string }} context
+ */
+export function appendRelayTrace(frame, context) {
+	const carrier = context.traceparent + (context.tracestate ?? '');
+	const size = frame.byteLength + carrier.length;
+	const { out, view, dv } = acquireEncodeScratch(size);
+	if (out.buffer !== frame.buffer || out.byteOffset !== frame.byteOffset) out.set(frame);
+	view.write(carrier, frame.byteLength, carrier.length, 'ascii');
+	dv.setUint32(0, size - 4, true);
+	return out.subarray(0, size);
+}
+
+/** @param {Uint8Array} frame @param {number} offset @param {Record<string, any>} message */
+function readRelayTrace(frame, offset, message) {
+	const bytes = frame.byteLength - offset;
+	if (bytes >= TRACEPARENT_BYTES && bytes <= MAX_RELAY_TRACE_BYTES) {
+		const carrier = textDecoder.decode(frame.subarray(offset));
+		const traceparent = carrier.slice(0, TRACEPARENT_BYTES);
+		message.traceContext = bytes === TRACEPARENT_BYTES ? { traceparent } : { traceparent, tracestate: carrier.slice(TRACEPARENT_BYTES) };
+	}
+	return message;
+}
+
+/**
  * Decode a complete frame (as emitted by RingReader, length prefix included)
  * back into the exact message shape the postMessage relay path dispatches.
  * Returns null for an unrecognized kind (skip - the frame boundary is intact).
@@ -1082,7 +1112,7 @@ export function decodeRelayFrame(frame) {
 		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
 		let epoch;
 		if (flags & 128) { epoch = dv.getUint32(o, true); o += 4; }
-		return {
+		return readRelayTrace(frame, o, {
 			type: 'publish',
 			topic,
 			envelope,
@@ -1096,12 +1126,12 @@ export function decodeRelayFrame(frame) {
 			birth,
 			generation,
 			epoch
-		};
+		});
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {
 		const n = dv.getUint32(6, true);
 		const events = JSON.parse(textDecoder.decode(frame.subarray(10, 10 + n)));
-		return { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 };
+		return readRelayTrace(frame, 10 + n, { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 });
 	}
 	if (kind === KIND_PUBLISH_COALESCED) {
 		let o = 6;
@@ -1113,7 +1143,7 @@ export function decodeRelayFrame(frame) {
 		const key = textDecoder.decode(frame.subarray(o, o + keyLen)); o += keyLen;
 		const jsonLen = dv.getUint32(o, true); o += 4;
 		const json = textDecoder.decode(frame.subarray(o, o + jsonLen));
-		return { type: 'publish-coalesced', topic, event, key, json };
+		return readRelayTrace(frame, o + jsonLen, { type: 'publish-coalesced', topic, event, key, json });
 	}
 	return null;
 }

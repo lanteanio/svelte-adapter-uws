@@ -27,7 +27,16 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 
 const metricsParityWebSocket = { allowedOrigins: '*', protection: 'siege' };
 
+const traced = {
+	handler: './src/hooks.ws.tracing.js',
+	tracing: './src/tracing.hookcrash.js',
+	websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+};
+
 export const FIXTURE_VARIANTS = {
+	traceplain: { ...traced, tracing: undefined, out: 'build-trace-plain' },
+	traceproxy: { ...traced, out: 'build-trace-proxy', trustTraceparent: 'proxy' },
+	tracenever: { ...traced, out: 'build-trace-never', trustTraceparent: 'never' },
 	metricsparityconfigured: {
 		out: 'build-metrics-parity-configured',
 		handler: './src/hooks.ws.runtime-metrics.js',

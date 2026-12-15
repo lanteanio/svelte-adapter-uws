@@ -145,14 +145,17 @@ export interface TraceSpan {
 export interface TraceProvider {
 	startSpan(name: string, options: Readonly<{
 		kind: 'server' | 'consumer' | 'producer' | 'internal';
-		/** Null starts a root operation; do not inherit the provider's ambient context. */
+		/** Null requests a root operation independent of the provider's ambient context. */
 		parent: TraceContext | null;
+		/** A WebSocket message starts a new trace linked to its upgrade context. */
+		links?: readonly TraceContext[];
 		attributes: Readonly<Record<string, string | number | boolean>>;
 	}>): TraceSpan | null;
 }
 
 export interface TraceOperationOptions {
 	readonly kind?: 'server' | 'consumer' | 'producer' | 'internal';
+	/** Omit to use the active context. Null starts a root operation. */
 	readonly parent?: TraceContext | null;
 	readonly attributes?: Readonly<Record<string, string | number | boolean>>;
 }

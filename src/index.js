@@ -96,7 +96,7 @@ function detectSetCookieOnUpgrade(source) {
  */
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
-	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
+	'tracing', 'trustTraceparent', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
 	'warmup', 'bodyLimits'
 ]);
 
@@ -597,6 +597,10 @@ export default function (opts = {}) {
 		);
 	}
 	const tracingPath = typeof tracingOption === 'string' ? tracingOption.trim() : null;
+	const { trustTraceparent = 'always' } = opts;
+	if (!['always', 'proxy', 'never'].includes(trustTraceparent)) {
+		throw new Error("trustTraceparent must be 'always', 'proxy' or 'never'.");
+	}
 
 	// `false` disables the liveness route, and so do `null` and `''`, which the
 	// runtime has always read as no route at all.
@@ -1387,7 +1391,8 @@ export default function (opts = {}) {
 			// must reach startup, including errors in the provider's dependencies.
 			writeFileSync(
 				out + '/tracing-bridge.js',
-				"export { default as tracingProvider } from './server/tracing-provider.js';\n"
+				"export { default as tracingProvider } from './server/tracing-provider.js';\n" +
+				`export const trustTraceparent = ${JSON.stringify(trustTraceparent)};\n`
 			);
 			const tracingRuntimePath = out + '/tracing.js';
 			const tracingRuntimeSource = readFileSync(tracingRuntimePath, 'utf8');
