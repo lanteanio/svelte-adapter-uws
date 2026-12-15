@@ -10,8 +10,6 @@ import {
 } from '../src/runtime/utils/metrics.js';
 import { createTransportMetricHooks } from '../src/runtime/transport-metrics.js';
 
-const SEP = String.fromCharCode(0);
-
 function fakeRegistry(hooks = {}) {
 	return {
 		counter: (name) => ({
@@ -71,7 +69,7 @@ describe('labelKey canonical fast paths', () => {
 			// 1-key fast path without sorting.
 			c1.inc({ reason: 'siege' }, 2);
 			c1.inc(Object.freeze({ reason: 'siege' }), 3);
-			const key1 = `reason${SEP}siege${SEP}`;
+			const key1 = '6:reason=5:siege,';
 			expect([...scope.mirror.get('c1').keys()]).toEqual([key1]);
 			expect(scope.mirror.get('c1').get(key1).value).toBe(5);
 
@@ -79,7 +77,7 @@ describe('labelKey canonical fast paths', () => {
 			c2.inc({ kind: 'text', outcome: 'ok' }, 1);
 			c2.inc({ outcome: 'ok', kind: 'text' }, 2);
 			c2.inc(Object.freeze({ outcome: 'ok', kind: 'text' }), 4);
-			const key2 = `kind${SEP}text${SEP}outcome${SEP}ok${SEP}`;
+			const key2 = '4:kind=4:text,7:outcome=2:ok,';
 			expect([...scope.mirror.get('c2').keys()]).toEqual([key2]);
 			expect(scope.mirror.get('c2').get(key2).value).toBe(7);
 
@@ -89,7 +87,7 @@ describe('labelKey canonical fast paths', () => {
 			c3.inc({ c: '3', a: '1', b: '2' }, 1);
 			c3.inc({ a: '1', b: '2', c: '3' }, 2);
 			c3.inc({ b: '2', c: '3', a: '1' }, 4);
-			const key3 = `a${SEP}1${SEP}b${SEP}2${SEP}c${SEP}3${SEP}`;
+			const key3 = '1:a=1:1,1:b=1:2,1:c=1:3,';
 			expect([...scope.mirror.get('c3').keys()]).toEqual([key3]);
 			expect(scope.mirror.get('c3').get(key3).value).toBe(7);
 		} finally {
@@ -106,7 +104,7 @@ describe('labelKey canonical fast paths', () => {
 
 		c.inc(nullProto, 2);
 		c.inc(plain, 3);
-		const typedKey = `code${SEP}200${SEP}ok${SEP}true${SEP}`;
+		const typedKey = '4:code=3:200,2:ok=4:true,';
 		expect([...scope.mirror.get('typed_labels').keys()]).toEqual([typedKey]);
 		expect(scope.mirror.get('typed_labels').get(typedKey).value).toBe(5);
 
@@ -257,8 +255,8 @@ describe('WeakMap and unlabelled series caching', () => {
 		strState = 'v2';
 		c2.inc(withStatefulObj, 3);
 		const series2 = scope.mirror.get('stateful_tostring');
-		const v1Key = `reason${SEP}v1${SEP}`;
-		const v2Key = `reason${SEP}v2${SEP}`;
+		const v1Key = '6:reason=2:v1,';
+		const v2Key = '6:reason=2:v2,';
 		expect([...series2.keys()].sort()).toEqual([v1Key, v2Key]);
 		expect(series2.get(v1Key).value).toBe(1);
 		expect(series2.get(v2Key).value).toBe(3);
@@ -314,8 +312,8 @@ describe('WeakMap and unlabelled series caching', () => {
 		// and only now caches the immutable object.
 		c.inc(selfFreezing, 2);
 		const series = scope.mirror.get('self_freezing');
-		expect(series.get(`reason${SEP}before_freeze${SEP}`)?.value).toBe(1);
-		expect(series.get(`reason${SEP}after_freeze${SEP}`)?.value).toBe(2);
+		expect(series.get('6:reason=13:before_freeze,')?.value).toBe(1);
+		expect(series.get('6:reason=12:after_freeze,')?.value).toBe(2);
 
 		const keysSpy = vi.spyOn(Object, 'keys');
 		try {
@@ -324,8 +322,8 @@ describe('WeakMap and unlabelled series caching', () => {
 		} finally {
 			keysSpy.mockRestore();
 		}
-		expect(series.get(`reason${SEP}after_freeze${SEP}`)?.value).toBe(5);
-		expect(series.get(`reason${SEP}before_freeze${SEP}`)?.value).toBe(1);
+		expect(series.get('6:reason=12:after_freeze,')?.value).toBe(5);
+		expect(series.get('6:reason=13:before_freeze,')?.value).toBe(1);
 
 		// A frozen accessor descriptor with undefined get/set must never be cached.
 		const undefinedAccessor = Object.freeze(Object.defineProperty({}, 'reason', {
@@ -545,7 +543,7 @@ describe('mirror update ordering and histogram guards', () => {
 	it('updates mirror BEFORE invoking underlying delegate on both cold miss and warm cache hit', () => {
 		const scope = createMetricMirror();
 		const observedInDelegate = [];
-		const kvKey = `k${SEP}v${SEP}`;
+		const kvKey = '1:k=1:v,';
 		const reg = mirrorRegistry(fakeRegistry({
 			onInc(name) {
 				observedInDelegate.push({ kind: 'inc', val: scope.mirror.get(name)?.get(kvKey)?.value });
