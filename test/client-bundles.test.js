@@ -34,19 +34,19 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 // The allowance covers small changes in minification and compression.
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
-	status: 6443,
-	connect: 13763,
-	connectCore: 7955,
-	on: 12328,
-	crud: 12882,
-	'namespace connect + status': 13941,
-	full: 16142,
-	'plugins/presence/client': 13272,
-	'plugins/replay/client': 13073,
+	status: 6341,
+	connect: 13813,
+	connectCore: 8047,
+	on: 12181,
+	crud: 12801,
+	'namespace connect + status': 14010,
+	full: 16191,
+	'plugins/presence/client': 13170,
+	'plugins/replay/client': 12958,
 	'plugins/crdt/client': 7177,
-	'plugins/crdt/channel': 38879,
-	'plugins/cursor/client (eager)': 21668,
-	'plugins/smooth/client': 31135
+	'plugins/crdt/channel': 38810,
+	'plugins/cursor/client (eager)': 21538,
+	'plugins/smooth/client': 31011
 };
 
 /** @param {string} name @param {{ contents: Uint8Array }[]} files */
@@ -405,9 +405,43 @@ describe('trimmed bundles run', () => {
 			report({ seen, caps: hello(sock), url: sock.url });
 		`);
 		expect(text).not.toContain('subscribe-batch');
+		expect(text).not.toContain('client.message.overloaded');
+		expect(text).not.toContain('client.connection.revoked');
 		expect(report.caps).toEqual(CAPS);
 		expect(report.url).toBe('ws://app.test/ws');
 		expect(report.seen).toEqual(['connecting', 'open', 'failed']);
+	});
+
+	it('keeps diagnostic events when an application connects with debugging enabled', async () => {
+		const { report } = await run('debug-client', `
+			import { connect } from 'svelte-adapter-uws/client';
+			const events = [];
+			const { log, warn } = console;
+			console.log = console.warn = (line, ...args) => {
+				if (line.startsWith('[lantean/diagnostic ')) {
+					const record = JSON.parse(line.slice(line.indexOf('{')));
+					events.push([record.event, record.attributes]);
+				} else if (line.startsWith('[ws] permanently closed') || line.startsWith('[ws] send dropped')) {
+					events.push([line, ...args]);
+				}
+			};
+			const connection = connect({ debug: true });
+			const socket = sockets[0];
+			open(socket);
+			frame(socket, { type: 'ingress-ok' });
+			frame(socket, { type: 'message-overloaded', scope: 'connection', reason: 'queue_full', retryAfterMs: 200 });
+			socket.onclose({ code: 4403, reason: 'removed' });
+			connection.send('after close');
+			Object.assign(console, { log, warn });
+			report(events);
+		`);
+		expect(report).toEqual([
+			['client.ingress.available', null],
+			['client.message.overloaded', { scope: 'connection', reason: 'queue_full', retryAfterMs: 200 }],
+			['[ws] permanently closed (code 4403)'],
+			['client.connection.revoked', { code: 4403, reason: 'removed' }],
+			['[ws] send dropped (not connected):', 'after close', 'https://svti.me/send-dropped']
+		]);
 	});
 
 	it('decodes frames for a sink codec registered next to status, with nothing else imported', async () => {

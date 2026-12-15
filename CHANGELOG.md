@@ -111,22 +111,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cursor validates a whole group before accepting its dictionary changes.
   A read-only CRDT channel can replace local drafts with the server snapshot.
   Server state serialization checks stay out of browser commands.
+  Implicit connections omit debug messages that only an explicit connection
+  can enable.
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 6443 |
-  | connect | 12415 | 13763 |
-  | connectCore | 7187 | 7955 |
-  | on | 11045 | 12328 |
-  | crud | 11700 | 12882 |
-  | namespace connect + status | 12617 | 13941 |
-  | full client | 14806 | 16142 |
-  | presence/client | 12009 | 13272 |
-  | replay/client | 11831 | 13073 |
+  | status | 5800 | 6341 |
+  | connect | 12415 | 13813 |
+  | connectCore | 7187 | 8047 |
+  | on | 11045 | 12181 |
+  | crud | 11700 | 12801 |
+  | namespace connect + status | 12617 | 14010 |
+  | full client | 14806 | 16191 |
+  | presence/client | 12009 | 13170 |
+  | replay/client | 11831 | 12958 |
   | crdt/client | 6685 | 7177 |
-  | crdt/channel | 36845 | 38879 |
-  | cursor/client (eager) | 18962 | 21668 |
-  | smooth/client | 24761 | 31135 |
+  | crdt/channel | 36845 | 38810 |
+  | cursor/client (eager) | 18962 | 21538 |
+  | smooth/client | 24761 | 31011 |
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing

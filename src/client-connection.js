@@ -45,6 +45,7 @@ const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
 
 /** @typedef {ReturnType<typeof import('./client-webtransport-socket.js').openReliableStream>} StreamSocket */
+/** @typedef {typeof connectionDiagnostics} ConnectionDiagnostics */
 
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
@@ -223,6 +224,51 @@ function refreshWireEntry(entry) {
 	}
 }
 
+// Only explicit connections accept the debug option. Import these reporters
+// from the connectors so implicit store connections can omit them.
+export const connectionDiagnostics = {
+	/** @param {import('./client.js').MessageOverload} overload */
+	overload(overload) {
+		console.warn(formatDiagnostic({
+			source: 'svelte-adapter-uws',
+			component: 'client.message',
+			event: 'client.message.overloaded',
+			severity: 'warn',
+			message: 'The server shed an application message at its established-message admission boundary.',
+			attributes: overload
+		}));
+	},
+	/** @param {import('./client.js').ConnectionRevocation} revocation */
+	revoked(revocation) {
+		console.warn(formatDiagnostic({
+			source: 'svelte-adapter-uws',
+			component: 'client.connection',
+			event: 'client.connection.revoked',
+			severity: 'warn',
+			message: 'The server revoked this connection; the client does not reconnect.',
+			attributes: revocation
+		}));
+	},
+	ingress() {
+		console.log(formatDiagnostic({
+			source: 'svelte-adapter-uws',
+			component: 'client.ingress',
+			event: 'client.ingress.available',
+			severity: 'debug',
+			message: 'The server supports binary ingress.',
+			attributes: null
+		}));
+	},
+	/** @param {number} code */
+	closed(code) {
+		console.warn('[ws] permanently closed (code ' + code + ')');
+	},
+	/** @param {unknown} data */
+	dropped(data) {
+		console.warn('[ws] send dropped (not connected):', data, 'https://svti.me/send-dropped');
+	}
+};
+
 /**
  * Ensure the singleton connection exists.
  * @param {import('./client.js').ConnectOptions} [options]
@@ -230,12 +276,13 @@ function refreshWireEntry(entry) {
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
  * @param {boolean} [retryInternalError]
+ * @param {ConnectionDiagnostics | null} [diagnostics]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, retryInternalError = false) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, retryInternalError = false, diagnostics = null) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, diagnostics);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -264,7 +311,7 @@ export function ensureConnection(options, explicit = false, urlResolver = null, 
 export function ensureTransportConnection(options, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps, prepare) {
 	if (!singleton || singletonClosed) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, connectionDiagnostics, openSocket, helloCaps);
 		singletonCreatedBy = 'explicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -649,13 +696,14 @@ export { classifyCloseCode };
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
  * @param {boolean} [retryInternalError]
+ * @param {ConnectionDiagnostics | null} [diagnostics]
  * @param {(url: string) => WebSocket | StreamSocket} [openTransport]
  * @param {() => string[]} [helloCaps]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, retryInternalError, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
+function createConnection(options, urlResolver, authPreflight, retryInternalError, diagnostics, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -666,6 +714,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		wakeJitterMs = 0,
 		debug = false
 	} = options;
+	if (!debug) diagnostics = null;
 
 	const hasExplicitTarget = Boolean(url || urlResolver);
 
@@ -1256,14 +1305,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					if (Number.isSafeInteger(msg.retryAfterMs) && msg.retryAfterMs > 0) {
 						overload.retryAfterMs = msg.retryAfterMs;
 					}
-					if (debug) console.warn(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'client.message',
-						event: 'client.message.overloaded',
-						severity: 'warn',
-						message: 'The server shed an application message at its established-message admission boundary.',
-						attributes: overload
-					}));
+					diagnostics?.overload(overload);
 					overloadsStore.set(overload);
 					return;
 				}
@@ -1356,18 +1398,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
 				// credentials are invalid or the connection is forbidden, to stop the
 				// retry loop; ws.close() sends no code and reads here as 1006.
-				warn('permanently closed (code ' + code + ')');
+				diagnostics?.closed(code);
 				terminalClosed = true;
 				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
 					const revocation = { code, reason };
-					if (debug) console.warn(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'client.connection',
-						event: 'client.connection.revoked',
-						severity: 'warn',
-						message: 'The server revoked this connection; the client does not reconnect.',
-						attributes: revocation
-					}));
+					diagnostics?.revoked(revocation);
 					revokedStore.set(revocation);
 				}
 				permaClosedStore.set(true);
@@ -1579,7 +1614,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			sock.send(serialized);
 			return true;
 		} else {
-			warn('send dropped (not connected):', data, 'https://svti.me/send-dropped');
+			diagnostics?.dropped(data);
 		}
 		return false;
 	}
@@ -1711,14 +1746,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function onIngressAvailable() {
 		ingressOkSeen = true;
 		ingress?.available();
-		if (debug) console.log(formatDiagnostic({
-			source: 'svelte-adapter-uws',
-			component: 'client.ingress',
-			event: 'client.ingress.available',
-			severity: 'debug',
-			message: 'The server supports binary ingress.',
-			attributes: null
-		}));
+		diagnostics?.ingress();
 	}
 
 	function enableLiveness(msg) {
