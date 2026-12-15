@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
 import WebSocket from 'ws';
 import { startBrowserCoverage, stopBrowserCoverage } from './browser-coverage.js';
@@ -73,29 +74,57 @@ test.describe('SSR and static files (production)', () => {
 		expect(await res.text()).toContain('static file content');
 	});
 
-	test('plays and seeks a video imported by a component', async ({ page }) => {
-		const media = page.waitForResponse((res) => /_app\/immutable\/assets\/clip\..+\.webm$/.test(res.url()));
+	test('serves byte ranges of the video imported by a component', async ({ page, request }) => {
 		await page.goto('/media');
-		const res = await media;
-		expect(res.request().headers()['range']).toMatch(/^bytes=0-/);
-		expect(res.status()).toBe(206);
-		expect(res.headers()['content-range']).toMatch(/^bytes 0-\d+\/\d+$/);
+		const url = await page.getByTestId('clip').evaluate((video) => video.src);
+		expect(new URL(url).pathname).toMatch(/^\/_app\/immutable\/assets\/clip\.[^/]+\.webm$/);
+		const clip = await readFile(new URL('../fixture/src/routes/media/clip.webm', import.meta.url));
 
+		// WebKit can load the whole file first. Probe the built asset directly
+		// so the browser's preloading and cache cannot hide a broken range.
+		const get = (range) => request.get(url, { headers: { range, 'accept-encoding': 'identity' } });
+		for (const [range, start, end] of [
+			['bytes=0-1', 0, 1],
+			['bytes=0-', 0, clip.length - 1],
+			['bytes=25000-', 25000, clip.length - 1]
+		]) {
+			const res = await get(range);
+			expect(res.status(), range).toBe(206);
+			expect(res.headers()['content-range']).toBe(`bytes ${start}-${end}/${clip.length}`);
+			expect((await res.body()).equals(clip.subarray(start, end + 1)), range).toBe(true);
+		}
+		for (const range of ['bytes=bad', 'bytes=0-1,4-5', `bytes=${clip.length}-`]) {
+			const res = await get(range);
+			expect(res.status(), range).toBe(200);
+			expect(res.headers()['content-range']).toBeUndefined();
+			expect((await res.body()).equals(clip), range).toBe(true);
+		}
+	});
+
+	test('plays and seeks a video imported by a component', async ({ page }) => {
+		await page.goto('/media');
 		const reached = await page.getByTestId('clip').evaluate(async (video) => {
-			const once = (name) => new Promise((resolve) => video.addEventListener(name, resolve, { once: true }));
+			const once = (name) => new Promise((resolve, reject) => {
+				const fail = () => reject(new Error(`Video failed: ${video.error.message}`));
+				if (video.error) return fail();
+				video.addEventListener('error', fail, { once: true });
+				video.addEventListener(name, () => {
+					video.removeEventListener('error', fail);
+					resolve();
+				}, { once: true });
+			});
 			if (video.readyState < 1) await once('loadedmetadata');
 			const seeked = once('seeked');
 			video.currentTime = 15;
 			await seeked;
 			const at = video.currentTime;
-			const moved = once('timeupdate');
 			await video.play();
-			await moved;
+			do { await once('timeupdate'); } while (video.currentTime <= at && !video.ended);
 			return { at, after: video.currentTime, error: video.error, duration: video.duration };
 		});
 		expect(reached.error).toBeNull();
 		expect(reached.at).toBeCloseTo(15, 0);
-		expect(reached.after).toBeGreaterThanOrEqual(reached.at);
+		expect(reached.after).toBeGreaterThan(reached.at);
 		expect(reached.duration).toBeCloseTo(20, 0);
 	});
 
