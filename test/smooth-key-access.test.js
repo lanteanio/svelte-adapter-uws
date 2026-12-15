@@ -217,3 +217,67 @@ it.each(['ack', 'update', 'cell-batch'])('uses the captured fields when %s needs
 	expect(result).toEqual({ hp: 1, nested: new Date(0).toJSON() });
 	expect([reads, times]).toEqual([1, 1]);
 });
+
+it.each(['update', 'update-batch'])('evaluates an accessor-backed toJSON getter once on %s', event => {
+	const enc = new SmoothEncodeDict(() => 10);
+	const dec = new SmoothDecodeDict();
+	let reads = 0;
+	const field = {
+		get toJSON() {
+			const n = ++reads;
+			return key => key + '-' + n;
+		}
+	};
+	const row = { key: 'a', data: { field } };
+	const payload = event === 'update' ? row : { updates: [row] };
+	const frame = encodeSmooth(event, payload, enc);
+	expect(frame).toBeInstanceOf(Uint8Array);
+	const { data } = decodeSmooth(frame, dec, 1);
+	const state = event === 'update' ? data.data : data.updates[0].data;
+	expect(state).toEqual({ field: 'field-1' });
+	expect(reads).toBe(1);
+});
+
+it('reads nested ACK getters once when comparing against an existing ACK baseline', () => {
+	const enc = new SmoothEncodeDict(() => 10);
+	const dec = new SmoothDecodeDict();
+	// Establish baseline with info: { hp: 1 }
+	const seed = encodeSmooth('ack', { id: 1, t: 1, state: { info: { hp: 1 } } }, enc);
+	expect(decodeSmooth(seed, dec, 1).data.state).toEqual({ info: { hp: 1 } });
+
+	// Nested getter returning 2 on first read must NOT be evaluated again during writeStateValue
+	let reads = 0;
+	const next = encodeSmooth('ack', {
+		id: 2,
+		t: 2,
+		state: {
+			info: {
+				get hp() {
+					return 1 + ++reads;
+				}
+			}
+		}
+	}, enc);
+	expect(next).toBeInstanceOf(Uint8Array);
+	expect(decodeSmooth(next, dec, 1).data.state).toEqual({ info: { hp: 2 } });
+	expect(reads).toBe(1);
+
+	// Matching nested getter followed by a sibling that forces JSON fallback must also read once
+	let matchReads = 0;
+	const fallback = encodeSmooth('ack', {
+		id: 3,
+		t: 3,
+		state: {
+			info: {
+				get hp() {
+					matchReads++;
+					return 2;
+				}
+			},
+			extra: new Date(0)
+		}
+	}, enc);
+	expect(fallback).toBeInstanceOf(Uint8Array);
+	expect(decodeSmooth(fallback, dec, 1).data.state).toEqual({ info: { hp: 2 }, extra: new Date(0).toJSON() });
+	expect(matchReads).toBe(1);
+});

@@ -76,7 +76,7 @@
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { StateReader } from './state-reader.js';
-import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState, buildReadReplay } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -896,6 +896,7 @@ function createPlanSlot() {
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
 		log: undefined,
+		replay: undefined,
 		lenient: false,
 		x: 0,
 		y: 0,
@@ -980,22 +981,32 @@ function capturedJSON(slot, key = 'state') {
  * Compare an application value with the copy the owner received. Anything
  * this cannot prove equal is sent again, including values that serialize
  * themselves. The copy comes from the decoder and only holds plain data.
+ * Every nested property or element read is appended to `log` so a later binary
+ * encode or JSON fallback replays the exact value without invoking getters twice.
  * @param {any} value
  * @param {any} saved
+ * @param {any[]} log
  * @returns {boolean}
  */
-function matchesSent(value, saved) {
+function matchesSent(value, saved, log) {
 	if (value === saved) return true;
 	if (value === null || saved === null || typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return false;
 	if (Array.isArray(value)) {
 		if (!Array.isArray(saved) || value.length !== saved.length) return false;
-		for (let i = 0; i < value.length; i++) if (!matchesSent(value[i], saved[i])) return false;
+		for (let i = 0; i < value.length; i++) {
+			const item = value[i];
+			log.push(value, i, item);
+			if (!matchesSent(item, saved[i], log)) return false;
+		}
 		return true;
 	}
 	if (Array.isArray(saved)) return false;
 	let count = 0;
 	for (const k in saved) {
-		if (!matchesSent(value[k], saved[k]) || (k === '__proto__' && !Object.hasOwn(value, k))) return false;
+		if (k === '__proto__' && !Object.hasOwn(value, k)) return false;
+		const item = value[k];
+		log.push(value, k, item);
+		if (!matchesSent(item, saved[k], log)) return false;
 		count++;
 	}
 	const keys = Object.keys(value);
@@ -1004,9 +1015,13 @@ function matchesSent(value, saved) {
 	// Any further field must be one that JSON leaves out.
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
+		if (Object.hasOwn(saved, k)) {
+			count--;
+			continue;
+		}
 		const item = value[k];
-		if (Object.hasOwn(saved, k)) count--;
-		else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
+		log.push(value, k, item);
+		if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
 	}
 	return count === 0;
 }
@@ -1054,13 +1069,21 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 			}
 			fields++;
 			const stream = streams?.get(k);
+			/** @type {any[] | null} */
+			let matchLog = null;
 			if (stream !== undefined) {
 				unmatched--;
 				if (v === stream.prev) continue;
 			} else if (ack) {
 				if (sent.has(k)) {
 					unmatched--;
-					if (matchesSent(v, sent.get(k))) continue;
+					matchLog = [];
+					const matched = matchesSent(v, sent.get(k), matchLog);
+					if (matchLog.length > 0) {
+						const log = (slot.log ??= []);
+						for (let m = 0; m < matchLog.length; m++) log.push(matchLog[m]);
+					}
+					if (matched) continue;
 				}
 			} else if (prev !== undefined) {
 				// A getter on an old row may no longer be readable. Send its
@@ -1087,7 +1110,12 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				litBuf.push(k);
 				const item = ack ? v : readStateItem(v, k);
 				if (!isKeptValue(item)) throw new StateRequiresJSON('smooth: field requires JSON');
-				writeStateValue(lw, item, slot);
+				if (matchLog !== null && matchLog.length > 0) slot.replay = buildReadReplay(matchLog);
+				try {
+					writeStateValue(lw, item, slot);
+				} finally {
+					slot.replay = undefined;
+				}
 				litOffsets.push(lw.len);
 			}
 		}
