@@ -145,6 +145,32 @@ describe('handle shape and caching', () => {
 		}
 	});
 
+	it('pauses the dedicated worker on freeze and resumes it after the main socket reopens', async () => {
+		clientModule.connect().close();
+		const doc = new EventTarget();
+		vi.stubGlobal('document', doc);
+		const conn = clientModule.connect();
+		const handle = cursorClient.cursor(freshTopic(), { canvas: makeCanvas(), rendering: 'worker' });
+		const stop = handle.mount();
+		try {
+			await flush();
+			const worker = MockWorker.instances[0];
+			doc.dispatchEvent(new Event('freeze'));
+			expect(ofType(worker, 'pagehide')).toHaveLength(1);
+			doc.dispatchEvent(new Event('resume'));
+			expect(ofType(worker, 'pageshow')).toHaveLength(0);
+			await flush();
+			expect(ofType(worker, 'pageshow')).toHaveLength(1);
+			stop();
+			doc.dispatchEvent(new Event('freeze'));
+			expect(ofType(worker, 'pagehide')).toHaveLength(1);
+		} finally {
+			stop();
+			conn.close();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('returns a handle for a canvas call, a store otherwise, and caches by topic+canvas', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();

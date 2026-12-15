@@ -175,9 +175,12 @@ export function openReliableStream(url) {
 	let pendingByteLimit = MAX_STREAM_MESSAGE_BYTES;
 	let pendingBytes = 0;
 	let pendingRecords = 0;
+	let writesDone = Promise.resolve();
+	let recordRejected = false;
 	let sendFinished = false;
 	let receiveFinished = false;
 	let terminal = false;
+	let sessionClosed = false;
 	let responseFinished = false;
 	/** @type {ReturnType<typeof setTimer> | null} */
 	let closeTimer = null;
@@ -212,14 +215,18 @@ export function openReliableStream(url) {
 			}
 			socket.onclose?.(close);
 		});
-		const closeSession = () => {
-			try { transport.close(); } catch { /* session already ended */ }
-		};
+		if (sessionClosed) return;
 		const deadline = setTimer(closeSession, CLOSE_TIMEOUT_MS);
 		streamClosing.then(() => {
 			clearTimer(deadline);
 			closeSession();
 		});
+	}
+
+	function closeSession() {
+		if (sessionClosed) return;
+		sessionClosed = true;
+		try { transport.close(); } catch { /* session already ended */ }
 	}
 
 	/** @param {unknown} error */
@@ -268,6 +275,8 @@ export function openReliableStream(url) {
 	const socket = {
 		get readyState() { return readyState; },
 		get bufferedAmount() { return pendingBytes; },
+		get writesDone() { return writesDone; },
+		get recordRejected() { return recordRejected; },
 		binaryType: 'arraybuffer',
 		/** @type {(() => void) | null} */
 		onopen: null,
@@ -279,8 +288,10 @@ export function openReliableStream(url) {
 		/** @param {string | ArrayBuffer | ArrayBufferView | undefined} data */
 		send(data) {
 			if (readyState !== 1 || !writer) return false;
+			let encoded = false;
 			try {
 				const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data, sendMessageLimit);
+				encoded = true;
 				if (pendingBytes + messageBytes > pendingByteLimit || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
 					reset(STREAM_ERROR.SLOW_CONSUMER);
 					return false;
@@ -288,12 +299,14 @@ export function openReliableStream(url) {
 				pendingBytes += messageBytes;
 				pendingRecords++;
 				if (typeof data === 'string' && data.startsWith('{"type":')) recovery.sent(parseControl(data));
-				writer.write(record).then(() => {
+				writesDone = writer.write(record).then(() => {
 					pendingBytes -= messageBytes;
 					pendingRecords--;
 				}, failed);
 				return true;
 			} catch (error) {
+				// Encoding failures belong to the record and survive reconnect.
+				recordRejected = !encoded;
 				failed(error);
 				return false;
 			}
@@ -303,6 +316,11 @@ export function openReliableStream(url) {
 			if (readyState === 0) { finish(); return; }
 			if (readyState !== 1) return;
 			closeWriter(code, reason);
+		},
+		// A frozen page cannot wait for the peer or a close timer.
+		closeImmediate() {
+			closeSession();
+			finish();
 		}
 	};
 

@@ -318,9 +318,17 @@ const BUDGET_MS = 15000;
 // cache, replayed by the server's resume hook when the page comes back.
 (hasUWS ? describe : describe.skip)('the back/forward cache against a server with a resume hook', () => {
 	let test, connection;
-	const closes = [];
-	const replay = createReplay({ size: 100 });
-	beforeAll(async () => {
+	afterEach(async () => {
+		connection?.close();
+		connection = undefined;
+		delete globalThis.window;
+		delete globalThis.document;
+		await test?.close();
+	});
+
+	it.each([['pagehide', 'pageshow'], ['freeze', 'resume']])('closes normally on %s and replays missed events on %s', async (hide, show) => {
+		const closes = [];
+		const replay = createReplay({ size: 100 });
 		const { createTestServer } = await import('../src/testing.js');
 		test = await createTestServer({
 			handler: {
@@ -330,38 +338,31 @@ const BUDGET_MS = 15000;
 				close(_ws, ctx) { closes.push(ctx.code); }
 			}
 		});
-	});
-	afterEach(() => {
-		connection?.close();
-		connection = undefined;
-		delete globalThis.window;
-		delete globalThis.document;
-	});
-	afterAll(async () => { await test?.close(); });
-
-	it('closes normally on pagehide and replays what was missed once the page is restored', async () => {
+		// A fresh replay buffer starts a new epoch. Keep the two histories separate.
+		const topic = 'cached-' + hide;
 		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
 		globalThis.window = win;
 		globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+		const target = hide === 'freeze' ? globalThis.document : win;
 		connection = client.connect({ url: test.wsUrl, reconnectInterval: 50 });
 		const live = [];
 		const replayed = [];
-		connection.on('cached-topic').subscribe((e) => { if (e) live.push(e.data); });
-		connection.on('__replay:cached-topic').subscribe((e) => { if (e?.event === 'msg') replayed.push(e.data.data); });
-		await waitFor(() => test.platform.subscribers('cached-topic') === 1, 'subscribed');
-		replay.publish(test.platform, 'cached-topic', 'update', 'before');
+		connection.on(topic).subscribe((e) => { if (e) live.push(e.data); });
+		connection.on('__replay:' + topic).subscribe((e) => { if (e?.event === 'msg') replayed.push(e.data.data); });
+		await waitFor(() => test.platform.subscribers(topic) === 1, 'subscribed');
+		replay.publish(test.platform, topic, 'update', 'before');
 		await waitFor(() => live.includes('before'), 'live before');
 
-		win.dispatchEvent(new Event('pagehide'));
+		target.dispatchEvent(new Event(hide));
 		await waitFor(() => closes.length === 1, 'server close');
-		expect(closes, 'a navigation is a normal close').toEqual([1000]);
-		replay.publish(test.platform, 'cached-topic', 'update', 'while-cached-1');
-		replay.publish(test.platform, 'cached-topic', 'update', 'while-cached-2');
+		expect(closes).toEqual([1000]);
+		replay.publish(test.platform, topic, 'update', 'while-cached-1');
+		replay.publish(test.platform, topic, 'update', 'while-cached-2');
 
-		win.dispatchEvent(new Event('pageshow'));
+		target.dispatchEvent(new Event(show));
 		await waitFor(() => replayed.length === 2, 'replay');
 		expect(replayed).toEqual(['while-cached-1', 'while-cached-2']);
-		replay.publish(test.platform, 'cached-topic', 'update', 'after');
+		replay.publish(test.platform, topic, 'update', 'after');
 		await waitFor(() => live.includes('after'), 'live after');
 		expect(live).toEqual(['before', 'after']);
 	}, 30000);

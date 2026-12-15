@@ -20,3 +20,21 @@ export function clientWritable(value, start) {
 	const store = writable(value, start);
 	return { ...store, subscribe: (run, invalidate) => subscribeContained(store, run, invalidate) };
 }
+
+/**
+ * Pair one store subscription with exactly one release of its owner.
+ * @template T
+ * @param {import('svelte/store').Readable<T>} store
+ * @param {(value: T) => void} run
+ * @param {() => void} release
+ */
+export function subscribeWithCleanup(store, run, release) {
+	const unsubscribe = store.subscribe(run);
+	let active = true;
+	return () => {
+		if (!active) return;
+		active = false;
+		unsubscribe();
+		release();
+	};
+}

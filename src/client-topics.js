@@ -7,7 +7,7 @@
 // It is its own module so a bundle that only reads connection state - the
 // `status` store, `ready()`, `failure` - carries none of it. The
 // `withTopics` declaration at the bottom is what links it in.
-import { clientWritable as writable } from './client-store.js';
+import { clientWritable as writable, subscribeWithCleanup } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -43,35 +43,11 @@ export function makeScan(source) {
 	 */
 	return function scan(initial, reducer) {
 		let acc = initial;
-		const accumulated = writable(initial);
-		/** @type {(() => void) | null} */
-		let sourceUnsub = null;
-		let subCount = 0;
-
-		return {
-			subscribe(fn) {
-				// Start listening to source when first subscriber arrives
-				if (subCount === 0) {
-					sourceUnsub = source.subscribe((value) => {
-						if (value !== null) {
-							acc = reducer(acc, value);
-							accumulated.set(acc);
-						}
-					});
-				}
-				subCount++;
-				const unsub = accumulated.subscribe(fn);
-				return () => {
-					unsub();
-					subCount--;
-					// Stop listening when last subscriber leaves
-					if (subCount === 0 && sourceUnsub) {
-						sourceUnsub();
-						sourceUnsub = null;
-					}
-				};
-			}
-		};
+		// The writable owns one source subscription until its last reader leaves.
+		const accumulated = writable(initial, set => source.subscribe(value => {
+			if (value !== null) set(acc = reducer(acc, value));
+		}));
+		return { subscribe: accumulated.subscribe };
 	};
 }
 
@@ -87,6 +63,16 @@ function createTopicPlane(connection, link) {
 
 	/** @type {Set<string>} */
 	const subscribedTopics = new Set();
+
+	function openSocket() {
+		const ws = socket();
+		return ws?.readyState === SOCKET_OPEN ? ws : null;
+	}
+
+	/** @param {string} topic */
+	function wantsSubscription(topic) {
+		return subscribedTopics.has(topic) && !managedTopics.has(topic);
+	}
 
 	/** @type {Map<string, number>} */
 	const topicRefCounts = frames.topicRefCounts;
@@ -245,8 +231,8 @@ function createTopicPlane(connection, link) {
 		if (_flowReplenishSent) return; // at most one request per window
 		if (_flowQueue.length > 0 || !_flowFresh() || _flowAvail <= _FLOW_LOW_WATER) {
 			_flowReplenishSent = true;
-			const ws = socket();
-			if (ws && ws.readyState === SOCKET_OPEN) {
+			const ws = openSocket();
+			if (ws) {
 				// Carry the permit-starved backlog so the server's pressure fold
 				// sees real client saturation. A low-water replenish has no
 				// backlog and emits the historical two-field frame.
@@ -268,8 +254,8 @@ function createTopicPlane(connection, link) {
 		if (depth === 0) return;
 		if (_flowReportedQueue !== 0 && depth < _flowReportedQueue * 2) return;
 		_flowReportedQueue = depth;
-		const ws = socket();
-		if (ws && ws.readyState === SOCKET_OPEN) {
+		const ws = openSocket();
+		if (ws) {
 			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
 		}
 	}
@@ -358,8 +344,8 @@ function createTopicPlane(connection, link) {
 
 	/** @param {{ type: string, topics: string[], ref: number, recover?: Record<string, { offset: number, epoch?: number }> }} frame */
 	function sendRecoveryFrame(frame) {
-		const ws = socket();
-		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		const ws = openSocket();
+		if (!ws) return;
 		flushPendingUnsubscribes();
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
@@ -402,8 +388,7 @@ function createTopicPlane(connection, link) {
 		// unsubscribes were sent at once: at the subscription cap, the freed
 		// slot has to reach the server before the subscribe that uses it.
 		flushPendingUnsubscribes();
-		const ws = socket();
-		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		if (!openSocket()) return;
 		// Route the flow-controlled SUBSCRIBE through the window. Topics
 		// already live in subscribedTopics, so a queued subscribe still
 		// resubscribes on the next window or reconnect; nothing is lost and
@@ -414,9 +399,9 @@ function createTopicPlane(connection, link) {
 			const topic = batch[0];
 			if (debug) console.log('[ws] subscribe ->', topic);
 			_flowSend(() => {
-				if (!subscribedTopics.has(topic) || managedTopics.has(topic)) return;
-				const current = socket();
-				if (!current || current.readyState !== SOCKET_OPEN) return;
+				if (!wantsSubscription(topic)) return;
+				const current = openSocket();
+				if (!current) return;
 				const ref = nextSubscribeRef++;
 				subscribeRefs.set(topic, ref);
 				current.send(JSON.stringify({ type: 'subscribe', topic, ref }));
@@ -426,7 +411,7 @@ function createTopicPlane(connection, link) {
 		for (const { topics: chunk } of chunkSubscriptions(batch, false)) {
 			if (debug) console.log('[ws] subscribe-batch ->', chunk);
 			_flowSend(() => {
-				const topics = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic));
+				const topics = chunk.filter(wantsSubscription);
 				if (topics.length) sendRecoveryFrame({ type: 'subscribe-batch', topics, ref: nextSubscribeRef++ });
 			});
 		}
@@ -456,19 +441,9 @@ function createTopicPlane(connection, link) {
 		const gen = pendingUnsubscribeGen;
 		pendingUnsubscribes = null;
 		if (!batch || batch.length === 0 || gen !== connectionGeneration()) return;
-		const ws = socket();
-		if (!ws || ws.readyState !== SOCKET_OPEN) return;
-		/** @type {Set<string>} */
-		const seen = new Set();
-		/** @type {string[]} */
-		const topics = [];
-		for (let i = 0; i < batch.length; i++) {
-			const t = batch[i];
-			if (!topicRefCounts.has(t) && !seen.has(t)) {
-				seen.add(t);
-				topics.push(t);
-			}
-		}
+		const ws = openSocket();
+		if (!ws) return;
+		const topics = [...new Set(batch)].filter(topic => !topicRefCounts.has(topic));
 		if (topics.length === 0) return;
 		if (topics.length === 1) {
 			ws.send(JSON.stringify({ type: 'unsubscribe', topic: topics[0] }));
@@ -503,10 +478,9 @@ function createTopicPlane(connection, link) {
 
 	/** @param {Map<string, string>} group */
 	function flushRetries(group) {
-		const topics = [...group.keys()].filter(t => subscribedTopics.has(t) && !managedTopics.has(t));
+		const topics = [...group.keys()].filter(wantsSubscription);
 		if (topics.length === 0) return;
-		const ws = socket();
-		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
+		if (!openSocket()) return; // the reopen resubscribes everything
 		// Include recovery: a topic refused during a
 		// reconnect resubscribe was asking for its missed tail as well, and the
 		// truncated frame served no replay for it. Re-asking without the offset
@@ -524,7 +498,7 @@ function createTopicPlane(connection, link) {
 				const wanted = chunk.filter(topic => {
 					if (pendingRetryRefs.get(topic) !== frame.ref) return false;
 					pendingRetryRefs.delete(topic);
-					return subscribedTopics.has(topic) && !managedTopics.has(topic);
+					return wantsSubscription(topic);
 				});
 				if (wanted.length === 0) return;
 				if (wanted.length !== chunk.length) {
@@ -556,7 +530,7 @@ function createTopicPlane(connection, link) {
 		// Share the backoff across reasons so alternating failures cannot
 		// restart either budget. A permission decision always ends the retry.
 		const limit = reason === 'RATE_LIMITED' ? 6 : link.retryInternalError && reason === 'INTERNAL_ERROR' ? 3 : 0;
-		if (!limit || !subscribedTopics.has(topic) || managedTopics.has(topic)) {
+		if (!limit || !wantsSubscription(topic)) {
 			cancelRetry(topic);
 			return false;
 		}
@@ -629,7 +603,7 @@ function createTopicPlane(connection, link) {
 		// never a wire frame, never the resubscribe-batch.
 		if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || managedTopics.has(topic)) return;
 		subscribedTopics.add(topic);
-		if (socket()?.readyState !== SOCKET_OPEN) return;
+		if (!openSocket()) return;
 		if (!pendingSubscribes) {
 			pendingSubscribes = [];
 			microtask(flushPendingSubscribes);
@@ -698,8 +672,8 @@ function createTopicPlane(connection, link) {
 		// subscription unsubscribes to a no-op, the membership delete reports false, and
 		// the unsubscribe hook chain is required to be idempotent), so a framework that
 		// also sends its own release frame stays correct.
-		const ws = socket();
-		if (ws?.readyState === SOCKET_OPEN) {
+		const ws = openSocket();
+		if (ws) {
 			if (frames.unsubscribeBatch) {
 				if (!pendingUnsubscribes) {
 					pendingUnsubscribes = [];
@@ -713,102 +687,52 @@ function createTopicPlane(connection, link) {
 		}
 	}
 
-
-	/**
-	 * Get a reactive store for a topic (all events).
-	 * @param {string} topic
-	 * @returns {import('./client.js').TopicStore<import('./client.js').WSEvent>}
-	 */
+	// Both views hold a reference for as long as they have readers.
 	function onTopic(topic) {
-		// Register the store immediately so messages dispatched before any
-		// Svelte subscriber arrives are captured in the writable's current value.
-		let store = topicStores.get(topic);
-		if (!store) {
-			store = writable(null);
-			topicStores.set(topic, store);
-			// If nothing subscribes before the next microtask, remove the entry.
-			// Guards against accumulating entries for topics that are constructed
-			// but never actually used (e.g. dead code paths, conditional renders
-			// that never mount). Safe: if another wrapper for the same topic has
-			// an active subscriber, topicRefCounts will be non-empty and we skip.
-			const ownStore = store;
-			microtask(() => {
-				if (subs === 0 && !topicRefCounts.has(topic) && topicStores.get(topic) === ownStore) {
-					topicStores.delete(topic);
-				}
-			});
-		}
+		return topicStore(topic, topicStores, topic);
+	}
 
-		// Ref-counted: subscribes to WS topic when first Svelte subscriber
-		// arrives, releases when last leaves.
-		let subs = 0;
-		function wrappedSubscribe(fn) {
-			if (subs++ === 0) {
-				// After a full unsubscribe cycle, release() deletes the store from
-				// the map. Re-register (or adopt a concurrent store) so that new
-				// messages are dispatched to this wrapper.
-				const current = topicStores.get(topic);
-				if (!current) {
-					store = writable(null);
-					topicStores.set(topic, store);
-				} else if (current !== store) {
-					store = current;
-				}
-				subscribe(topic);
-			}
-			const unsub = store.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subs === 0) release(topic);
-			};
-		}
-
-		const wrapped = { subscribe: wrappedSubscribe };
-		return { subscribe: wrappedSubscribe, scan: makeScan(wrapped) };
+	function onEvent(topic, event) {
+		return topicStore(topic, eventStores, topic + '\0' + event);
 	}
 
 	/**
-	 * Get a reactive store for a specific topic+event combo (data only).
+	 * @template T
 	 * @param {string} topic
-	 * @param {string} event
-	 * @returns {import('./client.js').TopicStore<unknown>}
+	 * @param {Map<string, import('svelte/store').Writable<T>>} stores
+	 * @param {string} key
 	 */
-	function onEvent(topic, event) {
-		const key = `${topic}\0${event}`;
-		// Same register-at-call-time and refresh-on-resubscribe pattern as onTopic.
-		let store = eventStores.get(key);
+	function topicStore(topic, stores, key) {
+		let subs = 0;
+		// Register now to capture events before the first reader, but unpin
+		// an unused store once any synchronous subscribers have had their turn.
+		let store = stores.get(key);
 		if (!store) {
 			store = writable(null);
-			eventStores.set(key, store);
+			stores.set(key, store);
 			const ownStore = store;
 			microtask(() => {
-				if (subs === 0 && !topicRefCounts.has(topic) && eventStores.get(key) === ownStore) {
-					eventStores.delete(key);
-				}
+				if (subs === 0 && !topicRefCounts.has(topic) && stores.get(key) === ownStore) stores.delete(key);
 			});
 		}
 
-		let subs = 0;
 		function wrappedSubscribe(fn) {
 			if (subs++ === 0) {
-				const current = eventStores.get(key);
-				if (!current) {
+				// The last release may have removed the entry. Adopt another
+				// reader's current store if one has appeared in the meantime.
+				store = stores.get(key);
+				if (!store) {
 					store = writable(null);
-					eventStores.set(key, store);
-				} else if (current !== store) {
-					store = current;
+					stores.set(key, store);
 				}
 				subscribe(topic);
 			}
-			const unsub = store.subscribe(fn);
-			return () => {
-				unsub();
+			return subscribeWithCleanup(store, fn, () => {
 				if (--subs === 0) release(topic);
-			};
+			});
 		}
 
-		const wrapped = { subscribe: wrappedSubscribe };
-		return { subscribe: wrappedSubscribe, scan: makeScan(wrapped) };
+		return { subscribe: wrappedSubscribe, scan: makeScan({ subscribe: wrappedSubscribe }) };
 	}
 
 	// Dispatch a single inbound event envelope through the per-topic

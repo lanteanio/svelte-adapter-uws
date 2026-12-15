@@ -48,6 +48,63 @@ describe('module stores across explicit connection replacement', () => {
 		await client.ready();
 		await waitFor(() => peers.length === 2);
 	}
+	it('releases each subscription once, even after the store starts another listening cycle', async () => {
+		const { presence } = await import('../src/plugins/presence/client.js');
+		const { cursor } = await import('../src/plugins/cursor/store.js');
+		const { group } = await import('../src/plugins/groups/client.js');
+		const { onReplay } = await import('../src/plugins/replay/client.js');
+		const stores = {
+			topic: connection.on('whole'),
+			event: connection._onEvent('specific', 'change'),
+			scan: client.on('counts').scan(0, n => n + 1),
+			items: client.crud('items', [], { maxAge: 60000 }),
+			lookup: client.lookup('lookup', [], { maxAge: 60000 }),
+			users: presence('lobby'),
+			pointers: cursor('board'),
+			messages: group('chat'),
+			members: group('team').members,
+			replay: onReplay('feed', { since: 0 })
+		};
+		const previous = [];
+		for (const cycle of [1, 2]) {
+			const seen = {};
+			const current = [], drops = [];
+			for (const [name, store] of Object.entries(stores)) {
+				const drop = store.subscribe(() => {});
+				const keep = store.subscribe(value => { seen[name] = value; });
+				stops.push(drop, keep);
+				current.push(keep);
+				drops.push(drop);
+			}
+			await waitFor(() => frames.filter(entry => entry.value.type === 'replay').length === cycle);
+			for (const drop of drops) { drop(); drop(); }
+			for (const stop of previous) stop();
+			const barrier = client.once('barrier', { timeout: 2000 });
+			send({ topic: 'whole', event: 'change', data: cycle });
+			send({ topic: 'specific', event: 'change', data: cycle });
+			send({ topic: 'counts', event: 'count', data: cycle });
+			for (const topic of ['items', 'lookup']) send({ topic, event: 'created', data: { id: cycle } });
+			send({ topic: '__presence:lobby', event: 'state', data: { user: { id: cycle } } });
+			send({ topic: '__cursor:board', event: 'join', data: { key: 'p', user: {} } });
+			send({ topic: '__cursor:board', event: 'update', data: { key: 'p', data: { x: cycle } } });
+			send({ topic: '__group:chat', event: 'message', data: cycle });
+			send({ topic: '__group:team', event: 'members', data: [{ role: 'member' }] });
+			send({ topic: '__replay:feed', event: 'end', data: null });
+			send({ topic: 'feed', event: 'post', data: cycle });
+			send({ topic: 'barrier', event: 'arrived', data: cycle });
+			await barrier;
+			expect(seen).toMatchObject({
+				topic: { data: cycle }, event: { data: cycle }, scan: cycle,
+				items: [{ id: cycle }], lookup: { [cycle]: { id: cycle } },
+				users: [{ id: cycle }], messages: { data: cycle },
+				members: [{ role: 'member' }], replay: { data: cycle }
+			});
+			expect(seen.pointers.get('p')?.data).toEqual({ x: cycle });
+			for (const stop of current) stop();
+			previous.push(...current);
+		}
+	});
+
 	it('drops object keys and continues processing after an application reducer throws', async () => {
 		const items = observe(client.crud('catalog', [], { maxAge: 10000 }));
 		const lookup = observe(client.lookup('catalog'));
@@ -185,6 +242,31 @@ describe('module stores across explicit connection replacement', () => {
 		]));
 		expect(workerMessages.find(message => message.type === 'init')?.url).toBe('ws://127.0.0.1:' + server.address().port);
 	});
+
+	it('keeps delayed request results and errors off a replacement socket that reuses the same refs', async () => {
+		const pending = [];
+		stops.push(connection.onRequest((event, data) => {
+			if (event === 'slow') return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+			if (event === 'reject') throw Error('current failure');
+			return data;
+		}));
+		for (const ref of [1, 2]) send({ type: 'request', event: 'slow', ref });
+		await waitFor(() => pending.length === 2);
+		connection.simulateOffline();
+		connection.resumeOnline();
+		await client.ready();
+		pending[0].resolve('stale');
+		pending[1].reject(Error('stale'));
+		send({ type: 'request', event: 'echo', ref: 1, data: 'current' });
+		send({ type: 'request', event: 'reject', ref: 2 });
+		const replies = () => frames.filter(entry => entry.value.type === 'reply').map(entry => entry.value);
+		await waitFor(() => replies().some(reply => reply.error === 'current failure'));
+		expect(replies()).toEqual([
+			{ type: 'reply', ref: 1, data: 'current' },
+			{ type: 'reply', ref: 2, error: 'current failure' }
+		]);
+	});
+
 	it('follows module request handlers and pending once listeners across explicit replacement', async () => {
 		const staleHandler = vi.fn();
 		const stopStale = client.onRequest(staleHandler);

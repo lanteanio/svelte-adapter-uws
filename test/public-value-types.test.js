@@ -30,7 +30,9 @@ const fake: typeof result = { __upgradeResponse: true, userData: { id: 1 }, head
 const url = 'wss://example.test/ws';
 const resolveUrl = () => url;
 connect();
-connect({ path: '/ws' });
+connect({ path: '/ws', wakeJitterMs: 200 });
+// @ts-expect-error The wake window is measured in milliseconds.
+connect({ wakeJitterMs: '200ms' });
 connect({ retryDenied: [] });
 connectCore({ retryDenied: ['INTERNAL_ERROR'] as const });
 // @ts-expect-error Permission decisions are final.
@@ -105,7 +107,7 @@ connect({ refreshOnUnauthorized: true });
 // @ts-expect-error A static URL cannot refresh an expired credential.
 const invalid: ConnectOptions = { url, refreshOnUnauthorized: true };
 const https = 'https://example.test/ws';
-connectWebTransport({ url: https });
+connectWebTransport({ url: https, wakeJitterMs: 200 });
 connectWebTransport({ resolveUrl: ({ signal }) => signal.aborted ? { status: 'terminal' } : https, refreshOnUnauthorized: true });
 // @ts-expect-error WebTransport also accepts only one endpoint.
 connectWebTransport({ url: https, resolveUrl: () => https });

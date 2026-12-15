@@ -534,10 +534,14 @@ function cursorOnCanvas(topic, options) {
 		win?.addEventListener?.('pagehide', onPageHide);
 		win?.addEventListener?.('pageshow', onPageRestore);
 		doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+		doc?.addEventListener?.('freeze', onPageHide);
+		doc?.addEventListener?.('resume', onPageRestore);
 		pageLifecycleCleanup = () => {
 			win?.removeEventListener?.('pagehide', onPageHide);
 			win?.removeEventListener?.('pageshow', onPageRestore);
 			doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+			doc?.removeEventListener?.('freeze', onPageHide);
+			doc?.removeEventListener?.('resume', onPageRestore);
 		};
 
 		// Init waits for the main connection's first 'open': by then the auth

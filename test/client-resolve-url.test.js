@@ -593,14 +593,14 @@ describe('per-attempt resolveUrl connection provider', () => {
 			expect(latest().url).toBe('wss://app.test/ws?ticket=fresh-resumed');
 		});
 
-		it('aborts signal on pagehide suspend and ignores late resolution until pageshow', async () => {
+		it.each([['pagehide', 'pageshow'], ['freeze', 'resume']])('aborts on %s and ignores late resolution until %s', async (hide, show) => {
 			const pending = [];
 			connect({
 				resolveUrl: (ctx) => new Promise((resolve) => pending.push({ ctx, resolve }))
 			});
 			expect(pending).toHaveLength(1);
 
-			fire('pagehide');
+			fire(hide);
 			expect(pending[0].ctx.signal.aborted).toBe(true);
 			expect(statuses.at(-1)).toBe('disconnected');
 
@@ -609,7 +609,7 @@ describe('per-attempt resolveUrl connection provider', () => {
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(sockets()).toHaveLength(0);
 
-			fire('pageshow');
+			fire(show);
 			expect(pending).toHaveLength(2);
 			expect(pending[1].ctx.attempt).toBe(0);
 			expect(pending[1].ctx.signal.aborted).toBe(false);

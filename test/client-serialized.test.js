@@ -136,6 +136,33 @@ describe('client pre-serialized text sends', () => {
 		expect(received.filter((frame) => !frame.binary).map((frame) => frame.bytes.toString()).filter((text) => text.startsWith('"'))).toEqual(['"pending"', '"plain"', '"queued-open"']);
 	});
 
+	it.each(['open', 'reconnect'])('drains nested sends after a direct sendQueued error (%s)', async mode => {
+		await start();
+		await client.ready();
+		const socket = sockets[0];
+		const refused = new Error('refused');
+		const send = vi.spyOn(socket, 'send').mockImplementationOnce(() => {
+			connection.sendQueued({ kind: 'inner' });
+			throw refused;
+		});
+		if (mode === 'reconnect') send.mockImplementationOnce(() => {
+			socket.close();
+			throw new Error('disconnected');
+		});
+
+		expect(() => connection.sendQueued({ kind: 'outer' })).toThrow(refused);
+		expect(socket.readyState).toBe(mode === 'open' ? WebSocket.OPEN : WebSocket.CLOSING);
+		connection.sendQueued({ kind: 'tail' });
+		if (mode === 'reconnect') {
+			await once(socket, 'close');
+			await client.ready();
+		}
+		await barrier('{"phase":"drained"}');
+		const kinds = received.map(frame => JSON.parse(frame.bytes.toString()).kind).filter(Boolean);
+		expect(kinds).toEqual(['inner', 'tail']);
+		expect(sockets).toHaveLength(mode === 'open' ? 1 : 2);
+	});
+
 	it('rejects non-string inputs without coercion while open', async () => {
 		await start();
 		await client.ready();

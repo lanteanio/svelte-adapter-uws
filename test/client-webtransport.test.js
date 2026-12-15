@@ -413,6 +413,73 @@ describe('opt-in reliable connection', () => {
 		expect(closed).toHaveBeenCalledOnce();
 	});
 
+	it.each([false, true])('closes the stream session synchronously on freeze (open: %s)', async open => {
+		setup();
+		const doc = new EventTarget();
+		vi.stubGlobal('document', doc);
+		TestTransport.heldConnect = !open;
+		connection = connectWebTransport({ url: HTTPS });
+		const first = TestTransport.opened[0];
+		if (open) {
+			first.welcome();
+			await expect.poll(() => first.sent[0]?.type).toBe('hello');
+		}
+		doc.dispatchEvent(new Event('freeze'));
+		expect(first.sessionCloses).toBe(1);
+		first.accept();
+		doc.dispatchEvent(new Event('resume'));
+		expect(TestTransport.opened).toHaveLength(2);
+		await new Promise(setImmediate);
+		expect(first.sessionCloses).toBe(1);
+		expect(first.openedStreams).toBe(open ? 1 : 0);
+	});
+
+	it('lets hello drain before sending a valid record the size of the whole byte budget', async () => {
+		setup();
+		connection = connectWebTransport({ url: HTTPS });
+		connection.sendQueued(new Uint8Array(MAX_STREAM_MESSAGE_BYTES));
+		const first = TestTransport.opened[0];
+		first.welcome();
+		await expect.poll(() => first.sent[1]?.byteLength).toBe(MAX_STREAM_MESSAGE_BYTES);
+		expect(first.stops).toEqual([]);
+	});
+
+	it('keeps only the unsent tail after the pending byte limit interrupts a queue flush', async () => {
+		setup();
+		connection = connectWebTransport({ url: HTTPS, reconnectInterval: 5 });
+		const first = TestTransport.opened[0];
+		const chunk = new Uint8Array(MAX_STREAM_MESSAGE_BYTES / 2 + 1);
+		connection.sendQueued(chunk);
+		connection.sendQueued(chunk);
+		connection.sendQueued('tail');
+		first.welcome();
+		await expect.poll(() => first.stops).toEqual([STREAM_ERROR.SLOW_CONSUMER]);
+		await expect.poll(() => TestTransport.opened.length).toBe(2);
+		const second = TestTransport.opened[1];
+		second.welcome();
+		await expect.poll(() => second.sent.at(-1) === 'tail').toBe(true);
+		expect(second.sent.map(frame => frame.type ?? frame.byteLength ?? frame)).toEqual(['hello', chunk.byteLength, 'tail']);
+	});
+
+	it.each([false, true])('discards an oversized queued record once (already open: %s)', async open => {
+		setup();
+		connection = connectWebTransport({ url: HTTPS, reconnectInterval: 5 });
+		const first = TestTransport.opened[0];
+		if (open) {
+			first.welcome();
+			await expect.poll(() => first.sent[0]?.type).toBe('hello');
+		}
+		connection.sendQueued(new Uint8Array(MAX_STREAM_MESSAGE_BYTES + 1));
+		connection.sendQueued('tail');
+		if (!open) first.welcome();
+		await expect.poll(() => first.stops).toEqual([STREAM_ERROR.RECORD_TOO_LARGE]);
+		await expect.poll(() => TestTransport.opened.length).toBe(2);
+		const second = TestTransport.opened[1];
+		second.welcome();
+		await expect.poll(() => second.sent.at(-1)).toBe('tail');
+		expect(second.stops).toEqual([]);
+	});
+
 	it('reports a rejected record to callers of the shared send API', async () => {
 		setup();
 		connection = connectWebTransport({ url: HTTPS, maxReconnectAttempts: 0 });

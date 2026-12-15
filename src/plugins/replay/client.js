@@ -24,7 +24,7 @@ import { on, status } from '../../client.js';
 import { makeScan } from '../../client-topics.js';
 import { clientConnection } from '../../client-connection.js';
 import { microtask } from '../../client-runtime.js';
-import { clientWritable as writable } from '../../client-store.js';
+import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 
 const TOPIC_PREFIX = '__replay:';
 
@@ -331,11 +331,9 @@ export function onReplay(topic, options) {
 	const wrapped = {
 		subscribe(fn) {
 			if (refCount++ === 0) startListening();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
+			return subscribeWithCleanup(output, fn, () => {
 				if (--refCount === 0) stopListening();
-			};
+			});
 		}
 	};
 

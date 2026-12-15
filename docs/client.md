@@ -326,10 +326,10 @@ localized UI without parsing either diagnostic string:
 - `'TERMINAL'` - server permanently rejected the client (close codes 1008 / 4401 / 4403). The retry loop is stopped; the user must re-authenticate or refresh.
 
   A server revokes a connection with `ws.end(4403, token)`, the reason being exactly one token (`session_revoked`, `user_banned`, `tenant_suspended`, `replaced` or `policy`) and no free text; the client then also sets the `revoked` store to `{ code: 4403, reason }`, an unknown token included as sent.
-- `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts` (the count restarts when a connection opens or the page becomes visible or online again); surface a manual-retry button. Throttling increases the delay without spending extra attempts. Each auth preflight and WebSocket opening has a 15-second timeout; there is no overall reconnection deadline, and the default infinite retry budget can keep retrying.
+- `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts`. A successful connection resets the count. Waking a page or going online preserves the retry budget. Offer a manual retry when it runs out. Throttling increases the delay without spending extra attempts. Each auth preflight and WebSocket opening has a 15-second timeout; there is no overall reconnection deadline, and the default infinite retry budget can keep retrying.
 - `'THROTTLE'` - server signalled rate-limiting (close code 4429). Reconnect is still scheduled, jumped ahead in the backoff curve.
 - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip, server restart). Reconnect is in progress; usually paired with the `'disconnected'` status.
-- `'AUTH'` - the auth preflight (`{ auth: true }`) failed before the WebSocket was opened. 4xx is terminal; 5xx and network errors retry. The HTTP status code is in `status`, not `code`. A `429` from the preflight is reported as `'THROTTLE'` instead: clients behind one address share its budget, so it is retried on the backoff curve and never sooner than its `Retry-After`.
+- `'AUTH'` - the auth preflight (`{ auth: true }`) failed before the WebSocket was opened. The HTTP status is in `status`. A `429` reports `'THROTTLE'` and backs off according to `Retry-After`. Other 4xx responses stop retries. Network failures and 5xx responses retry.
 - `'DRAIN'` - the server asked this client to reconnect during a drain or restart. Reconnect uses the server's dispersed schedule.
 
 `failure === null` while `status === 'failed'` is the deliberately-ended state - the user called `close()`, not a transport-level failure.
@@ -345,12 +345,21 @@ localized UI without parsing either diagnostic string:
   <p class="error">Connection lost. <button onclick={() => location.reload()}>Reload</button></p>
 {:else if $failure?.class === 'THROTTLE'}
   <p class="warn">Server is busy. Retrying shortly...</p>
-{:else if $failure?.class === 'AUTH'}
+{:else if $failure?.class === 'AUTH' && $status === 'failed'}
   <p class="error">Could not authenticate (HTTP {$failure.status}). <a href="/login">Sign in</a></p>
 {:else if $status === 'disconnected'}
   <span>Reconnecting...</span>
 {/if}
 ```
+
+For cookie sessions, pair the [authenticate hook](./authentication.md) with
+`connect({ auth: true })` before using any stores. If the hook rejects an expired
+session with HTTP 401, the preflight sets `status` to `'failed'` and exposes
+`failure.status === 401`. The app can offer sign-in and call `close()` followed
+by `connect({ auth: true })` after the session is restored. A refused WebSocket
+upgrade alone can look like a network interruption. Browsers [report both
+as 1006](https://websockets.spec.whatwg.org/#feedback-from-the-protocol), so
+the client retries that code.
 
 ## `ready()` - wait for connection
 
@@ -374,13 +383,15 @@ Otherwise `on()` and `status` connect automatically.
 
 | After | What happens next |
 | --- | --- |
-| `close()` | The status becomes `disconnected` before the close handshake finishes. Accessors wait for an explicit `connect()` to create a replacement. |
+| `close()` | The status becomes `failed` with `failure === null`. Accessors wait for an explicit `connect()` to create a replacement. |
 | Server refusal or revocation (1008, 4401, 4403), rejected auth preflight or exhausted retries | `connect()` returns the same failed connection to prevent a reconnect loop. After signing in again, call `close()` and then `connect()` with the same options. The new connection starts with `revoked` set to `null`. |
 | `close({ leave: true })` | Code 4410 sets `ctx.leave` in the close hook. Presence drops the member without waiting for `grace`. During backoff there is no socket to carry the code, so closing only stops the reconnect. |
 
 Global topic and diagnostic stores, derived helpers, ingress handles,
 module-level `onRequest()` and pending `once()` calls follow the replacement.
-Stores from the old connection stay bound to it.
+Stores from the old connection stay bound to it. A request uses the handler
+installed when it arrives. Its result or error goes only to that socket, even
+if the replacement reuses the same request reference.
 
 After `welcome`, read `maxPayloadLength` and `serverCaps` for the server's
 inbound limit and capabilities. Both are `null` before `welcome` and after
@@ -396,6 +407,12 @@ a disconnect. The server limit leaves the client's 1 MiB inbound guard intact.
   messages. Other types throw `TypeError` and `WebSocket.send` errors propagate.
 
 Neither result confirms server receipt or processing.
+
+`sendQueued(data)` keeps up to 1,000 pending messages in memory and drops the
+oldest on overflow. A disconnect during a flush leaves the refused message
+ahead of later sends. Frames the socket already accepted are never replayed
+from this queue. A stream record that exceeds the size limit is discarded
+so the next connection can send the rest.
 
 ### Simulate an interruption
 
@@ -420,6 +437,7 @@ const ws = connect({
   reconnectInterval: 3000, // default: 3000 ms
   maxReconnectInterval: 300000, // default: 300000 ms
   maxReconnectAttempts: Infinity, // default: Infinity
+  wakeJitterMs: 250, // optional, default: 0 (immediate)
   debug: true, // default: false - turn this on to see everything!
 });
 
@@ -460,15 +478,34 @@ code until a view needs it. A later dynamic import of
 For a bundle that only uses RPC, either entry works.
 See [connection options](./connection-url-provider.md).
 
+## Browser content security policy
+
+Under [CSP Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression),
+`connect-src 'self'` covers a matching host and port for `wss:` and, on HTTP
+pages, `ws:`. For another origin or a [browser that needs an explicit
+scheme](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src),
+list the socket origin such as `wss://realtime.example.com` in `connect-src`.
+Allow the preflight's HTTP(S) origin there too. For the cursor render worker,
+allow its script URL in [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+Use `'self'` for a same-origin script or `blob:` if the build emits a blob URL.
+
 ## Automatic connection behaviors
 
 The client handles several edge cases automatically, with no configuration required:
 
 **Exponential backoff with proportional jitter**: each reconnect attempt waits longer than the previous one. The jitter is +-25% of the base delay (not a fixed +-500ms), so at high attempt counts thousands of clients are spread over a wide window rather than clustering.
 
-**Page lifecycle**: when a browser tab resumes from background or a phone is unlocked, the client reconnects immediately instead of waiting for the backoff timer; browsers often close WebSocket connections silently when a tab is hidden.
+**Page lifecycle**. On `pagehide` or `freeze` the client closes its WebSocket
+with code 1000 and pauses retries. It also closes an active WebTransport
+session and pauses the cursor worker's dedicated socket. The first
+`pageshow`, `resume` or return to visibility restores the connection with
+its resume offsets intact, subject to the retry limit.
 
-On `pagehide` it closes its socket normally (code 1000) and stops reconnecting, and on `pageshow` (or the page turning visible, should that come first) it reconnects at once with its resume offsets intact. Chromium and WebKit keep the page in the back/forward cache and reconnect when it is shown again. Firefox closes the socket itself with code 1001 and loads the page again on Back, so anything the page held only in memory is gone.
+Recovery on page restore, going online or becoming visible is immediate by
+default. Set `wakeJitterMs` to spread reconnects over a random delay from zero
+to the configured number of milliseconds, capped at 500. Overlapping wake
+events share a single deadline. This leaves the initial connection and
+ordinary retry backoff unchanged.
 
 In Firefox, a plain link to a file download also drops the WebSocket with code 1001 right after `beforeunload`; the client reconnects after a short random delay (50 to 250 ms) when the page stays open, while any call already in flight rejects. Add the `download` attribute or `target="_blank"` to download links so Firefox keeps the connection open.
 

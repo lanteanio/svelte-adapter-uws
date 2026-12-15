@@ -460,10 +460,9 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 	const timestamps = new Map();
 	const { keyOf } = options;
 	let state = seed(timestamps);
-	const output = writable(state);
+	const output = writable(state, start);
 	let sourceUnsub;
 	let sweepTimer;
-	let subCount = 0;
 
 	function sweep() {
 		const cutoff = now() - maxAge;
@@ -491,6 +490,7 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 			if (next !== state) output.set(state = next);
 		});
 		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
+		return stop;
 	}
 
 	function stop() {
@@ -501,16 +501,7 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 		output.set(state = seed(timestamps));
 	}
 
-	return {
-		subscribe(fn) {
-			if (subCount++ === 0) start();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subCount === 0) stop();
-			};
-		}
-	};
+	return { subscribe: output.subscribe };
 }
 
 /**

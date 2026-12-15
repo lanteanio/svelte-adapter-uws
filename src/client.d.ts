@@ -6,14 +6,13 @@ import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';
  */
 export interface ResolveUrlContext {
 	/**
-	 * Zero-based attempt counter for the current connection sequence (`0` on the
-	 * initial connect and after a successful open or wake/online reset, then `1`,
-	 * `2`, ... on subsequent retries).
+	 * Starts at `0` and resets on a successful open. Retries increment it.
+	 * Browser wake events preserve the current retry count.
 	 */
 	readonly attempt: number;
 	/**
 	 * Aborted whenever this attempt is canceled (`close()`, `simulateOffline()`,
-	 * `pagehide`, browser `offline`, or the 15-second per-attempt timeout).
+	 * `pagehide`, `freeze`, browser `offline`, or the 15-second timeout).
 	 * Forward this signal to `fetch()` so canceled mint requests abort promptly.
 	 */
 	readonly signal: AbortSignal;
@@ -141,6 +140,14 @@ export type ConnectOptions = ({
 	 * @default 300000
 	 */
 	maxReconnectInterval?: number;
+
+	/**
+	 * Randomize reconnects after going online, becoming visible or restoring a
+	 * frozen or cached page. The delay is uniform from zero to this many
+	 * milliseconds, capped at 500. Zero restores synchronously.
+	 * @default 0
+	 */
+	wakeJitterMs?: number;
 
 	/**
 	 * Maximum number of reconnection attempts before giving up.
@@ -471,14 +478,15 @@ export const revoked: Readable<ConnectionRevocation | null>;
  * - `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts`;
  *   throttling raises the delay without spending attempts. The user
  *   typically needs a manual retry.
- * - `'THROTTLE'` - server signalled rate-limiting (4429). Reconnect is still
+ * - `'THROTTLE'` - rate limiting (4429 or HTTP 429). Reconnect is still
  *   scheduled, but jumped ahead in the backoff curve.
  * - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip,
  *   server restart, etc), a `4401` close with `refreshOnUnauthorized: true`,
  *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
  *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
- *   was opened. 4xx is terminal; 5xx and network errors retry.
+ *   was opened. HTTP 429 reports `'THROTTLE'`. Other 4xx responses stop
+ *   retries. Network errors and 5xx responses retry.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
  *   draining or restarting). Reconnect is scheduled on a dispersed delay so a
  *   whole fleet does not stampede the replacement node all at once; distinct
@@ -535,6 +543,8 @@ export type Failure =
  *   <p class="warn">Server is busy, retrying shortly...</p>
  * {:else if $failure?.class === 'EXHAUSTED'}
  *   <button onclick={() => location.reload()}>Reconnect</button>
+ * {:else if $failure?.class === 'AUTH' && $status === 'failed'}
+ *   <a href="/login">Sign in</a>
  * {:else if $status === 'disconnected'}
  *   <span>Reconnecting...</span>
  * {/if}
@@ -552,7 +562,9 @@ export const failure: Readable<Failure | null>;
  *
  * Only one handler may be installed at a time. Calling `onRequest`
  * again replaces the previous handler; the returned function clears
- * the handler if it is still the active one. The module handler follows an
+ * the handler if it is still the active one. A pending request keeps its
+ * original handler and can reply only on its original socket.
+ * The module handler follows an
  * explicit connect() after close(). With no handler
  * installed, incoming request frames are dropped and the server's
  * awaiting Promise times out.
@@ -854,6 +866,9 @@ export interface WSConnection {
 	/**
 	 * Send a message, queuing it if not currently connected.
 	 * Queued messages flush automatically on reconnect (FIFO order).
+	 * The queue holds up to 1000 entries and drops the oldest on overflow.
+	 * A transient refusal keeps the unsent frame at the front. Oversized
+	 * stream records and already accepted frames are never retried.
 	 *
 	 * Strings and JSON-serializable objects are sent as text frames after
 	 * `JSON.stringify`. `ArrayBuffer` and any `ArrayBufferView` (Uint8Array,

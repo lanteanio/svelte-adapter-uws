@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Set `wakeJitterMs` on browser connections to spread wake reconnects over
+  up to 500 ms. The default still reconnects immediately.
 - Client and server now compare their wire revision when they connect, so
   [builds with different formats](./docs/wire-compatibility.md) never read each
   other's data. An older tab reloads its page once. A newer tab retries until
@@ -299,6 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
   that keeps its socket can still resume playback in place.
 
+- A frozen page releases its connection and cursor worker socket and resumes
+  with its subscriptions, replay offsets and remaining retries intact.
+- Async request results and errors stay on their original socket. A
+  disconnect during a queued send preserves the unsent messages in order.
+  A direct `sendQueued` error still reaches the caller while nested sends
+  continue in order. Oversized stream records no longer block the queue.
+- Calling a store unsubscribe function more than once leaves other readers
+  subscribed. Topic, event, scan, timed collection, cursor, presence, group
+  and replay stores now release each reader once.
 - A hook that reads `event.platform?.requestId` no longer fails
   `vite build` while prerendering, or `vite preview`, when the Vite plugin is
   missing. The dev server still explains how to add it.

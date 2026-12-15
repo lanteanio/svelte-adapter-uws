@@ -12,7 +12,7 @@
 
 import { on } from '../../client.js';
 import { microtask } from '../../client-runtime.js';
-import { clientWritable as writable } from '../../client-store.js';
+import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 
 const TOPIC_PREFIX = '__group:';
 
@@ -109,32 +109,19 @@ export function group(name) {
 		messagesStore.set(null);
 	}
 
-	const store = {
-		subscribe(fn) {
-			if (refCount++ === 0) startListening();
-			const unsub = messagesStore.subscribe(fn);
-			return () => {
-				unsub();
-				if (--refCount === 0) {
-					stopListening();
-					groupStores.delete(name);
-				}
-			};
-		},
-
-		members: {
-			subscribe(fn) {
-				if (refCount++ === 0) startListening();
-				const unsub = membersStore.subscribe(fn);
-				return () => {
-					unsub();
-					if (--refCount === 0) {
-						stopListening();
-						groupStores.delete(name);
-					}
-				};
+	function subscribeTo(source, fn) {
+		if (refCount++ === 0) startListening();
+		return subscribeWithCleanup(source, fn, () => {
+			if (--refCount === 0) {
+				stopListening();
+				groupStores.delete(name);
 			}
-		}
+		});
+	}
+
+	const store = {
+		subscribe: fn => subscribeTo(messagesStore, fn),
+		members: { subscribe: fn => subscribeTo(membersStore, fn) }
 	};
 
 	groupStores.set(name, store);

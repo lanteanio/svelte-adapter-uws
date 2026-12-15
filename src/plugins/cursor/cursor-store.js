@@ -45,7 +45,7 @@ import { withIngress } from '../../client-ingress.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
-import { clientWritable as writable } from '../../client-store.js';
+import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import {
 	decodeCursor,
 	encodeCursorMove,
@@ -444,14 +444,12 @@ export function cursorStore(topic, options) {
 	const store = {
 		subscribe(fn) {
 			if (refCount++ === 0) startListening();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
+			return subscribeWithCleanup(output, fn, () => {
 				if (--refCount === 0) {
 					stopListening();
 					cursorStores.delete(cacheKey);
 				}
-			};
+			});
 		},
 		/**
 		 * This connection's own roster key on the topic - `null` until the

@@ -26,7 +26,7 @@ import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { managedTopics } from '../../client-topics.js';
 import { now, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
-import { clientWritable as writable } from '../../client-store.js';
+import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
 
 // Register before the first hello. The stateless decoder supplies the
@@ -312,14 +312,12 @@ export function presence(topic, options) {
 	const store = {
 		subscribe(fn) {
 			if (refCount++ === 0) startListening();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
+			return subscribeWithCleanup(output, fn, () => {
 				if (--refCount === 0) {
 					stopListening();
 					presenceStores.delete(cacheKey);
 				}
-			};
+			});
 		}
 	};
 
