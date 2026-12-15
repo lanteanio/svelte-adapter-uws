@@ -208,8 +208,9 @@ function fanout(events, surface) {
  * transport and resume buffer. Even a nested call from a delivery policy
  * queues just the completed envelopes, never the caller's mutable messages.
  */
-export function createReceivedBatchDelivery(surface) {
-	const { authorization, envelopePrefix = prefix } = surface;
+export function createReceivedBatchDelivery(receiver, authorization) {
+	const surface = { ...receiver, authorization };
+	const { envelopePrefix = prefix } = surface;
 	return function deliverReceivedBatch(messages, options) {
 		if (!Array.isArray(messages) || messages.length === 0) return;
 		const operation = authorization.begin();

@@ -758,7 +758,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	return Object.freeze({
 		/** Keep every frame from one received batch in this boundary's operation. */
 		receivedBatch(receiver) {
-			return createReceivedBatchDelivery({ ...receiver, authorization: this });
+			return createReceivedBatchDelivery(receiver, this);
 		},
 
 		/** Whether an application policy is currently issuing nested operations. */
