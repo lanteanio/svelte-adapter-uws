@@ -4,6 +4,7 @@ const counters = vi.hoisted(() => ({
 	shareSteps: 0,
 	shareStepsOutsideEncode: 0,
 	encodeCalls: 0,
+	decodeCalls: 0,
 	inEncode: 0,
 	countingEnabled: false
 }));
@@ -46,6 +47,10 @@ vi.mock('yjs', async (importOriginal) => {
 	return {
 		...actual,
 		Doc: CountingDoc,
+		decodeUpdate: function (...args) {
+			counters.decodeCalls++;
+			return actual.decodeUpdate(...args);
+		},
 		encodeStateAsUpdate: function (...args) {
 			if (counters.countingEnabled) counters.encodeCalls++;
 			counters.inEncode++;
@@ -72,6 +77,33 @@ function captureUpdate(doc, fn) {
 }
 
 describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', () => {
+	it('reuses a large duplicate only for the same document, bytes and source', async () => {
+		const source = new Y.Doc();
+		for (let i = 0; i < 32; i++) source.getText('text-' + i).insert(0, 'line ' + i);
+		const frame = Y.encodeStateAsUpdate(source);
+		expect(frame.length).toBeGreaterThan(256);
+		const auth = createCrdtAuthority();
+		try {
+			await auth.acquire('a');
+			await auth.acquire('b');
+			expect(auth.admitUpdate('a', frame).applied).toBe(true);
+			const copy = frame.slice();
+			expect(auth.admitUpdate('a', copy).code).toBe('DUPLICATE');
+			const measured = counters.decodeCalls;
+			copy.fill(0);
+			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(measured);
+			expect(auth.admitUpdate('b', frame).applied).toBe(true);
+			expect(auth.admitUpdate('a', frame, { source: 'cluster' }).code).toBe('DUPLICATE');
+			const fromCluster = counters.decodeCalls;
+			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBeGreaterThan(fromCluster);
+		} finally {
+			auth.destroy();
+			source.destroy();
+		}
+	});
+
 	async function measureShareStepsForRootCount(rootCount) {
 		const seed = new Y.Doc();
 		seed.clientID = 10;

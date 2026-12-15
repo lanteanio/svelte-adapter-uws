@@ -496,7 +496,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Startup errors for a missing host pin and an incomplete TLS pair now
   include stable IDs in the [error reference](docs/errors.md).
 - CRDT updates compare root objects directly when resolving list edits.
-  This keeps work per edit independent of the number of roots.
+  This keeps work per edit independent of the number of roots. Repeated
+  large duplicates can skip decoding after the first no-op. Each authority
+  keeps at most one extra update of up to 256 KiB for this check.
 - A slow client that leaves a topic stays connected when its wire id
   retirement is refused. The retirement goes out once the client catches
   up. Releasing a subscription through

@@ -2569,6 +2569,17 @@ export function createCrdtAuthority(options = {}) {
 	const topics = new Map();
 	let destroyed = false;
 
+	// Each document keeps its small repeat. Share one more slot across the
+	// authority for larger repeats, bounded even with custom byte ceilings.
+	/** @type {{ owner: TopicRecord, source: string, bytes: Uint8Array } | null} */
+	let largeRepeat = null;
+	function rememberDuplicate(rec, source, bytes) {
+		if (bytes.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(bytes);
+		else if (bytes.length <= DEFAULT_MAX_UPDATE_BYTES) {
+			largeRepeat = { owner: rec, source, bytes: new Uint8Array(bytes) };
+		}
+	}
+
 	/**
 	 * Compute and record exact encoded + pending bytes for `rec.doc`, tightening
 	 * `docBytesBound` back to truth and optionally caching the encoded snapshot
@@ -2863,6 +2874,7 @@ export function createCrdtAuthority(options = {}) {
 
 	/** Destroy a record's doc and forget the topic. */
 	function unload(topic, rec) {
+		if (largeRepeat?.owner === rec) largeRepeat = null;
 		clearSchedule(rec);
 		rec.cachedEncoded = null;
 		rec.parentRankCache = null;
@@ -3324,7 +3336,10 @@ export function createCrdtAuthority(options = {}) {
 		// Once a merge proves an update redundant it stays redundant: CRDT
 		// state only advances. Keep one small copy for repeated relay frames;
 		// callers can mutate their input without changing the cached bytes.
-		if (rec.lastNoop && sameBytes(rec.lastNoop, u8)) {
+		if (u8.length <= MAX_CACHED_NOOP_BYTES
+			? rec.lastNoop && sameBytes(rec.lastNoop, u8)
+			: largeRepeat?.owner === rec && largeRepeat.source === source &&
+				largeRepeat.bytes.length === u8.length && Buffer.compare(largeRepeat.bytes, u8) === 0) {
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
 		// Validate, decode, and classify the full update before touching any doc:
@@ -3352,7 +3367,7 @@ export function createCrdtAuthority(options = {}) {
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
 		if (analysis.noop) {
-			if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+			rememberDuplicate(rec, source, u8);
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
 		// Fast path: when the update neither creates pending structs/deletes
@@ -3429,7 +3444,7 @@ export function createCrdtAuthority(options = {}) {
 					if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
 				}
 				if (!changed && !drifted) {
-					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+					rememberDuplicate(rec, source, u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
 				if (drifted) {
@@ -3468,7 +3483,7 @@ export function createCrdtAuthority(options = {}) {
 			const preview = previewPending(rec, u8, analysis.pendingOnly, analysis.clockGap);
 			if (preview !== null) {
 				if (sameBytes(keptStructsUpdate, preview.pending?.update ?? null) && sameBytes(keptDeletes, preview.deletes)) {
-					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+					rememberDuplicate(rec, source, u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 				}
 				let effectiveBase = preview.baseBytes;
@@ -3561,7 +3576,7 @@ export function createCrdtAuthority(options = {}) {
 			}
 			if (!changed && sameBytes(pendingStructs, staged.store.pendingStructs?.update)
 				&& sameBytes(pendingDeletes, staged.store.pendingDs)) {
-				if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+				rememberDuplicate(rec, source, u8);
 				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
 			const next = measureDocument(staged);
