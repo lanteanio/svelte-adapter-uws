@@ -9,6 +9,10 @@
 
 import { parseIpLiteral } from './address.js';
 
+// Match the single-address header bound. Use the same key for the
+// preflight, upgrade rate and live connection limits.
+export const MAX_RATE_KEY_LEN = 128;
+
 /**
  * The bucket one client gets.
  *

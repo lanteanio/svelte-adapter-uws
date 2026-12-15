@@ -928,8 +928,7 @@ export interface WebSocketOptions {
 	egress?: EgressOptions;
 
 	/**
-	 * Admission control for WebSocket upgrades. Three independent layers are
-	 * opt-in (omit or set them to `0` to disable):
+	 * Independent, opt-in limits on WebSocket upgrades and live connections.
 	 *
 	 * - `maxConcurrent` caps how many upgrades may be in flight at once.
 	 *   Crossed requests get a fast `503 Service Unavailable` before any
@@ -939,6 +938,8 @@ export interface WebSocketOptions {
 	 *   connections per worker. Its permit is acquired before per-request
 	 *   work and held through the socket's close callback, so sequential
 	 *   handshakes cannot bypass the ceiling. Crossed requests get `503`.
+	 * - `maxConnectionsPerIp` limits the same reservations by client address.
+	 * - `firstMessageTimeoutMs` limits how long an open socket may stay silent.
 	 * - `perTickBudget` caps how many `res.upgrade()` calls run per
 	 *   event-loop tick. Once the budget is spent, the actual upgrade
 	 *   call is deferred via `setImmediate` so the loop is not starved
@@ -948,7 +949,7 @@ export interface WebSocketOptions {
 	 *   path is paced. Its deferred queue is finite and sheds overflow with
 	 *   `503 Service Unavailable`.
 	 *
-	 * The three layers default to `0` (disabled). `maxDeferred` applies only
+	 * These limits default to `0` (disabled). `maxDeferred` applies only
 	 * when pacing is enabled, defaults to `1024`, and may be set to `0` to
 	 * retain no callbacks after the current tick's budget is spent. Tune to your
 	 * peak-load envelope:
@@ -986,6 +987,19 @@ export interface WebSocketOptions {
 		 * `0` or omitted keeps the backward-compatible unlimited default.
 		 */
 		maxConnections?: number;
+		/**
+		 * Per worker, count pending upgrades and open sockets with the same
+		 * address key as `upgradeRateLimit`. Further upgrades receive `429`.
+		 * A non-negative safe integer. Default `0` disables the limit.
+		 */
+		maxConnectionsPerIp?: number;
+		/**
+		 * Close with code 1008 if the first text or binary message has not
+		 * arrived within this many milliseconds of opening. Transport pings
+		 * and pongs do not count. Integer from 0 to 2147483647, default 0
+		 * (disabled). Leave disabled for receive-only clients.
+		 */
+		firstMessageTimeoutMs?: number;
 		/**
 		 * Ceiling on `res.upgrade()` calls per event-loop tick; the overflow is
 		 * deferred via `setImmediate`. Must be a non-negative safe integer.
@@ -1026,9 +1040,8 @@ export interface WebSocketOptions {
 		 * Every refused lane carries the jittered `Retry-After` - waiting room
 		 * on or off, cursor lane included - over a band of at least two whole
 		 * seconds (base 2 when no room configures one), so refusals are never
-		 * answered one constant second. When
-		 * all three admission layers are disabled the gate never rejects, so
-		 * the waiting room never engages.
+		 * answered one constant second. A per-address refusal (429) does
+		 * not engage the waiting room.
 		 */
 		waitingRoom?: false | {
 			/** Holding-page route the adapter serves. Default `'/__waiting-room'`. */
@@ -1186,7 +1199,8 @@ export interface WebSocketOptions {
 	 *   then header collection, which answers either `ambiguous_framing` (for
 	 *   a framing header sent empty or sent twice) or `duplicate_header` (for
 	 *   a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization`,
-	 *   or `Content-Type`). Then `ip_rate_limit`, `bad_origin`,
+	 *   or `Content-Type`). Then `ip_rate_limit` (rate or per-address
+	 *   connection ceiling), `bad_origin`,
 	 *   `deferred_overflow`, `auth_timeout`, `auth_rejected`, `hook_error`.
 	 *   One more reason, `auth_rate_limit`, is emitted on the
 	 *   `connect({ auth: true })` preflight POST rather than on an upgrade -

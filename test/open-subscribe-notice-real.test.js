@@ -31,7 +31,11 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 			}, { timeout: 30000 }).toBe(200);
 			// Every worker reports before it becomes ready; leave the pipes a turn.
 			await new Promise((resolve) => setTimeout(resolve, env.CLUSTER_WORKERS ? 3000 : 250));
-			return output.split('\n').filter((line) => line.includes('event=' + EVENT));
+			const lines = output.split('\n');
+			return {
+				open: lines.filter(line => line.includes('event=' + EVENT)),
+				unbounded: lines.filter(line => line.includes('event=runtime.connection.unbounded'))
+			};
 		} finally {
 			const exited = new Promise((resolve) => child.once('exit', resolve));
 			child.kill('SIGKILL');
@@ -41,15 +45,23 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 
 	it('is printed once when only a plugin hook is exported, also with several workers', async () => {
 		const single = await run('default');
-		expect(single).toHaveLength(1);
-		expect(single[0]).toContain('Export a subscribe hook');
-		expect(single[0]).toContain('websocket.authorizeWireSubscribe');
-		expect(await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' })).toHaveLength(1);
+		expect(single.open).toHaveLength(1);
+		expect(single.open[0]).toContain('Export a subscribe hook');
+		expect(single.open[0]).toContain('websocket.authorizeWireSubscribe');
+		expect(single.unbounded).toHaveLength(1);
+		expect(single.unbounded[0]).toContain('websocket.upgradeAdmission.maxConnections');
+		const cluster = await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });
+		expect(cluster.open).toHaveLength(1);
+		expect(cluster.unbounded).toHaveLength(1);
+	}, 400000);
+
+	it('omits the capacity notice when the worker has a live connection ceiling', async () => {
+		expect((await run('addresscapacity')).unbounded).toEqual([]);
 	}, 400000);
 
 	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire']])(
 		'stays away with %s', async (_what, variant) => {
-			expect(await run(variant)).toEqual([]);
+			expect((await run(variant)).open).toEqual([]);
 		}, 400000);
 });
 

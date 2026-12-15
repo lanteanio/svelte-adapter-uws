@@ -55,7 +55,7 @@ describe('the close path leaves the live set before it releases anything else', 
 		const slice = closeFinally();
 		const removal = slice.indexOf('wsConnections.delete(ws);');
 		for (const release of [
-			'admission.releaseConnection();',
+			'admission.releaseConnection(permit);',
 			'accountClosedLogicalSubscriptions(subscriptions);',
 			'capCounts.adjust(userData[WS_CAPS], null);',
 			'detachWireStates(ws, userData);'
@@ -82,7 +82,7 @@ describe('the close path leaves the live set before it releases anything else', 
 		expect(leaseLookup).toBeGreaterThan(removal);
 		expect(leaseDeduct).toBeGreaterThan(leaseLookup);
 		for (const release of [
-			'admission.releaseConnection();',
+			'admission.releaseConnection(permit);',
 			'accountClosedLogicalSubscriptions(subscriptions);',
 			'capCounts.adjust(userData[WS_CAPS], null);',
 			'detachWireStates(ws, userData);',

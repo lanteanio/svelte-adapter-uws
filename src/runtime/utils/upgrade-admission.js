@@ -1,5 +1,7 @@
 import { reportDeferredUpgradeError, reportWaitingRoomRendererError } from './hook-failure-diagnostic.js';
 import { monotonicNow, randomFloat, setImmediateTimer } from '../runtime.js';
+import { MAX_RATE_KEY_LEN, rateLimitKey } from './rate-limiter.js';
+import { createFixedDelayQueue } from './timing-wheel.js';
 import {
 	assertAccessibleWaitingDocument,
 	compileAccessibleWaitingRoomTemplate,
@@ -9,10 +11,17 @@ import { collectRequestHeaders } from './request-headers.js';
 
 const DEFAULT_MAX_DEFERRED = 1024;
 
+function closeSilentConnection(ws) {
+	try { ws.end(1008, 'First message timeout'); }
+	catch {
+		try { ws.close(); } catch { /* socket already closed */ }
+	}
+}
+
 /**
  * Build a self-contained admission controller for WebSocket upgrades.
  *
- * Three independent layers, all opt-in (zero or unset = disabled):
+ * Independent limits, all opt-in (zero or unset = disabled):
  *
  * - `maxConcurrent` caps how many upgrades may be in flight at once.
  *   Crossed requests get rejected before any per-request work, so a
@@ -22,6 +31,10 @@ const DEFAULT_MAX_DEFERRED = 1024;
  *   A permit is acquired before per-request work and held until the socket's
  *   close callback, so sequential handshakes cannot bypass the live-connection
  *   ceiling.
+ * - `maxConnectionsPerIp` holds an additional permit on the resolved
+ *   address for the same lifetime. It shares the upgrade rate key.
+ * - `firstMessageTimeoutMs` bounds the wait for the first data message
+ *   after open. WebSocket ping and pong frames do not reach that callback.
  * - `perTickBudget` caps how many `res.upgrade()` calls run per
  *   event-loop tick. Once the budget is spent, subsequent calls are
  *   deferred via `setImmediate` so the loop is not starved by 10K
@@ -41,7 +54,7 @@ const DEFAULT_MAX_DEFERRED = 1024;
  * state lives in the closure, so the production handler and every
  * createTestServer in the same process each count their own upgrades.
  *
- * @param {{ maxConcurrent?: number, maxConnections?: number, perTickBudget?: number, maxDeferred?: number, cursorLane?: { fraction?: number } }} [opts]
+ * @param {{ maxConcurrent?: number, maxConnections?: number, maxConnectionsPerIp?: number, firstMessageTimeoutMs?: number, perTickBudget?: number, maxDeferred?: number, cursorLane?: { fraction?: number } }} [opts]
  */
 export function createUpgradeAdmission(opts) {
 	// A JSON round trip or a config spread writes an unconfigured section as
@@ -71,6 +84,14 @@ export function createUpgradeAdmission(opts) {
 		throw new TypeError('upgradeAdmission.maxConnections must be a non-negative safe integer.');
 	}
 	const maxConnections = configuredMaxConnections || 0;
+	const { maxConnectionsPerIp = 0, firstMessageTimeoutMs = 0 } = opts ?? {};
+	if (!Number.isSafeInteger(maxConnectionsPerIp) || maxConnectionsPerIp < 0) {
+		throw new TypeError('upgradeAdmission.maxConnectionsPerIp must be a non-negative safe integer.');
+	}
+	if (!Number.isSafeInteger(firstMessageTimeoutMs) || firstMessageTimeoutMs < 0 || firstMessageTimeoutMs > 0x7fffffff) {
+		throw new TypeError('upgradeAdmission.firstMessageTimeoutMs must be an integer from 0 to 2147483647.');
+	}
+	const addresses = maxConnectionsPerIp > 0 ? new Map() : null;
 	const configuredPerTickBudget = opts && opts.perTickBudget;
 	if (
 		configuredPerTickBudget !== undefined &&
@@ -209,8 +230,22 @@ export function createUpgradeAdmission(opts) {
 			connectionPermits++;
 			return true;
 		},
-		/** Release a permit acquired by `tryAcquireConnection()`. */
-		releaseConnection() {
+		// Hold the key, independent of any remoteAddress the upgrade hook returns.
+		tryAcquireAddress: addresses === null ? null : (/** @type {string} */ ip) => {
+			const key = rateLimitKey(ip, MAX_RATE_KEY_LEN) || '\0';
+			const count = addresses.get(key) ?? 0;
+			if (count >= maxConnectionsPerIp) return null;
+			addresses.set(key, count + 1);
+			return key;
+		},
+		firstMessage: firstMessageTimeoutMs > 0 ? createFixedDelayQueue(firstMessageTimeoutMs, closeSilentConnection, { unref: true }) : null,
+		/** @param {string | boolean} [permit] Address key, or true for a worker permit alone. */
+		releaseConnection(permit) {
+			if (addresses !== null && typeof permit === 'string') {
+				const count = addresses.get(permit);
+				if (count > 1) addresses.set(permit, count - 1);
+				else addresses.delete(permit);
+			}
 			if (maxConnections <= 0) return;
 			if (connectionPermits <= 0) {
 				throw new Error('upgradeAdmission connection permit released without an acquisition.');

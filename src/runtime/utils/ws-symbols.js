@@ -1831,7 +1831,7 @@ export const WS_SHARED_COHORTS = Symbol.for('adapter-uws.ws.shared-cohorts');
 export const WS_ANNOUNCED_SHARED_IDS = Symbol.for('adapter-uws.ws.announced-shared-ids');
 
 /**
- * Marks a WebSocket that owns one `upgradeAdmission.maxConnections` permit.
+ * The original per-address admission key, or true for a worker permit alone.
  * The upgrade callback reserves it, `open` promotes the carrier the permit
  * crossed the upgrade on to this Symbol, and `close` releases it exactly once. Absent when
  * the whole-lifetime connection gate is disabled.

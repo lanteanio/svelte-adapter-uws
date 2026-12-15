@@ -35,7 +35,7 @@ export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
  * still means the operator's tuning silently did nothing.
  */
 export const KNOWN_NESTED_WEBSOCKET_OPTION_KEYS = {
-	upgradeAdmission: new Set(['maxConcurrent', 'maxConnections', 'perTickBudget', 'maxDeferred', 'cursorLane', 'waitingRoom']),
+	upgradeAdmission: new Set(['maxConcurrent', 'maxConnections', 'maxConnectionsPerIp', 'firstMessageTimeoutMs', 'perTickBudget', 'maxDeferred', 'cursorLane', 'waitingRoom']),
 	'upgradeAdmission.cursorLane': new Set(['fraction']),
 	'upgradeAdmission.waitingRoom': new Set([
 		'path', 'admitCheckPath', 'pollIntervalMs', 'retryAfterSeconds', 'template',

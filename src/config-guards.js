@@ -539,6 +539,8 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 		['maxConcurrent', 'Use 0 to leave the concurrent-handshake ceiling disabled deliberately.'],
 		['perTickBudget', 'Use 0 to leave upgrade pacing disabled deliberately.'],
 		['maxConnections', 'Use 0 to disable the live-connection ceiling deliberately.'],
+		['maxConnectionsPerIp', 'Use 0 to disable the per-address ceiling.'],
+		['firstMessageTimeoutMs', 'Use 0 to allow connections that only receive messages.'],
 		['maxDeferred', 'Use 0 to reject once the current tick budget is spent, without retaining a queue.']
 	];
 	for (const [ceiling, zeroMeans] of ceilings) {
@@ -547,6 +549,7 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 		if (!Number.isSafeInteger(value) || value < 0) {
 			throw new Error(`${surface}.${ceiling} must be a non-negative safe integer. ${zeroMeans}`);
 		}
+		if (ceiling === 'firstMessageTimeoutMs' && value > MAX_TIMER_INTERVAL_MS) throwTimerOverflow(`${surface}.${ceiling}`, value);
 	}
 }
 

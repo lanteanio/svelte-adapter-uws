@@ -594,12 +594,25 @@ export async function start(host, port, opts) {
 		await wsModule.init({ platform, workerData: workerData?.app ?? null });
 	}
 	if (WS_ENABLED) {
+		const notices = workerData?.startupNotices;
 		noticeOpenSubscribe({
 			handlers: wsModule,
 			armed: subscribeAuth.enabled,
 			stated: WS_OPTIONS.wireSubscribeStated === true,
-			shared: workerData?.openSubscribeNotice
+			shared: notices
 		});
+		if (!(WS_OPTIONS.upgradeAdmission?.maxConnections > 0) &&
+			(!notices || Atomics.compareExchange(notices, 1, 0, 1) === 0)) {
+			emitOperationalEvent({
+				source: 'svelte-adapter-uws',
+				component: 'runtime.connection',
+				event: 'runtime.connection.unbounded',
+				severity: 'warn',
+				dataClass: 'operational',
+				message: 'WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.',
+				attributes: {}
+			});
+		}
 	}
 
 	// Warm the SSR render path before readiness commits, so the first real

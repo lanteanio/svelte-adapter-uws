@@ -53,6 +53,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.` |
+| [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
@@ -161,6 +162,7 @@ Indexed events:
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
+- `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
@@ -717,6 +719,18 @@ searchable log prefix is:
 - **Next action:** Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-open`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-connection-unbounded"></a>
+## `ADAPTER-ERR-CONNECTION-UNBOUNDED`
+
+- **Code/event:** `runtime.connection.unbounded`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.`
+- **Cause:** WebSockets are enabled and maxConnections is zero or absent.
+- **Consequence:** The worker has no overall ceiling on pending upgrades and open sockets. Other configured limits still apply.
+- **Automatic recovery:** The server continues to accept connections. The warning appears once at startup.
+- **Next action:** Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker.
+- **Runtime help:** `docs/errors.md#adapter-err-connection-unbounded`
+- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
 <a id="adapter-err-delivery-authorization-denied"></a>
 ## `ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED`

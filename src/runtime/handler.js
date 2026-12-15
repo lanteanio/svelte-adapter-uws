@@ -71,7 +71,7 @@ import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
-import { createSlidingWindowLimiter } from './utils/rate-limiter.js';
+import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
@@ -812,15 +812,6 @@ if (WS_ENABLED) {
 	const MAX_RATE_ENTRIES = 10000;
 	// How many entries each rotating insertion-time eviction sample inspects.
 	const RATE_MAP_EVICTION_SAMPLE = 16;
-	// Longest key the rate map will store. Capping the ENTRY COUNT alone does
-	// not bound memory, because the key is not necessarily an address: with a
-	// configured ADDRESS_HEADER and no TRUSTED_PROXIES it is the client's header
-	// value verbatim. Ten thousand multi-kilobyte keys is tens of megabytes per
-	// worker, not the ~2 MB the entry cap implies. Keep this aligned with the
-	// resolver's single-address-header ceiling: accepted identities must not
-	// collide merely because the limiter uses a shorter prefix, while XFF's
-	// legitimate multi-hop 8 KiB value still needs a bound.
-	const MAX_RATE_KEY_LEN = 128;
 
 	// Per-IP rate limit for the auth preflight, the door `connect({ auth: true })`
 	// clients POST before upgrading. Without it the app's authenticate() hook -
@@ -874,7 +865,9 @@ if (WS_ENABLED) {
 	// pacing queue is bounded by maxDeferred. State + queue live inside the
 	// factory closure.
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
-	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean } | null} */
+	const { tryAcquireAddress, firstMessage } = admission;
+	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
+	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean | string } | null} */
 	let pendingUpgradeCarry = null;
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
@@ -885,7 +878,7 @@ if (WS_ENABLED) {
 		wsConnections.delete(ws);
 		topicSubscribers.detach(ws);
 		if (releasePermit) {
-			admission.releaseConnection();
+			admission.releaseConnection(releasePermit);
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
 		}
 		emitOperationalEvent({
@@ -2202,12 +2195,13 @@ if (WS_ENABLED) {
 				return;
 			}
 			let inFlightReleased = false;
+			/** @type {boolean | string} */
 			let connectionPermitHeld = false;
 			let connectionPermitTransferred = false;
 			function releaseConnectionPermit() {
 				if (!connectionPermitHeld || connectionPermitTransferred) return;
+				admission.releaseConnection(connectionPermitHeld);
 				connectionPermitHeld = false;
-				admission.releaseConnection();
 				gConnectionHeadroom?.set(admission.connectionHeadroom);
 			}
 			function releaseInFlight() {
@@ -2289,8 +2283,10 @@ if (WS_ENABLED) {
 			// made twice, and the copy that gets missed is a hole nobody is
 			// looking at. The eviction policy, the key bound and the window
 			// arithmetic all live in rate-limiter.js now.
-			if (UPGRADE_MAX_PER_WINDOW > 0) {
-				if (upgradeRateLimiter.exceeded(clientIp, now())) {
+			const overRate = UPGRADE_MAX_PER_WINDOW > 0 && upgradeRateLimiter.exceeded(clientIp, now());
+			if (overRate || tryAcquireAddress !== null) {
+				const key = overRate ? null : tryAcquireAddress(clientIp);
+				if (key === null) {
 					// Per-IP rate-limit reject. Reported on its own counter, never
 					// the over-capacity one, so an attack-driven 429 storm can
 					// never escalate the protection posture toward siege.
@@ -2311,7 +2307,7 @@ if (WS_ENABLED) {
 					// 429 on /ws under trivial traffic" symptom that is otherwise hard
 					// to attribute. A directly internet-facing server sees real public
 					// client IPs here and never trips this.
-					if (!warnedRateLimitProxyCollapse && !address_header) {
+					if (overRate && !warnedRateLimitProxyCollapse && !address_header) {
 						const scope = addressScope(clientIp);
 						if (scope === 'loopback' || scope === 'private') {
 							warnedRateLimitProxyCollapse = true;
@@ -2333,6 +2329,7 @@ if (WS_ENABLED) {
 					releaseInFlight();
 					return;
 				}
+				connectionPermitHeld = key;
 			}
 
 			const secKey = /** @type {import('./utils/ws-handshake.js').HandshakeLines} */ (handshake).key;
@@ -2341,7 +2338,7 @@ if (WS_ENABLED) {
 			const upgradeWithConnectionPermit = (userData, carry) => {
 				let permitTransferred = false;
 				if (connectionPermitHeld) {
-					carry.permit = true;
+					carry.permit = connectionPermitHeld;
 					connectionPermitTransferred = true;
 					permitTransferred = true;
 				}
@@ -2695,12 +2692,12 @@ if (WS_ENABLED) {
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
-				failOpen(ws, err, undefined, admission.maxConnections > 0);
+				failOpen(ws, err, undefined, carry?.permit);
 				return;
 			}
-			if (admission.maxConnections > 0) {
-				const permitRestored = carry?.permit === true;
-				if (permitRestored) userData[WS_CONNECTION_PERMIT] = true;
+			if (needsConnectionPermit) {
+				const permitRestored = !!carry?.permit;
+				if (permitRestored) userData[WS_CONNECTION_PERMIT] = carry.permit;
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
@@ -2784,17 +2781,19 @@ if (WS_ENABLED) {
 				// Setup has no application-owned memberships yet. Release admission
 				// before diagnostics or close, and keep the app close hook paired
 				// only with connections whose app open hook could run.
-				const releasePermit = userData[WS_CONNECTION_PERMIT] === true;
+				const releasePermit = userData[WS_CONNECTION_PERMIT];
 				if (releasePermit) userData[WS_CONNECTION_PERMIT] = undefined;
 				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
 				return;
 			}
+			firstMessage?.schedule(ws, null);
 			if (wsModule.open) runOpenHook(wsModule, ws, openContext);
 		},
 
 		message: (ws, message, isBinary) => {
 			try {
 				if (isClosePending(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
+				if (firstMessage?.size) firstMessage.cancel(ws);
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
 				// read happens regardless), so the hot path is unchanged.
@@ -3977,6 +3976,7 @@ if (WS_ENABLED) {
 		},
 
 		close: (ws, code, message) => {
+			firstMessage?.cancel(ws);
 			clearPendingClose(ws);
 			failedOpenPendingCloses.delete(ws);
 			noteUpgradedSocketClosed();
@@ -4069,9 +4069,10 @@ if (WS_ENABLED) {
 				// live counts before headroom gauges or removal observers run
 				// so capCounts never overshoots wsConnections.size.
 				capCounts.adjust(userData[WS_CAPS], null);
-				if (userData[WS_CONNECTION_PERMIT]) {
+				const permit = userData[WS_CONNECTION_PERMIT];
+				if (permit) {
 					userData[WS_CONNECTION_PERMIT] = undefined;
-					admission.releaseConnection();
+					admission.releaseConnection(permit);
 					gConnectionHeadroom?.set(admission.connectionHeadroom);
 				}
 				accountClosedLogicalSubscriptions(subscriptions);

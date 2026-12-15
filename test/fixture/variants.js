@@ -996,6 +996,16 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	addresscapacity: {
+		out: 'build-address-capacity',
+		handler: null,
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 0,
+			upgradeAdmission: { maxConnections: 2, maxConnectionsPerIp: 1, firstMessageTimeoutMs: 1000 }
+		}
+	},
+
 	// The opted-out fallback: the same tiny gate with waitingRoom: false, so
 	// an HTML navigation at capacity receives the minimal accessible 503
 	// document instead of the polling page.

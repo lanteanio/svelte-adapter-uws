@@ -717,6 +717,18 @@ describe('an unknown key nested inside an option object is reported', () => {
 		}
 	);
 
+	it.each(['maxConnectionsPerIp', 'firstMessageTimeoutMs'])('validates %s at build and startup', option => {
+		for (const value of [-1, 0.5, Infinity, '0', null, ...(option === 'firstMessageTimeoutMs' ? [2 ** 31] : [])]) {
+			const upgradeAdmission = { [option]: value };
+			expect(() => serializeWsOptions({ upgradeAdmission }, false)).toThrow(option);
+			expect(() => createUpgradeAdmission(upgradeAdmission)).toThrow(option);
+		}
+		for (const value of [0, 100]) {
+			const upgradeAdmission = { [option]: value };
+			expect(serializeWsOptions({ upgradeAdmission }, false).upgradeAdmission).toEqual(upgradeAdmission);
+		}
+	});
+
 	it('accepts a finite maxConnections ceiling and the explicit disabled value', () => {
 		expect(serializeWsOptions({
 			upgradeAdmission: { maxConnections: 5000 }

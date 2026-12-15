@@ -59,7 +59,7 @@ export interface TestServerOptions<UserData = unknown> {
 	 */
 	reconnectDispersalMs?: number;
 	/**
-	 * Three-layer admission control on the WebSocket upgrade path. Same
+	 * Admission control on the WebSocket upgrade path. Same
 	 * wiring as the production adapter's `websocket.upgradeAdmission`
 	 * setting. The layers are opt-in and default to disabled (`0`);
 	 * `maxDeferred` defaults to `1024` only while pacing is enabled.
@@ -69,6 +69,8 @@ export interface TestServerOptions<UserData = unknown> {
 	 *   any per-request work (no header walk, no cookie parsing).
 	 * - `maxConnections` caps reserved upgrades plus live sockets and
 	 *   holds each permit through the close callback.
+	 * - `maxConnectionsPerIp` limits pending and open sockets per address.
+	 * - `firstMessageTimeoutMs` closes a silent connection after opening.
 	 * - `perTickBudget` caps how many `res.upgrade()` calls run per
 	 *   event-loop tick. Once spent, subsequent calls are deferred via
 	 *   `setImmediate`; `maxDeferred` bounds those retained callbacks and
@@ -82,6 +84,8 @@ export interface TestServerOptions<UserData = unknown> {
 	upgradeAdmission?: {
 		maxConcurrent?: number;
 		maxConnections?: number;
+		maxConnectionsPerIp?: number;
+		firstMessageTimeoutMs?: number;
 		perTickBudget?: number;
 		/** Finite pacing-queue ceiling; default `1024`, and `0` retains none. */
 		maxDeferred?: number;

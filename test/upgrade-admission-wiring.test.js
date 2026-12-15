@@ -6,6 +6,8 @@
 // the coverage gap between "the factory works" and "the wiring works."
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { once } from 'node:events';
+import { startRealRuntime } from './helpers/real-runtime.js';
 import * as httpHelpers from '../src/runtime/handler/http-helpers.js';
 
 let uWS;
@@ -53,6 +55,39 @@ async function attemptUpgrade(url, subprotocol, headers) {
 }
 
 const CURSOR_SUBPROTOCOL = 'svelte-realtime-cursor';
+
+describeUWS('connection budgets on the built runtime', () => {
+	it('counts resolved addresses separately and requires a message only when configured', async () => {
+		const app = await startRealRuntime({
+			variant: 'addresscapacity',
+			env: { ADDRESS_HEADER: 'x-client-ip', TRUSTED_PROXIES: '127.0.0.1' }
+		});
+		const clients = [];
+		const open = async ip => {
+			const reply = await attemptUpgrade(app.wsUrl, undefined, { 'x-client-ip': ip });
+			if (reply.ws) clients.push(reply.ws);
+			return reply;
+		};
+		try {
+			const active = (await open('192.0.2.1')).ws;
+			active.send(JSON.stringify({ type: 'subscribe', topic: 'notes' }));
+			expect((await open('192.0.2.1')).status).toBe(429);
+			const idle = (await open('192.0.2.2')).ws;
+			const closed = once(idle, 'close');
+			expect((await open('192.0.2.3')).status).toBe(503);
+			const pong = once(idle, 'pong');
+			idle.ping('present');
+			expect((await pong)[0].toString()).toBe('present');
+			const [code, reason] = await closed;
+			expect([code, reason.toString()]).toEqual([1008, 'First message timeout']);
+			expect((await open('192.0.2.1')).status).toBe(429);
+			expect((await open('192.0.2.2')).opened).toBe(true);
+		} finally {
+			for (const ws of clients) ws.terminate();
+			await app.stop();
+		}
+	}, 60000);
+});
 
 describeUWS('upgrade-admission wiring on createTestServer', () => {
 	afterEach(async () => {
@@ -276,6 +311,58 @@ describeUWS('upgrade-admission wiring on createTestServer', () => {
 		for (let i = 0; i < 4; i++) held.push(await attemptUpgrade(server.wsUrl));
 		expect(held.every((result) => result.opened)).toBe(true);
 		for (const result of held) result.ws?.close();
+	});
+
+	it('cancels the deadline on first data or close, and leaves receive-only sockets usable by default', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ upgradeAdmission: { maxConnectionsPerIp: 2, firstMessageTimeoutMs: 500 } });
+		const plain = await createTestServer({ upgradeAdmission: { maxConnectionsPerIp: 0, firstMessageTimeoutMs: 0 } });
+		try {
+			const reader = (await attemptUpgrade(plain.wsUrl)).ws;
+			const early = (await attemptUpgrade(server.wsUrl)).ws;
+			early.close();
+			await once(early, 'close');
+			const active = (await attemptUpgrade(server.wsUrl)).ws;
+			active.send(Buffer.from('notes'));
+			const idle = (await attemptUpgrade(server.wsUrl)).ws;
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(429);
+			expect((await once(idle, 'close'))[0]).toBe(1008);
+			for (const ws of [reader, active]) {
+				const pong = once(ws, 'pong');
+				ws.ping('ready');
+				expect((await pong)[0].toString()).toBe('ready');
+				ws.close();
+			}
+		} finally { await plain.close(); }
+	});
+
+	it('counts pending upgrades and releases the original address on refusal and close', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let entered, answer;
+		const pending = new Promise(resolve => { entered = resolve; });
+		const decision = new Promise(resolve => { answer = resolve; });
+		let calls = 0;
+		server = await createTestServer({
+			upgradeAdmission: { maxConnectionsPerIp: 1 },
+			handler: { upgrade() {
+				if (++calls === 1) { entered(); return decision; }
+				return { remoteAddress: 'application value' };
+			} }
+		});
+		const first = attemptUpgrade(server.wsUrl);
+		await pending;
+		try {
+			expect((await attemptUpgrade(server.wsUrl)).status).toBe(429);
+			expect(calls).toBe(1);
+		} finally { answer(false); }
+		expect((await first).status).toBe(401);
+		const { ws } = await attemptUpgrade(server.wsUrl);
+		expect((await attemptUpgrade(server.wsUrl)).status).toBe(429);
+		ws.close();
+		await once(ws, 'close');
+		const replacement = await attemptUpgrade(server.wsUrl);
+		expect(replacement.opened).toBe(true);
+		replacement.ws.close();
 	});
 
 	it('holds maxConnections permits for the full socket lifetime and reopens after close', async () => {
