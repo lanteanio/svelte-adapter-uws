@@ -11,7 +11,7 @@ numbers.
 
 | Message | What to do |
 | --- | --- |
-| `no host pin is in place` | Set `ORIGIN` to the public browser origin, including the port if needed. For example, use `ORIGIN=http://localhost:3000 node build` for a local [WebSocket build](./websocket.md#step-4-publish-from-the-server). |
+| `no host pin is in place` | Set `ORIGIN` to the public browser origin, including the port if needed. For example, use `ORIGIN=http://localhost:3000 node build` for a local [WebSocket build](./websocket.md#step-4-publish-from-the-server). See [other host pin options](https://svelte-realtime.dev/docs/ecosystem/adapter/troubleshooting#server-refuses-to-start-same-origin-policy-without-host-pin). |
 | `Incomplete TLS config` | Set both `SSL_CERT` and `SSL_KEY` to a matching certificate and private key. When a proxy handles TLS, unset both and [configure the public origin](./http.md#behind-a-reverse-proxy-nginx-caddy-etc). |
 
 ## Reading fatal, degraded, and recovered diagnostics
