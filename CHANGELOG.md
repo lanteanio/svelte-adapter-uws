@@ -258,8 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ASCII (`0x21`-`0x7E`) now receive the native HTML `400` page and a closed
     connection without draining the body. `OPTIONS *` now reaches the adapter
     and receives the adapter's `400 Bad Request` (keep-alive, body drained up
-    to 8 MiB) on both the built runtime and `createTestServer` instead of
-    `505` (or `404` on `createTestServer`).
+    to 8 MiB) instead of `505` on both the built runtime and `createTestServer`.
   - **Metrics and tracing visibility**: requests rejected by the native parser
     before the adapter runs (malformed `Host`, `Transfer-Encoding` beside
     `Content-Length`, HTTP/1.0, oversized headers, raw target bytes) do not
