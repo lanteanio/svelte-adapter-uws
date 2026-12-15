@@ -88,9 +88,9 @@ Readiness, liveness and accepting new connections are three separate things, and
 On `SIGTERM` or `SIGINT`, the server:
 
 1. Reports **not ready** - `readinessCheckPath` (default `/readyz`) answers `503` with the body `draining`, so a load balancer stops routing new work here. The server keeps accepting and serving; liveness (`healthCheckPath`, default `/healthz`) keeps answering `200`, so a liveness probe never restarts an instance that is shutting down on purpose.
-2. Waits `SHUTDOWN_DELAY_MS` (default `0`) for that readiness change to propagate to the balancer. Still accepting throughout.
+2. Waits `SHUTDOWN_DELAY_MS` (default `0`) for that readiness change to propagate to the balancer. The listener stays open. Ordinary HTTP/1.1 responses that start during shutdown signal `Connection: close`, overriding any static keep-alive header. Downloads already sending their bodies keep their original headers.
 3. Runs the `hooks.ws` `shutdown` hook, then closes the listen socket and sends every WebSocket client a clean `1001 Going Away`.
-4. Waits for in-flight SSR requests to finish. On SSR and admin requests, `request.signal` aborts on a client disconnect for GET and HEAD, and while a request body is still arriving. Once a body has arrived in full, including a form post without fields, a disconnect leaves the signal active so the action can finish. When the shutdown budget runs out, the signal aborts with a reason naming the shutdown even if the body arrived in full.
+4. Waits for in-flight SSR work and pending HTTP responses, including static downloads and replies waiting for a request body to finish. Admin requests stay outside this wait. On SSR and admin requests, `request.signal` aborts on a client disconnect for GET and HEAD, and while a request body is still arriving. Once a body has arrived in full, including a form post without fields, a disconnect leaves the signal active so the action can finish. When the shutdown budget runs out, the signal aborts with a reason naming the shutdown even if the body arrived in full.
 5. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
 6. Exits.
 

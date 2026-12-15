@@ -1155,7 +1155,9 @@ export const counters = {
 	inflightRequests: 0,
 	// In-flight SSR work, for drain(). Can outlive a disconnected client.
 	inFlightCount: 0,
-	// True once graceful shutdown has begun. The readiness route reports a 503
+	// Close HTTP connections during shutdown, while allowing reuse during boot.
+	closeHttp: false,
+	// True until ready and once shutdown begins. The readiness route reports a 503
 	// while this is set so a fronting load balancer drains this instance (the
 	// process stays live; it is just no longer ready for NEW traffic). Lives on
 	// the holder so the set site (lifecycle.js shutdown) and the read sites

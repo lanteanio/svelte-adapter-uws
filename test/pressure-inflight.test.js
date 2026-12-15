@@ -36,20 +36,28 @@ it('counts synchronous dispatch, yielding and exceptional exits without retainin
 
 it('counts a known-length stream until its final write and an overlapping abort once', () => {
 	const counters = { inflightRequests: 0 };
-	const dispatch = trackHttp(counters, res => onHttpAborted(res, () => {}));
+	let waiting = 0;
+	const dispatch = trackHttp(counters, res => onHttpAborted(res, () => {}), () => {
+		waiting++;
+		return () => { waiting--; };
+	});
 	const a = response();
 	const b = response();
-	dispatch(a);
-	dispatch(b);
+	const req = { getHeader: () => '' };
+	dispatch(a, req);
+	dispatch(b, req);
 	expect(a.tryEnd('one', 6)).toEqual([true, false]);
 	expect(counters.inflightRequests).toBe(2);
+	expect(waiting).toBe(2);
 	let atAbort;
-	onHttpAborted(b, () => { atAbort = counters.inflightRequests; });
+	onHttpAborted(b, () => { atAbort = [counters.inflightRequests, waiting]; });
 	b.close();
-	expect(atAbort).toBe(1);
+	expect(atAbort).toEqual([1, 1]);
+	expect(waiting).toBe(1);
 	expect(counters.inflightRequests).toBe(1);
 	expect(a.tryEnd('oneTwo', 6)).toEqual([true, true]);
 	expect(counters.inflightRequests).toBe(0);
+	expect(waiting).toBe(0);
 });
 
 it('keeps an early refusal pending while the request body drains', () => {

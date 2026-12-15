@@ -292,6 +292,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Graceful shutdown now waits for static downloads and replies that still
+  need to read a request body. Ordinary HTTP responses starting during
+  shutdown signal `Connection: close` so clients can reconnect elsewhere.
+
 - Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
   that keeps its socket can still resume playback in place.
 

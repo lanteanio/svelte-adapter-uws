@@ -29,10 +29,31 @@ import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
 
 /** @type {Array<() => void>} */
 let drainResolvers = [];
+let pendingResponses = 0;
+
+// SSR can keep working after a disconnect. A file transfer or an unread
+// request body can also outlive its route without any SSR work to count.
+function drained() {
+	return counters.inFlightCount === 0 && pendingResponses === 0;
+}
+
+export function trackPendingResponse() {
+	pendingResponses++;
+	return responseDone;
+}
+
+function responseDone() {
+	pendingResponses--;
+	resolveDrain();
+}
 
 export function requestDone() {
 	counters.inFlightCount--;
-	if (counters.inFlightCount === 0 && drainResolvers.length > 0) {
+	resolveDrain();
+}
+
+function resolveDrain() {
+	if (drainResolvers.length > 0 && drained()) {
 		for (const resolve of drainResolvers) resolve();
 		drainResolvers = [];
 	}
@@ -381,11 +402,11 @@ export function abortInFlightRequests() {
 }
 
 /**
- * Returns a promise that resolves when all in-flight SSR requests have completed.
+ * Wait for application work and pending HTTP responses outside the admin route.
  * @returns {Promise<void>}
  */
 export function drain() {
-	if (counters.inFlightCount === 0) return Promise.resolve();
+	if (drained()) return Promise.resolve();
 	return new Promise((resolve) => { drainResolvers.push(resolve); });
 }
 
@@ -426,6 +447,7 @@ let lifecycle_state = 'starting';
 function setLifecycleState(next) {
 	lifecycle_state = next;
 	counters.draining = next !== 'ready';
+	counters.closeHttp = next === 'draining' || next === 'closed';
 }
 // Boot state, mirrored from the first tick: a diagnostics surface that reads the
 // counter during startup has to see the same NOT-ready the readiness route does.
@@ -527,6 +549,9 @@ function whenAborted(signal) {
  * @returns {Promise<void>}
  */
 export async function start(host, port, opts) {
+	// A fresh boot of the same App must not inherit Connection: close
+	// from its previous shutdown. An in-progress drain still wins.
+	if (lifecycle_state === 'closed') setLifecycleState('starting');
 	const doListen = !opts || opts.listen !== false;
 	const serves = opts?.serves ?? doListen;
 	if (doListen) {

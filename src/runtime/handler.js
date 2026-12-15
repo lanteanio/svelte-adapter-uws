@@ -249,7 +249,7 @@ import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './h
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
-import { requestDone, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
+import { requestDone, trackPendingResponse, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
@@ -454,7 +454,9 @@ const route = (method, ...args) => {
 	// answer rather than vanishing from the request totals.
 	const last = args.length - 1;
 	if (method !== 'ws' && typeof args[last] === 'function') {
-		const framed = trackHttp(counters, guardFraming(args[last], args[0] !== '/*'));
+		const handler = args[last];
+		const framed = trackHttp(counters, guardFraming(handler, args[0] !== '/*'),
+			handler === handleAdminRequest ? null : trackPendingResponse);
 		if (transportMetricHooks !== null) {
 			args[last] = transportMetricHooks.instrumentHttp(framed, method);
 		} else {

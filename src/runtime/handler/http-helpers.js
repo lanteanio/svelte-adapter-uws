@@ -4,27 +4,36 @@ import { diagnosticError } from '../diagnostic.js';
 import { assert } from '../utils/assertions.js';
 import { framingRefusal } from '../utils/request-headers.js';
 
-// A synchronous route has either answered or yielded when it returns. Only
-// a response that registers for asynchronous work needs per-request state.
-// Keep this independent of the SSR drain count: application work can outlive
-// the response, and static files and deferred refusals have no such work.
+// In normal operation a synchronous route answers or yields without installing
+// any wrappers. During shutdown it also needs the HTTP connection close policy.
 const pendingHttp = Symbol('pendingHttp');
 
 /**
- * @param {{ inflightRequests: number }} counters
+ * @param {{ inflightRequests: number, closeHttp?: boolean }} counters
  * @param {(res: any, req: any) => void} handler
+ * @param {(() => () => void) | null} [onPending] Omitted for admin requests.
  */
-export function trackHttp(counters, handler) {
+export function trackHttp(counters, handler, onPending = null) {
 	return (res, req) => {
 		counters.inflightRequests++;
 		let returned = false;
 		try {
+			if (counters.closeHttp) {
+				const pending = bindHttp(res);
+				pending.closing = true;
+				trackConnection(res, req, pending);
+			}
 			handler(res, req);
 			returned = true;
 		} finally {
 			const pending = res[pendingHttp];
-			if (returned && pending && !pending.done) pending.owner = counters;
-			else counters.inflightRequests--;
+			if (returned && pending?.async && !pending.done) {
+				pending.owner = counters;
+				// This is the last chance to read req. Shutdown can begin
+				// while the route is waiting for its body or first response.
+				if (!pending.closing && !pending.started) trackConnection(res, req, pending);
+				if (onPending) pending.release = onPending();
+			} else counters.inflightRequests--;
 		}
 	};
 }
@@ -33,20 +42,61 @@ function finishHttp(pending) {
 	if (pending.done) return;
 	pending.done = true;
 	if (pending.owner) pending.owner.inflightRequests--;
+	pending.release?.();
+}
+
+function trackConnection(res, req, pending) {
+	pending.peerCloses = req.getHeader('connection').toLowerCase() === 'close';
+	res.writeHeader = drainingHeader;
+}
+
+function drainingHeader(name, value) {
+	const pending = this[pendingHttp];
+	if ((pending.closing || pending.owner?.closeHttp) && name.toLowerCase() === 'connection') return this;
+	return pending.writeHeader.call(this, name, value);
+}
+
+// uWS supplies the header with its native close flag, except when the peer
+// already asked for closure. Some writes have no native close flag at all.
+function markClose(res, pending, headerOnly = false) {
+	if (!pending.closing && !pending.owner?.closeHttp) return false;
+	if (headerOnly || pending.peerCloses) pending.writeHeader.call(res, 'connection', 'close');
+	return true;
+}
+
+// tryEnd and chunked writes cannot carry the native close flag. Write the
+// header before the first byte only. Passing true to end after write would
+// insert a header into the body of an already committed response.
+function startStream(res, pending) {
+	pending.started = true;
+	markClose(res, pending, true);
+}
+
+function firstWrite() {
+	const pending = this[pendingHttp];
+	startStream(this, pending);
+	this.write = pending.write;
+	return pending.write.apply(this, arguments);
 }
 
 // Preserve the native argument counts, return values and any outer metrics
 // hooks. A successful write can be just one piece of a known-length stream.
 function trackedEnd() {
 	const pending = this[pendingHttp];
-	const result = pending.end.apply(this, arguments);
+	const result = !pending.started && markClose(this, pending)
+		? pending.end.call(this, arguments[0] ?? '', true)
+		: pending.end.apply(this, arguments);
 	finishHttp(pending);
 	return result;
 }
 
 function trackedEndWithoutBody() {
 	const pending = this[pendingHttp];
-	const result = pending.endWithoutBody.apply(this, arguments);
+	// With no length (e.g. 204), a second argument would manufacture a length.
+	const close = markClose(this, pending, !arguments.length);
+	const result = close && arguments.length
+		? pending.endWithoutBody.call(this, arguments[0], true)
+		: pending.endWithoutBody.apply(this, arguments);
 	finishHttp(pending);
 	return result;
 }
@@ -60,9 +110,27 @@ function trackedClose() {
 
 function trackedTryEnd() {
 	const pending = this[pendingHttp];
+	if (!pending.started) startStream(this, pending);
 	const result = pending.tryEnd.apply(this, arguments);
 	if (result[1]) finishHttp(pending);
 	return result;
+}
+
+function bindHttp(res) {
+	let pending = res[pendingHttp];
+	if (!pending) {
+		pending = res[pendingHttp] = {
+			owner: null, release: null, done: false, async: false, closing: false, started: false,
+			write: res.write, writeHeader: res.writeHeader,
+			end: res.end, endWithoutBody: res.endWithoutBody, close: res.close, tryEnd: res.tryEnd
+		};
+		res.write = firstWrite;
+		res.end = trackedEnd;
+		res.endWithoutBody = trackedEndWithoutBody;
+		res.close = trackedClose;
+		res.tryEnd = trackedTryEnd;
+	}
+	return pending;
 }
 
 /**
@@ -73,17 +141,8 @@ function trackedTryEnd() {
  * @param {() => void} callback
  */
 export function onHttpAborted(res, callback) {
-	let pending = res[pendingHttp];
-	if (!pending) {
-		pending = res[pendingHttp] = {
-			owner: null, done: false,
-			end: res.end, endWithoutBody: res.endWithoutBody, close: res.close, tryEnd: res.tryEnd
-		};
-		res.end = trackedEnd;
-		res.endWithoutBody = trackedEndWithoutBody;
-		res.close = trackedClose;
-		res.tryEnd = trackedTryEnd;
-	}
+	const pending = bindHttp(res);
+	pending.async = true;
 	res.onAborted(() => {
 		finishHttp(pending);
 		callback();

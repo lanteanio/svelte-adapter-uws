@@ -14,6 +14,7 @@ async function keepAlive(server, sockets) {
 	socket.write('GET /test.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n');
 	const [data] = await response;
 	expect(data.toString('latin1')).toMatch(/^HTTP\/1\.1 200/);
+	expect(data.toString('latin1')).not.toMatch(/\r\nconnection:\s*close\b/i);
 	expect(socket.destroyed).toBe(false);
 	return socket;
 }
@@ -32,6 +33,7 @@ async function keepAlive(server, sockets) {
 		const second = await startRealRuntime();
 		current = second;
 		expect(second.handler).toBe(first.handler);
+		expect(second.handler.lifecycleState()).toBe('ready');
 		const b = await keepAlive(second, sockets);
 		expect(second.handler.liveAppSockets()).toBeGreaterThan(0);
 		await first.stop();
