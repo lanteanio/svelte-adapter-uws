@@ -104,8 +104,11 @@ for native dependency cleanup, preflight and rollback.
 The 0.6 adapter fetches uWebSockets.js **v20.72.0** from the upstream GitHub
 release archive. It supports the 20.x API from v20.69.0 on platforms with a
 matching Node binary. An application can select another compatible release as
-a direct dependency or with a package manager override. To install on a network
-that cannot reach GitHub, use [svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws).
+a direct dependency or with a package manager override (including a self-built
+tarball compiled with `UWS_HTTPRESPONSE_NO_WRITEMARK`; see
+[omitting the uWebSockets response header](./http.md#omitting-the-uwebsockets-response-header)).
+To install on a network that cannot reach GitHub, use
+[svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws).
 
 The stable 0.5.12 install uses a Git dependency and requires a Git client on PATH.
 

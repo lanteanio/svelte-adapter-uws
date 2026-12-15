@@ -8,11 +8,11 @@ After [installation](./installation.md), replace the adapter and build
 the app. This works with SvelteKit 2 and 3.
 
 The server loads static files into memory at startup and serves precompressed
-Brotli and gzip variants. Immutable files without validators return the
+zstd, Brotli and gzip variants. Immutable files without validators return the
 full representation (200) even for a range request. See [static file behavior](./adapter-options.md#static-file-behavior).
 
 The adapter can compress SSR HTML and API JSON responses up to 1 MiB
-with Brotli or gzip. It weakens a strong `ETag` on compressed responses.
+with zstd (Node 22.15+ and 24+), Brotli or gzip. It weakens a strong `ETag` on compressed responses.
 A response that sets a cookie still qualifies for compression from 1 KiB
 through 1 MiB. `Set-Cookie` prevents sharing a render between callers.
 Requests carrying `Cookie` or `Authorization` skip compression by default.
@@ -219,3 +219,114 @@ Chains such as `x-original-forwarded-for`, `forwarded` and `via` are normally
 joined. Naming one as `ADDRESS_HEADER` selects just its last line. See the
 [header provenance exception](./transport-availability.md#identity-header-line-provenance)
 for transports without raw line counts.
+
+---
+
+## Omitting the uWebSockets response header
+
+The upstream prebuilt `uWebSockets.js` addon appends a `uWebSockets: 20`
+response header from native C++ (`HttpResponse.h`), so JavaScript middleware
+cannot strip it at runtime.
+
+### Simpler alternatives first
+
+Before compiling native C++ yourself, check whether one of these options fits:
+
+- **Behind nginx**: add `proxy_hide_header uWebSockets;` in the `location` block.
+- **Behind Caddy**: add `header_down -uWebSockets` inside `reverse_proxy`.
+- **No native build or npm-only environments**: use
+  [svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws) (Node
+  `http`/`https`) or
+  [svelte-adapter-bunserve](https://www.npmjs.com/package/svelte-adapter-bunserve)
+  (Bun), neither of which emits a `uWebSockets` header.
+
+### Self-building `uWebSockets.js` with `UWS_HTTPRESPONSE_NO_WRITEMARK`
+
+Upstream guards the banner behind `#ifndef UWS_HTTPRESPONSE_NO_WRITEMARK` in
+`uWebSockets/src/HttpResponse.h`. Because `src/addon.cpp` includes `Http3App.h`,
+the build compiles against the pinned `boringssl` and `lsquic` submodules
+(`-DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL`), not system OpenSSL alone.
+
+Release tags on `uNetworking/uWebSockets.js` (such as `v20.72.0`) live on the
+`binaries` branch and contain a `source_commit` pointer to the matching C++
+source revision. Build inside a container matching your deployment OS and glibc
+baseline (for example `node:22-trixie` or `node:24-trixie` for Debian 13,
+matching the target Node major ABI):
+
+```bash
+# Prerequisites on Debian 13 (node:22-trixie / node:24-trixie):
+apt-get update && apt-get install -y --no-install-recommends \
+  git build-essential cmake ninja-build golang-go perl ca-certificates
+
+UWS_TAG=v20.72.0
+git clone --depth 1 --branch "$UWS_TAG" https://github.com/uNetworking/uWebSockets.js.git uws-bin
+SRC_COMMIT=$(tr -d '\r\n' < uws-bin/source_commit)
+
+git clone --recurse-submodules https://github.com/uNetworking/uWebSockets.js.git uws-src
+cd uws-src
+git checkout "$SRC_COMMIT"
+git submodule update --init --recursive
+
+# Build static BoringSSL, lsquic, uSockets, and the Node addon with NO_WRITEMARK.
+# Pass -DUWS_HTTPRESPONSE_NO_WRITEMARK alongside -DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL
+# and link statically against libssl.a, libcrypto.a, liblsquic.a (-static-libstdc++ -static-libgcc -s).
+# Replace the matching uws_<platform>_<arch>_<abi>.node inside ../uws-bin/ and pack a tarball:
+cd ../uws-bin
+npm pack
+```
+
+This produces a standalone `uWebSockets.js-20.72.0.tgz` containing the
+stripped `.node` binary (linking only standard `libc`/`libm`) that runs in
+`node:22-trixie-slim` or `node:24-trixie-slim` with no extra OS packages.
+
+### Wiring the local tarball into your app
+
+Place the packed tarball in your project (for example `./vendor/uWebSockets.js-20.72.0.tgz`,
+copied into your Docker build context before install) and override the
+transitive dependency:
+
+- **npm** (`package.json`):
+
+```json
+{
+  "overrides": {
+    "uWebSockets.js": "file:./vendor/uWebSockets.js-20.72.0.tgz"
+  }
+}
+```
+
+- **pnpm 11/12** (`pnpm-workspace.yaml` plus a matching direct dependency in
+  `package.json`, as described in [package managers](./native-security.md#package-managers)):
+
+```yaml
+overrides:
+  "svelte-adapter-uws>uWebSockets.js": "-"
+```
+
+- **Yarn** (`package.json`):
+
+```json
+{
+  "resolutions": {
+    "uWebSockets.js": "file:./vendor/uWebSockets.js-20.72.0.tgz"
+  }
+}
+```
+
+Keep the other platform `.node` files inside the packed tarball if developers
+install the same repository on macOS or Windows, or pass
+`SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` when building on another platform.
+
+### Verify the override
+
+```bash
+npm ls uWebSockets.js
+npm exec -- svelte-adapter-uws-preflight
+curl -i http://127.0.0.1:3000/healthz
+```
+
+Confirm `preflight OK` and that `curl -i` shows no `uWebSockets:` response
+header (neither on HTTP responses nor on WebSocket `101` upgrade responses).
+Because the self-built addon statically links BoringSSL and `lsquic` against
+the build container's glibc baseline, rebuild the tarball whenever you upgrade
+the pinned `uWebSockets.js` release, target Node major ABI, or base OS image.
