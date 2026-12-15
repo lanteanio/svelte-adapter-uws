@@ -9,6 +9,7 @@ import {
 	processEpoch,
 	topicEpochValue,
 	overrideTopicEpoch,
+	replayAuthority,
 	resetTopicEpochs
 } from '../src/runtime/utils/epoch.js';
 
@@ -36,6 +37,23 @@ describe('topic epoch overrides', () => {
 		overrideTopicEpoch('t', 1);
 		overrideTopicEpoch('t', 2);
 		expect(topicEpochValue('t')).toBe(2);
+	});
+
+	it('advances a shared bucket only when a released replay generation spills', () => {
+		const topic = 'room:1283';
+		const neighbor = 'room:2400';
+		const before = topicEpochValue(topic);
+		const delivery = replayAuthority.record(topic, before, 1, before);
+		replayAuthority.release(topic, delivery, before);
+		const retired = topicEpochValue(topic);
+		expect(retired).not.toBe(before);
+		expect(topicEpochValue(neighbor)).toBe(before);
+		for (let i = 1; i < 4096; i++) overrideTopicEpoch('fresh-' + i, i);
+		expect(topicEpochValue(topic)).toBe(retired);
+		expect(topicEpochValue(neighbor)).toBe(before);
+		overrideTopicEpoch('spill', 4096);
+		expect(dropped(topic, retired)).toBe(true);
+		expect(topicEpochValue(neighbor)).not.toBe(before);
 	});
 
 	it('bounds the map by evicting the longest-undisturbed override', () => {

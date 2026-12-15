@@ -296,12 +296,33 @@ Sequence numbers alone cannot tell a restarted sequence from the old one. When a
 - `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
 - Without an epoch, both behave exactly as before.
 
-An empty topic can be read before the buffer sees a platform. Every reader
-(`since()`, `read()`, `currentEpoch()`, `cachedEpoch()`), `replay()` and the
-first publish resolve the platform's own epoch directly, so subscribe
-acknowledgements, empty reads and the first numbered frame carry the same
-generation token. A cursor taken at sequence zero stays valid across that
-first publish.
+You can read an empty topic before the server starts. The worker adopts
+the buffer's initial generation before acknowledging subscriptions, so a
+cursor taken at sequence zero stays valid across the first publish. Once
+the server is running, `since()`, `read()`, `currentEpoch()`, `cachedEpoch()`,
+`replay()` and the first numbered frame use the same epoch as the
+subscription acknowledgement. If another buffer has already numbered
+the topic, replacing its history starts a new generation.
+
+When exposing only `publish`, forward the topic, event, data, sequence and
+epoch to the built-in platform in the same call. A wrapper can copy the
+options to add settings such as `{ ...options, compress: false }`. A
+standalone publisher in the same process keeps a cursor read before its
+first publish. Clearing its history leaves the worker's epoch unchanged.
+Keep cursors with their publisher. A standalone publisher and a live
+worker are independent histories, even when they use the same topic name.
+
+Standalone buffers start with independent generations. If two buffers
+read the same empty topic before startup, the worker can carry only one
+cursor into the first subscription. The first buffer to return an epoch
+for that topic takes precedence while the generation is unused. A call to
+`since()` returns no epoch, so it cannot claim the topic or displace another
+buffer's cursor. Share one buffer per topic between your load function and
+your publisher.
+
+Closing and reopening a server in the same worker keeps a buffer's
+connection to the worker's epoch authority. An empty cursor remains valid
+across that interval unless the topic's generation changes.
 
 A caller that gap-fills its own protocol should use `read(topic, seq, epoch)` instead of `since()`: it returns `{ events, seq, epoch, complete }` from one read, and `complete` is true only when `events` is every message after the cursor in the cursor's generation. Apply the events and hand back `(seq, epoch)` when it is; otherwise reload from the source of truth. An empty `since()` result does not mean nothing was missed - the cursor may be past a restarted counter, or the buffer may have dropped the next message - so `complete` is false for a stale epoch, a malformed cursor or one past `seq` (all with no events), for a missing epoch (with the buffered run, as `since()` returns it, since the cursor cannot prove its generation), and for a buffer that no longer holds the message after the cursor (with what is left).
 
@@ -317,11 +338,13 @@ epochs of its remaining rings are retired from the platform so a later buffer
 cannot reuse them.
 
 A worker keeps up to 4,096 per-topic epoch overrides before spilling older
-overrides into 65,536 shared bucket counters. Live topics that have not
-restarted share the process generation without taking an override slot. When
-an override spills, other topics in the same bucket can need a fresh snapshot
-on reconnect. Size `maxTopics` above your working set to avoid unnecessary
-evictions.
+overrides into 65,536 shared bucket counters. A single buffer can read any
+number of topics on a fresh worker before startup without using override
+slots. If several buffers read topics before startup, the worker remembers
+up to 4,096 distinct topics and uses overrides for those whose generation
+differs from the worker's. When an override spills, other topics in the
+same bucket can need a fresh snapshot on reconnect. Size `maxTopics` above
+your working set to avoid unnecessary evictions.
 
 When a buffer runs without a coordinating platform (for example in a
 standalone unit test), empty topics share a per-instance token generated from

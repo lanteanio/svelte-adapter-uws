@@ -18,10 +18,13 @@ async function waitFor(predicate, label, ms = 5000) {
 }
 
 (hasUWS ? describe : describe.skip)('replay generations over a real server', () => {
-	let test, connection;
+	let test, connection, initial;
 	const replay = createReplay({ size: 50 });
 	const resumes = [];
 	beforeAll(async () => {
+		initial = replay.read('before-start', 0);
+		// The first read must survive more topics than fit in the override table.
+		for (let i = 0; i < 4200; i++) replay.cachedEpoch('cold-' + i);
 		const { createTestServer } = await import('../src/testing.js');
 		test = await createTestServer({
 			handler: {
@@ -77,6 +80,17 @@ async function waitFor(predicate, label, ms = 5000) {
 		await waitFor(() => test.platform.subscribers(topic) === 1, 'subscribed');
 		return { seen, stop };
 	}
+
+	it('replays the first row to a bundled client whose cursor predates server startup', async () => {
+		replay.publish(test.platform, 'before-start', 'created', 'first');
+		const { seen, stop } = await collect('before-start', { since: initial.seq, epoch: initial.epoch });
+		try {
+			await waitFor(() => seen.length !== 0, 'startup replay');
+			expect(seen).toEqual(['first']);
+		} finally {
+			stop();
+		}
+	});
 
 	it('reports a cleared topic as truncated instead of replaying its new sequence', async () => {
 		const cursor = restartPast('chat-cleared', () => replay.clearTopic('chat-cleared'));

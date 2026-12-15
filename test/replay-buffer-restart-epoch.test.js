@@ -60,6 +60,424 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = null;
 	});
 
+	it('keeps a cold cursor in the same override bucket as a cleared forwarded topic', async () => {
+		const buffer = createReplay();
+		const topic = 'room:2400';
+		const other = 'room:1283';
+		const cursor = buffer.read(topic, 0);
+		buffer.read(other, 0);
+		server = await createTestServer({});
+		const { platform } = server;
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		expect(peer.ack.epoch).toBe(cursor.epoch);
+		publish(buffer, { publish: platform.publish.bind(platform) }, other, 1);
+		const old = buffer.currentEpoch(other);
+		buffer.clearTopic(other);
+		expect(platform.topicEpoch(other)).not.toBe(old);
+		publish(buffer, platform, topic, 1);
+		await until(() => rows(peer).length === 1, 'first row after clearing the other topic');
+		expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch: cursor.epoch });
+		expect(buffer.read(topic, 0, cursor.epoch)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+	});
+
+	it.each(['currentEpoch', 'cachedEpoch', 'read', 'since'])('keeps a sequence-zero cursor read by %s before the server starts', async (reader) => {
+		const buffer = createReplay();
+		const topic = topicName('before-start-' + reader);
+		const cursor = buffer[reader](topic, 0);
+
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		const epoch = peer.ack.epoch;
+		if (reader === 'since') expect(cursor).toEqual([]);
+		else {
+			expect(reader === 'read' ? cursor.epoch : cursor).toBe(epoch);
+			expect(buffer.read(topic, 0, epoch)).toEqual({ complete: true, events: [], seq: 0, epoch });
+		}
+		publish(buffer, server.platform, topic, 1);
+		await until(() => rows(peer).length === 1, 'first numbered frame');
+		expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch });
+		const events = [{ seq: 1, topic, event: 'row', data: { i: 1 } }];
+		expect(buffer.read(topic, 0, epoch)).toEqual({ complete: true, events, seq: 1, epoch });
+		expect(buffer.since(topic, 0, epoch)).toEqual(events);
+
+		const replacement = createReplay();
+		publish(replacement, server.platform, topic, 2, 101);
+		expect(replacement.read(topic, 0, epoch)).toMatchObject({ complete: false, events: [] });
+		expect(replacement.since(topic, 0, epoch)).toBeNull();
+		replacement.replay(sockets[0], topic, 0, server.platform, 'old', epoch);
+		await until(() => peer.frames.some(f => f.event === 'rehydrate'), 'replacement marker');
+		expect(peer.frames.find(f => f.event === 'rehydrate').data).toEqual({ reqId: 'old', epoch: replacement.currentEpoch(topic) });
+	});
+
+	it.each(['before startup', 'after subscribing', 'after forwarding', 'after a direct publish'])('keeps forwarded rows on the acknowledged epoch when reading %s', async (when) => {
+		const probes = ['since', 'read'].flatMap(reader => [false, true].map(copy => ({
+			reader, copy, topic: topicName('forward-' + reader), buffer: createReplay()
+		})));
+		if (when === 'before startup') {
+			for (const p of probes) p.cursor = p.buffer[p.reader](p.topic, 0);
+		}
+		server = await createTestServer({});
+		const { platform } = server;
+		for (const p of probes) {
+			const { topic, reader, buffer } = p;
+			const wrapper = p.copy
+				? { publish: (name, event, data, options) => platform.publish(name, event, data, { ...options, compress: false }) }
+				: { publish: reader === 'since' ? platform.publish.bind(platform) : (...args) => platform.publish(...args) };
+			if (when === 'after forwarding') publish(buffer, wrapper, topic + '-warm', 1);
+			if (when === 'after a direct publish') publish(buffer, platform, topic + '-warm', 1);
+			const peer = await connect(server.wsUrl, topic);
+			clients.push(peer);
+			const { epoch } = peer.ack;
+			const cursor = p.cursor ?? buffer[reader](topic, 0);
+			if (reader === 'since') expect(cursor).toEqual([]);
+			else expect(cursor.epoch).toBe(epoch);
+			publish(buffer, wrapper, topic, 2);
+			await until(() => rows(peer).length === 2, 'two forwarded rows');
+			expect(rows(peer).map(row => [row.seq, row.epoch])).toEqual([[1, epoch], [2, epoch]]);
+			expect(buffer.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 2, epoch });
+			const other = createReplay();
+			publish(other, platform, topic, 2);
+			expect(other.read(topic, 1, epoch)).toMatchObject({ complete: false, events: [] });
+		}
+	});
+
+	it('keeps one forwarded epoch across nested sends and restores it after a failed nested send', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('forward-nested');
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		const { epoch } = peer.ack;
+		const buffer = createReplay();
+		const wrapper = {
+			publish(name, event, data, options) {
+				if (data === 'first') {
+					const failing = { publish() { throw new Error('failed nested send'); } };
+					const failed = createReplay().publish(failing, topic + '-other', 'row', 1);
+					expect(failed.outcome).toBe('indeterminate');
+					buffer.publish(wrapper, topic, 'row', 'second');
+				}
+				return platform.publish(name, event, data, { ...options, compress: false });
+			}
+		};
+		expect(buffer.publish(wrapper, topic, 'row', 'first').outcome).toBe('committed');
+		await until(() => rows(peer).length === 2, 'two nested rows');
+		expect(rows(peer).map(row => [row.seq, row.epoch])).toEqual([[2, epoch], [1, epoch]]);
+		expect(buffer.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 2, epoch });
+		expect(platform[WS_REPLAY_AUTHORITY].forward).toBeUndefined();
+	});
+
+	it.each(['neither', 'first', 'second'])('preserves empty cursors on a standalone publisher after bumping %s', async which => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('standalone-first');
+		if (which !== 'neither') platform.bumpTopicEpoch(which === 'first' ? topic : topic + '-other');
+		const buffer = createReplay();
+		const cursor = buffer.read(topic, 0);
+		const other = buffer.read(topic + '-other', 0);
+		if (which !== 'neither') expect(cursor.epoch).not.toBe(other.epoch);
+		const stamps = [];
+		const plain = { publish(_topic, _event, _data, options) { stamps.push(options); return true; } };
+		publish(buffer, plain, topic, 2);
+		expect(stamps).toEqual([{ seq: 1, epoch: cursor.epoch }, { seq: 2, epoch: cursor.epoch }]);
+		expect(Reflect.ownKeys(stamps[0])).toEqual(['seq', 'epoch']);
+		expect(buffer.read(topic, 0, cursor.epoch)).toMatchObject({ complete: true, events: [{ seq: 1 }, { seq: 2 }] });
+		publish(buffer, plain, topic + '-other', 1);
+		expect(buffer.read(topic + '-other', 0, other.epoch).complete).toBe(true);
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.has(topic)).toBe(false);
+		buffer.clearTopic(topic);
+		expect(platform.topicEpoch(topic)).toBe(cursor.epoch);
+		const fresh = buffer.read(topic, 0);
+		expect(fresh.epoch).not.toBe(cursor.epoch);
+		publish(buffer, plain, topic, 2);
+		expect(buffer.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
+		expect(buffer.read(topic, 0, fresh.epoch).complete).toBe(true);
+	});
+
+	it.each(['retained', 'cleared', 'failed'])('never continues a %s standalone delivery in a replacement buffer', async mode => {
+		server = await createTestServer({});
+		const topic = topicName('standalone-replaced');
+		const first = createReplay();
+		const old = first.read(topic, 0).epoch;
+		let fail = mode === 'failed';
+		const plain = { publish() {
+			if (fail) throw new Error('interrupted send');
+			return true;
+		} };
+		if (fail) {
+			expect(first.publish(plain, topic, 'row', 1).outcome).toBe('indeterminate');
+			fail = false;
+		} else publish(first, plain, topic, 1);
+		if (mode === 'cleared') first.clear();
+		const next = createReplay();
+		const fresh = next.read(topic, 0).epoch;
+		publish(next, plain, topic, 2, 101);
+		expect(next.read(topic, 1, old)).toMatchObject({ complete: false, events: [] });
+		expect(next.read(topic, 0, fresh)).toMatchObject({ complete: true, events: [{ data: { i: 101 } }, { data: { i: 102 } }] });
+		expect(server.platform.topicEpoch(topic)).toBe(old);
+	});
+
+	it('rejects a stale standalone cursor after its delivery record expires', async () => {
+		server = await createTestServer({});
+		const plain = { publish() { return true; } };
+		const topic = topicName('standalone-spill');
+		const first = createReplay({ size: 2 });
+		const old = first.read(topic, 0).epoch;
+		for (let i = 0; i <= 4096; i++) {
+			const name = i === 0 ? topic : topic + '-' + i;
+			publish(first, plain, name, 1);
+			first.clearTopic(name);
+		}
+		const next = createReplay();
+		const fresh = next.read(topic, 0).epoch;
+		publish(next, plain, topic, 1, 101);
+		expect(next.read(topic, 1, old).complete).toBe(false);
+		expect(next.read(topic, 0, fresh)).toMatchObject({ complete: true, events: [{ data: { i: 101 } }] });
+		expect(server.platform.topicEpoch(topic)).toBe(old);
+	});
+
+	it.each([false, true])('retires the first standalone stamp after an uncertain publish, early read %s', async early => {
+		const topic = topicName('standalone-retry');
+		const buffer = createReplay();
+		if (!early) server = await createTestServer({});
+		const cursor = buffer.read(topic, 0);
+		if (early) server = await createTestServer({});
+		const stamps = [];
+		const plain = { publish(_topic, _event, _data, options) {
+			stamps.push(options);
+			if (stamps.length === 1) throw new Error('interrupted send');
+			return true;
+		} };
+		expect(buffer.publish(plain, topic, 'row', 1).outcome).toBe('indeterminate');
+		publish(buffer, plain, topic, 1);
+		expect(stamps[0]).toEqual({ seq: 1, epoch: cursor.epoch });
+		expect(stamps[1]).toEqual({ seq: 1, epoch: expect.any(Number) });
+		expect(stamps[1].epoch).not.toBe(cursor.epoch);
+		expect(buffer.read(topic, 1, cursor.epoch).complete).toBe(false);
+		expect(buffer.read(topic, 0, stamps[1].epoch).complete).toBe(true);
+	});
+
+	it('ignores unrelated nested direct sends with the same sequence and epoch', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('unrelated-stamp');
+		const buffer = createReplay();
+		const epoch = platform.topicEpoch(topic);
+		let seqReads = 0;
+		let epochReads = 0;
+		const plain = {
+			publish(name, event, data, options) {
+				const copy = new Proxy({
+					get seq() { seqReads++; return options.seq; },
+					get epoch() { epochReads++; return options.epoch; }
+				}, { getOwnPropertyDescriptor() { throw new Error('unexpected descriptor lookup'); } });
+				platform.publish(name, 'another', data, copy);
+				platform.publish(name, event, 'another', { ...options });
+				return true;
+			}
+		};
+		expect(buffer.publish(plain, topic, 'row', 'original').outcome).toBe('committed');
+		expect([seqReads, epochReads]).toEqual([1, 1]);
+		expect(buffer.currentEpoch(topic)).not.toBe(epoch);
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.has(topic)).toBe(false);
+		expect(platform[WS_REPLAY_AUTHORITY].forward).toBeUndefined();
+	});
+
+	it('keeps standalone deliveries independent of a live worker in the same realm', async () => {
+		server = await createTestServer({});
+		const { platform } = server;
+		const topic = topicName('independent');
+		const epoch = platform.topicEpoch(topic);
+		const seen = new Set([epoch]);
+		for (const buffer of [createReplay(), createReplay()]) {
+			const plain = { publish() { return true; } };
+			publish(buffer, plain, topic + '-warm', 1);
+			const cursor = buffer.read(topic, 0);
+			expect(seen.has(cursor.epoch)).toBe(false);
+			seen.add(cursor.epoch);
+			publish(buffer, plain, topic, 1);
+			expect(buffer.read(topic, 0, cursor.epoch).complete).toBe(true);
+			expect(platform[WS_REPLAY_AUTHORITY].deliveries.has(topic)).toBe(false);
+			buffer.clear();
+			expect(platform.topicEpoch(topic)).toBe(epoch);
+		}
+	});
+
+	it.each([false, true])('keeps an empty cursor between server lifetimes, read before first start %s', async (early) => {
+		const topic = topicName('between-servers');
+		const buffer = createReplay();
+		if (!early) server = await createTestServer({});
+		const cursor = buffer.read(topic, 0);
+		if (early) server = await createTestServer({});
+		await server.close();
+		expect(buffer.read(topic, 0, cursor.epoch)).toEqual({ complete: true, events: [], seq: 0, epoch: cursor.epoch });
+
+		server = await createTestServer({});
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		expect(peer.ack.epoch).toBe(cursor.epoch);
+		publish(buffer, server.platform, topic, 1);
+		await until(() => rows(peer).length === 1, 'first row after restart');
+		expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch: cursor.epoch });
+		expect(buffer.read(topic, 0, cursor.epoch)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+	});
+
+	it('follows a bump while the server is closed instead of pinning the last observed epoch', async () => {
+		const topic = topicName('between-bump');
+		const buffer = createReplay();
+		server = await createTestServer({});
+		const old = buffer.currentEpoch(topic);
+		const platform = server.platform;
+		await server.close();
+		const current = platform.bumpTopicEpoch(topic);
+		expect(buffer.cachedEpoch(topic)).toBe(current);
+		expect(buffer.since(topic, 0, old)).toBeNull();
+		server = await createTestServer({});
+		publish(buffer, server.platform, topic, 1);
+		expect(buffer.read(topic, 0, old)).toMatchObject({ complete: false, events: [] });
+		expect(buffer.read(topic, 0, current)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+	});
+
+	it.each(['since first', 'since last', 'second cursor'])('keeps the first cursor when two buffers read one topic before startup, %s', async (order) => {
+		const topic = topicName('competing');
+		const first = createReplay();
+		const other = createReplay();
+		if (order === 'since first') expect(other.since(topic, 0)).toEqual([]);
+		const cursor = first.read(topic, 0);
+		if (order === 'since last') expect(other.since(topic, 0)).toEqual([]);
+		const second = order === 'second cursor' ? other.cachedEpoch(topic) : undefined;
+		server = await createTestServer({});
+		expect(server.platform.topicEpoch(topic)).toBe(cursor.epoch);
+		publish(first, server.platform, topic, 1);
+		expect(first.read(topic, 0, cursor.epoch)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+		if (second !== undefined) {
+			expect(second).not.toBe(cursor.epoch);
+			expect(first.read(topic, 0, second)).toMatchObject({ complete: false, events: [] });
+		}
+	});
+
+	it('never reuses the startup epoch after another buffer has numbered and cleared it', async () => {
+		const topic = topicName('claimed');
+		const observer = createReplay();
+		const cursor = observer.read(topic, 0);
+		server = await createTestServer({});
+		const publisher = createReplay();
+		publish(publisher, server.platform, topic, 1);
+		expect(publisher.currentEpoch(topic)).toBe(cursor.epoch);
+		publisher.clearTopic(topic);
+		publish(publisher, server.platform, topic, 1, 101);
+		publish(observer, server.platform, topic, 2, 201);
+		expect(observer.currentEpoch(topic)).not.toBe(publisher.currentEpoch(topic));
+		expect(observer.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
+	});
+
+	it.each(['direct', 'empty replay', 'clear another topic', 'inherited authority'])('keeps the startup epoch through a publisher without a sync hook, %s', async (mode) => {
+		const topic = topicName('partial-start');
+		const first = createReplay();
+		const cursor = first.read(topic, 0);
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		expect(peer.ack.epoch).toBe(cursor.epoch);
+		const { platform } = server;
+		if (mode === 'empty replay') {
+			first.replay(sockets[0], topic, 0, platform, 'initial', cursor.epoch);
+			await until(() => peer.frames.some(f => f.event === 'end'), 'empty replay');
+		} else if (mode === 'clear another topic') {
+			publish(first, platform, topic + '-other', 1);
+			first.clearTopic(topic + '-other');
+		}
+		const wrapper = mode === 'inherited authority'
+			? Object.assign(Object.create(platform), { [WS_SYNC_TOPIC_EPOCH]: undefined })
+			: { publish: platform.publish.bind(platform) };
+		publish(first, wrapper, topic, 1);
+		await until(() => rows(peer).length === 1, 'forwarded first row');
+		expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch: cursor.epoch });
+		expect(first.read(topic, 0, cursor.epoch)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+		const replacement = createReplay();
+		publish(replacement, server.platform, topic, 2, 101);
+		expect(replacement.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
+	});
+
+	it.each(['clearTopic', 'clear', 'evict'])('retires a forwarded caller sequence on %s before the next publish', async (reset) => {
+		const topic = topicName('forwarded-' + reset);
+		const buffer = createReplay({ maxTopics: 1 });
+		buffer.read(topic, 0);
+		server = await createTestServer({});
+		const { platform } = server;
+		const wrapper = { publish: platform.publish.bind(platform) };
+		buffer.publish(wrapper, topic, 'row', 1, { seq: 1 });
+		const old = buffer.currentEpoch(topic);
+		if (reset === 'evict') publish(buffer, wrapper, topic + '-other', 1);
+		else buffer[reset](topic);
+		const fresh = buffer.currentEpoch(topic);
+		expect(fresh).not.toBe(old);
+		const peer = await connect(server.wsUrl, topic);
+		clients.push(peer);
+		expect(peer.ack.epoch).toBe(fresh);
+		buffer.publish(wrapper, topic, 'row', 2, { seq: 2 });
+		await until(() => rows(peer).length === 1, 'forwarded row after reset');
+		expect(rows(peer)[0]).toMatchObject({ seq: 2, epoch: fresh });
+		expect(buffer.since(topic, 1, old)).toBeNull();
+		expect(buffer.since(topic, 1, fresh)).toMatchObject([{ seq: 2, data: 2 }]);
+	});
+
+	it('rejects a forwarded cursor after 4,097 clears and a replacement', async () => {
+		const prefix = topicName('forwarded-churn') + '-';
+		const topic = prefix + '0';
+		const first = createReplay({ size: 2 });
+		first.read(topic, 0);
+		server = await createTestServer({});
+		const { platform } = server;
+		const wrapper = { publish: platform.publish.bind(platform) };
+		publish(first, wrapper, topic, 1);
+		const old = first.currentEpoch(topic);
+		first.clearTopic(topic);
+		for (let i = 1; i <= 4096; i++) {
+			publish(first, wrapper, prefix + i, 1);
+			first.clearTopic(prefix + i);
+		}
+		const replacement = createReplay();
+		publish(replacement, platform, topic, 2, 101);
+		expect(replacement.read(topic, 1, old)).toMatchObject({ complete: false, events: [] });
+		expect(replacement.read(topic, 1, platform.topicEpoch(topic))).toMatchObject({ complete: true, events: [{ data: { i: 102 } }] });
+	});
+
+	it('keeps the generation while another ring continues the same caller sequence', async () => {
+		const topic = topicName('forwarded-shared');
+		const first = createReplay();
+		server = await createTestServer({});
+		const { platform } = server;
+		const epoch = first.currentEpoch(topic);
+		first.publish({ publish: platform.publish.bind(platform) }, topic, 'row', 1, { seq: 1 });
+		expect(first.currentEpoch(topic)).toBe(epoch);
+		const second = createReplay();
+		second.publish(platform, topic, 'row', 2, { seq: 2 });
+		expect(second.currentEpoch(topic)).toBe(epoch);
+		first.clearTopic(topic);
+		expect(platform.topicEpoch(topic)).toBe(epoch);
+		expect(second.since(topic, 1, epoch)).toMatchObject([{ seq: 2, data: 2 }]);
+	});
+
+	it.each([false, true])('does not advertise a generation already used by a standalone publisher, explicit epoch %s', async (explicit) => {
+		const topic = topicName('standalone');
+		const first = createReplay();
+		const cursor = first.read(topic, 0);
+		const standalone = { publish() { return true; } };
+		if (explicit) {
+			standalone.topicEpoch = () => cursor.epoch;
+			standalone[WS_SYNC_TOPIC_EPOCH] = () => {};
+		}
+		publish(first, standalone, topic, 1);
+		expect(first.currentEpoch(topic)).toBe(cursor.epoch);
+		server = await createTestServer({});
+		const replacement = createReplay();
+		publish(replacement, server.platform, topic, 2, 101);
+		expect(replacement.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
+	});
+
 	it.each(['currentEpoch', 'cachedEpoch', 'read', 'since'])('rechecks a locally observed vacant epoch after %s', async (observe) => {
 		server = await createTestServer({});
 		const { platform } = server;
@@ -576,10 +994,10 @@ describe('a replacement replay buffer on createTestServer', () => {
 			const buf = createReplay();
 			const topic = topicName('probe-' + reader);
 			const ack = platform.topicEpoch(topic);
-			const readEpoch = reader === 'since' ? (buf.since(topic, 0), buf.currentEpoch(topic))
-				: reader === 'read' ? buf.read(topic, 0).epoch
-				: reader === 'none' ? undefined
-				: buf[reader](topic);
+			let readEpoch;
+			if (reader === 'since') expect(buf.since(topic, 0)).toEqual([]);
+			else if (reader === 'read') readEpoch = buf.read(topic, 0).epoch;
+			else if (reader !== 'none') readEpoch = buf[reader](topic);
 			buf.publish(local, topic, 'row', 1);
 			const frame = buf.currentEpoch(topic);
 			expect(frame, reader).toBe(ack);
@@ -691,7 +1109,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 							const invokeReader = () => {
 								if (reader === 'none') return undefined;
 								if (reader === 'seq') { buf.seq(topic); return undefined; }
-								if (reader === 'since') { buf.since(topic, 0); return buf.currentEpoch(topic); }
+								if (reader === 'since') { expect(buf.since(topic, 0)).toEqual([]); return undefined; }
 								if (reader === 'read') return buf.read(topic, 0).epoch;
 								if (reader === 'replay') { buf.replay(ws, topic, 0, platform); return buf.currentEpoch(topic); }
 								return buf[reader](topic);
@@ -790,7 +1208,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 					const topic = topicName(`vite-${reader}-${before ? 'b' : 'a'}`);
 					const buf = createReplay({ size: 10 });
 					const invokeReader = () => {
-						if (reader === 'since') { buf.since(topic, 0); return buf.currentEpoch(topic); }
+						if (reader === 'since') { expect(buf.since(topic, 0)).toEqual([]); return undefined; }
 						if (reader === 'read') return buf.read(topic, 0).epoch;
 						return buf[reader](topic);
 					};
@@ -799,11 +1217,14 @@ describe('a replacement replay buffer on createTestServer', () => {
 					const peer = await connect(devWsUrl, topic);
 					try {
 						if (!before) readEpoch = invokeReader();
-						expect(readEpoch, topic).toBe(peer.ack.epoch);
-						buf.publish(devPlatform, topic, 'row', 'a');
+						if (readEpoch !== undefined) expect(readEpoch, topic).toBe(peer.ack.epoch);
+						const publisher = reader === 'since'
+							? { publish: (name, event, data, options) => devPlatform.publish(name, event, data, { ...options, compress: false }) }
+							: devPlatform;
+						buf.publish(publisher, topic, 'row', 'a');
 						expect(buf.currentEpoch(topic), topic).toBe(peer.ack.epoch);
 						expect(devPlatform.topicEpoch(topic), topic).toBe(peer.ack.epoch);
-						expect(buf.read(topic, 0, readEpoch), topic).toMatchObject({ seq: 1, complete: true, epoch: peer.ack.epoch });
+						expect(buf.read(topic, 0, peer.ack.epoch), topic).toMatchObject({ seq: 1, complete: true, epoch: peer.ack.epoch });
 					} finally {
 						peer.ws.terminate();
 					}
@@ -819,11 +1240,44 @@ describe('a replacement replay buffer on createTestServer', () => {
 (hasUWS ? describe : describe.skip)('a replacement replay buffer on the built runtime', () => {
 	let runtime;
 	let platform;
+	const initial = createReplay();
+	const topic = topicName('prod-before-start');
+	let cursor;
 	beforeAll(async () => {
+		cursor = initial.read(topic, 0);
 		runtime = await startRealRuntime({ variant: 'default' });
 		({ platform } = await import(pathToFileURL(path.join(ROOT, 'test/fixture', variantOut('default'), 'handler/platform.js')).href));
 	}, 400000);
 	afterAll(async () => { await runtime?.stop(); });
+
+	it('carries the cursor from before the built handler loaded on the ack and first frame', async () => {
+		const peer = await connect(runtime.wsUrl, topic);
+		try {
+			expect(peer.ack.epoch).toBe(cursor.epoch);
+			publish(initial, platform, topic, 1);
+			await until(() => rows(peer).length === 1, 'first built delivery');
+			expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch: cursor.epoch });
+			expect(initial.read(topic, cursor.seq, cursor.epoch)).toMatchObject({ complete: true, events: [{ data: { i: 1 } }] });
+		} finally {
+			peer.ws.terminate();
+		}
+	});
+
+	it('uses the built authority when a warmed buffer forwards its first row after since()', async () => {
+		const buffer = createReplay();
+		const topic = topicName('forward-built');
+		publish(buffer, platform, topic + '-warm', 1);
+		const peer = await connect(runtime.wsUrl, topic);
+		try {
+			expect(buffer.since(topic, 0)).toEqual([]);
+			publish(buffer, { publish: (name, event, data, options) => platform.publish(name, event, data, { ...options, compress: false }) }, topic, 1);
+			await until(() => rows(peer).length === 1, 'forwarded built delivery');
+			expect(rows(peer)[0]).toMatchObject({ seq: 1, epoch: peer.ack.epoch });
+			expect(buffer.read(topic, 0, peer.ack.epoch).complete).toBe(true);
+		} finally {
+			peer.ws.terminate();
+		}
+	});
 
 	it('numbers the topic under a new epoch and keeps a never-numbered topic on the platform epoch', () => {
 		const topic = topicName('prod');

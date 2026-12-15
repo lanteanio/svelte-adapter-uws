@@ -331,10 +331,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WEBHOOK_CIRCUIT_OPEN`.
 
 - Reading an empty replay topic (`since()`, `read()`, `currentEpoch()`,
-  `cachedEpoch()`) before its first publish now resolves the platform epoch
-  directly, so subscribe acknowledgements, empty reads and the first live
-  frame agree on one generation and reconnect recovery works for subscribers
-  that joined before or after the read.
+  `cachedEpoch()`) keeps a sequence-zero cursor valid even when the read
+  happens before server startup or between server runs in the same worker.
+  A second buffer's `since()` call leaves that cursor intact. Subscribe
+  acknowledgements, empty reads and the first live frame agree on one
+  generation, including when a wrapper forwards `publish` and its options
+  to the built-in platform. Subscribers that joined before or after the
+  read can recover missed messages on reconnect.
 
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.

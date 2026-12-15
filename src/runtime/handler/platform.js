@@ -492,7 +492,9 @@ export const platform = {
 		// The batch lane already follows this one-read rule; locals keep this
 		// hottest lane allocation-free.
 		const seqOption = options != null ? options.seq : undefined;
-		const epochOption = resolvePublishEpoch(options != null ? options.epoch : undefined);
+		const proposedEpoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
+		const epochOption = proposedEpoch === null ? null
+			: replayAuthority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
 		const relayOption = options != null ? options.relay : undefined;
 		const compressOption = options != null ? options.compress : undefined;
 		const jitterOption = options != null ? options.jitterMs : undefined;

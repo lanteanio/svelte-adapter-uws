@@ -28,7 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
-import { createReplayAuthority, explicitSeqValue, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
+import { createReplayAuthority, explicitSeqValue, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -50,6 +50,9 @@ const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
 // Custom platforms without a replay authority keep their delivery records here.
 const fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);
+// A plain publisher may use a cursor read while a worker is running.
+// Retire that number separately, without advancing the worker's epoch.
+const standaloneAuthority = /* @__PURE__ */ createReplayAuthority(null, true);
 
 /** @returns {Authority | null} */
 function globalAuthority() {
@@ -117,11 +120,11 @@ const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) =
 // A synchronous platform callback can start a replacement buffer before
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
-/** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean }} Reservation */
+/** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean, ring?: ReplayRing, event?: string, data?: unknown }} Reservation */
 /** @type {Reservation | null} */
 let inFlight = null;
-/** @param {TopicState} state @param {any} platform */
-function reserveDelivery(state, platform) {
+/** @param {TopicState} state @param {any} platform @param {string} event @param {unknown} data */
+function reserveDelivery(state, platform, event, data) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
 	if (inFlight === null) {
@@ -129,6 +132,9 @@ function reserveDelivery(state, platform) {
 		return inFlight = state;
 	}
 	return inFlight = {
+		ring: state,
+		event,
+		data,
 		topic: state.topic,
 		epoch: state.epoch,
 		seq: state.seq,
@@ -698,6 +704,10 @@ export function createReplay(options = {}) {
 		return ((l << 16) | r) >>> 0;
 	}
 	let vacantEpoch = token(restarts);
+	/** @type {import('../../runtime/utils/epoch.js').StartupEpoch | null} */
+	let startup = null;
+	/** @type {Authority | null} */
+	let observedAuthority = null;
 
 	// A provider may publish through this same buffer while looking up an
 	// epoch. A nested first write uses our vacant token without calling back.
@@ -708,11 +718,14 @@ export function createReplay(options = {}) {
 	 * @param {string} topic
 	 * @param {any} [platform]
 	 * @param {number} [firstSeq]
+	 * @param {TopicState} [forwarded] The ring awaiting its first forwarded frame.
 	 * @returns {{ epoch: number, authority: Authority | null }}
 	 */
-	function resolveVacant(topic, platform = null, firstSeq = 1) {
+	function resolveVacant(topic, platform = null, firstSeq = 1, forwarded = undefined) {
 		/** @type {Authority | null} */
 		let authority;
+		/** @type {Authority | null} */
+		let observed = null;
 		/** @type {number | undefined} */
 		let epoch;
 		const source = platform ?? lastPlatform;
@@ -726,29 +739,60 @@ export function createReplay(options = {}) {
 					resolvingEpochs.pop();
 				}
 				const nested = topics.get(topic);
-				if (nested) return { epoch: nested.epoch, authority: nested.authority };
+				if (nested && nested !== forwarded) return { epoch: nested.epoch, authority: nested.authority };
+				// An unknown publisher keeps a cursor returned before its
+				// first write. Only a forwarded write joins the worker.
+				if (epoch === undefined) {
+					observed = authority ?? observedAuthority ?? startup?.authority ?? null;
+					if (platform === null) authority = observed;
+					if (observed !== null) epoch = answeredFor(observed, topic, null);
+				}
 			}
 		} else {
-			authority = globalAuthority();
+			// A server can close and reopen in the same worker. Ask the same
+			// authority again so a bump while closed still wins.
+			authority = globalAuthority() ?? observedAuthority ?? startup?.authority ?? null;
 			if (authority !== null && typeof authority.topicEpoch === 'function') {
-				try {
-					const value = authority.topicEpoch(topic);
-					if (Number.isInteger(value) && value >= 0 && value <= 0xffffffff) epoch = value;
-				} catch { /* fall back to local token */ }
+				observedAuthority = authority;
+				epoch = answeredFor(authority, topic, null);
 			}
 		}
-		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority, source)) {
+		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority ?? observed, source)) {
 			epoch = undefined;
 		}
+		if (epoch !== undefined && (source == null || observed !== null)) {
+			if (namesDeliveredSequence(topic, epoch, firstSeq, standaloneAuthority, source)) epoch = undefined;
+			else if (authority === null) authority = standaloneAuthority;
+		}
+		// A standalone publisher can take our token implicitly or return
+		// it from topicEpoch(). Neither permits a later server to reuse it.
+		if (source != null && startup?.authority === null && (epoch === undefined || epoch === startup.epoch)) {
+			startup.active = false;
+			startup = null;
+		}
 		if (epoch === undefined) {
+			// Once advertised, this token belongs to the platform. Another
+			// buffer can consume and retire it before our first publish.
+			if (startup?.authority) nextVacantEpoch(vacantEpoch);
 			// Recheck our own vacant token too: replay() can advertise it to
 			// another buffer, which may have numbered this topic under it.
-			if (namesDeliveredSequence(topic, vacantEpoch, firstSeq, authority, source)) {
+			if (namesDeliveredSequence(topic, vacantEpoch, firstSeq, authority ?? observed, source)) {
 				nextVacantEpoch(vacantEpoch);
 			}
 			return { epoch: vacantEpoch, authority };
 		}
 		return { epoch, authority };
+	}
+
+	// Only reads that return a generation can give the caller a cursor.
+	// since() checks a supplied generation without reserving one of its own.
+	function readVacantEpoch(topic) {
+		const { epoch, authority } = resolveVacant(topic);
+		if (lastPlatform === null && authority === null) {
+			startup ??= { epoch, active: true, authority: null };
+			reserveStartupEpoch(topic, startup);
+		}
+		return epoch;
 	}
 
 	function freshEpoch(avoid) {
@@ -761,6 +805,11 @@ export function createReplay(options = {}) {
 	}
 
 	function nextVacantEpoch(avoid) {
+		if (startup !== null) {
+			observedAuthority ??= startup.authority;
+			startup.active = false;
+			startup = null;
+		}
 		vacantEpoch = freshEpoch(avoid);
 		return vacantEpoch;
 	}
@@ -808,6 +857,9 @@ export function createReplay(options = {}) {
 
 	// A bump callback can itself publish the first row of the next generation.
 	function resetPlatformEpoch(platform, topic, state) {
+		// Different empty topics may have advertised different worker epochs.
+		// Keep them until a standalone reset advances our own vacant generation.
+		if (state.authority === null) observedAuthority = null;
 		if (!topics.has(topic)) {
 			const current = platformTopicEpoch(platform, topic);
 			if (current === undefined || current === state.epoch) {
@@ -1092,7 +1144,10 @@ export function createReplay(options = {}) {
 		if (vacant) {
 			if (!reservation.superseded) {
 				rememberDelivery(state, state.seq, platform);
-				const nextEpoch = previous === vacantEpoch ? nextVacantEpoch(previous) : freshEpoch(previous);
+				const nextEpoch = previous === vacantEpoch || state.authority === null
+					? nextVacantEpoch(previous) : freshEpoch(previous);
+				// A standalone retry must not pick up the same worker stamp again.
+				if (state.authority === null) observedAuthority = null;
 				state.epoch = nextEpoch;
 				syncPlatformEpoch(platform, state.topic, nextEpoch, undefined, reservation);
 			}
@@ -1131,8 +1186,36 @@ export function createReplay(options = {}) {
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
-		const reservation = reserveDelivery(state, platform);
+		const reservation = reserveDelivery(state, platform, event, data);
+		const worker = state.authority === null || state.authority === standaloneAuthority
+			? globalAuthority() ?? observedAuthority ?? startup?.authority ?? null : null;
+		const previous = worker?.forward;
 		try {
+			// A plain object and a forwarding wrapper have the same shape.
+			// Bind only when our own frame reaches this worker, before its
+			// first frame is stamped. Nested sends restore the outer handoff.
+			if (worker !== null) {
+				const first = { event, data, seq, epoch: state.epoch };
+				worker.forward = (name, kind, payload, number, proposed, source) => {
+					if (name !== topic || state.retired || reservation.superseded) return;
+					// The wrapper can publish to this ring again before it
+					// forwards the first row. Both stamps share one epoch.
+					const nested = inFlight?.ring === state ? inFlight : null;
+					const row = nested ?? first;
+					if (number !== row.seq || proposed !== row.epoch || kind !== row.event || !Object.is(payload, row.data)) return;
+					if (state.authority === worker) return state.epoch;
+					const { epoch, authority } = resolveVacant(topic, source, seq, state);
+					if (state.retired || reservation.superseded || authority !== worker) return;
+					observedAuthority = state.authority = reservation.authority = worker;
+					state.epoch = reservation.epoch = epoch;
+					if (nested !== null) {
+						nested.authority = worker;
+						nested.epoch = epoch;
+					}
+					platform = source;
+					return epoch;
+				};
+			}
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			notePublished(platform, state, seq, reservation);
 			return committed(seq, result);
@@ -1154,6 +1237,7 @@ export function createReplay(options = {}) {
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
+			if (worker !== null) worker.forward = previous;
 			releaseDelivery(reservation);
 			if (outermost) firstPending = noPending;
 			else if (marked) nestedPending?.delete(topic);
@@ -1243,7 +1327,7 @@ export function createReplay(options = {}) {
 			overwritten.event = event;
 			overwritten.data = snapshot;
 		}
-		const reservation = reserveDelivery(state, platform);
+		const reservation = reserveDelivery(state, platform, event, data);
 		let result;
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
@@ -1296,12 +1380,12 @@ export function createReplay(options = {}) {
 		currentEpoch(topic) {
 			touchTopic(topic);
 			const state = topics.get(topic);
-			return state ? state.epoch : resolveVacant(topic).epoch;
+			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
 		cachedEpoch(topic) {
 			const state = topics.get(topic);
-			return state ? state.epoch : resolveVacant(topic).epoch;
+			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
 		since(topic, since, epoch) {
@@ -1332,7 +1416,7 @@ export function createReplay(options = {}) {
 			touchTopic(topic);
 			const state = topics.get(topic);
 			const seq = state ? state.seq : 0;
-			const current = state ? state.epoch : resolveVacant(topic).epoch;
+			const current = state ? state.epoch : readVacantEpoch(topic);
 			// Every early answer is incomplete: a malformed cursor, one from
 			// another generation, or one past the counter cannot be continued,
 			// and the caller recovers from the source of truth instead.

@@ -16,7 +16,8 @@ import { now, randomU32, randomUuid } from '../runtime.js';
  * the carried value per topic without changing the wire shape.
  *
  * An OPAQUE token, not a timestamp. It is a random 32-bit integer from the
- * seam's RNG, and the ONLY comparison the wire cares about is equality across
+ * seam's RNG or a replay buffer's initial random generation. The ONLY
+ * comparison the wire cares about is equality across
  * a reconnect: any two consecutive boots differ (a 2^-32 collision with the
  * immediately-previous value is the sole failure mode, and it degrades to one
  * missed reset, not corruption). A wall-clock epoch would have distinguished
@@ -36,7 +37,10 @@ export function processEpoch() {
 }
 
 /** Clear the latched generation so the next read re-latches. Simulation use only. */
-export function resetProcessEpoch() { _processEpoch = undefined; }
+export function resetProcessEpoch() {
+	_processEpoch = undefined;
+	delete /** @type {any} */ (globalThis)[startupEpochs];
+}
 
 /**
  * Per-topic epoch overrides, layered over the process generation.
@@ -158,11 +162,14 @@ const MAX_ENDED_DELIVERIES = 4096;
  * map is therefore bounded by the live rings.
  * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
  *
- * @param {{ topicEpoch: (topic: string) => number, forget: (topic: string) => void } | null} source
+ * @param {{ topicEpoch: (topic: string) => number, bump?: (topic: string) => void, forget: (topic: string) => void } | null} source
+ * @param {boolean} [borrowed] A standalone publisher cannot advance the worker's generation.
  */
-export function createReplayAuthority(source) {
+export function createReplayAuthority(source, borrowed = false) {
 	/** @type {Map<string, ReplayDelivery>} */
 	const deliveries = new Map();
+	/** @type {Uint8Array | null} */
+	let dropped = null;
 	/** @type {Set<string>} */
 	const ended = new Set();
 
@@ -207,12 +214,21 @@ export function createReplayAuthority(source) {
 		if (ended.size <= MAX_ENDED_DELIVERIES) return;
 		const oldest = /** @type {string} */ (ended.values().next().value);
 		ended.delete(oldest);
+		// Once the exact record expires, fall back to a private generation
+		// for this bucket. A collision can only cause a cold replay.
+		if (borrowed) {
+			const bucket = evictedBucket(oldest);
+			(dropped ??= new Uint8Array(EVICTED_BUCKETS / 8))[bucket >> 3] |= 1 << (bucket & 7);
+		}
 		prune(oldest, undefined);
 	}
 
 	return {
 		topicEpoch: source?.topicEpoch,
 		deliveries,
+		// Match a forwarded first send by the frame fields the platform
+		// already read. A wrapper can copy the options to add its own.
+		forward: /** @type {((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined} */ (undefined),
 
 		/**
 		 * Whether a ring already delivered this number, or a later one.
@@ -222,7 +238,9 @@ export function createReplayAuthority(source) {
 			for (let entry = deliveries.get(topic) ?? null; entry !== null; entry = entry.older) {
 				if (entry.epoch === epoch) return entry.seq >= seq;
 			}
-			return false;
+			if (dropped === null) return false;
+			const bucket = evictedBucket(topic);
+			return (dropped[bucket >> 3] & (1 << (bucket & 7))) !== 0;
 		},
 
 		/**
@@ -254,15 +272,23 @@ export function createReplayAuthority(source) {
 		 * @param {number | undefined} answered
 		 */
 		release(topic, delivery, answered) {
-			if (delivery != null && delivery.active && delivery.refs > 0) delivery.refs--;
+			if (delivery?.active && delivery.refs > 0) {
+				delivery.refs--;
+				// A publish-only wrapper cannot bump the epoch on clear.
+				// Use a normal override so other topics in the same bucket
+				// keep their generation until an override actually spills.
+				if (source !== null && delivery.refs === 0 && answered === delivery.epoch) {
+					(source.bump ?? source.forget)(topic);
+					answered = source.topicEpoch(topic);
+				}
+			}
 			if (!deliveries.has(topic)) return;
 			finishPrune(topic, answered);
 		},
 
 		/**
-		 * A buffer was collected without `clear()`. Move the platform off the
-		 * epochs of its rings when no other live ring owns them, so that a later
-		 * ring cannot continue them.
+		 * Retire a generation left on the platform after collection so
+		 * a later ring cannot continue it.
 		 * @param {string} topic
 		 * @param {ReplayDelivery} delivery
 		 * @param {number} epoch
@@ -284,19 +310,60 @@ export function createReplayAuthority(source) {
 			}
 			deliveries.clear();
 			ended.clear();
+			dropped = null;
 		}
 	};
 }
 
 export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
 	topicEpoch: topicEpochValue,
+	bump: mintTopicEpoch,
 	forget: forgetTopicEpoch
 });
 
 const _advertisedOwners = /* @__PURE__ */ new Set();
 
+// A load can run before the handler module has even been imported. The
+// handler may be a separate copy of the runtime, so leave it the empty
+// topics' proposed generations in the same realm as the advertisement.
+const startupEpochs = /* @__PURE__ */ Symbol.for('adapter-uws.platform.startup-replay-epochs');
+
+/** @typedef {{ epoch: number, active: boolean, authority: typeof replayAuthority | null }} StartupEpoch */
+
+/**
+ * Keep only generation tokens, never a buffer or its application data.
+ * @param {string} topic
+ * @param {StartupEpoch} token
+ */
+export function reserveStartupEpoch(topic, token) {
+	/** @type {Map<string, StartupEpoch>} */
+	const pending = /** @type {any} */ (globalThis)[startupEpochs] ??= new Map();
+	// Independent buffers have distinct tokens. Only the first outstanding
+	// cursor for the topic can agree with the subscriber's acknowledgement.
+	if (pending.get(topic)?.active) return;
+	pending.set(topic, token);
+	if (pending.size > TOPIC_EPOCH_OVERRIDE_MAX) pending.delete(/** @type {string} */ (pending.keys().next().value));
+}
+
 /** Let a replay buffer that has not published yet read the platform's epochs. */
 export function advertiseReplayAuthority(owner = replayAuthority) {
+	/** @type {Map<string, StartupEpoch> | undefined} */
+	const pending = /** @type {any} */ (globalThis)[startupEpochs];
+	if (pending !== undefined) {
+		delete /** @type {any} */ (globalThis)[startupEpochs];
+		for (const [topic, token] of pending) {
+			if (!token.active || replayAuthority.deliveries.has(topic)) continue;
+			// A single buffer can read any number of topics before startup.
+			// Latch its random generation once rather than consuming an
+			// override per topic. Other buffers can use the bounded overrides.
+			if (_processEpoch === undefined) _processEpoch = token.epoch;
+			// A later server can still be serving an earlier ring or a
+			// generation already moved by a bump. Neither can be replaced.
+			if (topicEpochValue(topic) !== _processEpoch) continue;
+			if (token.epoch !== _processEpoch) overrideTopicEpoch(topic, token.epoch);
+			token.authority = replayAuthority;
+		}
+	}
 	_advertisedOwners.add(owner);
 	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
 }
@@ -312,6 +379,7 @@ export function releaseAdvertisedReplayAuthority(owner) {
 /** Clear the globally advertised authority (used by isolated simulated clusters). */
 export function clearAdvertisedReplayAuthority() {
 	_advertisedOwners.clear();
+	delete /** @type {any} */ (globalThis)[startupEpochs];
 	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
 

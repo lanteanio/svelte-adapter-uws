@@ -1154,6 +1154,7 @@ export default function uws(options = {}) {
 		if (deliveryAuthorization.deciding) {
 			const captured = options == null ? {} : { seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, jitterMs: options.jitterMs, onCommit };
 			assertStampableSeq(captured?.seq);
+			if (captured.epoch != null) replayAuthority.forward?.(topic, event, data, captured.seq, captured.epoch, platform);
 			rememberPreparedBody(captured, preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + (dataJson ?? envelopeData(data))));
 			if (admittedByBatch(options)) markAdmitted(captured);
 			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
@@ -1161,8 +1162,10 @@ export default function uws(options = {}) {
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			resolvePublishEpoch(options != null ? options.epoch : undefined);
-			assertStampableSeq(options != null ? options.seq : undefined);
+			const epoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
+			const seq = options != null ? options.seq : undefined;
+			assertStampableSeq(seq);
+			if (epoch !== null) replayAuthority.forward?.(topic, event, data, seq, epoch, platform);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
 			const jitterMs = options?.jitterMs;
