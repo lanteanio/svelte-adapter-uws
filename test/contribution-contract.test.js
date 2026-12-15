@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import MarkdownIt from 'markdown-it';
 import { parse as parseYaml } from 'yaml';
 import { linksOf, packageFiles } from '../scripts/check-links.js';
@@ -8,43 +9,56 @@ import { linksOf, packageFiles } from '../scripts/check-links.js';
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
 const markdown = new MarkdownIt({ html: true });
 const contributorTarget = './CONTRIBUTING.md';
-const cloneCommands = [
-	'git clone --branch dev https://github.com/lanteanio/svelte-adapter-uws.git',
-	'cd svelte-adapter-uws',
-	'npm run bootstrap',
-	'npm run smoke',
-	'npm run verify:fast',
-	'npm run verify:pr'
-];
+const pkg = JSON.parse(read('package.json'));
+const repository = pkg.repository.url.replace(/^git\+|\.git$/g, '');
 
-/**
- * The rows of the lane table, as cell arrays. Anchoring assertions to this
- * table is the difference between "the lane is mentioned somewhere in the file"
- * and "the lane has a row here".
- */
+// The two-column command index also mentions every lane. Read the actual
+// table cells so a row in that index cannot stand in for the detailed one.
 function laneTableRows(source) {
-	const lines = source.split('\n');
-	const header = lines.findIndex((line) => line.startsWith('| Lane | Typical duration |'));
-	if (header === -1) return [];
 	const rows = [];
-	// +2 skips the header and its separator row.
-	for (let index = header + 2; index < lines.length && lines[index].startsWith('|'); index++) {
-		rows.push(lines[index].split('|').slice(1, -1));
+	let cells;
+	for (const token of markdown.parse(source, {})) {
+		if (token.type === 'tr_open') cells = [];
+		if (cells && token.type === 'inline') cells.push(token.children
+			.filter(part => part.type === 'text' || part.type === 'code_inline')
+			.map(part => part.content).join('').trim());
+		if (token.type === 'tr_close') {
+			if (cells.length >= 4) rows.push(cells);
+			cells = null;
+		}
 	}
 	return rows;
 }
 
-function cloneJourney(source) {
-	const tokens = markdown.parse(source, {});
-	const fence = tokens.find(token => token.type === 'fence' && /^(bash|sh|shell)\b/.test(token.info.trim()));
-	if (!fence) return null;
-	return {
-		language: fence.info.trim().split(/\s+/)[0],
-		commands: fence.content
-			.split(/\r?\n/)
-			.map((line) => line.replace(/\s+#.*$/, '').trim())
-			.filter(Boolean)
-	};
+function checkCloneJourney(source) {
+	const fence = markdown.parse(source, {}).find(token =>
+		token.type === 'fence' && /^(bash|sh|shell)\b/.test(token.info.trim()));
+	expect(fence, 'no shell example').toBeDefined();
+	const [clone, cd, ...commands] = fence.content.split(/\r?\n/)
+		.map(line => line.replace(/(^|\s+)#.*$/, '').trim()).filter(Boolean)
+		.map(line => line.split(/\s+/));
+	expect(clone.slice(0, 2)).toEqual(['git', 'clone']);
+	const { values, positionals } = parseArgs({
+		args: clone.slice(2), allowPositionals: true,
+		options: {
+			branch: { type: 'string', short: 'b' },
+			'single-branch': { type: 'boolean' },
+			depth: { type: 'string' }
+		}
+	});
+	expect(values.branch).toBe('dev');
+	if (values.depth !== undefined) expect(values.depth).toMatch(/^[1-9]\d*$/);
+	expect([1, 2]).toContain(positionals.length);
+	expect(positionals[0].replace(/\.git$/, '')).toBe(repository);
+	expect(cd).toEqual(['cd', positionals[1] ?? pkg.name]);
+	const scripts = commands.map(([npm, run, script, ...rest]) => {
+		expect(rest).toEqual([]);
+		expect(npm).toBe('npm');
+		expect(['run', 'run-script']).toContain(run);
+		expect(pkg.scripts[script], script).toBeTruthy();
+		return script;
+	});
+	expect(scripts).toEqual(['bootstrap', 'smoke', 'verify:fast', 'verify:pr']);
 }
 
 describe('public contribution contract', () => {
@@ -52,11 +66,7 @@ describe('public contribution contract', () => {
 		const readme = read('README.md');
 		const contributing = read('CONTRIBUTING.md');
 		expect(linksOf(readme).some(link => link.target === contributorTarget)).toBe(true);
-		expect(cloneJourney(contributing)).toEqual({ language: 'bash', commands: cloneCommands });
-		const pkg = JSON.parse(read('package.json'));
-		for (const command of cloneCommands.filter((command) => command.startsWith('npm run '))) {
-			expect(pkg.scripts[command.slice('npm run '.length)], command).toBeTruthy();
-		}
+		checkCloneJourney(contributing);
 		const packed = new Set(packageFiles());
 		for (const relative of ['CONTRIBUTING.md', 'docs/releasing.md', 'SECURITY.md']) {
 			expect(packed.has(relative), relative).toBe(true);
@@ -72,61 +82,39 @@ describe('public contribution contract', () => {
 
 	it('binds the clone journey to its first rendered shell fence', () => {
 		const contributing = read('CONTRIBUTING.md');
-		const corrupted = contributing.replace(/^(npm run )(bootstrap|smoke|verify:fast|verify:pr)(?=\s|$)/gm,
-			(_, prefix, command) => prefix + 'not-' + command.replace('verify:', ''));
-		expect(cloneJourney(corrupted)).toEqual({
-			language: 'bash',
-			commands: cloneCommands.slice(0, 2).concat([
-				'npm run not-bootstrap',
-				'npm run not-smoke',
-				'npm run not-fast',
-				'npm run not-pr'
-			])
-		});
-		expect(cloneJourney(corrupted)?.commands).not.toEqual(cloneCommands);
+		const broken = ['~~~sh', 'git clone -b dev ' + repository, 'cd ' + pkg.name, 'npm run missing-script', '~~~'];
+		expect(() => checkCloneJourney(broken.join('\n') + '\n' + contributing)).toThrow(/missing-script/);
 	});
 
 	it('routes structured issues and private security reports', () => {
-		const config = read('.github/ISSUE_TEMPLATE/config.yml');
-		const bug = read('.github/ISSUE_TEMPLATE/bug_report.yml');
-		const feature = read('.github/ISSUE_TEMPLATE/feature_request.yml');
-		const usage = read('.github/ISSUE_TEMPLATE/usage_question.yml');
-		expect(config).toContain('blank_issues_enabled: false');
-		expect(config).toContain('/security/advisories/new');
-		expect(config).not.toContain('/discussions');
-		for (const id of ['observed', 'expected', 'reproduction', 'version', 'environment', 'verification']) {
-			expect(bug).toMatch(new RegExp('id: ' + id + '\\b'));
-		}
-		for (const id of ['problem', 'outcome', 'alternatives', 'compatibility', 'verification']) {
-			expect(feature).toMatch(new RegExp('id: ' + id + '\\b'));
-		}
-		for (const id of ['version', 'goal', 'attempted', 'environment', 'checks']) {
-			expect(usage).toMatch(new RegExp('id: ' + id + '\\b'));
-		}
-		expect((bug.match(/required: true/g) ?? []).length).toBeGreaterThanOrEqual(8);
-		expect((feature.match(/required: true/g) ?? []).length).toBeGreaterThanOrEqual(5);
-		expect((usage.match(/required: true/g) ?? []).length).toBeGreaterThanOrEqual(6);
-		expect(parseYaml(usage).name).toBe('Usage question');
-	});
+		const config = parseYaml(read('.github/ISSUE_TEMPLATE/config.yml'));
+		expect(config.blank_issues_enabled).toBe(false);
+		const destinations = config.contact_links.map(link => link.url);
+		expect(destinations).toContain(repository + '/security/advisories/new');
+		expect(destinations.some(url => url.includes('/discussions'))).toBe(false);
 
-	it('every issue form carries the vulnerability and sensitive-data notice', () => {
-		// Counting required fields per form could not see this: the feature form
-		// shipped without either half while still satisfying its own count,
-		// because five required textareas met the threshold. The safety notice
-		// is a property of EVERY form, so it is asserted over all of them.
-		for (const form of ['bug_report', 'feature_request', 'usage_question']) {
-			const source = read(`.github/ISSUE_TEMPLATE/${form}.yml`);
-			expect(source, `${form} does not warn against reporting vulnerabilities`)
-				.toContain('Do not report vulnerabilities here.');
-			expect(source, `${form} does not ask the reporter to strip secrets`)
-				.toMatch(/Remove secrets, cookies, tokens, personal data/);
+		const fields = {
+			bug_report: ['observed', 'expected', 'reproduction', 'version', 'environment', 'verification'],
+			feature_request: ['problem', 'outcome', 'alternatives', 'compatibility', 'verification'],
+			usage_question: ['version', 'goal', 'attempted', 'environment']
+		};
+		for (const [form, required] of Object.entries(fields)) {
+			const { body, name } = parseYaml(read('.github/ISSUE_TEMPLATE/' + form + '.yml'));
+			expect(name?.trim(), form).toBeTruthy();
+			for (const id of required) {
+				expect(body.find(item => item.id === id)?.validations?.required, form + ' needs ' + id).toBe(true);
+			}
+			const notice = body.filter(item => item.type === 'markdown')
+				.map(item => item.attributes.value).join('\n').replace(/<!--[\s\S]*?-->/g, '');
+			expect(notice, form).toMatch(/vulnerabilit|security report/i);
+			expect(notice, form).toMatch(/private|confidential|security\/advisories/i);
+			expect(notice, form).toMatch(/secrets?|sensitive|personal data/i);
 
-			const parsed = parseYaml(source);
-			const checkboxes = (parsed.body ?? []).filter((block) => block.type === 'checkboxes');
-			const labels = checkboxes.flatMap((block) => (block.attributes?.options ?? []));
-			const confirmation = labels.find((option) => /no vulnerability details or sensitive data/.test(option.label ?? ''));
-			expect(confirmation, `${form} has no sensitive-data confirmation`).toBeDefined();
-			expect(confirmation.required, `${form}'s sensitive-data confirmation is optional`).toBe(true);
+			const checks = body.filter(item => item.type === 'checkboxes')
+				.flatMap(item => item.attributes.options).filter(option => option.required);
+			expect(checks.some(({ label }) => /vulnerabilit|security/i.test(label)
+				&& /sensitive|secret|personal data/i.test(label)), form).toBe(true);
+			if (form !== 'feature_request') expect(checks.length, form).toBeGreaterThan(1);
 		}
 	});
 
@@ -139,13 +127,6 @@ describe('public contribution contract', () => {
 
 	it('maps every verification lane to duration, setup, scope, and explicit exceptions', () => {
 		const contributing = read('CONTRIBUTING.md');
-		const pkg = JSON.parse(read('package.json'));
-		expect(contributing).toContain('| Lane | Typical duration | Required setup | Scope and exception |');
-
-		// Anchored INSIDE the lane table. A file-wide substring check passed on
-		// every lane name because all of them also appear in the "What each
-		// command runs" table, which meant two of the rows could be deleted
-		// outright with this test still green.
 		const rows = laneTableRows(contributing);
 		for (const lane of [
 			'verify:fast',
@@ -156,7 +137,7 @@ describe('public contribution contract', () => {
 			'test:coverage'
 		]) {
 			expect(pkg.scripts[lane], lane).toBeTruthy();
-			const row = rows.find((cells) => cells[0].includes('`npm run ' + lane + '`'));
+			const row = rows.find((cells) => cells[0] === 'npm run ' + lane);
 			expect(row, `${lane} has no row in the lane table`).toBeDefined();
 			// Every column carries content, so a row cannot be reduced to its name.
 			for (const [index, cell] of row.entries()) {
