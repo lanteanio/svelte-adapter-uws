@@ -1,6 +1,6 @@
 // The visitor: runs in a container beside the proxy and checks what a browser
 // would see through it. Prints one JSON line per check. run.js starts it and
-// restarts the app and the proxy when asked to through stdin.
+// reloads the proxy and restarts the app when asked through stdin.
 
 import { createHash, randomBytes } from 'node:crypto';
 import https from 'node:https';
@@ -150,7 +150,11 @@ const checks = {
 			}, 60000, `"${event}" (status ${state})`);
 		};
 		await live('before');
+		const traefik = process.argv[2] === 'traefik';
+		const revision = async () => (await request('/healthz')).headers['x-proxy-revision'];
+		if (traefik) expect(await revision() === undefined, 'unexpected revision before the reload');
 		await ask('reload-proxy');
+		if (traefik) await until(async () => await revision() === 'second', 15000, 'the new Traefik configuration');
 		await live('after-proxy-reload');
 		await ask('restart-app');
 		await live('after-app-restart');

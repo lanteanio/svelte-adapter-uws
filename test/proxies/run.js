@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { parse, stringify } from 'yaml';
 import { buildFixture } from '../e2e/build-fixture.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -72,7 +73,16 @@ const PROXIES = {
 	traefik: {
 		image: 'traefik:3',
 		files: Object.fromEntries(blocks('Traefik', 'yaml').map((text, i) => [['/etc/traefik/traefik.yml', '/etc/traefik/dynamic.yml'][i], text])),
-		reload: 'restart'
+		reload: (files) => {
+			// Rewrite the mounted file in place, keeping the inode Traefik watches.
+			const file = files['/etc/traefik/dynamic.yml'];
+			const config = parse(readFileSync(file, 'utf8'));
+			const { http } = config;
+			http.middlewares ??= {};
+			http.middlewares.revision = { headers: { customResponseHeaders: { 'X-Proxy-Revision': 'second' } } };
+			(http.routers.app.middlewares ??= []).push('revision');
+			writeFileSync(file, stringify(config));
+		}
 	}
 };
 
@@ -129,8 +139,10 @@ async function testProxy(name, certs) {
 	const site = ['--network', 'container:' + container('site')];
 	start('app', [...site, '--init', '-v', `${root}:/repo:ro`, '-w', '/repo/test/fixture', ...APP_ENV.flatMap((entry) => ['-e', entry]), NODE_IMAGE, 'node', 'build']);
 
+	const files = {};
 	const mounts = Object.entries(proxy.files).flatMap(([target, text], i) => {
 		const file = path.join(work, `${name}-${i}`);
+		files[target] = file;
 		writeFileSync(file, text);
 		return ['-v', `${file}:${target}:ro`];
 	});
@@ -152,7 +164,7 @@ async function testProxy(name, certs) {
 
 	const actions = {
 		'reload-proxy'() {
-			if (proxy.reload === 'restart') docker(['restart', container('proxy')]);
+			if (typeof proxy.reload === 'function') proxy.reload(files);
 			else if (typeof proxy.reload === 'string') docker(['kill', '-s', proxy.reload, container('proxy')]);
 			else docker(['exec', container('proxy'), ...proxy.reload]);
 		},
@@ -161,7 +173,7 @@ async function testProxy(name, certs) {
 
 	created.push(['rm', '-f', container('visitor')]);
 	const visitor = spawn('docker', ['run', '--rm', '-i', '--name', container('visitor'), '--network', id, '-v', `${root}:/repo:ro`,
-		'-v', `${authority}:/authority.pem:ro`, '-e', 'NODE_EXTRA_CA_CERTS=/authority.pem', '-w', '/repo/test/proxies', NODE_IMAGE, 'node', 'visitor.js'],
+		'-v', `${authority}:/authority.pem:ro`, '-e', 'NODE_EXTRA_CA_CERTS=/authority.pem', '-w', '/repo/test/proxies', NODE_IMAGE, 'node', 'visitor.js', name],
 	{ stdio: ['pipe', 'pipe', 'pipe'] });
 	let stderr = '';
 	visitor.stderr.on('data', (chunk) => { stderr += chunk; });
