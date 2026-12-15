@@ -35,18 +35,18 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
 	status: 6341,
-	connect: 13813,
+	connect: 13806,
 	connectCore: 8047,
-	on: 12181,
-	crud: 12801,
-	'namespace connect + status': 14010,
-	full: 16191,
-	'plugins/presence/client': 13170,
-	'plugins/replay/client': 12958,
+	on: 12186,
+	crud: 12795,
+	'namespace connect + status': 13986,
+	full: 16202,
+	'plugins/presence/client': 13137,
+	'plugins/replay/client': 12960,
 	'plugins/crdt/client': 7177,
 	'plugins/crdt/channel': 38810,
-	'plugins/cursor/client (eager)': 21538,
-	'plugins/smooth/client': 31011
+	'plugins/cursor/client (eager)': 21598,
+	'plugins/smooth/client': 31022
 };
 
 /** @param {string} name @param {{ contents: Uint8Array }[]} files */

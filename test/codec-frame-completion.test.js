@@ -94,6 +94,23 @@ describe('cursor frame completion', () => {
 		}
 	});
 
+	it.each(['update', 'bulk'])('keeps %s coordinates isolated when the clock encodes another frame', event => {
+		const outer = { key: 'first', data: { x: -0, y: 1.25 } };
+		const inner = { key: 'nested', data: { x: 8, y: -7.5 } };
+		const first = event === 'bulk' ? [outer, outer] : outer;
+		const second = event === 'bulk' ? [inner, inner] : inner;
+		// Prime reusable storage so nested calls must borrow independently.
+		encodeCursor(event, second);
+		let nested;
+		const encoder = new CursorTimeEncodeDict(() => {
+			nested = encodeCursor(event, second);
+			return 123;
+		});
+		const bytes = encodeCursor(event, first, encoder);
+		expect(decodeCursor(nested)).toEqual({ event, data: second });
+		expect(decodeCursor(bytes, new CursorDecodeDict(), 3)).toEqual({ event, data: first, t: 123 });
+	});
+
 	it.each(['update', 'bulk'])('writes the validated %s coordinates even when properties change', event => {
 		const encoder = new CursorStreamEncodeDict(() => 1);
 		const dict = new CursorDecodeDict();

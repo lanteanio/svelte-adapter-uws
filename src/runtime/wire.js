@@ -240,6 +240,17 @@ export class ByteWriter {
 }
 
 /**
+ * Write two big-endian float32 coordinates with one capacity check.
+ * @param {ByteWriter} w @param {number} x @param {number} y
+ */
+export function writeXYPair(w, x, y) {
+	w._ensure(8);
+	w._view.setFloat32(w.len, x);
+	w._view.setFloat32(w.len + 4, y);
+	w.len += 8;
+}
+
+/**
  * Sequential reader over a byte payload (typically a zero-copy subarray of an
  * inbound frame). Symmetric to {@link ByteWriter}. A read past the end throws
  * a RangeError, which callers turn into a dropped frame.

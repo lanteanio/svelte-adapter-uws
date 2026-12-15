@@ -92,7 +92,7 @@
  * @module svelte-adapter-uws/plugins/cursor/codec
  */
 
-import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
+import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter, writeXYPair } from '../../runtime/wire.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue, readXYPair } from '../../runtime/wire-stream.js';
 import {
@@ -241,10 +241,18 @@ const OP_REMOVE = 3;
 const OP_JOIN = 4;
 const OP_CATALOG = 5;
 
+// A single update reads every getter before filling the pair, then copies
+// both numbers to locals before the clock or a nested encode can run.
+const position = /* @__PURE__ */ new Float32Array(2);
+
+// Bulk encodes borrow exclusive storage. Never retain keys or more than 8 KiB.
+/** @type {Float32Array | null} */
+let sparePoints = null;
+
 // Snapshot all application properties before writing a stamp or key. A
 // getter can throw or change its result between validation and encoding.
 // Extra fields and coordinates outside float32 range fall back to JSON.
-/** @param {any} entry @param {number[]} xy @param {number} at */
+/** @param {any} entry @param {Float32Array} xy @param {number} at */
 function readPosition(entry, xy, at) {
 	const key = entry?.key;
 	if (typeof key !== 'string') return null;
@@ -462,15 +470,16 @@ export function encodeCursorInto(event, data, state, scratch) {
 	const streamed = sv === CURSOR_SCHEMA_VERSION_STREAM;
 	const ownedScratch = scratch == null;
 	const w = ownedScratch ? acquireScratchWriter(64) : scratch;
+	let points = null;
 	try {
 		// Advance the per-frame clock before any key is interned so eviction can
 		// distinguish ids assigned this frame from older ones.
 		if (dict) dict.beginFrame();
 		switch (event) {
 			case 'update': {
-				const xy = [0, 0];
-				const key = readPosition(data, xy, 0);
+				const key = readPosition(data, position, 0);
 				if (key === null) return null;
+				const x = position[0], y = position[1];
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
 				w.u8(OP_UPDATE);
@@ -481,12 +490,11 @@ export function encodeCursorInto(event, data, state, scratch) {
 					// decoded value is exactly what the f32 wire would deliver.
 					const s = slotsFor(dict, key);
 					const bw = bitWriterFor(w);
-					writeStreamValue(bw, s.x, xy[0]);
-					writeStreamValue(bw, s.y, xy[1]);
+					writeStreamValue(bw, s.x, x);
+					writeStreamValue(bw, s.y, y);
 					bw.appendTo(w);
 				} else {
-					w.f32(xy[0]);
-					w.f32(xy[1]);
+					writeXYPair(w, x, y);
 				}
 				return w.take();
 			}
@@ -495,7 +503,9 @@ export function encodeCursorInto(event, data, state, scratch) {
 				const count = data.length;
 				if (count > CURSOR_COLLECTION_MAX) return null;
 				const keys = new Array(count);
-				const xy = new Array(count * 2);
+				const xy = sparePoints && sparePoints.length >= count * 2 ? sparePoints : new Float32Array(count * 2);
+				sparePoints = null;
+				points = xy;
 				for (let i = 0; i < count; i++) {
 					const key = readPosition(data[i], xy, i * 2);
 					if (key === null) return null;
@@ -527,8 +537,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 				}
 				for (let i = 0; i < count; i++) {
 					writeKeyRef(w, keys[i], dict);
-					w.f32(xy[i * 2]);
-					w.f32(xy[i * 2 + 1]);
+					writeXYPair(w, xy[i * 2], xy[i * 2 + 1]);
 				}
 				return w.take();
 			}
@@ -576,6 +585,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 		// falls back to JSON for this frame rather than throwing into publish.
 		return null;
 	} finally {
+		if (points && points.length <= 2048) sparePoints = points;
 		if (ownedScratch) releaseScratchWriter(w);
 	}
 }
