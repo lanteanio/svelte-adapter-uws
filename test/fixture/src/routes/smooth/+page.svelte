@@ -7,8 +7,7 @@
 
 	$effect(() => {
 		if (!canvas) return;
-		// Wide explicit knobs so the spec can observe the render-in-the-past
-		// window through screenshot latency; zero-config apps use smooth: true.
+		// Leave several frames for the browser to sample the moving dot.
 		const handle = cursor('e2e-smooth', {
 			canvas,
 			smooth: { interpolationMs: 700, snapGapMs: 2000 },

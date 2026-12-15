@@ -134,11 +134,11 @@ normally. You cannot verify a runtime behaviour claim without the addon.
 | `npm run verify:docs` | The documentation gates plus the eleven suites that execute and route documented examples. Use this for a docs-only change. |
 | `npm run drill:respawner` | The external-respawner drill. What the respawner-drill job runs, verbatim. |
 | `npm run drill:operations` | The operations-pack gate, as a named lane. |
-| `npm run verify:full` | `verify:pr` plus the Playwright run in Chromium. |
+| `npm run verify:full` | `verify:pr` plus the Playwright run (Chromium by default). |
 | `npm run test:watch` | The same vitest run, watching. |
-| `npm run test:e2e` | Playwright, two projects: `dev` (`vite dev` plus the Vite plugin) and `prod` (`vite build` plus the built server through real uWS). Needs extra setup, see below. |
+| `npm run test:e2e` | Playwright runs `dev` (Vite with the plugin), `prod` (the built server through uWS) and `waiting` (two built servers at capacity). See the setup below. |
 | `npm run test:proxies` | Puts nginx, Caddy, Apache, HAProxy and Traefik in front of the built fixture with the configurations of `docs/proxies.md`. Needs Docker. `-- nginx` runs only the proxies whose name starts so. |
-| `npm run test:coverage` | vitest with coverage, then Playwright under `NODE_V8_COVERAGE`, then a `c8` report over the server and browser sources. A superset of the two above, so it needs their setup too. |
+| `npm run test:coverage` | Vitest with coverage, then Playwright under `NODE_V8_COVERAGE`, then a `c8` report over the server and browser sources. Needs the unit and e2e test setup. Use Chromium for browser coverage. |
 | `npm run test:leak` | The standing leak lane: the real built server driven at a fixed rate over keepalive connections, its resident set sampled across a window long enough for a slope to mean something, and its settled heap plus external and live WebSocket count read again after a cooldown. Minutes per scenario by design, so it is its own command and its own nightly job rather than part of the fast suite. `--scenario http\|ws\|churn\|selfcheck\|all`, `--minutes N`. Exits 1 on a verdict failure and 2 when it could not reach a verdict it trusts - an unsettled baseline is not a clean bill of health. |
 | `npm run sim:swarm` | Deterministic simulation: many seeded interleavings of the in-memory server under the fault engine. Exits non-zero on any invariant violation, fatal, or determinism regression. |
 | `npm run sim:golden` | Re-runs the committed golden corpus (`test/dst-goldens/`) and fails when a fingerprint drifted from its blessed baseline. |
@@ -307,8 +307,8 @@ Notes on the slow parts:
   Playwright's build of it is not Safari itself. Browser tests make no sound:
   leave the sound track out of test media, and run WebKit in a container when
   you test on a desktop with media, because it cannot be muted from outside.
-- The `prod` e2e project boots the built server through uWS, so it needs the
-  native addon. The `dev` project does not.
+- The e2e setup starts the development and production servers even when
+  you select a single project. Install the native uWS addon for the built server.
 
 ## What to run before you propose a change
 
@@ -382,15 +382,15 @@ The nine jobs in the test workflow cover these checks:
 `verify:sim`. For failures in the respawner, promtool, audit, support-floor,
 Kit 2 development, Kit 3, browsers or proxies job, use the job-specific instructions above.
 
-**`npm run test:e2e` and `npm run test:coverage` are local commands**, so if
-your change is covered by them you are the only person who will ever run them.
-`npm run verify:full` is the only command that includes the e2e run.
+`npm run verify:full` adds `npm run test:e2e` to `npm run verify:pr`.
+The hosted `browsers` job runs the same Playwright suite. Run
+`npm run test:coverage` locally for a coverage report.
 
 | You changed | Run |
 |---|---|
 | Anything under `src/`, `test/`, `scripts/`, `examples/`, or the manifests | `npm test` (with `REQUIRE_UWS=1`), `npm run sim:swarm`, `npm run sim:golden` |
 | Runtime behaviour reachable over a socket (`src/runtime/**`, `src/vite.js`, `src/testing.js`) | the above, plus `npm run test:e2e` |
-| The browser client (`src/client.js`, a plugin's `client.js`) | the above, plus `npm run test:e2e` (it drives the real client in Chromium) |
+| The browser client (`src/client.js`, a plugin's `client.js`) | the above, plus `npm run test:e2e` (Chromium by default) |
 | The wire format | the above, plus `test/protocol-schema.test.js`, and see [What moves together](#what-moves-together) |
 | A per-request, per-message or per-render hot path | the above, plus the matching `bench/*-ab.mjs`, before and after. Quote the numbers. |
 | Only Markdown | `npm run verify:docs` - the documentation gates plus the suites that execute and route documented examples. It is a superset of what `check:links` and `check` would tell you here. Every `**/*.md` path triggers the test workflow, so a docs-only change is gated like any other |

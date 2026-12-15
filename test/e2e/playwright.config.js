@@ -15,6 +15,12 @@ if (!Object.hasOwn(BROWSERS, browser)) {
 	throw new Error(`E2E_BROWSER must be one of ${Object.keys(BROWSERS).join(', ')}, got "${browser}"`);
 }
 
+// WPE WebKit can crash in its Skia GPU worker while painting an
+// OffscreenCanvas on headless Linux. Use its CPU renderer there.
+if (browser === 'webkit' && process.platform === 'linux') {
+	process.env.WEBKIT_SKIA_ENABLE_CPU_RENDERING ??= '1';
+}
+
 export default defineConfig({
 	testDir: '.',
 	timeout: 30000,

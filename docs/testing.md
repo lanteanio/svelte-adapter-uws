@@ -492,24 +492,26 @@ Use these commands to set up and check the checkout.
 | `npm run doctor`      | Whether this machine can prove anything; `--require-uws` makes a missing addon fatal |
 | `npm run verify:fast` | The static gates                                                                     |
 | `npm run verify:pr`   | Suite and simulation checks; see CONTRIBUTING.md for the additional hosted jobs       |
-| `npm run verify:full` | `verify:pr` plus the Playwright e2e run in Chromium                                   |
+| `npm run verify:full` | `verify:pr` plus the Playwright e2e run (Chromium by default)                      |
 | `npm run check:links` | Dead anchors and dead relative links in the shipped docs                             |
 
 Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
 
-E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs two projects:
+E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs three projects.
 
 - **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](../src/client.js) running in a browser.
-- **prod** - `vite build` + `node build/index.js` through uWebSockets.js. Tests the same surface against the production runtime, plus the health check endpoint and 404 handling.
+- **prod** - `vite build` + `node build/index.js` through uWebSockets.js. Tests the same surface against the production runtime, plus health checks, 404 handling, video seeking and the client connection across network loss, tab visibility changes, navigation and page closure. Playwright keeps pages visible, so the background cases dispatch visibility events in the page.
+- **waiting** - two built servers at capacity. Tests the waiting room and the refusal page with the waiting room disabled.
 
-The coverage script collects V8 coverage from both the Playwright server processes
-([development server](../src/vite.js), [production handler](../src/runtime/handler.js))
-and the browser ([client entry](../src/client.js) via Chrome DevTools Protocol),
-then reports them alongside the vitest unit coverage.
+The coverage script collects V8 coverage from the [development server](../src/vite.js)
+and [production handler](../src/runtime/handler.js). Chromium and Edge also report
+coverage for the [browser client](../src/client.js) via Chrome DevTools Protocol.
+Firefox and WebKit run the same tests without the browser profiler.
 
-The run uses Chromium. Set `E2E_BROWSER` to `firefox`, `webkit` or `msedge` to
-use another browser. WebKit is the engine of Safari, but Playwright's build of
-it is not Safari itself.
+Local runs use Chromium by default. Set `E2E_BROWSER` to `firefox`, `webkit`
+or `msedge` to use another browser. The hosted `browsers` job runs Chromium,
+Firefox and WebKit and adds Edge nightly. Playwright's WebKit uses the same
+engine as Safari. To verify Safari itself, run the app in Safari.
 
 Install the browsers before your first run. On Linux the second command also
 installs the system libraries they need.

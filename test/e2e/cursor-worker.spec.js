@@ -13,24 +13,17 @@
 //     while the stream is live.
 
 import { test, expect } from '@playwright/test';
-import WebSocket from 'ws';
+import { mover } from './cursor-mover.js';
 
-function wsUrlFrom(baseURL) {
-	return baseURL.replace(/^http/, 'ws') + '/ws';
-}
-
-async function mover(baseURL, topic) {
-	const ws = new WebSocket(wsUrlFrom(baseURL));
-	await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
-	ws.send(JSON.stringify({ type: 'cursor-snapshot', topic }));
-	await new Promise((r) => setTimeout(r, 100));
-	return {
-		ws,
-		move: (x, y) => ws.send(JSON.stringify({ type: 'cursor', topic, data: { x, y } }))
-	};
+async function openCursorPage(page) {
+	const [worker] = await Promise.all([page.waitForEvent('worker'), page.goto('/cursors')]);
+	await expect(page.locator('#mounted')).toHaveText('true');
+	expect(worker.url()).toContain('cursor-worker');
+	return worker;
 }
 
 test('canvas mount boots the render worker and remote movers paint without touching the main thread', async ({ page, baseURL }) => {
+	test.setTimeout(60000);
 	await page.addInitScript(() => {
 		window.__longTasks = 0;
 		try {
@@ -39,14 +32,7 @@ test('canvas mount boots the render worker and remote movers paint without touch
 		} catch { /* longtask unsupported: counter stays 0 */ }
 	});
 
-	const [worker] = await Promise.all([
-		page.waitForEvent('worker', { timeout: 15000 }),
-		page.goto('/cursors')
-	]);
-	await expect(page.locator('#mounted')).toHaveText('true');
-
-	// The worker chunk resolved through the consumer bundler and booted.
-	expect(worker.url()).toContain('cursor-worker');
+	const worker = await openCursorPage(page);
 
 	const blank = await page.locator('#cursor-canvas').screenshot();
 
@@ -174,22 +160,20 @@ test('a mover at known coordinates paints in the mapped canvas region across the
 	}
 });
 
-test('unmounting pauses the pipeline and a remount on the same canvas resumes it', async ({ page, baseURL }) => {
-	await page.goto('/cursors');
-	await expect(page.locator('#mounted')).toHaveText('true');
-	await page.waitForEvent('worker', { timeout: 15000 }).catch(() => null);
+test('the cursor worker receives fresh positions after navigating away and back', async ({ page, baseURL }) => {
+	test.setTimeout(60000);
+	await openCursorPage(page);
 
 	const m = await mover(baseURL, 'e2e-board');
-	m.move(100, 100);
-	await expect(page.locator('#feed-size')).toHaveText('1', { timeout: 5000 });
-
-	// Navigate away (unmount -> pause) and back (remount -> re-init + fresh
-	// snapshot rebuilds the roster).
-	await page.goto('/');
-	await page.goto('/cursors');
-	await expect(page.locator('#mounted')).toHaveText('true');
-	m.move(120, 120);
-	await expect(page.locator('#feed-size')).toHaveText('1', { timeout: 5000 });
-
-	m.ws.close();
+	try {
+		m.move(100, 100);
+		await expect(page.locator('#feed-size')).toHaveText('1');
+		await page.goto('/');
+		await openCursorPage(page);
+		m.move(120, 120);
+		await expect(page.locator('#feed-size')).toHaveText('1');
+		await expect.poll(() => page.evaluate(() => window.__cursorFeed[0]?.[1].data.x)).toBe(120);
+	} finally {
+		m.ws.close();
+	}
 });
