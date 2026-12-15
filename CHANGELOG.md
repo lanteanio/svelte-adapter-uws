@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes
   through to Vite without a URL parsing exception.
+- Throttle and debounce now report failed deferred publishes once per update
+  through the operational event sink.
 - Graceful shutdown now waits for static downloads and replies that still
   need to read a request body. Ordinary HTTP responses starting during
   shutdown signal `Connection: close` so clients can reconnect elsewhere.

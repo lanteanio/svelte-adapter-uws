@@ -7,6 +7,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const throttleUrl = pathToFileURL(path.join(repoRoot, 'src/plugins/throttle/server.js')).href;
 const cursorUrl = pathToFileURL(path.join(repoRoot, 'src/plugins/cursor/server.js')).href;
 const testingUrl = pathToFileURL(path.join(repoRoot, 'src/testing.js')).href;
+const observabilityUrl = pathToFileURL(path.join(repoRoot, 'src/observability.js')).href;
 
 /**
  * Run a standalone Node child process with NO uncaughtException handler so any
@@ -35,8 +36,14 @@ describe('async timer and relay error containment (child process survival)', () 
 		const script = `
 import { throttle, debounce } from ${JSON.stringify(throttleUrl)};
 import { createTestServer } from ${JSON.stringify(testingUrl)};
+import { setOperationalEventSink } from ${JSON.stringify(observabilityUrl)};
+import assert from 'node:assert/strict';
 
 const server = await createTestServer({ authorizeWireSubscribe: false });
+const reports = [];
+const unsubscribe = setOperationalEventSink(record => {
+	if (record.component === 'plugins.throttle') reports.push(record);
+});
 try {
 	const t = throttle(15);
 	const d = debounce(15);
@@ -122,13 +129,23 @@ try {
 	const mutable = { v: 2 };
 	t.publish(trackedPlatform, 'live-throttle', 'tick', mutable);
 	mutable.self = mutable; // becomes circular before trailing timer fires
+	await new Promise((r) => setTimeout(r, 60));
+	assert.deepEqual(reports.map(r => r.attributes.path), ['throttle']);
 
 	// 4. Debounce timer survives an unserializable mutated payload and cleans up state.
 	const debMutable = { v: 10 };
 	d.publish(trackedPlatform, 'live-debounce', 'tick', debMutable);
 	debMutable.bad = 1n;
+	d.publish(trackedPlatform, 'other-topic', 'tick', { v: 12 });
 
 	await new Promise((r) => setTimeout(r, 60));
+	assert.equal(sent.filter(m => m.topic === 'other-topic').length, 1);
+	assert.deepEqual(reports.map(r => r.attributes.path), ['throttle', 'debounce']);
+
+	const evict = debounce(5000, { maxTopics: 1 });
+	evict.publish(server.platform, 'first', 'tick', debMutable);
+	evict.publish(server.platform, 'second', 'tick', debMutable);
+	assert.throws(() => evict.flush(), TypeError);
 
 	// Both limiters must still publish subsequent valid updates cleanly.
 	t.publish(trackedPlatform, 'live-throttle', 'tick', { v: 3 });
@@ -140,8 +157,16 @@ try {
 	if (!gotThrottle || !gotDebounce) {
 		throw new Error('follow-up publishes missing: ' + JSON.stringify(sent));
 	}
+	assert.deepEqual(reports.map(r => r.attributes.path), ['throttle', 'debounce', 'eviction']);
+	for (const r of reports) {
+		assert.equal(r.event, 'throttle.publish-failed');
+		assert.equal(r.severity, 'error');
+		assert.equal(r.attributes.errorId, 'ADAPTER-ERR-THROTTLE-PUBLISH');
+		assert.deepEqual(Object.keys(r.attributes).sort(), ['errorId', 'path']);
+	}
 	console.log('SURVIVED_THROTTLE_DEBOUNCE');
 } finally {
+	unsubscribe();
 	await server.close();
 }
 `;

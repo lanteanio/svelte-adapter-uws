@@ -113,6 +113,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
 | [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version) | `wire.schema-version.truncated` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
+| [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
 
 ## Emitted diagnostic event coverage
 
@@ -186,6 +187,7 @@ Indexed events:
 - `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
 - `wire.schema-version.truncated` - [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
+- `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -1442,3 +1444,15 @@ searchable log prefix is:
 - **Next action:** Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).
 - **Runtime help:** `docs/errors.md#adapter-err-group-async-on-join`
 - **Runtime sources:** [src/plugins/groups/server.js](../src/plugins/groups/server.js)
+
+<a id="adapter-err-throttle-publish"></a>
+## `ADAPTER-ERR-THROTTLE-PUBLISH`
+
+- **Code/event** `throttle.publish-failed`
+- **Message prefix** `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.`
+- **Cause** The platform threw while publishing a pending update. The `path` attribute identifies the timer (`throttle` or `debounce`) or a send at the topic limit (`eviction`).
+- **Consequence** Subscribers may have missed this update.
+- **Automatic recovery** Other updates continue. The limiter does not retry the failed call.
+- **Next action** Check the publisher for the indicated path. Send the latest state if subscribers need to catch up.
+- **Runtime help** `docs/errors.md#adapter-err-throttle-publish`
+- **Runtime sources** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)

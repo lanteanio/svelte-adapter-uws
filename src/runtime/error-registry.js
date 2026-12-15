@@ -120,7 +120,8 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
 	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
 	WIRE_SCHEMA_VERSION: 'ADAPTER-ERR-WIRE-SCHEMA-VERSION',
-	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN'
+	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN',
+	THROTTLE_PUBLISH: 'ADAPTER-ERR-THROTTLE-PUBLISH'
 });
 
 const HEAD = '[lantean/diagnostic source=svelte-adapter-uws component=';
@@ -1826,6 +1827,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/plugins/groups/server.js']),
 		anchor: 'adapter-err-group-async-on-join',
 		help: 'docs/errors.md#adapter-err-group-async-on-join'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.THROTTLE_PUBLISH,
+		code: null,
+		event: 'throttle.publish-failed',
+		component: 'plugins.throttle',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'A deferred publish failed.',
+		messagePrefix: direct('plugins.throttle', 'throttle.publish-failed', 'error', 'A deferred publish failed.'),
+		cause: 'The platform threw while publishing a pending update. The path attribute identifies the throttle timer, debounce timer or eviction.',
+		consequence: 'Subscribers may have missed this update.',
+		automaticRecovery: 'Other updates continue. The limiter does not retry the failed call.',
+		nextAction: 'Check the publisher for the indicated path. Send the latest state if subscribers need to catch up.',
+		sources: Object.freeze(['src/plugins/throttle/server.js']),
+		anchor: 'adapter-err-throttle-publish',
+		help: 'docs/errors.md#adapter-err-throttle-publish'
 	})
 ]);
 

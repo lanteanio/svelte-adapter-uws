@@ -21,10 +21,31 @@
 
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { esc } from '../../runtime/utils.js';
+import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set(['maxTopics', 'maxTopicLength']);
+
+/**
+ * Only automatic sends need a report. A leading publish or an explicit
+ * flush throws back to the caller.
+ * @param {'throttle' | 'debounce' | 'eviction'} path
+ */
+function reportPublishFailure(path) {
+	try {
+		const failure = adapterErrorDefinition(ADAPTER_ERROR_IDS.THROTTLE_PUBLISH);
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: failure.component,
+			event: failure.event,
+			severity: failure.severity,
+			message: failure.problemPrefix,
+			attributes: { errorId: failure.id, path }
+		});
+	} catch { /* Reporting cannot interrupt the remaining sends. */ }
+}
 
 /**
  * Send pending data for a topic and clean up its scheduled entry.
@@ -210,7 +231,8 @@ function evictOldestIfAtCap(topics, queue, maxTopics) {
 		if (state.pending) {
 			const p = state.pending;
 			state.pending = null;
-			try { p.platform.publish(oldestKey, p.event, p.data, p.options); } catch {}
+			try { p.platform.publish(oldestKey, p.event, p.data, p.options); }
+			catch { reportPublishFailure('eviction'); }
 		}
 	}
 }
@@ -280,8 +302,7 @@ export function throttle(interval, options) {
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
 			} catch {
-				// Contain trailing timer publish failures so one bad update
-				// cannot terminate the process or wedge this topic's cooldown.
+				reportPublishFailure('throttle');
 			} finally {
 				state.sending = false;
 				if (topics.get(topic) === state && !state.armed) {
@@ -402,8 +423,7 @@ export function debounce(interval, options) {
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
 			} catch {
-				// Contain timer publish failures so one bad deferred payload
-				// cannot terminate the process.
+				reportPublishFailure('debounce');
 			}
 		}
 	});
