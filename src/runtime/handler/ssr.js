@@ -2,11 +2,16 @@
 /* global WS_OPTIONS */
 /* global ENV_PREFIX */
 import * as zlib from 'node:zlib';
-const { brotliCompressSync, gzipSync, constants: zlibConstants } = zlib;
+const { brotliCompressSync, brotliCompress, gzipSync, gzip, constants: zlibConstants } = zlib;
 const zstdCompressSync = typeof zlib.zstdCompressSync === 'function' ? zlib.zstdCompressSync : null;
+const zstdCompress = typeof zlib.zstdCompress === 'function' ? zlib.zstdCompress : null;
 const ZSTD_OPTIONS = zstdCompressSync && zlibConstants.ZSTD_c_compressionLevel !== undefined
 	? { params: { [zlibConstants.ZSTD_c_compressionLevel]: 3 } }
 	: undefined;
+const BR_SYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 2 } };
+const BR_ASYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
+const GZ_SYNC_OPTIONS = { level: 1 };
+const GZ_ASYNC_OPTIONS = { level: 6 };
 import { responseChunkBytes } from './response-body.js';
 import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
@@ -22,7 +27,7 @@ import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, W
 import { platform } from './platform.js';
 import { clonePlatform } from '../utils/platform-clone.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
-import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
 import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
@@ -140,11 +145,38 @@ const SMALL_BODY_THRESHOLD = 65536;
 
 // Dynamic response compression: only compress text content types within
 // [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
-// precompression and are never affected by this. The upper bound keeps
-// synchronous brotli/gzip off multi-megabyte dynamic bodies so a single large
-// response cannot stall the event loop.
+// precompression and are never affected by this. Responses up to
+// SYNC_COMPRESS_MAX_SIZE use fast synchronous compression; larger bodies up to
+// MAX_DYNAMIC_COMPRESS_BYTES compress asynchronously on libuv's threadpool so
+// they never stall the JS event loop.
 const COMPRESS_MIN_SIZE = 1024;
+export const SYNC_COMPRESS_MAX_SIZE = 64 * 1024;
 export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
+
+/**
+ * Compress a dynamic SSR body (> 64 KiB, <= 1 MiB) asynchronously on libuv's
+ * threadpool. Returns `body` unchanged when compression does not shrink it.
+ *
+ * @param {Uint8Array} body
+ * @param {'zstd' | 'br' | 'gzip'} chosen
+ * @returns {Promise<Uint8Array>}
+ */
+function compressDynamicAsync(body, chosen) {
+	return new Promise((resolve, reject) => {
+		const cb = (/** @type {Error | null} */ err, /** @type {Buffer} */ out) => {
+			if (err) reject(err);
+			else resolve(out.byteLength < body.byteLength ? out : body);
+		};
+		if (chosen === 'zstd' && zstdCompress !== null) {
+			if (ZSTD_OPTIONS !== undefined) zstdCompress(body, ZSTD_OPTIONS, cb);
+			else zstdCompress(body, cb);
+		} else if (chosen === 'br') {
+			brotliCompress(body, BR_ASYNC_OPTIONS, cb);
+		} else {
+			gzip(body, GZ_ASYNC_OPTIONS, cb);
+		}
+	});
+}
 
 // BREACH defense: dynamic compression of credentialed responses turns the
 // response length into a side channel that leaks any secret reflected
@@ -706,9 +738,15 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				method,
 				headers,
 				body,
-				signal: state.signal,
 				// @ts-expect-error
 				duplex: 'half'
+			});
+			Object.defineProperty(request, 'signal', {
+				configurable: true,
+				enumerable: true,
+				get() {
+					return state.getSignal();
+				}
 			});
 		} catch {
 			let close = answerBody(state);
@@ -826,7 +864,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			const release = () => { if (holds) { holds = false; ssrHeld--; } };
 			/** @type {(() => void) | null} */
 			let depart = null;
-			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signal?.aborted) {
+			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signalAborted) {
 				const renders = ssrInflight.get(dedupKey);
 				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
 					// Leader: register the entry before any await so waiters attach to it
@@ -877,16 +915,21 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					return;
 				}
 
-				// A never-ending SSE stream (see isDedupBufferable) must not be
-				// buffered: arrayBuffer() on it would await forever. Other bodies
-				// are read only up to the cap, and only while their reads are
-				// ready within the current turn; a body that passes the cap, or
-				// whose next read waits, streams on from where the read stopped.
-				// Reading the whole body first and asking afterwards would hold
-				// every large uncredentialed response in memory in full, per
-				// request, which is what the cap exists to prevent; a declared
-				// length past the cap streams at once.
-				if (!response.body || !isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
+				// Reject invalid Fetch Response metadata before sharing or writing
+				// without paying for a wrapper `new Response(...)` allocation.
+				if (response.body && !response.body.locked && isDedupBufferable(response) && !declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
+					try {
+						validateResponseWithBody(response);
+					} catch (err) {
+						response.body.cancel().catch(() => {});
+						throw err;
+					}
+				}
+				// Skip buffering altogether for non-shareable answers (e.g. private,
+				// Set-Cookie, non-200) and never-ending streams (SSE), avoiding
+				// double ReadableStream construction and body copying on the hot path.
+				if (!response.body || response.body.locked || !responseMayBeShared(response) ||
+					!isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
 					note(false);
 					settle(null);
 					release();
@@ -913,30 +956,33 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					if (!read.complete) read.stream.cancel().catch(() => {});
 					return;
 				}
-				const init = { status: response.status, statusText: response.statusText, headers: response.headers };
-				let own;
-				try {
-					own = new Response(read.complete ? streamOwnedBytes(read.bytes) : read.stream, init);
-				} catch (err) {
-					if (!read.complete) read.stream.cancel().catch(() => {});
-					throw err;
+				if (read.complete) {
+					validateResponseWithBody(response);
+					const shareable = responseMayBeShared(response);
+					note(shareable);
+					// A server that is stopping aborts every request signal without
+					// a disconnect: such an answer is not handed on either.
+					// Pass pre-read bytes directly to writeResponse without wrapping
+					// in a second ReadableStream or new Response.
+					const shared = shareable && !state.signalAborted
+						? { response, body: read.bytes, headerTuples: null } : null;
+					settle(shared);
+					release();
+					await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId, shared, shared === null ? read.bytes : null);
+				} else {
+					const init = { status: response.status, statusText: response.statusText, headers: response.headers };
+					let own;
+					try {
+						own = new Response(read.stream, init);
+					} catch (err) {
+						read.stream.cancel().catch(() => {});
+						throw err;
+					}
+					note(false);
+					settle(null);
+					release();
+					await writeResponse(res, own, state, respAcceptEncoding, headOnly, url, requestId);
 				}
-				// Only a whole body whose response declares itself public is
-				// shared (responseMayBeShared): a missing Cookie says nothing
-				// about whether the answer was authorized for this caller alone.
-				// The headers are read after the body, which is when they are
-				// copied for the waiters.
-				const shareable = read.complete && responseMayBeShared(response);
-				note(shareable);
-				// A server that is stopping aborts every request signal without
-				// a disconnect: such an answer is not handed on either.
-				// Headers and bytes are owned by this render. Waiters negotiate
-				// independently but share each coding, including a failed size win.
-				const shared = shareable && read.complete && !state.signal?.aborted
-					? { response: own, body: read.bytes } : null;
-				settle(shared);
-				release();
-				await writeResponse(res, own, state, respAcceptEncoding, headOnly, url, requestId, shared);
 			} catch (err) {
 				// A render that failed before its answer was judged is no public
 				// answer: waiting for its key would only cost a second render.
@@ -986,6 +1032,23 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 }
 
 /**
+ * Validate Fetch Response status and statusText for responses that carry a
+ * non-null body, matching `new Response(body, init)` without allocating a
+ * wrapper Response.
+ *
+ * @param {Response} response
+ */
+function validateResponseWithBody(response) {
+	const status = response.status;
+	if (!Number.isInteger(status) || status < 200 || status > 599 || status === 204 || status === 205 || status === 304) {
+		throw new TypeError('Response with a body cannot have status ' + status);
+	}
+	if (typeof response.statusText === 'string' && /[^\t \x21-\x7e\x80-\xff]/.test(response.statusText)) {
+		throw new TypeError('Invalid response statusText');
+	}
+}
+
+/**
  * Weaken a strong ETag (`"..."` -> `W/"..."`) when dynamic content-coding
  * transforms the representation bytes (RFC 9110 8.8.3.3). Already-weak tags
  * (`W/"..."`) and non-quoted values are preserved unchanged.
@@ -999,6 +1062,86 @@ export function weakenStrongEtag(value) {
 }
 
 /**
+ * Whether a Vary header value already names `Accept-Encoding` or `*`.
+ * @param {string} value
+ * @returns {boolean}
+ */
+export function varyIncludesAcceptEncoding(value) {
+	if (!value) return false;
+	const parts = value.split(',');
+	for (let i = 0; i < parts.length; i++) {
+		const token = parts[i].trim().toLowerCase();
+		if (token === 'accept-encoding' || token === '*') return true;
+	}
+	return false;
+}
+
+/**
+ * Pre-extract normalized response headers once for a shared SSR render so
+ * every waiter replays tuples without re-iterating `Response.headers` or
+ * re-encoding header bytes.
+ * @param {Response} response
+ */
+function extractResponseHeaders(response) {
+	const status = String(response.status);
+	/** @type {Array<[string, Buffer | string]>} */
+	const entries = [];
+	let hasContentTypeOptions = false;
+	let length = null;
+	let coded = false;
+	let etagIndex = -1;
+	let etagWeakened = null;
+	let varyIndex = -1;
+	let varyHasAcceptEncoding = false;
+	let varyWithAcceptEncoding = null;
+	const nominated = responseConnectionHeaders(response.headers);
+	for (const [key, value] of response.headers) {
+		if (key === 'content-length') {
+			if (nominated === null || !nominated.has(key)) length = value;
+			continue;
+		}
+		if (key === 'transfer-encoding') coded = true;
+		if (key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
+		if (key === 'x-content-type-options') hasContentTypeOptions = true;
+		const encoded = responseHeaderBytes(value);
+		if (key === 'etag') {
+			etagIndex = entries.length;
+			const weak = weakenStrongEtag(value);
+			etagWeakened = weak === value ? encoded : responseHeaderBytes(weak);
+		} else if (key === 'vary') {
+			varyIndex = entries.length;
+			varyHasAcceptEncoding = varyIncludesAcceptEncoding(value);
+			if (!varyHasAcceptEncoding) {
+				const merged = value.trim() ? value + ', Accept-Encoding' : 'Accept-Encoding';
+				varyWithAcceptEncoding = responseHeaderBytes(merged);
+			}
+		}
+		entries.push([key, encoded]);
+	}
+	if (!hasContentTypeOptions) {
+		entries.push(['x-content-type-options', 'nosniff']);
+	}
+	/** @type {Array<Buffer | string>} */
+	const setCookies = [];
+	if (!nominated?.has('set-cookie')) {
+		for (const cookie of response.headers.getSetCookie()) {
+			setCookies.push(responseHeaderBytes(cookie));
+		}
+	}
+	return {
+		status,
+		entries,
+		etagIndex,
+		etagWeakened,
+		varyIndex,
+		varyHasAcceptEncoding,
+		varyWithAcceptEncoding,
+		setCookies,
+		contentLength: coded ? null : length
+	};
+}
+
+/**
  * Write response headers inside a cork. Injects a default
  * `x-content-type-options: nosniff` if the response did not already set
  * one - the header is safe in every legitimate scenario (it tells the
@@ -1009,27 +1152,48 @@ export function weakenStrongEtag(value) {
  * just include their own header on the Response - the default-fill
  * only fires when the response is silent on the matter.
  *
- * Other header defaults (Referrer-Policy, X-Frame-Options, CSP) are
- * intentionally NOT defaulted here. CSP needs app-specific care for
- * inline-hydration / iframe shapes; X-Frame-Options breaks legitimate
- * embeds; Referrer-Policy choices vary by app. Those are app-level
- * decisions and the right tier is `hooks.server.js`.
- *
- * The Response's own Content-Length is never written here: uWS writes the
- * framing. It is returned instead, when it is an end-to-end field, for the
- * body to be framed by (see framedLength). A Response that also carries
- * Transfer-Encoding returns none: that field overrides a length (RFC 9112
- * 6.3), so its body is sent chunked.
+ * When `addVaryAcceptEncoding` is true, deduplicates `Vary: Accept-Encoding`
+ * against any existing `Vary` header on the response (including `*` and
+ * case-insensitive matches) rather than emitting a duplicate header line.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {Response} response
  * @param {boolean} [weakenEtag] - weaken strong ETags when dynamic
  *   content-coding is applied (RFC 9110 8.8.3.3)
+ * @param {boolean} [addVaryAcceptEncoding] - ensure `Vary` covers `Accept-Encoding`
+ * @param {SharedResponse | null} [shared] - optional shared render with cached header tuples
  * @returns {string | null}
  */
-function writeHeaders(res, response, weakenEtag = false) {
+function writeHeaders(res, response, weakenEtag = false, addVaryAcceptEncoding = false, shared = null) {
+	if (shared !== null) {
+		let h = shared.headerTuples;
+		if (!h) {
+			h = extractResponseHeaders(response);
+			shared.headerTuples = h;
+		}
+		res.writeStatus(h.status);
+		const entries = h.entries;
+		for (let i = 0; i < entries.length; i++) {
+			const [key, val] = entries[i];
+			if (weakenEtag && i === h.etagIndex) {
+				res.writeHeader(key, /** @type {any} */ (h.etagWeakened));
+			} else if (addVaryAcceptEncoding && i === h.varyIndex && !h.varyHasAcceptEncoding) {
+				res.writeHeader(key, /** @type {any} */ (h.varyWithAcceptEncoding));
+			} else {
+				res.writeHeader(key, val);
+			}
+		}
+		if (addVaryAcceptEncoding && h.varyIndex === -1) {
+			res.writeHeader('vary', 'Accept-Encoding');
+		}
+		for (let i = 0; i < h.setCookies.length; i++) {
+			res.writeHeader('set-cookie', h.setCookies[i]);
+		}
+		return h.contentLength;
+	}
 	res.writeStatus(String(response.status));
 	let hasContentTypeOptions = false;
+	let hasVary = false;
 	let length = null;
 	let coded = false;
 	const nominated = responseConnectionHeaders(response.headers);
@@ -1041,11 +1205,20 @@ function writeHeaders(res, response, weakenEtag = false) {
 		if (key === 'transfer-encoding') coded = true;
 		if (key === 'set-cookie' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		const outValue = weakenEtag && key === 'etag' ? weakenStrongEtag(value) : value;
+		let outValue = weakenEtag && key === 'etag' ? weakenStrongEtag(value) : value;
+		if (key === 'vary') {
+			hasVary = true;
+			if (addVaryAcceptEncoding && !varyIncludesAcceptEncoding(outValue)) {
+				outValue = outValue.trim() ? outValue + ', Accept-Encoding' : 'Accept-Encoding';
+			}
+		}
 		res.writeHeader(key, responseHeaderBytes(outValue));
 	}
 	if (!hasContentTypeOptions) {
 		res.writeHeader('x-content-type-options', 'nosniff');
+	}
+	if (addVaryAcceptEncoding && !hasVary) {
+		res.writeHeader('vary', 'Accept-Encoding');
 	}
 	for (const cookie of nominated?.has('set-cookie') ? [] : response.headers.getSetCookie()) {
 		res.writeHeader('set-cookie', responseHeaderBytes(cookie));
@@ -1068,15 +1241,16 @@ const SSR_BACKPRESSURE_THRESHOLD = 64 * 1024;
  * @param {Response} response
  * @param {Uint8Array} body
  * @param {string} encoding
+ * @param {SharedResponse | null} [shared]
  * @returns {boolean} whether the whole body went out
  */
-function startBoundedBody(res, response, body, encoding) {
+function startBoundedBody(res, response, body, encoding, shared = null) {
 	let finished = false;
 	res.cork(() => {
-		writeHeaders(res, response, encoding !== '');
+		const isEncoded = encoding !== '';
+		writeHeaders(res, response, isEncoded, isEncoded, shared);
 		if (encoding) {
 			res.writeHeader('content-encoding', encoding);
-			res.writeHeader('vary', 'Accept-Encoding');
 		}
 		finished = res.tryEnd(body, body.byteLength)[1];
 	});
@@ -1431,13 +1605,15 @@ function closeAtCheckPhase(res, state) {
  * @param {string} [target] the request target and
  * @param {string} [requestId] the request id, for a length mismatch report
  * @param {SharedResponse | null} [shared] complete GET render owned by the dedup entry
+ * @param {Uint8Array | null} [bufferedBody] pre-read complete body when not shared
  */
-export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '', shared = null) {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '', shared = null, bufferedBody = null) {
 	assertResponseStatus(response.status);
+	const preRead = shared ? shared.body : bufferedBody;
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
 	// counts - is endBodyless's rule.
-	if (!response.body) {
+	if (preRead === null && !response.body) {
 		if (state.aborted) return;
 		const cl = responseContentLength(response.headers);
 		let close = state.body ? state.body.answer(bodylessCanClose(response.status, cl)) : false;
@@ -1453,7 +1629,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		return;
 	}
 
-	if (response.body.locked) {
+	if (preRead === null && response.body.locked) {
 		if (state.aborted) return;
 		let close = answerBody(state);
 		if (close !== false) {
@@ -1488,10 +1664,10 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const cl = responseContentLength(response.headers);
 		state.responseStarted = true;
 		res.cork(() => {
-			writeHeaders(res, response);
+			writeHeaders(res, response, false, false, shared);
 			endBodyless(res, response.status, cl, true);
 		});
-		response.body.cancel().catch(() => {});
+		if (preRead === null) response.body.cancel().catch(() => {});
 		return;
 	}
 
@@ -1499,11 +1675,11 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	// here only with a status changed after construction. Written as is, the
 	// body would be read by the client as the start of the next response.
 	if (response.status === 204 || response.status === 205 || response.status === 304) {
-		response.body.cancel().catch(() => {});
+		if (preRead === null) response.body.cancel().catch(() => {});
 		throw new TypeError('Response with status ' + response.status + ' cannot have a body');
 	}
 
-	const reader = shared ? null : response.body.getReader();
+	const reader = preRead !== null ? null : response.body.getReader();
 	const cancel = reader ? () => { reader.cancel().catch(() => {}); } : null;
 	state.cancelResponse = cancel;
 	let streaming = false;
@@ -1514,7 +1690,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	const allowance = { spent: false };
 	try {
 		// Read first chunk - if it's also the last, write headers + body in one cork
-		const first = reader ? await reader.read() : { done: false, value: shared.body };
+		const first = reader ? await reader.read() : { done: false, value: preRead };
 		if (first.done || state.aborted) {
 			if (!state.aborted) {
 				let close = answerBody(state);
@@ -1591,17 +1767,38 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 						// refusal, and `gzip;q=1, br;q=0.5` prefers gzip.
 						const chosen = negotiateEncoding(acceptEncoding, true, true, zstdCompressSync !== null);
 						if (chosen !== '') {
+							/** @type {Uint8Array | Promise<Uint8Array> | undefined} */
 							let compressed = shared?.[chosen];
 							if (compressed === undefined) {
-								compressed = chosen === 'zstd' && zstdCompressSync !== null
-									? zstdCompressSync(body, ZSTD_OPTIONS)
-									: chosen === 'br'
-										? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-										: gzipSync(body, { level: 6 });
-								if (shared) shared[chosen] = compressed.byteLength < body.byteLength ? compressed : body;
+								if (body.byteLength <= SYNC_COMPRESS_MAX_SIZE) {
+									const out = chosen === 'zstd' && zstdCompressSync !== null
+										? zstdCompressSync(body, ZSTD_OPTIONS)
+										: chosen === 'br'
+											? brotliCompressSync(body, BR_SYNC_OPTIONS)
+											: gzipSync(body, GZ_SYNC_OPTIONS);
+									compressed = out.byteLength < body.byteLength ? out : body;
+									if (shared) shared[chosen] = compressed;
+								} else {
+									const pendingCompress = compressDynamicAsync(body, chosen).then(
+										(result) => {
+											if (shared) shared[chosen] = result;
+											return result;
+										},
+										(err) => {
+											if (shared && shared[chosen] === pendingCompress) delete shared[chosen];
+											throw err;
+										}
+									);
+									if (shared) shared[chosen] = pendingCompress;
+									compressed = await pendingCompress;
+									if (state.aborted) return;
+								}
+							} else if (typeof /** @type {any} */ (compressed).then === 'function') {
+								compressed = await compressed;
+								if (state.aborted) return;
 							}
-							if (compressed.byteLength < body.byteLength) {
-								body = compressed;
+							if (/** @type {Uint8Array} */ (compressed).byteLength < body.byteLength) {
+								body = /** @type {Uint8Array} */ (compressed);
 								encoding = chosen;
 							}
 						}
@@ -1617,10 +1814,10 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				let opened = true;
 				if (close !== false || body.byteLength <= SSR_BACKPRESSURE_THRESHOLD) {
 					res.cork(() => {
-						const length = writeHeaders(res, response, encoding !== '');
+						const isEncoded = encoding !== '';
+						const length = writeHeaders(res, response, isEncoded, isEncoded, shared);
 						if (encoding) {
 							res.writeHeader('content-encoding', encoding);
-							res.writeHeader('vary', 'Accept-Encoding');
 						} else if (length !== null) {
 							const declared = framedLength(response.status, length);
 							if (declared !== null && declared !== body.byteLength) {
@@ -1633,10 +1830,10 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 					});
 				} else if (!encoding && declaresOtherLength(response, body)) {
 					res.cork(() => {
-						framed = new FramedBody(res, /** @type {number} */ (framedLength(response.status, writeHeaders(res, response))), state, target, requestId);
+						framed = new FramedBody(res, /** @type {number} */ (framedLength(response.status, writeHeaders(res, response, false, false, shared))), state, target, requestId);
 						opened = framed.push(body, true);
 					});
-				} else if (!startBoundedBody(res, response, body, encoding) && !state.aborted) {
+				} else if (!startBoundedBody(res, response, body, encoding, shared) && !state.aborted) {
 					await endBoundedBody(res, body, state);
 				}
 				if (framed !== null) {

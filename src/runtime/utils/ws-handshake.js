@@ -15,6 +15,8 @@
 // the client to retry with. Letter case is folded and whitespace trimmed in
 // ASCII only, as the native runtime does.
 
+import { collectRequestHeaders } from './request-headers.js';
+
 /**
  * A Sec-WebSocket-Key is the base64 of exactly 16 octets: 22 significant
  * characters and `==`. The 22nd carries only two bits of the last octet, so
@@ -77,8 +79,8 @@ function listsUpgrade(value) {
 }
 
 /**
- * Read the handshake headers off a uWS request. One walk of the header list,
- * because a repeated line is what a lookup cannot see.
+ * Read the handshake headers off a uWS request in one walk of the header list,
+ * with zero extra `req.getHeader()` crossings and zero header-map allocation.
  *
  * @param {any} req
  * @returns {HandshakeLines}
@@ -88,17 +90,43 @@ export function readUwsHandshake(req) {
 	let keys = 0;
 	let versions = 0;
 	let connectionUpgrade = false;
+	let upgrade = '';
+	let key = '';
+	let version = '';
 	req.forEach((/** @type {string} */ name, /** @type {string} */ value) => {
-		if (name === 'upgrade') upgrades++;
-		else if (name === 'sec-websocket-key') keys++;
-		else if (name === 'sec-websocket-version') versions++;
+		if (name === 'upgrade') { if (upgrades++ === 0) upgrade = value; }
+		else if (name === 'sec-websocket-key') { if (keys++ === 0) key = value; }
+		else if (name === 'sec-websocket-version') { if (versions++ === 0) version = value; }
+		else if (name === 'connection' && !connectionUpgrade) connectionUpgrade = listsUpgrade(value);
+	});
+	return { upgrades, keys, versions, connectionUpgrade, upgrade, key, version };
+}
+
+/**
+ * Collect both the normalized request header map (including framing/duplicate
+ * detection) and RFC 6455 handshake line counts in a SINGLE `req.forEach` walk.
+ *
+ * @param {any} req
+ * @param {Record<string, string>} headers - filled in place
+ * @returns {{ handshake: HandshakeLines, ambiguousHeader: string | null }}
+ */
+export function readUwsUpgradeRequest(req, headers) {
+	let upgrades = 0;
+	let keys = 0;
+	let versions = 0;
+	let connectionUpgrade = false;
+	let upgrade = '';
+	let key = '';
+	let version = '';
+	const ambiguousHeader = collectRequestHeaders(req, headers, (name, value) => {
+		if (name === 'upgrade') { if (upgrades++ === 0) upgrade = value; }
+		else if (name === 'sec-websocket-key') { if (keys++ === 0) key = value; }
+		else if (name === 'sec-websocket-version') { if (versions++ === 0) version = value; }
 		else if (name === 'connection' && !connectionUpgrade) connectionUpgrade = listsUpgrade(value);
 	});
 	return {
-		upgrades, keys, versions, connectionUpgrade,
-		upgrade: req.getHeader('upgrade'),
-		key: req.getHeader('sec-websocket-key'),
-		version: req.getHeader('sec-websocket-version')
+		handshake: { upgrades, keys, versions, connectionUpgrade, upgrade, key, version },
+		ambiguousHeader
 	};
 }
 

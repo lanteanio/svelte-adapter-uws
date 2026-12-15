@@ -2,7 +2,7 @@
 import { counters, staticCache } from './state.js';
 import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequest, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
-import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
+import { acquireState, releaseState, registerRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
 import { handleSSR } from './ssr.js';
@@ -102,14 +102,16 @@ export function handleRequest(res, req) {
 		const checkDates = STATIC_LAST_MODIFIED && staticFile.lastModifiedMs !== undefined;
 		const ifUnmodifiedSince = checkDates ? req.getHeader('if-unmodified-since') : '';
 		const ifModifiedSince = checkDates ? req.getHeader('if-modified-since') : '';
+		const range = req.getHeader('range');
+		const ifRange = range !== '' ? req.getHeader('if-range') : '';
 		if (!tracingEnabled) {
 			return serveStatic(
 				res, staticFile,
 				req.getHeader('accept-encoding'),
 				req.getHeader('if-none-match'),
 				method === 'head',
-				req.getHeader('range'),
-				req.getHeader('if-range'),
+				range,
+				ifRange,
 				req.getHeader('if-match'),
 				ifUnmodifiedSince,
 				ifModifiedSince
@@ -124,8 +126,8 @@ export function handleRequest(res, req) {
 			req.getHeader('accept-encoding'),
 			req.getHeader('if-none-match'),
 			method === 'head',
-			req.getHeader('range'),
-			req.getHeader('if-range'),
+			range,
+			ifRange,
 			req.getHeader('if-match'),
 			ifUnmodifiedSince,
 			ifModifiedSince
@@ -306,23 +308,22 @@ export function handleRequest(res, req) {
 	const { direct: directAddress, effective: remoteAddress } = resolveTransportAddress(res);
 
 	// Set onAborted BEFORE any async work (mandatory uWS pattern).
-	// readBody reads the state flag directly; the controller is the one the
-	// application's `request.signal` comes from, aborted here when the client
-	// goes away before its request body has arrived in full. A form action
-	// that has its data can finish even if the response goes unread.
+	// readBody reads the state flag directly; the pooled state lazily allocates
+	// an AbortController only if the app inspects `request.signal`, and aborts
+	// when the client goes away before its request body has arrived in full or
+	// when shutdown drains active requests.
 	const state = acquireState();
-	const controller = openRequestSignal();
-	state.signal = controller.signal;
+	registerRequestSignal(state);
 	onHttpAborted(res, () => {
 		state.aborted = true;
 		state.body?.fail();
 		state.cancelResponse?.();
-		if (!state.bodyReceived) controller.abort();
+		if (!state.bodyReceived) state.abort();
 	});
 
 	// === ASYNC PHASE: SSR ===
 	counters.inFlightCount++;
-	const done = () => { closeRequestSignal(controller); releaseState(state); requestDone(); };
+	const done = () => { closeRequestSignal(state); releaseState(state); requestDone(); };
 	const escaped = (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done);
 	handleSSR(res, METHOD, url, headers, remoteAddress, state, directAddress).then(done, escaped);
 }

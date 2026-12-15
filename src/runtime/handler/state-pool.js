@@ -2,13 +2,63 @@ import { statePool, requestSignals } from './state.js';
 
 const STATE_POOL_MAX = 256;
 
-export function acquireState() {
-	const s = statePool.pop();
-	if (s) { s.aborted = false; s.responseStarted = false; s.closedByServer = false; s.bodyReceived = false; return s; }
-	return { aborted: false, responseStarted: false, closedByServer: false, bodyReceived: false, body: null, cancelResponse: null, signal: null };
+/**
+ * Abort a pooled request state's lazy signal without forcing an
+ * AbortController allocation when the app never inspected `request.signal`.
+ * @this {any}
+ * @param {any} [reason]
+ */
+function abortPooledState(reason) {
+	if (this.signalAborted) return;
+	this.signalAborted = true;
+	this.abortReason = reason;
+	if (this.controller !== null) this.controller.abort(reason);
 }
 
-/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: AbortSignal | null }} s */
+/**
+ * Lazily materialize the AbortController/AbortSignal on first `request.signal`
+ * access so SSR requests that never read `request.signal` pay zero allocation.
+ * @this {any}
+ * @returns {AbortSignal}
+ */
+function getPooledSignal() {
+	if (this.controller === null) {
+		const controller = new AbortController();
+		if (this.signalAborted) controller.abort(this.abortReason);
+		this.controller = controller;
+		this.signal = controller.signal;
+	}
+	return this.controller.signal;
+}
+
+export function acquireState() {
+	const s = statePool.pop();
+	if (s) {
+		s.aborted = false;
+		s.responseStarted = false;
+		s.closedByServer = false;
+		s.bodyReceived = false;
+		s.signalAborted = false;
+		s.abortReason = undefined;
+		return s;
+	}
+	return {
+		aborted: false,
+		responseStarted: false,
+		closedByServer: false,
+		bodyReceived: false,
+		body: null,
+		cancelResponse: null,
+		signal: null,
+		controller: null,
+		signalAborted: false,
+		abortReason: undefined,
+		abort: abortPooledState,
+		getSignal: getPooledSignal
+	};
+}
+
+/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: AbortSignal | null, controller?: AbortController | null, signalAborted?: boolean, abortReason?: any }} s */
 export function releaseState(s) {
 	// The signal and the body stream belong to the request that just finished;
 	// a pooled state must not keep either reachable. The body is detached
@@ -16,6 +66,9 @@ export function releaseState(s) {
 	s.body?.release();
 	s.body = null;
 	s.signal = null;
+	s.controller = null;
+	s.signalAborted = false;
+	s.abortReason = undefined;
 	s.cancelResponse = null;
 	if (statePool.length < STATE_POOL_MAX) statePool.push(s);
 }
@@ -33,7 +86,12 @@ export function openRequestSignal() {
 	return controller;
 }
 
-/** @param {AbortController} controller */
+/** @param {{ abort: (reason?: any) => void }} controller */
+export function registerRequestSignal(controller) {
+	requestSignals.add(controller);
+}
+
+/** @param {{ abort: (reason?: any) => void }} controller */
 export function closeRequestSignal(controller) {
 	requestSignals.delete(controller);
 }

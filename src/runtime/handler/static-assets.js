@@ -36,12 +36,55 @@ const VARY_ON = 'Accept-Encoding';
 
 const NON_ASCII = /[^\x00-\x7f]/;
 
+/** Per-file RAM ceiling for in-memory static caching (4 MiB). Larger assets stream from disk. */
+export const MAX_STATIC_MEMORY_FILE_BYTES = 4 * 1024 * 1024;
+
+/** Total RAM ceiling for in-memory static caching per worker (64 MiB). Overflow assets stream from disk. */
+export const MAX_STATIC_MEMORY_TOTAL_BYTES = 64 * 1024 * 1024;
+
+let cachedMemoryBytes = 0;
+
+/** Current bytes held in the in-memory static cache. */
+export function staticMemoryBytes() {
+	return cachedMemoryBytes;
+}
+
+/** Reset the tracked in-memory static byte counter (for isolated tests). */
+export function resetStaticMemoryBudget() {
+	cachedMemoryBytes = 0;
+}
+
+/**
+ * Compute a SHA-256 base64url digest of a file on disk using a fixed 64 KiB
+ * scratch buffer so large disk-backed assets never ingest into heap RAM.
+ * @param {string} filePath
+ * @returns {string}
+ */
+function hashFileSync(filePath) {
+	const hash = createHash('sha256');
+	const scratch = Buffer.allocUnsafe(65536);
+	const fd = fs.openSync(filePath, 'r');
+	try {
+		for (;;) {
+			const n = fs.readSync(fd, scratch, 0, scratch.length, null);
+			if (n === 0) break;
+			hash.update(n === scratch.length ? scratch : scratch.subarray(0, n));
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return hash.digest('base64url');
+}
+
 /**
  * A cached asset. Beyond the identity representation, an entry carries each
  * available content-coding's own validator, response headers and the subset of
  * those headers a 304 repeats, all resolved at index time so the request path
- * only has to pick one of them.
+ * only has to pick one of them. Assets that exceed the per-file or total RAM
+ * budget leave `buffer` null and stream from `filePath` on demand.
  * @typedef {StaticEntry & {
+ *   byteLength: number,
+ *   filePath?: string,
  *   hasPercentInName?: boolean,
  *   lastModifiedMs?: number,
  *   lastModified?: string,
@@ -55,7 +98,13 @@ const NON_ASCII = /[^\x00-\x7f]/;
  *   brRevalidationHeaders?: [string, string][],
  *   gzRevalidationHeaders?: [string, string][],
  *   zstRevalidationHeaders?: [string, string][],
- *   zstBuffer?: Buffer
+ *   brFilePath?: string,
+ *   brByteLength?: number,
+ *   gzFilePath?: string,
+ *   gzByteLength?: number,
+ *   zstBuffer?: Buffer,
+ *   zstFilePath?: string,
+ *   zstByteLength?: number
  * }} NegotiatedStaticEntry
  */
 
@@ -338,8 +387,12 @@ function cacheCleanPath(name, entry, directory) {
  *   overridden.
  * @param {{ pattern: string, cacheControl: string }[] | null} [staticCacheControl]
  *   prevalidated path-specific cache policies, resolved once per file.
+ * @param {{ maxFileBytes?: number, maxTotalBytes?: number } | null} [memoryLimits]
+ *   optional per-file and total RAM ceilings (defaults: 4 MiB / 64 MiB).
  */
-export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
+export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null, memoryLimits = null) {
+	const maxFileBytes = memoryLimits?.maxFileBytes ?? MAX_STATIC_MEMORY_FILE_BYTES;
+	const maxTotalBytes = memoryLimits?.maxTotalBytes ?? MAX_STATIC_MEMORY_TOTAL_BYTES;
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
@@ -350,7 +403,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
-		const buffer = fs.readFileSync(resolvedPath);
+		const fitsMemory = stat.size <= maxFileBytes && cachedMemoryBytes + stat.size <= maxTotalBytes;
+		/** @type {Buffer | null} */
+		const buffer = fitsMemory ? fs.readFileSync(resolvedPath) : null;
+		const byteLength = buffer !== null ? buffer.byteLength : stat.size;
+		if (buffer !== null) cachedMemoryBytes += buffer.byteLength;
 
 		/** @type {[string, string][]} */
 		const headers = [
@@ -364,8 +421,10 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
-			// Hash the indexed bytes once.
-			etag = '"' + createHash('sha256').update(buffer).digest('base64url') + '"';
+			// Hash the indexed bytes once (streaming in 64 KiB chunks when disk-backed).
+			etag = '"' + (buffer !== null
+				? createHash('sha256').update(buffer).digest('base64url')
+				: hashFileSync(resolvedPath)) + '"';
 			// A future or pre-1900 file time cannot supply an HTTP date. Keep
 			// the ETag, but omit Last-Modified and ignore date preconditions.
 			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
@@ -387,39 +446,83 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 
 		const merged = mergeStaticHeaders(headers, staticHeaders);
 		/** @type {NegotiatedStaticEntry} */
-		const entry = { buffer, contentType, etag, hasPercentInName: urlPath.includes('%'), lastModifiedMs, lastModified, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
+		const entry = {
+			buffer,
+			byteLength,
+			filePath: buffer === null ? resolvedPath : undefined,
+			contentType,
+			etag,
+			hasPercentInName: urlPath.includes('%'),
+			lastModifiedMs,
+			lastModified,
+			headers: merged,
+			revalidationHeaders: revalidationHeaders(merged)
+		};
 
 		if (PRECOMPRESS) {
 			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
 			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
 			const zstPath = resolveConfinedFile(absPath + '.zst', rootReal);
 			if (brPath !== null) {
-				const brBuf = fs.readFileSync(brPath);
-				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
+				const brSize = fs.statSync(brPath).size;
+				if (brSize < byteLength) {
+					if (brSize <= maxFileBytes && cachedMemoryBytes + brSize <= maxTotalBytes) {
+						const brBuf = fs.readFileSync(brPath);
+						if (brBuf.byteLength < byteLength) {
+							entry.brBuffer = brBuf;
+							cachedMemoryBytes += brBuf.byteLength;
+						}
+					} else {
+						entry.brFilePath = brPath;
+						entry.brByteLength = brSize;
+					}
+				}
 			}
 			if (gzPath !== null) {
-				const gzBuf = fs.readFileSync(gzPath);
-				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
+				const gzSize = fs.statSync(gzPath).size;
+				if (gzSize < byteLength) {
+					if (gzSize <= maxFileBytes && cachedMemoryBytes + gzSize <= maxTotalBytes) {
+						const gzBuf = fs.readFileSync(gzPath);
+						if (gzBuf.byteLength < byteLength) {
+							entry.gzBuffer = gzBuf;
+							cachedMemoryBytes += gzBuf.byteLength;
+						}
+					} else {
+						entry.gzFilePath = gzPath;
+						entry.gzByteLength = gzSize;
+					}
+				}
 			}
 			if (zstPath !== null) {
-				const zstBuf = fs.readFileSync(zstPath);
-				if (zstBuf.byteLength < buffer.byteLength) entry.zstBuffer = zstBuf;
+				const zstSize = fs.statSync(zstPath).size;
+				if (zstSize < byteLength) {
+					if (zstSize <= maxFileBytes && cachedMemoryBytes + zstSize <= maxTotalBytes) {
+						const zstBuf = fs.readFileSync(zstPath);
+						if (zstBuf.byteLength < byteLength) {
+							entry.zstBuffer = zstBuf;
+							cachedMemoryBytes += zstBuf.byteLength;
+						}
+					} else {
+						entry.zstFilePath = zstPath;
+						entry.zstByteLength = zstSize;
+					}
+				}
 			}
 			// Bake each available coding's validator and headers now, beside the
-			// buffer they belong to: serving a coded response then costs the same
-			// single tuple loop identity costs, and a conditional request compares
-			// against a string that already exists.
-			if (entry.brBuffer) {
+			// buffer or disk path they belong to: serving a coded response then
+			// costs the same single tuple loop identity costs, and a conditional
+			// request compares against a string that already exists.
+			if (entry.brBuffer || entry.brFilePath) {
 				entry.brEtag = representationEtag(etag, 'br');
 				entry.brHeaders = variantHeaders(entry.headers, entry.brEtag, 'br');
 				entry.brRevalidationHeaders = revalidationHeaders(entry.brHeaders);
 			}
-			if (entry.gzBuffer) {
+			if (entry.gzBuffer || entry.gzFilePath) {
 				entry.gzEtag = representationEtag(etag, 'gzip');
 				entry.gzHeaders = variantHeaders(entry.headers, entry.gzEtag, 'gzip');
 				entry.gzRevalidationHeaders = revalidationHeaders(entry.gzHeaders);
 			}
-			if (entry.zstBuffer) {
+			if (entry.zstBuffer || entry.zstFilePath) {
 				entry.zstEtag = representationEtag(etag, 'zstd');
 				entry.zstHeaders = variantHeaders(entry.headers, entry.zstEtag, 'zstd');
 				entry.zstRevalidationHeaders = revalidationHeaders(entry.zstHeaders);
@@ -653,6 +756,158 @@ function endStaticBody(res, body) {
 }
 
 /**
+ * Stream a disk-backed static asset (or byte range) in 64 KiB chunks with uWS
+ * backpressure and abort-safe file descriptor cleanup.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {string} status
+ * @param {string} contentType
+ * @param {[string, string][]} headers
+ * @param {string | null} contentRange
+ * @param {string} filePath
+ * @param {number} start
+ * @param {number} end
+ */
+function streamDiskStatic(res, status, contentType, headers, contentRange, filePath, start, end) {
+	const total = end >= start ? end - start + 1 : 0;
+	if (total === 0) {
+		res.cork(() => {
+			res.writeStatus(status);
+			res.writeHeader('content-type', contentType);
+			if (contentRange !== null) res.writeHeader('content-range', contentRange);
+			for (let i = 0; i < headers.length; i++) res.writeHeader(headers[i][0], headers[i][1]);
+			res.end();
+		});
+		return;
+	}
+
+	let aborted = false;
+	let done = false;
+	let ended = false;
+	let headersSent = false;
+	let written = 0;
+	/** @type {Buffer | null} */
+	let pending = null;
+	let pendingStart = 0;
+
+	const stream = fs.createReadStream(filePath, { start, end, highWaterMark: STATIC_BACKPRESSURE_THRESHOLD });
+	onHttpAborted(res, () => {
+		aborted = true;
+		pending = null;
+		stream.destroy();
+	});
+
+	function writeHead() {
+		res.writeStatus(status);
+		res.writeHeader('content-type', contentType);
+		if (contentRange !== null) res.writeHeader('content-range', contentRange);
+		for (let i = 0; i < headers.length; i++) res.writeHeader(headers[i][0], headers[i][1]);
+		headersSent = true;
+	}
+
+	stream.on('data', (chunk) => {
+		if (aborted || done) {
+			stream.destroy();
+			return;
+		}
+		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+		if (buf.byteLength === 0) return;
+		const remaining = total - written;
+		if (remaining <= 0) {
+			done = true;
+			stream.destroy();
+			return;
+		}
+		const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+		let ok = false;
+		let finished = false;
+		res.cork(() => {
+			if (aborted) return;
+			if (!headersSent) writeHead();
+			const pair = res.tryEnd(slice, total);
+			ok = pair[0];
+			finished = pair[1];
+		});
+		if (aborted || finished) {
+			done = true;
+			stream.destroy();
+			return;
+		}
+		if (ok) {
+			written += slice.byteLength;
+			return;
+		}
+		stream.pause();
+		pending = slice;
+		pendingStart = written;
+		res.onWritable((offset) => {
+			if (aborted || done || pending === null) return true;
+			let wOk = false;
+			let wDone = false;
+			res.cork(() => {
+				if (aborted || pending === null) {
+					wOk = true;
+					return;
+				}
+				const delta = offset - pendingStart;
+				const tail = delta > 0 ? pending.subarray(delta) : pending;
+				const pair = res.tryEnd(tail, total);
+				wOk = pair[0];
+				wDone = pair[1];
+			});
+			if (aborted || wDone) {
+				done = true;
+				pending = null;
+				stream.destroy();
+				return true;
+			}
+			if (wOk) {
+				written = pendingStart + pending.byteLength;
+				pending = null;
+				if (ended) {
+					if (written < total && !aborted) res.cork(() => { if (!aborted) res.close(); });
+				} else {
+					stream.resume();
+				}
+				return true;
+			}
+			return false;
+		});
+	});
+
+	stream.on('end', () => {
+		ended = true;
+		if (aborted || done) return;
+		if (!headersSent) {
+			res.cork(() => {
+				if (aborted) return;
+				res.writeStatus('500 Internal Server Error');
+				res.end();
+			});
+			return;
+		}
+		if (pending === null && written < total) {
+			res.cork(() => { if (!aborted) res.close(); });
+		}
+	});
+
+	stream.on('error', () => {
+		if (aborted || done) return;
+		done = true;
+		pending = null;
+		res.cork(() => {
+			if (aborted) return;
+			if (!headersSent) {
+				res.writeStatus('500 Internal Server Error');
+				res.end();
+			} else {
+				res.close();
+			}
+		});
+	});
+}
+
+/**
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {NegotiatedStaticEntry} entry
  * @param {string} acceptEncoding
@@ -678,28 +933,38 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	// coding the client refused with `q=0` is never the one selected.
 	let headers = entry.headers;
 	let revalidation = entry.revalidationHeaders;
+	/** @type {Buffer | null} */
 	let body = entry.buffer;
+	/** @type {string | undefined} */
+	let repFilePath = entry.filePath;
+	let repSize = body !== null ? body.byteLength : entry.byteLength;
 	let repEtag = entry.etag;
 	const encoding = negotiateEncoding(
 		acceptEncoding,
-		entry.brBuffer !== undefined,
-		entry.gzBuffer !== undefined,
-		entry.zstBuffer !== undefined
+		entry.brBuffer !== undefined || entry.brFilePath !== undefined,
+		entry.gzBuffer !== undefined || entry.gzFilePath !== undefined,
+		entry.zstBuffer !== undefined || entry.zstFilePath !== undefined
 	);
 	if (encoding === 'zstd') {
 		headers = /** @type {[string, string][]} */ (entry.zstHeaders);
 		revalidation = /** @type {[string, string][]} */ (entry.zstRevalidationHeaders);
-		body = /** @type {Buffer} */ (entry.zstBuffer);
+		body = entry.zstBuffer ?? null;
+		repFilePath = entry.zstFilePath;
+		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.zstByteLength);
 		repEtag = /** @type {string} */ (entry.zstEtag);
 	} else if (encoding === 'br') {
 		headers = /** @type {[string, string][]} */ (entry.brHeaders);
 		revalidation = /** @type {[string, string][]} */ (entry.brRevalidationHeaders);
-		body = /** @type {Buffer} */ (entry.brBuffer);
+		body = entry.brBuffer ?? null;
+		repFilePath = entry.brFilePath;
+		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.brByteLength);
 		repEtag = /** @type {string} */ (entry.brEtag);
 	} else if (encoding === 'gzip') {
 		headers = /** @type {[string, string][]} */ (entry.gzHeaders);
 		revalidation = /** @type {[string, string][]} */ (entry.gzRevalidationHeaders);
-		body = /** @type {Buffer} */ (entry.gzBuffer);
+		body = entry.gzBuffer ?? null;
+		repFilePath = entry.gzFilePath;
+		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.gzByteLength);
 		repEtag = /** @type {string} */ (entry.gzEtag);
 	}
 
@@ -756,7 +1021,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	/** @type {{ start: number, end: number } | null | false} */
 	let range = false;
 	if (rangeHeader && (!ifRangeHeader || strongMatch(ifRangeHeader, repEtag)) && !rangeHeader.includes(',')) {
-		range = parseRange(rangeHeader, body.byteLength);
+		range = parseRange(rangeHeader, repSize);
 		if (range === null && !repEtag) range = false;
 	}
 
@@ -766,7 +1031,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		// (`bytes=-0`) - so that representation's length is the one to quote.
 		res.cork(() => {
 			res.writeStatus('416 Range Not Satisfiable');
-			res.writeHeader('content-range', `bytes */${body.byteLength}`);
+			res.writeHeader('content-range', `bytes */${repSize}`);
 			res.end();
 		});
 		return;
@@ -778,17 +1043,47 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		// validator and, for a coded one, its content-encoding, so the client can
 		// see which octet sequence these offsets belong to.
 		const { start, end } = range;
+		const sliceLength = end - start + 1;
+		const contentRange = `bytes ${start}-${end}/${repSize}`;
+		if (body === null) {
+			if (headOnly) {
+				res.cork(() => {
+					res.writeStatus('206 Partial Content');
+					res.writeHeader('content-type', entry.contentType);
+					res.writeHeader('content-range', contentRange);
+					for (let i = 0; i < headers.length; i++) res.writeHeader(headers[i][0], headers[i][1]);
+					res.endWithoutBody(sliceLength);
+				});
+				return;
+			}
+			streamDiskStatic(res, '206 Partial Content', entry.contentType, headers, contentRange, /** @type {string} */ (repFilePath), start, end);
+			return;
+		}
 		const slice = body.subarray(start, end + 1);
 		res.cork(() => {
 			res.writeStatus('206 Partial Content');
 			res.writeHeader('content-type', entry.contentType);
-			res.writeHeader('content-range', `bytes ${start}-${end}/${body.byteLength}`);
+			res.writeHeader('content-range', contentRange);
 			for (let i = 0; i < headers.length; i++) {
 				res.writeHeader(headers[i][0], headers[i][1]);
 			}
 			if (headOnly) res.endWithoutBody(slice.byteLength);
 			else endStaticBody(res, slice);
 		});
+		return;
+	}
+
+	if (body === null) {
+		if (headOnly) {
+			res.cork(() => {
+				res.writeStatus('200 OK');
+				res.writeHeader('content-type', entry.contentType);
+				for (let i = 0; i < headers.length; i++) res.writeHeader(headers[i][0], headers[i][1]);
+				res.endWithoutBody(repSize);
+			});
+			return;
+		}
+		streamDiskStatic(res, '200 OK', entry.contentType, headers, null, /** @type {string} */ (repFilePath), 0, repSize - 1);
 		return;
 	}
 

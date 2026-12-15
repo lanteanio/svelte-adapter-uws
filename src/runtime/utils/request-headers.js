@@ -280,16 +280,18 @@ const hasOwn = Object.prototype.hasOwnProperty;
  *
  * @param {import('uWebSockets.js').HttpRequest} req
  * @param {Record<string, string>} headers - filled in place
+ * @param {(key: string, value: string) => void} [onLine] - optional per-line observer
  * @returns {string | null} the header to name in a refusal - one that frames
  *   the body two ways, or the first single-valued header that arrived more than
  *   once - or null when the request has a single reading
  */
-export function collectRequestHeaders(req, headers) {
+export function collectRequestHeaders(req, headers, onLine) {
 	/** @type {string | null} */
 	let ambiguous = null;
 	/** @type {string | null} */
 	let framingRepeat = null;
 	req.forEach((key, value) => {
+		if (onLine !== undefined) onLine(key, value);
 		const previous = headers[key];
 		if (previous === undefined || !hasOwn.call(headers, key)) {
 			headers[key] = value;

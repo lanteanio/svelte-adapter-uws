@@ -40,7 +40,7 @@ import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
 import { trackHttp, onHttpAborted, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
-import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './utils/ws-handshake.js';
+import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake, readUwsUpgradeRequest } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
 import { envelopePrefix, envelopePrefixCacheSize, trimEnvelopePrefixCache } from './handler/envelope-cache.js';
@@ -530,7 +530,7 @@ declareSingleValuedProxyHeaders([protocol_header, host_header, port_header, addr
 
 /**
  * @typedef {{
- *   buffer: Buffer,
+ *   buffer: Buffer | null,
  *   contentType: string,
  *   etag: string,
  *   headers: [string, string][],
@@ -650,7 +650,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 // on public (non-personalized) pages.
 
 /**
- * @typedef {{ response: Response, body: Uint8Array, br?: Uint8Array, gzip?: Uint8Array, zstd?: Uint8Array }} SharedResponse
+ * @typedef {{ response: Response, body: Uint8Array, headerTuples?: any, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array>, zstd?: Uint8Array | Promise<Uint8Array> }} SharedResponse
  */
 
 
@@ -2090,20 +2090,46 @@ if (WS_ENABLED) {
 				return;
 			}
 
-			// The handshake itself, also ahead of every capacity answer: uWS routes
-			// a request here on the key's length alone, and one no one could
-			// complete is refused as what it is rather than answered, or counted, as
-			// load. One walk of the header list, which a repeated line needs. The
-			// handshake's target is part of it (RFC 6455 4.2.1), refused 400 as on
-			// every route. uWS matched this route on the configured path as sent,
-			// so with the path configured in visible ASCII a raw byte or a `#` in
-			// the path meets the catch-all instead, and what this answers for is
-			// the query.
-			const handshakeRefusal = invalidRequestTarget(req.getUrl(), req.getQuery())
-				? 400
-				: webSocketHandshakeRefusal(readUwsHandshake(req));
+			// Single-pass WS upgrade capture: when not under siege, collect both
+			// RFC 6455 handshake line counts and the normalized header map (plus
+			// framing/duplicate checks) in ONE `req.forEach` walk. Under siege,
+			// skip the header map allocation so 503 rejections stay allocation-free.
+			const upgradeUrl = req.getUrl();
+			const upgradeQuery = req.getQuery();
+			const underSiege = postureLevel() === 'siege';
+			/** @type {Record<string, string> | null} */
+			let headers = null;
+			/** @type {string | null} */
+			let ambiguousUpgradeHeader = null;
+			/** @type {import('./utils/ws-handshake.js').HandshakeLines | null} */
+			let handshake = null;
+			let handshakeRefusal = invalidRequestTarget(upgradeUrl, upgradeQuery) ? 400 : null;
+			if (handshakeRefusal === null) {
+				if (underSiege) {
+					handshake = readUwsHandshake(req);
+				} else {
+					headers = {};
+					const parsed = readUwsUpgradeRequest(req, headers);
+					handshake = parsed.handshake;
+					ambiguousUpgradeHeader = parsed.ambiguousHeader;
+				}
+				handshakeRefusal = webSocketHandshakeRefusal(handshake);
+			}
+			const hasFramingAmbiguity = () => ambiguousUpgradeHeader !== null && isFramingHeader(ambiguousUpgradeHeader);
+			const rejectFramingEarly = () => {
+				if (headers !== null) {
+					if (!hasFramingAmbiguity()) return false;
+					mUpgradeRejected?.inc({ reason: 'ambiguous_framing' });
+					traceUpgradeRejection(req, undefined, 'ambiguous_framing');
+					if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 400, 'ambiguous_framing');
+					sendFramingRefusal(res);
+					return true;
+				}
+				return refusedForFraming(res, req);
+			};
+
 			if (handshakeRefusal !== null) {
-				if (refusedForFraming(res, req)) return;
+				if (rejectFramingEarly()) return;
 				mUpgradeRejected?.inc({ reason: 'malformed_handshake' });
 				traceUpgradeRejection(req, undefined, 'malformed_handshake');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), handshakeRefusal, 'malformed_handshake');
@@ -2117,7 +2143,10 @@ if (WS_ENABLED) {
 			// deployment never reads the header for lane purposes and never
 			// branches on the lane, so the main path is unchanged.
 			const cursorLaneEnabled = admission.cursorMaxConcurrent > 0;
-			const isCursor = cursorLaneEnabled && isCursorLaneUpgrade(req.getHeader('sec-websocket-protocol'));
+			const secProtocolRaw = headers !== null
+				? (headers['sec-websocket-protocol'] || '')
+				: (cursorLaneEnabled ? req.getHeader('sec-websocket-protocol') : '');
+			const isCursor = cursorLaneEnabled && isCursorLaneUpgrade(secProtocolRaw);
 
 			// A validated WebSocket handshake always receives a retry response.
 			// Browser navigation is handled by the separate HTTP route. Every
@@ -2142,8 +2171,8 @@ if (WS_ENABLED) {
 			// Siege refuses every NEW upgrade at static-serve cost, even
 			// while the gate has free slots - no slot is acquired, so an
 			// existing connection is never touched.
-			if (postureLevel() === 'siege') {
-				if (refusedForFraming(res, req)) return;
+			if (underSiege) {
+				if (rejectFramingEarly()) return;
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'siege');
@@ -2153,15 +2182,13 @@ if (WS_ENABLED) {
 			}
 
 			// Pre-upgrade soft filter: cap on concurrent upgrades currently
-			// being processed. The cheapest possible rejection - no header
-			// walk, no IP decode, no origin check - so a connection storm
-			// is shed before it consumes per-request CPU. A cursor-lane
-			// upgrade is admitted through its reserved sub-budget so it can
-			// never starve main-WS admission; a saturated cursor lane is real
-			// capacity pressure, so it counts as an over-capacity reject too.
+			// being processed. A cursor-lane upgrade is admitted through its
+			// reserved sub-budget so it can never starve main-WS admission; a
+			// saturated cursor lane is real capacity pressure, so it counts as
+			// an over-capacity reject too.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
-				if (refusedForFraming(res, req)) return;
+				if (rejectFramingEarly()) return;
 				// Count the over-capacity reject (and only this one) so the
 				// posture's rolling reject rate reflects true gate pressure.
 				const reason = recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
@@ -2189,18 +2216,18 @@ if (WS_ENABLED) {
 				}
 				releaseConnectionPermit();
 			}
-			function rejectDeferredOverflow(headers, requestId, clientIp) {
+			function rejectDeferredOverflow(hdrs, requestId, clientIp) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
 				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
-				traceUpgradeRejection(null, headers, 'deferred_overflow');
+				traceUpgradeRejection(null, hdrs, 'deferred_overflow');
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
 			}
 
 			if (!admission.tryAcquireConnection()) {
-				if (refusedForFraming(res, req)) {
+				if (rejectFramingEarly()) {
 					releaseInFlight();
 					return;
 				}
@@ -2215,14 +2242,6 @@ if (WS_ENABLED) {
 			connectionPermitHeld = admission.maxConnections > 0;
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
 
-			// Read everything synchronously - uWS req is stack-allocated.
-			// Repeated lines are merged per header class; a repeated framing /
-			// identity header is refused before the address is even decoded,
-			// which is the cheapest point at which the ambiguity can die. The
-			// in-flight slot acquired above is handed back on the way out.
-			/** @type {Record<string, string>} */
-			const headers = {};
-			const ambiguousUpgradeHeader = collectRequestHeaders(req, headers);
 			if (ambiguousUpgradeHeader !== null) {
 				// Two ways to arrive: the same header twice, or one header whose
 				// value frames the body two ways. A handshake carries no body at
@@ -2314,9 +2333,9 @@ if (WS_ENABLED) {
 				}
 			}
 
-			const secKey = req.getHeader('sec-websocket-key');
-			const secProtocol = req.getHeader('sec-websocket-protocol');
-			const secExtensions = req.getHeader('sec-websocket-extensions');
+			const secKey = /** @type {import('./utils/ws-handshake.js').HandshakeLines} */ (handshake).key;
+			const secProtocol = secProtocolRaw;
+			const secExtensions = /** @type {Record<string, string>} */ (headers)['sec-websocket-extensions'] || '';
 			const upgradeWithConnectionPermit = (userData, carry) => {
 				let permitTransferred = false;
 				if (connectionPermitHeld) {
@@ -2429,8 +2448,7 @@ if (WS_ENABLED) {
 			}
 
 			// - User upgrade handler path (may be async) --
-			const query = req.getQuery();
-			const url = query ? req.getUrl() + '?' + query : req.getUrl();
+			const url = upgradeQuery ? upgradeUrl + '?' + upgradeQuery : upgradeUrl;
 
 			let aborted = false;
 			let responseStarted = false;
