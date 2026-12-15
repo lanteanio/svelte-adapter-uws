@@ -151,13 +151,18 @@ export function createMetricsCollections() {
 		return out;
 	};
 
-	const LABEL_SEP = String.fromCharCode(0);
 	const MAX_RETIRED_SERIES = 4096;
 
 	/** @param {string} name @param {Record<string, string>} labels */
 	const keyOf = (name, labels) => {
 		const keys = Object.keys(labels).sort();
-		return name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
+		let out = name.length + ':' + name + '|';
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i];
+			const v = String(labels[k]);
+			out += k.length + ':' + k + '=' + v.length + ':' + v + ',';
+		}
+		return out;
 	};
 
 	return {

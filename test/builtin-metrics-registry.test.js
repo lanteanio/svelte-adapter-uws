@@ -248,6 +248,42 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 		expect(byKey.get('custom_hist{}').histogram).toEqual({ buckets: [1, 2], counts: [1, 2], count: 2, sum: 3 });
 	});
 
+	it('rejects reserved adapter manifest names on the built-in registry and prevents NUL label-key collisions', () => {
+		const builtIn = createMetricRegistry({ builtIn: true });
+		expect(() => builtIn.counter('http_requests_total', 'conflict', ['method'])).toThrow(/reserved/);
+		expect(() => builtIn.gauge('ws_connections', 'conflict')).toThrow(/reserved/);
+		expect(() => builtIn.histogram('http_request_duration_seconds', 'conflict')).toThrow(/reserved/);
+
+		// Standalone user registry (not builtIn) still permits any valid Prometheus name.
+		const standalone = createMetricRegistry();
+		const standaloneHttp = standalone.counter('http_requests_total', 'custom standalone', ['method']);
+		standaloneHttp.inc({ method: 'GET' }, 2);
+		expect(standalone.serialize()).toContain('http_requests_total{method="GET"} 2');
+
+		// Label values containing NUL bytes must never collide into a single series across
+		// registry serialization, multi-worker merge, or retired-worker collection.
+		const nul = String.fromCharCode(0);
+		const c = builtIn.counter('app_nul_sep_total', 'NUL separation test', ['a', 'b', 'c']);
+		c.inc({ a: `x${nul}b${nul}y`, c: 'z' }, 3);
+		c.inc({ a: 'x', b: `y${nul}c${nul}z` }, 7);
+
+		const samples = readBuiltInCustomSamples(builtIn);
+		expect(samples).toHaveLength(2);
+		expect(samples.map((s) => s.value).sort((x, y) => x - y)).toEqual([3, 7]);
+
+		const merged = mergeSamples([{ worker: 1, samples }], { expected: 1, answered: 1, stale: 0 });
+		expect(merged).toContain(' 3\n');
+		expect(merged).toContain(' 7\n');
+		expect(merged).not.toContain(' 10\n');
+
+		const collector = createMetricsCollections();
+		collector.begin('req', 1, [1]);
+		collector.note(1, 1, samples);
+		collector.retire(1);
+		collector.take();
+		expect(collector.retiredReport().samples).toHaveLength(2);
+	});
+
 	describeUWS('built production runtime lazy built-in registry', () => {
 		it('stays completely inert until first touch, then serves custom + adapter metrics and blocks silent replacement', async () => {
 			const runtime = await startRealRuntime({ variant: 'default' });
@@ -269,14 +305,20 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 			expect(isBuiltInMetricsRegistry(platform.metrics)).toBe(true);
 			expect(platform.metrics.serialize()).toContain('prod_zero_config_total{route="/metrics"} 5');
 
-			// A real HTTP request hits the lazily instrumented route and shows up in the snapshot.
-			const res = await fetch(runtime.httpUrl + '/healthz');
-			expect(res.status).toBe(200);
+			// A real HTTP request hits the built-in scrape endpoint (/metrics) and shows both custom + adapter metrics.
+			const scrapeRes = await fetch(runtime.httpUrl + '/metrics');
+			expect(scrapeRes.status).toBe(200);
+			const scrapedText = await scrapeRes.text();
+			expect(scrapedText).toContain('prod_zero_config_total{route="/metrics"} 5');
+			expect(scrapedText).toContain('http_requests_total');
 
 			const snap = await platform.metricsSnapshot();
 			expect(snap).toContain('prod_zero_config_total{route="/metrics"} 5');
 			expect(snap).toContain('http_requests_total');
 			expect(snap).toContain('metrics_snapshot_workers_expected 1');
+
+			// Reserved adapter manifest names are refused loudly on the built-in registry.
+			expect(() => platform.metrics.counter('http_requests_total', 'shadow')).toThrow(/reserved/);
 
 			// Replacing after custom registration refuses loudly rather than dropping the counter.
 			const external = { counter: () => ({ inc() {} }), gauge: () => ({ set() {} }) };

@@ -208,6 +208,9 @@ export function createMetricRegistry(options) {
 		if (typeof name !== 'string' || name.length === 0 || name.length > 128 || !METRIC_NAME_RE.test(name)) {
 			throw new TypeError(`Invalid metric name: ${String(name)}`);
 		}
+		if (state.builtIn && !state.inAdapterBind && SIGNALS_BY_NAME.has(name)) {
+			throw new Error(`Metric "${name}" is reserved by svelte-adapter-uws on the built-in registry`);
+		}
 	}
 
 	/** @param {unknown} labelNames */
@@ -593,15 +596,10 @@ export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegis
 	}
 }
 
-// Separator for the label-set key below. A label VALUE is arbitrary text, so a
-// printable separator can be forged: `{a: 'x,b', c: 'y'}` and
-// `{a: 'x', 'b,c': 'y'}` would key alike and two distinct series would silently
-// merge into one wrong number. NUL cannot occur in a label a caller can supply.
-//
-// Built from a char code rather than embedded literally: a raw NUL byte in the
-// source makes the whole file binary to git, and a file that cannot be diffed
-// cannot be reviewed.
-const LABEL_SEP = String.fromCharCode(0);
+// Length-prefixed encoding for label-set keys (`<klen>:<k>=<vlen>:<v>,`).
+// Label values are arbitrary strings (including commas, equals, and NUL bytes),
+// so any bare delimiter can collide across distinct label pairs. Length-prefixing
+// every key and value is unambiguous for all strings with zero escaping overhead.
 
 /** @type {WeakMap<object, string>} */
 const frozenLabelKeys = /* @__PURE__ */ new WeakMap();
@@ -664,19 +662,27 @@ function labelKey(labels) {
 		out = '';
 	} else if (len === 1) {
 		const k0 = keys[0];
-		out = k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+		const v0 = String(labels[k0]);
+		out = k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',';
 	} else if (len === 2) {
 		const k0 = keys[0];
 		const k1 = keys[1];
-		out = k0 < k1
-			? k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP
-			: k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+		if (k0 < k1) {
+			const v0 = String(labels[k0]);
+			const v1 = String(labels[k1]);
+			out = k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',' + k1.length + ':' + k1 + '=' + v1.length + ':' + v1 + ',';
+		} else {
+			const v1 = String(labels[k1]);
+			const v0 = String(labels[k0]);
+			out = k1.length + ':' + k1 + '=' + v1.length + ':' + v1 + ',' + k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',';
+		}
 	} else {
 		keys.sort();
 		out = '';
 		for (let i = 0; i < len; i++) {
 			const k = keys[i];
-			out += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;
+			const v = String(labels[k]);
+			out += k.length + ':' + k + '=' + v.length + ':' + v + ',';
 		}
 	}
 	if (frozen && isImmutableLabelObject(labels)) {

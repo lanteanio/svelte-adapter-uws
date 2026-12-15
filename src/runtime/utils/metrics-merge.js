@@ -169,12 +169,10 @@ export function formatValue(value) {
 	return String(value);
 }
 
-const LABEL_SEP = String.fromCharCode(0);
-
 /**
- * Stable, sorted key for a label set, so the same labels emitted in a
- * different order are one series rather than two. Uses NUL so arbitrary
- * custom label values containing `,` or `=` can never collide.
+ * Stable, sorted, length-prefixed key for a label set, so the same labels
+ * emitted in a different order are one series rather than two, and arbitrary
+ * label values (including commas, equals, and NUL bytes) never collide.
  *
  * @param {Record<string, string>} labels
  * @returns {string}
@@ -182,7 +180,13 @@ const LABEL_SEP = String.fromCharCode(0);
 function seriesKey(labels) {
 	const keys = Object.keys(labels).sort();
 	if (keys.length === 0) return '';
-	return keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
+	let out = '';
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const v = String(labels[k]);
+		out += k.length + ':' + k + '=' + v.length + ':' + v + ',';
+	}
+	return out;
 }
 
 /**
