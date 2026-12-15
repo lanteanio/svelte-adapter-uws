@@ -286,6 +286,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
+  that keeps its socket can still resume playback in place.
+
 - A hook that reads `event.platform?.requestId` no longer fails
   `vite build` while prerendering, or `vite preview`, when the Vite plugin is
   missing. The dev server still explains how to add it.

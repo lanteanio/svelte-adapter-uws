@@ -531,7 +531,7 @@ describe('suspend-survived light resume', () => {
 			}
 		});
 		clientModule.connect().close();
-		clientModule.connect({ url: 'ws://localhost:5173/ws' });
+		clientModule.connect({ url: 'ws://localhost:5173/ws', reconnectInterval: 5 });
 	});
 	afterEach(() => {
 		if (realDoc === undefined) delete globalThis.document;
@@ -543,7 +543,7 @@ describe('suspend-survived light resume', () => {
 		for (const h of visHandlers.slice()) h();
 	};
 
-	it('a suspended->open transition reconciles in place without dropping live entities', async () => {
+	it.each(['same socket', 'rapid refocus', 'new socket'])('restores a suspended roster with %s', async scenario => {
 		let syncCount = 0;
 		const name = 'soft-' + topicCounter++;
 		const t = {
@@ -552,7 +552,7 @@ describe('suspend-survived light resume', () => {
 			sendCommand() {},
 			sync() {
 				syncCount++;
-				// First (fresh) sync carries the full roster; the later soft sync
+				// First (fresh) sync carries the full roster; the later sync
 				// omits 'other'. A fresh resync would drop it; a soft one keeps it.
 				const states =
 					syncCount === 1
@@ -561,22 +561,30 @@ describe('suspend-survived light resume', () => {
 				return Promise.resolve({ topic: name, t: Date.now(), you: 'me', ack: 0, states });
 			}
 		};
-		const ch = makeChannel(t);
-		await flush();
-		expect(syncCount).toBe(1);
-		let remote = null;
-		ch.onFrame((_local, r) => { remote = r; });
-		await flush(20);
-		expect(remote.has('other')).toBe(true);
-		// Background then foreground while the socket stays open: a soft resume.
-		fireVisibility(true); // -> 'suspended'
-		await flush(5);
-		fireVisibility(false); // -> 'open' with prevStatus 'suspended' => soft
-		await flush(20);
-		expect(syncCount).toBe(2); // soft still syncs
-		// merged was never cleared, so 'other' survives the soft catalog's omission.
-		expect(remote.has('other')).toBe(true);
-		ch.destroy();
+		const ch = makeChannel(t, { mode: 'pull' });
+		const statuses = [];
+		const stop = clientModule.status.subscribe(s => statuses.push(s));
+		try {
+			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(1));
+			expect(syncCount).toBe(1);
+			fireVisibility(true);
+			expect(statuses.at(-1)).toBe('suspended');
+			if (scenario === 'new socket') {
+				MockWebSocket._last.close(1006);
+				await vi.waitFor(() => expect(statuses.at(-1)).toBe('suspended'));
+				expect(statuses).toContain('disconnected');
+			} else if (scenario === 'rapid refocus') {
+				// Hide again before the first resume can finish.
+				fireVisibility(false);
+				fireVisibility(true);
+			}
+			fireVisibility(false);
+			await vi.waitFor(() => expect(syncCount).toBe(2));
+			expect(ch.sample().remoteCount).toBe(scenario === 'new socket' ? 0 : 1);
+		} finally {
+			stop();
+			ch.destroy();
+		}
 	});
 });
 

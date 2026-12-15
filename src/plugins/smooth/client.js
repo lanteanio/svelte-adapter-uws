@@ -785,6 +785,7 @@ export function createSmoothChannel(options) {
 	// an ingress binding nor a reply from the previous socket establishes it.
 	let binding = 0;
 	let synced = false;
+	let hasRoster = false;
 	let syncInFlight = false;
 	let lastSyncAttemptMono = -Infinity;
 	// Whether the topic advertised lag compensation on its sync reply. Gates the
@@ -886,6 +887,7 @@ export function createSmoothChannel(options) {
 				// of that lazy load; a no-op once the binding is already live.
 				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
 				synced = current === binding;
+				if (synced) hasRoster = true;
 			})
 			.catch(() => {
 				// A failed sync leaves the channel on its current basis. Retry
@@ -1028,17 +1030,15 @@ export function createSmoothChannel(options) {
 		frameCb(local, remote);
 	}
 
-	// The status store delivers the current value on subscribe, so a channel
-	// constructed on an already-open connection syncs immediately. An 'open' that
-	// followed 'suspended' is a socket-survived refocus - take the light resume
-	// path; any other 'open' (first connect, reconnect on a new socket) rebuilds.
+	// A new socket opened in a hidden tab also reports 'suspended'. Keep
+	// the roster through repeated hides, even during a pending soft sync.
 	const statusUnsub = status.subscribe((s) => {
-		const previous = prevStatus;
 		prevStatus = s;
 		binding++;
 		synced = false;
 		syncInFlight = false;
-		if (s === 'open') resync(previous === 'suspended' ? 'soft' : 'fresh');
+		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
+		else if (s !== 'suspended') hasRoster = false;
 	});
 	const clockSyncUnsub = subscribeClockSync(smoother.clock);
 
