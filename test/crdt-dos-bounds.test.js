@@ -507,6 +507,45 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	it('blocks covered-struct root-type injection combined with an uncovered struct', async () => {
+		const auth = createCrdtAuthority({ maxRootTypes: 4 });
+		await auth.acquire('hybrid');
+		try {
+			// Advance client 1 to clock 6 on 1 benign root.
+			const seed = new Y.Doc();
+			seed.clientID = 1;
+			seed.getText('ok').insert(0, 'abcdef');
+			expect(auth.admitUpdate('hybrid', Y.encodeStateAsUpdate(seed))).toMatchObject({ ok: true, applied: true });
+			seed.destroy();
+
+			// Craft an update where client 1 has 6 covered structs (clock 0..5) naming 6 distinct
+			// brand-new roots PLUS 1 uncovered struct (clock 6) so the frame is NOT a pure no-op.
+			const crafted = new Y.Doc();
+			crafted.clientID = 1;
+			for (let i = 0; i < 6; i++) {
+				crafted.getText('evil_' + i).insert(0, 'x');
+			}
+			crafted.getText('ok').insert(0, 'z');
+			const hybridUpdate = Y.encodeStateAsUpdate(crafted);
+			crafted.destroy();
+
+			const refused = auth.admitUpdate('hybrid', hybridUpdate);
+			expect(refused).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 4
+			});
+			// Replica must still hold only the single original root.
+			const checkDoc = new Y.Doc();
+			Y.applyUpdate(checkDoc, auth.diff('hybrid', new Uint8Array([0])));
+			expect(checkDoc.share.size).toBe(1);
+			checkDoc.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');

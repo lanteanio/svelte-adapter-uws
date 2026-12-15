@@ -280,4 +280,40 @@ it('reads nested ACK getters once when comparing against an existing ACK baselin
 	expect(fallback).toBeInstanceOf(Uint8Array);
 	expect(decodeSmooth(fallback, dec, 1).data.state).toEqual({ info: { hp: 2 }, extra: new Date(0).toJSON() });
 	expect(matchReads).toBe(1);
+
+	// Re-entrant ACK encode triggered by a later field must not re-read an already-matched nested getter
+	let reentrantReads = 0;
+	let triggered = false;
+	const outer = encodeSmooth('ack', {
+		id: 4,
+		t: 4,
+		state: {
+			info: {
+				get hp() {
+					reentrantReads++;
+					return 2;
+				}
+			},
+			trigger: {
+				get v() {
+					if (!triggered) {
+						triggered = true;
+						const inner = encodeSmooth('ack', { id: 5, t: 5, state: { info: { hp: 2 }, other: 1 } }, enc);
+						expect(inner).toBeInstanceOf(Uint8Array);
+						decodeSmooth(inner, dec, 1);
+					}
+					return 9;
+				}
+			}
+		}
+	}, enc);
+	expect(outer).toBeInstanceOf(Uint8Array);
+	expect(decodeSmooth(outer, dec, 1).data.state).toEqual({ info: { hp: 2 }, trigger: { v: 9 } });
+	expect(reentrantReads).toBe(1);
+
+	// Non-enumerable property must not false-match an enumerable baseline key
+	const nonEnum = Object.defineProperty({ b: undefined }, 'hp', { value: 2, enumerable: false });
+	const updated = encodeSmooth('ack', { id: 6, t: 6, state: { info: nonEnum } }, enc);
+	expect(updated).toBeInstanceOf(Uint8Array);
+	expect(decodeSmooth(updated, dec, 1).data.state).toEqual({ info: {} });
 });

@@ -13,6 +13,7 @@ import {
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { createMetricsCollections } from '../src/runtime/metrics-collector.js';
 import { createTestServer } from '../src/testing.js';
+import { createSmoothAuthority } from '../src/plugins/smooth/server.js';
 import uws from '../src/vite.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
@@ -282,6 +283,19 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 		collector.retire(1);
 		collector.take();
 		expect(collector.retiredReport().samples).toHaveLength(2);
+	});
+
+	it('allows manifest-declared plugin counters via pluginMetricRegistry on the built-in registry', async () => {
+		const server = await createTestServer({});
+		cleanups.push(() => server.close());
+		const smooth = createSmoothAuthority({
+			apply: (state) => state,
+			metrics: server.platform.metrics
+		});
+		cleanups.push(() => smooth.destroy());
+
+		expect(hasBuiltInUserMetrics(server.platform.metrics)).toBe(true);
+		expect(() => server.platform.setMetrics(createMetricRegistry())).toThrow(/Cannot replace the built-in metrics registry/);
 	});
 
 	describeUWS('built production runtime lazy built-in registry', () => {

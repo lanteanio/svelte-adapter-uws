@@ -213,5 +213,14 @@ describe('cell-batch getter and list mutation safety', () => {
 			}
 		});
 		expect(encodeCell('cell-batch', { t: 44, entries: growing })).toBeNull();
+
+		// Proxy array reporting a non-integer length must be declined safely
+		const badProxy = new Proxy([{ key: 'a', data: { x: 1, y: 2 } }, { key: 'b', data: { x: 3, y: 4 } }], {
+			get(target, prop, receiver) {
+				if (prop === 'length') return 1.5;
+				return Reflect.get(target, prop, receiver);
+			}
+		});
+		expect(encodeCell('cell-batch', { t: 45, entries: badProxy })).toBeNull();
 	});
 });

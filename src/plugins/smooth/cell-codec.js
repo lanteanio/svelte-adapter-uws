@@ -356,8 +356,11 @@ function encodeCellInternal(event, data, options, w) {
 			const entryCount = rawEntries !== null ? rawEntries.length : 0;
 			const updateCount = rawUpdates !== null ? rawUpdates.length : 0;
 			const removeCount = rawRemoves !== null ? rawRemoves.length : 0;
+			if (!Number.isSafeInteger(entryCount) || entryCount < 0 ||
+				!Number.isSafeInteger(updateCount) || updateCount < 0 ||
+				!Number.isSafeInteger(removeCount) || removeCount < 0) return null;
 			const totalCount = rawEntries !== null ? entryCount : updateCount + removeCount;
-			if (totalCount === 0 || totalCount > CELL_BATCH_MAX) return null;
+			if (!Number.isSafeInteger(totalCount) || totalCount <= 0 || totalCount > CELL_BATCH_MAX) return null;
 
 			// Pre-size large batches once without displacing the small reusable writer.
 			const capacity = 16 + totalCount * 16;

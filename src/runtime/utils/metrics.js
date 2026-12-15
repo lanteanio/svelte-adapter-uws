@@ -833,7 +833,16 @@ export function pluginMetricRegistry(registry) {
 	return state.registry ??= {
 		counter(name, help, labelNames) {
 			if (state.counters.has(name)) return state.counters.get(name);
-			const instrument = containMetricInstrument(registry.counter(name, help, labelNames));
+			const isManifestSignal = SIGNALS_BY_NAME.has(name);
+			const instrument = containMetricInstrument(
+				isManifestSignal
+					? withAdapterMetricsRegistration(registry, () => registry.counter(name, help, labelNames))
+					: registry.counter(name, help, labelNames)
+			);
+			if (isManifestSignal) {
+				const builtInState = builtInRegistryStates().get(registry);
+				if (builtInState !== undefined) builtInState.userRegistered.add(name);
+			}
 			const counter = {
 				inc(labels, value) {
 					emitPluginMetric(state, name, labels, typeof value === 'number' ? value : 1);

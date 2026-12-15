@@ -430,6 +430,9 @@ function scanUpdateV1(u8, limits = undefined) {
 	const checkStructCap = Number.isFinite(maxUpdateStructs);
 	/** @type {Set<string> | null} */
 	let newRoots = null;
+	/** @type {Uint8Array[] | null} */
+	let deferredCoveredRoots = null;
+	let hasUncoveredStruct = false;
 	/** @type {Map<string, number> | null} */
 	let slotCounts = null;
 	let totalStructs = 0;
@@ -456,11 +459,13 @@ function scanUpdateV1(u8, limits = undefined) {
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
+				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
 			} else if (tag === 10) {
 				if (info !== 10) return { ok: false };
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
+				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
 			} else if (tag >= 1 && tag <= 9) {
 				const hasOrigin = (info & 128) !== 0;
 				const hasRightOrigin = (info & 64) !== 0;
@@ -569,11 +574,13 @@ function scanUpdateV1(u8, limits = undefined) {
 						clock += 1;
 						break;
 				}
-				// Only structs extending past the client's already-integrated clock can
-				// introduce new root types or new same-position inserts; skipping UTF-8
-				// decoding and set/map lookups on fully covered duplicate structs keeps
-				// duplicate-update admission fast even on documents with hundreds of roots.
+				// Covered duplicate structs skip eager UTF-8 decoding and slot counting.
+				// Because Yjs `readClientsStructRefs` calls `doc.get(rootName)` before
+				// checking `localClock`, defer covered root slices and enforce `maxRootTypes`
+				// below whenever the update has any uncovered struct or delete entry that
+				// could cause `Y.applyUpdate` to run.
 				if (baseClock === 0 || clock > baseClock) {
+					hasUncoveredStruct = true;
 					let rootName = null;
 					if (nameSlice !== null && (trackRoots || checkSlotCap)) {
 						rootName = UTF8_DECODER.decode(nameSlice);
@@ -604,6 +611,9 @@ function scanUpdateV1(u8, limits = undefined) {
 						}
 						slotCounts.set(slotKey, nextCount);
 					}
+				} else if (nameSlice !== null && trackRoots) {
+					if (deferredCoveredRoots === null) deferredCoveredRoots = [];
+					deferredCoveredRoots.push(nameSlice);
 				}
 			} else {
 				return { ok: false };
@@ -629,6 +639,21 @@ function scanUpdateV1(u8, limits = undefined) {
 		}
 	}
 	if (state.pos !== u8.length) return { ok: false };
+	if (deferredCoveredRoots !== null && (hasUncoveredStruct || numDsClients > 0)) {
+		for (let i = 0; i < deferredCoveredRoots.length; i++) {
+			const rootName = UTF8_DECODER.decode(deferredCoveredRoots[i]);
+			if (!knownRoots.has(rootName)) {
+				if (newRoots === null) newRoots = new Set();
+				if (!newRoots.has(rootName)) {
+					newRoots.add(rootName);
+					const totalRoots = knownRoots.size + newRoots.size;
+					if (checkRootCap && totalRoots > maxRootTypes) {
+						return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
+					}
+				}
+			}
+		}
+	}
 	return { ok: true, newRoots };
 }
 

@@ -1003,7 +1003,7 @@ function matchesSent(value, saved, log) {
 	if (Array.isArray(saved)) return false;
 	let count = 0;
 	for (const k in saved) {
-		if (k === '__proto__' && !Object.hasOwn(value, k)) return false;
+		if (!Object.prototype.propertyIsEnumerable.call(value, k)) return false;
 		const item = value[k];
 		log.push(value, k, item);
 		if (!matchesSent(item, saved[k], log)) return false;
@@ -1078,12 +1078,22 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				if (sent.has(k)) {
 					unmatched--;
 					matchLog = [];
-					const matched = matchesSent(v, sent.get(k), matchLog);
-					if (matchLog.length > 0) {
-						const log = (slot.log ??= []);
-						for (let m = 0; m < matchLog.length; m++) log.push(matchLog[m]);
+					const baselineVal = sent.get(k);
+					let matched = false;
+					try {
+						matched = matchesSent(v, baselineVal, matchLog);
+					} finally {
+						if (matchLog.length > 0) {
+							const log = (slot.log ??= []);
+							for (let m = 0; m < matchLog.length; m++) log.push(matchLog[m]);
+						}
 					}
-					if (matched) continue;
+					if (matched) {
+						// Replace live object with plain baseline data so a re-entrant
+						// second pass does not re-evaluate already-matched nested getters.
+						if (matchLog.length > 0) values[i] = baselineVal;
+						continue;
+					}
 				}
 			} else if (prev !== undefined) {
 				// A getter on an old row may no longer be readable. Send its
