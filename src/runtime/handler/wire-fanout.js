@@ -266,7 +266,7 @@ export function deliverStatefulWireBatch(io) {
 						}
 					});
 				} catch {
-					io.counters.closedWsAborts++;
+					if (io.counters) io.counters.closedWsAborts++;
 					return SEND_THROWN;
 				}
 				return result;

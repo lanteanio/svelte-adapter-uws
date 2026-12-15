@@ -734,20 +734,45 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// never touches the response after this answer.
 		let request;
 		try {
-			request = new Request(base_origin + url, {
-				method,
-				headers,
-				body,
-				// @ts-expect-error
-				duplex: 'half'
-			});
-			Object.defineProperty(request, 'signal', {
-				configurable: true,
-				enumerable: true,
-				get() {
-					return state.getSignal();
-				}
-			});
+			if (typeof state.getSignal === 'function') {
+				request = new Request(base_origin + url, {
+					method,
+					headers,
+					body,
+					// @ts-expect-error
+					duplex: 'half'
+				});
+				let detached = false;
+				/** @type {AbortSignal | null} */
+				let latchedSignal = null;
+				let latchedAborted = false;
+				/** @type {any} */
+				let latchedReason;
+				state.detachSignal = () => {
+					if (detached) return;
+					detached = true;
+					latchedSignal = state.signal;
+					latchedAborted = Boolean(state.signalAborted);
+					latchedReason = state.abortReason;
+				};
+				const readSignal = () => {
+					if (!detached) return state.getSignal();
+					if (latchedSignal === null) {
+						latchedSignal = latchedAborted ? AbortSignal.abort(latchedReason) : new AbortController().signal;
+					}
+					return latchedSignal;
+				};
+				attachLazySignal(request, readSignal);
+			} else {
+				request = new Request(base_origin + url, {
+					method,
+					headers,
+					body,
+					signal: state.signal ?? undefined,
+					// @ts-expect-error
+					duplex: 'half'
+				});
+			}
 		} catch {
 			let close = answerBody(state);
 			if (close !== false) {
@@ -864,7 +889,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			const release = () => { if (holds) { holds = false; ssrHeld--; } };
 			/** @type {(() => void) | null} */
 			let depart = null;
-			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signalAborted) {
+			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !isSignalAborted(state)) {
 				const renders = ssrInflight.get(dedupKey);
 				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
 					// Leader: register the entry before any await so waiters attach to it
@@ -901,7 +926,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			// a render says nothing reliable about the key.
 			const note = (/** @type {boolean} */ publicly) => {
 				judged = true;
-				if (dedupKey !== null && !state.signal?.aborted) ssrPublic.note(dedupKey, accept, publicly);
+				if (dedupKey !== null && !isSignalAborted(state)) ssrPublic.note(dedupKey, accept, publicly);
 			};
 
 			try {
@@ -964,7 +989,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// a disconnect: such an answer is not handed on either.
 					// Pass pre-read bytes directly to writeResponse without wrapping
 					// in a second ReadableStream or new Response.
-					const shared = shareable && !state.signalAborted
+					const shared = shareable && !isSignalAborted(state)
 						? { response, body: read.bytes, headerTuples: null } : null;
 					settle(shared);
 					release();
@@ -1029,6 +1054,43 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			send500(res, requestId, headOnly, close);
 		}
 	}
+}
+
+/**
+ * Whether the request signal has aborted, covering both lazy pooled states
+ * (where `state.signal` stays null until accessed) and plain states carrying
+ * a materialized `AbortSignal`.
+ *
+ * @param {{ signalAborted?: boolean, signal?: AbortSignal | null }} state
+ * @returns {boolean}
+ */
+function isSignalAborted(state) {
+	return Boolean(state.signalAborted || state.signal?.aborted);
+}
+
+/**
+ * Attach a lazy non-enumerable `signal` getter to a `Request` and propagate
+ * it to `request.clone()` so cloned requests share the same lazy abort signal.
+ *
+ * @param {Request} req
+ * @param {() => AbortSignal} readSignal
+ */
+function attachLazySignal(req, readSignal) {
+	Object.defineProperty(req, 'signal', {
+		configurable: true,
+		enumerable: false,
+		get: readSignal
+	});
+	Object.defineProperty(req, 'clone', {
+		configurable: true,
+		enumerable: false,
+		writable: true,
+		value() {
+			const cloned = Request.prototype.clone.call(this);
+			attachLazySignal(cloned, readSignal);
+			return cloned;
+		}
+	});
 }
 
 /**
@@ -1765,7 +1827,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 					if (COMPRESSIBLE_TYPES.has(ct)) {
 						// The header's weights decide, not a substring: `br;q=0` is a
 						// refusal, and `gzip;q=1, br;q=0.5` prefers gzip.
-						const chosen = negotiateEncoding(acceptEncoding, true, true, zstdCompressSync !== null);
+						const chosen = negotiateEncoding(acceptEncoding, true, true, zstdCompressSync !== null && zstdCompress !== null);
 						if (chosen !== '') {
 							/** @type {Uint8Array | Promise<Uint8Array> | undefined} */
 							let compressed = shared?.[chosen];

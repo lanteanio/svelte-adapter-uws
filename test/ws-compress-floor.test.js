@@ -252,4 +252,49 @@ describe('safe ws.cork() burst batching', () => {
 			resumeBuffers.delete('room:r2');
 		}
 	});
+
+	it('handles throwing cork without optional io.counters and skips cork after overflow close', () => {
+		class ThrowingCorkSocket extends MockNativeSocket {
+			cork() { throw new Error('closed'); }
+		}
+		const wsThrow = new ThrowingCorkSocket({});
+		captureTransportSend(new MockNativeSocket({}));
+		expect(() => deliverStatefulWireBatch({
+			wire: { capability: 'test:codec', encode: () => new Uint8Array([1]) },
+			event: 'tick',
+			datas: [{ a: 1 }, { a: 2 }],
+			envelopes: ['{"a":1}', '{"a":2}'],
+			native: true,
+			seqs: [1, 2],
+			epoch: 1,
+			excludes: null,
+			includedCount: 2,
+			state: {},
+			ws: wsThrow,
+			ud: wsThrow.getUserData(),
+			topic: 'room:1',
+			ensureId: () => -1,
+			poison: () => {},
+			compress: false
+		})).not.toThrow();
+
+		const subs = new Set(['room:ovf']);
+		const wsClosed = new MockNativeSocket({ [WS_SUBSCRIPTIONS]: subs });
+		const origSend = MockNativeSocket.prototype.send;
+		const spy = vi.spyOn(MockNativeSocket.prototype, 'send').mockImplementation(() => { throw new Error('closed'); });
+		try {
+			const handle = beginResumeCapture(['room:ovf'], wsClosed);
+			handle.entries[0].buffer.overflow = true;
+			handle.entries[0].buffer.frames.push(
+				{ seq: 1, envelope: '{"a":1}', compress: false },
+				{ seq: 2, envelope: '{"a":2}', compress: false }
+			);
+			expect(flushResumeTopic(handle, 'room:ovf', 0)).toBe(true);
+			expect(wsClosed.corkCalls).toBe(0);
+		} finally {
+			spy.mockRestore();
+			MockNativeSocket.prototype.send = origSend;
+			resumeBuffers.delete('room:ovf');
+		}
+	});
 });

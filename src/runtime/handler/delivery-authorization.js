@@ -29,9 +29,10 @@ export function captureTransportSend(ws) {
 // codecs, delivery decisions or replaced transports, which can retain work or
 // reenter the platform. Single-frame sends to different sockets cannot share it.
 export function canCorkPreparedBatch(ws) {
-	return transportSend !== undefined && !deliveryAuthorization.armed
+	return transportSend !== undefined
 		&& !Object.hasOwn(ws, 'send') && ws.send === transportSend
-		&& typeof ws.cork === 'function';
+		&& !deliveryAuthorization.armed
+		&& !Object.hasOwn(ws, 'cork') && typeof ws.cork === 'function';
 }
 
 // Only the original synchronous transport call can consume a borrowed frame.

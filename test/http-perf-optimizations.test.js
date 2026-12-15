@@ -261,6 +261,62 @@ describe('lazy request AbortSignal pooling', () => {
 			releaseState(s2);
 		}
 	});
+
+	it('isolates post-release request.signal from pooled reuse, preserves clone().signal, and accepts plain states', async () => {
+		/** @type {Request | null} */
+		let capturedReqA = null;
+		/** @type {Request | null} */
+		let capturedCloneA = null;
+		serverMock.respond = async (req) => {
+			capturedReqA = req;
+			capturedCloneA = req.clone();
+			expect(Object.keys(req)).not.toContain('signal');
+			return new Response('ok');
+		};
+		const stateA = acquireState();
+		const resA = createMockStaticRes();
+		await handleSSR(resA, 'GET', '/iso-a', { host: 'localhost' }, '127.0.0.1', stateA, '127.0.0.1');
+		await resA.done;
+		stateA.abort('req-a-done');
+		releaseState(stateA);
+
+		// Reading requestA.signal after releaseState must NOT write onto the pooled state
+		// and must still preserve requestA's own abort reason (including on clone()).
+		expect(capturedReqA.signal.aborted).toBe(true);
+		expect(capturedReqA.signal.reason).toBe('req-a-done');
+		expect(capturedCloneA.signal.aborted).toBe(true);
+		expect(capturedCloneA.signal.reason).toBe('req-a-done');
+
+		// Next request reusing the pooled state gets a fresh, unaborted signal.
+		/** @type {Request | null} */
+		let capturedReqB = null;
+		serverMock.respond = async (req) => {
+			capturedReqB = req;
+			return new Response('ok');
+		};
+		const stateB = acquireState();
+		expect(stateB.controller).toBeNull();
+		expect(stateB.signal).toBeNull();
+		const resB = createMockStaticRes();
+		try {
+			await handleSSR(resB, 'GET', '/iso-b', { host: 'localhost' }, '127.0.0.1', stateB, '127.0.0.1');
+			await resB.done;
+			expect(capturedReqB.signal.aborted).toBe(false);
+			expect(capturedReqB.signal).not.toBe(capturedReqA.signal);
+		} finally {
+			releaseState(stateB);
+		}
+
+		// Plain non-pooled state object without getSignal works without throwing.
+		serverMock.respond = async (req) => {
+			expect(req.signal.aborted).toBe(false);
+			return new Response('plain-ok');
+		};
+		const resPlain = createMockStaticRes();
+		await handleSSR(resPlain, 'GET', '/plain-state', { host: 'localhost' }, '127.0.0.1', { aborted: false }, '127.0.0.1');
+		await resPlain.done;
+		expect(resPlain.status).toBe('200');
+	});
 });
 
 describe('single-pass WebSocket upgrade header capture', () => {

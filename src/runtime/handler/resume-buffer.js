@@ -154,11 +154,13 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 				}
 			}
 		};
-		if (pendingCount > 1 && canCorkPreparedBatch(ws)) {
-			try { ws.cork(flushBufferedFrames); }
-			catch { counters.closedWsAborts++; gone = true; }
-		} else {
-			flushBufferedFrames();
+		if (!gone) {
+			if (pendingCount > 1 && canCorkPreparedBatch(ws)) {
+				try { ws.cork(flushBufferedFrames); }
+				catch { counters.closedWsAborts++; gone = true; }
+			} else {
+				flushBufferedFrames();
+			}
 		}
 		if (needsSignal && !signalled && !gone) {
 			// Either the overflow marker above was itself dropped, or the flush was

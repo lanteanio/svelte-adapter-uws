@@ -38,6 +38,9 @@ export function acquireState() {
 		s.responseStarted = false;
 		s.closedByServer = false;
 		s.bodyReceived = false;
+		s.signal = null;
+		s.controller = null;
+		s.detachSignal = null;
 		s.signalAborted = false;
 		s.abortReason = undefined;
 		return s;
@@ -51,6 +54,7 @@ export function acquireState() {
 		cancelResponse: null,
 		signal: null,
 		controller: null,
+		detachSignal: null,
 		signalAborted: false,
 		abortReason: undefined,
 		abort: abortPooledState,
@@ -58,8 +62,13 @@ export function acquireState() {
 	};
 }
 
-/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: AbortSignal | null, controller?: AbortController | null, signalAborted?: boolean, abortReason?: any }} s */
+/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: AbortSignal | null, controller?: AbortController | null, detachSignal?: (() => void) | null, signalAborted?: boolean, abortReason?: any }} s */
 export function releaseState(s) {
+	// Detach any request closure still referencing this pooled state before
+	// clearing its fields so post-release `request.signal` reads observe this
+	// request's final abort state and never alias a later request's signal.
+	s.detachSignal?.();
+	s.detachSignal = null;
 	// The signal and the body stream belong to the request that just finished;
 	// a pooled state must not keep either reachable. The body is detached
 	// first, so no timer of its own acts on the next owner.

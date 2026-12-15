@@ -347,7 +347,10 @@ function removeCleanAlias(name) {
 	const previous = cleanAliases.get(name);
 	if (previous !== undefined) {
 		const key = previous.directory ? name + '/' : name;
-		if (staticCache.get(key) === previous.entry) staticCache.delete(key);
+		if (staticCache.get(key) === previous.entry) {
+			staticCache.delete(key);
+			reclaimDisplacedMemory(key, previous.entry);
+		}
 		if (previous.directory) prerenderedDirStyle.delete(name);
 		cleanAliases.delete(name);
 	}
@@ -377,6 +380,32 @@ function cacheCleanPath(name, entry, directory) {
 }
 
 /**
+ * Total RAM bytes held directly by a static cache entry's in-memory buffers.
+ * @param {NegotiatedStaticEntry} entry
+ * @returns {number}
+ */
+function entryMemoryBytes(entry) {
+	return (entry.buffer ? entry.buffer.byteLength : 0) +
+		(entry.brBuffer ? entry.brBuffer.byteLength : 0) +
+		(entry.gzBuffer ? entry.gzBuffer.byteLength : 0) +
+		(entry.zstBuffer ? entry.zstBuffer.byteLength : 0);
+}
+
+/**
+ * Release RAM budget accounted to `displaced` if no other key in `staticCache`
+ * still references the same entry.
+ * @param {string} key
+ * @param {NegotiatedStaticEntry | undefined} displaced
+ */
+function reclaimDisplacedMemory(key, displaced) {
+	if (displaced === undefined) return;
+	for (const [k, v] of staticCache) {
+		if (k !== key && v === displaced) return;
+	}
+	cachedMemoryBytes = Math.max(0, cachedMemoryBytes - entryMemoryBytes(displaced));
+}
+
+/**
  * Load a directory into the static cache.
  * @param {string} dir
  * @param {string} urlPrefix
@@ -402,6 +431,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		)) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
+		reclaimDisplacedMemory(urlPath, staticCache.get(urlPath));
 		const contentType = mimeLookup(relPath);
 		const fitsMemory = stat.size <= maxFileBytes && cachedMemoryBytes + stat.size <= maxTotalBytes;
 		/** @type {Buffer | null} */

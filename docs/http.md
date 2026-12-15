@@ -7,8 +7,9 @@
 After [installation](./installation.md), replace the adapter and build
 the app. This works with SvelteKit 2 and 3.
 
-The server loads static files into memory at startup and serves precompressed
-zstd, Brotli and gzip variants. Immutable files without validators return the
+The server caches static files in memory at startup (up to 4 MiB per file and
+64 MiB total, streaming larger or overflow files directly from disk) and serves
+precompressed zstd, Brotli and gzip variants. Immutable files without validators return the
 full representation (200) even for a range request. See [static file behavior](./adapter-options.md#static-file-behavior).
 
 The adapter can compress SSR HTML and API JSON responses up to 1 MiB
