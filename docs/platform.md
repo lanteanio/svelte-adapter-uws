@@ -804,12 +804,19 @@ increments publish-rate stats, and never draws from the local in-memory
 sequence counter (`seq: true` throws `TypeError`). Each surviving entry honors
 its own `seq`, `epoch`, `jitterMs`, `compress`, and `coalesceKey`, updates
 `maxSeenSeq` when `seq` is numeric, captures into active resume buffers, and
-enforces `authorizeDelivery`. Compression defaults to `false`; a shared batch
-frame compresses only when every surviving entry resolves `compress: true`
-(either from its own `options.compress` or from the call-level
-`options.compress`). When a subscriber lacks the `batch` capability or sees a
-partial slice of a multi-topic batch, delivery falls back to per-entry
-`deliverReceived()` calls with the same egress exemption and per-entry options.
+enforces `authorizeDelivery`.
+
+Each subscriber receives only the entries for its topics, in order. A peer
+that advertised `batch` keeps its own batch frame even when another peer
+subscribes to fewer topics or needs individual event frames. A peer without
+`batch` receives individual events. The server serializes all surviving
+entries before sending any of them, so a throwing payload getter or
+`toJSON()` prevents the entire batch from being sent.
+
+Compression defaults to `false`. A batch can use compression only if every
+entry in that subscriber's batch opts in, either through its own
+`options.compress` or the call-level `options.compress`. Individual events
+use their own resolved setting.
 
 ## `platform.requestTopic(topic, event, data, options?)`
 

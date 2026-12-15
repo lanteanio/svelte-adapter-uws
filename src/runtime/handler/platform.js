@@ -650,212 +650,41 @@ export const platform = {
 	 * resolves `compress: true` (via its own `options.compress` or the call-level
 	 * `options.compress`).
 	 */
-	deliverReceivedBatch(messages, options) {
-		if (!Array.isArray(messages) || messages.length === 0) return;
-		for (let i = 0; i < messages.length; i++) {
-			const m = messages[i];
-			if (m == null || typeof m !== 'object' || typeof m.topic !== 'string' || typeof m.event !== 'string') {
-				throw new TypeError('Topic/event names must be strings.');
+	deliverReceivedBatch: deliveryAuthorization.receivedBatch({
+		connections: wsConnections,
+		capCounts,
+		envelopePrefix,
+		capture({ topic, seq, env, compress, epoch }) {
+			fatal(env.length > 0, 'envelope.empty', null);
+			if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
+			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress, epoch);
+		},
+		candidates(first, topics) {
+			if (!wsConnections.size) return wsConnections;
+			if (!topics) return topicSubscribers.candidates(app, first);
+			const peers = new Set();
+			for (const topic of topics) {
+				if (!app.numSubscribers(topic)) continue;
+				for (const ws of topicSubscribers.candidates(app, topic)) peers.add(ws);
 			}
-		}
-		const defaultCompress = !!(options && options.compress === true);
-		messages = collapseByCoalesceKey(messages);
-		if (messages.length === 0) return;
-
-		const msgTopics = new Array(messages.length);
-		const msgEvents = new Array(messages.length);
-		const msgSeqs = new Array(messages.length);
-		const msgEpochs = new Array(messages.length);
-		const msgJitters = new Array(messages.length);
-		const msgCompress = new Array(messages.length);
-		let allCompress = true;
-		for (let i = 0; i < messages.length; i++) {
-			const m = messages[i];
-			msgTopics[i] = m.topic;
-			msgEvents[i] = m.event;
-			const o = m.options;
-			msgSeqs[i] = resolveReceivedSeq(o != null ? o.seq : undefined);
-			msgEpochs[i] = resolvePublishEpoch(o != null ? o.epoch : undefined);
-			msgJitters[i] = o != null ? o.jitterMs : undefined;
-			const c = o != null && o.compress !== undefined ? o.compress === true : defaultCompress;
-			msgCompress[i] = c;
-			if (!c) allCompress = false;
-		}
-
-		if (deliveryAuthorization.deciding) {
-			const captured = messages.map((message, i) => ({
-				topic: msgTopics[i],
-				event: msgEvents[i],
-				data: message.data,
-				options: {
-					seq: msgSeqs[i] === null ? false : msgSeqs[i],
-					epoch: msgSeqs[i] !== null ? (msgEpochs[i] ?? readPublishEpoch(this, msgTopics[i], topicEpochValue)) : null,
-					jitterMs: msgJitters[i],
-					compress: msgCompress[i]
-				}
-			}));
-			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
-			deliveryAuthorization.deferOperation(() => builtinDeliverReceivedBatch.call(platform, captured, { compress: defaultCompress }));
-			return;
-		}
-
-		const operation = deliveryAuthorization.begin();
-		try {
-			const batchBodies = operation ? deferredBodies(messages) : undefined;
-			const bodies = new Array(messages.length);
-			for (let i = 0; i < messages.length; i++) {
-				bodies[i] = batchBodies ? batchBodies[i] : envelopePrefix(msgTopics[i], msgEvents[i]) + envelopeData(messages[i].data);
-			}
-
-			const firstTopic = msgTopics[0];
-			const firstEvent = msgEvents[0];
-			let allSameTopic = true;
-			let allSameEvent = true;
-			for (let i = 1; i < messages.length; i++) {
-				if (msgTopics[i] !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
-				if (allSameEvent && msgEvents[i] !== firstEvent) allSameEvent = false;
-			}
-
-			let allSeeAll = true;
-			let everyoneCapable = true;
-			let anyHoistPeer = false;
-			let allHoistPeers = allSameTopic;
-			/** @type {Set<string> | null} */
-			let batchTopics = null;
-			if (!allSameTopic) {
-				batchTopics = new Set();
-				for (let i = 0; i < messages.length; i++) batchTopics.add(msgTopics[i]);
-			}
-			const connCount = wsConnections.size;
-			const hoistPeers = allSameTopic ? capCounts.count(BATCH_HOIST_CAP) : 0;
-			const singleTopicO1 = allSameTopic
-				&& !deliveryAuthorization.armed
-				&& (connCount === 0
-					|| (capCounts.count('batch') >= connCount
-						&& (hoistPeers === 0 || hoistPeers >= connCount)));
-			if (singleTopicO1) {
-				anyHoistPeer = connCount > 0 && hoistPeers >= connCount;
-				allHoistPeers = true;
-			} else {
-				for (const ws of batchTopics ? topicSubscribers.any(batchTopics) : topicSubscribers.members(firstTopic)) {
-					const ud = ws.getUserData();
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || subs.size === 0) continue;
-					let touchesAny = false;
-					if (allSameTopic) {
-						touchesAny = subs.has(firstTopic);
-					} else {
-						let touchesAll = true;
-						for (const t of /** @type {Set<string>} */ (batchTopics)) {
-							if (subs.has(t)) touchesAny = true;
-							else touchesAll = false;
-						}
-						if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-					}
-					if (!touchesAny) continue;
-					const caps = ud[WS_CAPS];
-					if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-					if (allSameTopic) {
-						if (caps.has(BATCH_HOIST_CAP)) anyHoistPeer = true;
-						else allHoistPeers = false;
-					}
-				}
-			}
-
-			if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
-					const entryOpts = {
-						seq: msgSeqs[i] === null ? false : msgSeqs[i],
-						epoch: msgEpochs[i],
-						jitterMs: msgJitters[i],
-						compress: msgCompress[i]
-					};
-					rememberPreparedBody(entryOpts, bodies[i]);
-					builtinDeliverReceived.call(this, msgTopics[i], msgEvents[i], m.data, entryOpts);
-				}
-				return;
-			}
-
-			/** @type {Array<{ topic: string, env: string, seq: number | null, epoch: number | null }>} */
-			const events = new Array(messages.length);
-			for (let i = 0; i < messages.length; i++) {
-				const topic = msgTopics[i];
-				const seq = msgSeqs[i];
-				if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
-				const epoch = seq !== null ? (msgEpochs[i] ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
-				const env = completeSerializedEnvelope(bodies[i], seq, msgJitters[i], epoch);
-				fatal(env.length > 0, 'envelope.empty', null);
-				events[i] = { topic, env, seq, epoch };
-			}
-
-			if (resumeBuffers.size > 0) {
-				for (let i = 0; i < events.length; i++) {
-					captureResumeFrame(events[i].topic, events[i].seq, events[i].env, WS_COMPRESSION_ON && msgCompress[i], events[i].epoch);
-				}
-			}
-
-			const fanoutTopic = firstTopic;
-			const compressBatch = WS_COMPRESSION_ON && allCompress;
-			const slice = new Array(events.length);
-			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-			let result = false;
-			const mixedHoist = allSameTopic && anyHoistPeer && !allHoistPeers;
-			const hoistedEvent = allSameEvent ? firstEvent : null;
-			if (mixedHoist) {
-				const regular = wrapBatchEnvelopes(slice);
-				const hoisted = wrapBatchEnvelopes(slice, firstTopic, hoistedEvent);
-				const regularCache = regular.map(() => deliveryAuthorization.cache());
-				const hoistedCache = hoisted.map(() => deliveryAuthorization.cache());
-				let warnedLarge = false;
-				for (const ws of wsConnections) {
-					if (isClosePending(ws)) continue;
-					let ud;
-					try {
-						if (!ws.isSubscribed(fanoutTopic)) continue;
-						ud = ws.getUserData();
-					} catch { continue; }
-					const caps = ud[WS_CAPS];
-					const wantsHoist = caps?.has(BATCH_HOIST_CAP);
-					const frames = wantsHoist ? hoisted : regular;
-					const caches = wantsHoist ? hoistedCache : regularCache;
-					for (let i = 0; i < frames.length; i++) {
-						const frame = frames[i];
-						if (frame.length === 0) assert(false, 'envelope.batch-empty', { events: events.length });
-						if (!warnedLarge && frame.length > BATCH_FRAME_WARN_BYTES) {
-							warnedLarge = true;
-							warnLargeBatchFrame(frame.length);
-						}
-						try {
-							const res = deliveryAuthorization.send(ws, frame, false, compressBatch, null, caches[i]);
-							if (res !== 2) {
-								bumpOutUserData(ud, frame);
-								result = true;
-							}
-						} catch { counters.closedWsAborts++; }
-					}
-				}
-				counters.publishOutcomeHook?.(result);
-			} else {
-				const frames = wrapBatchEnvelopes(slice, allSameTopic && anyHoistPeer ? firstTopic : null, hoistedEvent);
-				let warnedLarge = false;
-				for (const frame of frames) {
-					if (frame.length === 0) assert(false, 'envelope.batch-empty', { events: events.length });
-					if (!warnedLarge && frame.length > BATCH_FRAME_WARN_BYTES) {
-						warnedLarge = true;
-						warnLargeBatchFrame(frame.length);
-					}
-					const targets = deliveryAuthorization.armed
-						? topicSubscribers.candidates(app, fanoutTopic)
-						: wsConnections;
-					if (deliveryAuthorization.publish(app, targets, fanoutTopic, frame, false, compressBatch, fanoutTopic, null)) result = true;
-				}
-				counters.publishOutcomeHook?.(result);
-			}
-		} finally {
-			deliveryAuthorization.finish(operation);
-		}
-	},
+			return peers;
+		},
+		publish(topic, frame, compress) {
+			return publishJsonFanout(topic, frame, WS_COMPRESSION_ON && compress);
+		},
+		send(ws, userData, frame, compress, cache) {
+			try {
+				const result = deliveryAuthorization.send(ws, frame, false, WS_COMPRESSION_ON && compress, null, cache);
+				if (result !== 2) bumpOutUserData(userData, frame);
+				return result;
+			} catch { counters.closedWsAborts++; return 2; }
+		},
+		checkFrame(frame) {
+			if (frame.length === 0) assert(false, 'envelope.batch-empty', null);
+			if (frame.length > BATCH_FRAME_WARN_BYTES) warnLargeBatchFrame(frame.length);
+		},
+		outcome(result) { counters.publishOutcomeHook?.(result); }
+	}),
 
 	/**
 	 * Send a message to a single WebSocket connection.
@@ -3974,7 +3803,6 @@ const builtinPublishWireBatch = platform.publishWireBatch;
 const builtinBatch = platform.batch;
 const builtinPublishBatched = platform.publishBatched;
 const builtinDeliverReceived = platform.deliverReceived;
-const builtinDeliverReceivedBatch = platform.deliverReceivedBatch;
 
 /** @type {any[]} */
 const gameJsonTargets = [];

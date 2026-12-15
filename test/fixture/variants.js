@@ -114,6 +114,11 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.platform-contract.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, egress: { windowMs: 60000, topic: { messages: 3 } } }
 	},
+	receivedbatch: {
+		out: 'build-received-batch',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, compression: true, egress: { windowMs: 60000, topic: { messages: 1 } } }
+	},
 	plugintaps: {
 		out: 'build-plugin-taps',
 		handler: './src/hooks.ws.plugin-taps.js',

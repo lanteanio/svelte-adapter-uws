@@ -3,6 +3,7 @@ import { setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 import { isClosePending } from './close-frame.js';
+import { createReceivedBatchDelivery } from './received-batch.js';
 import { MIN_COMPRESS_TEXT_BYTES, MIN_COMPRESS_BINARY_BYTES } from './ws-compress.js';
 
 // Recipient delivery authorization: an opt-in, worker-wide policy that every
@@ -755,6 +756,11 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	return Object.freeze({
+		/** Keep every frame from one received batch in this boundary's operation. */
+		receivedBatch(receiver) {
+			return createReceivedBatchDelivery({ ...receiver, authorization: this });
+		},
+
 		/** Whether an application policy is currently issuing nested operations. */
 		get deciding() { return inPolicy > 0; },
 

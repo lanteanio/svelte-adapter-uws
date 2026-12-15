@@ -3302,10 +3302,10 @@ export interface Platform {
 	 *
 	 * Honors per-entry `seq` (`true` throws `TypeError`), `epoch`, `jitterMs`,
 	 * `compress`, and `coalesceKey`, plus resume-buffer capture and
-	 * `authorizeDelivery` enforcement. Compression defaults to `false`; a shared
-	 * batch frame compresses only when every surviving entry resolves
-	 * `compress: true` (via its own `options.compress` or call-level
-	 * `options.compress`).
+	 * `authorizeDelivery` enforcement. Each subscriber gets only its topics in
+	 * order. Peers without `batch` receive individual events. Compression
+	 * defaults to `false` and requires every entry in the subscriber's batch to
+	 * opt in via its own `options.compress` or the call-level `options.compress`.
 	 */
 	deliverReceivedBatch(messages: Array<{
 		topic: string;

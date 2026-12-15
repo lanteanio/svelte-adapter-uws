@@ -45,7 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from an external bus to local subscribers in one batch frame per capable
   subscriber without charging local egress limits, re-relaying, or drawing
   from local sequence counters, while honoring per-entry `seq`, `epoch`,
-  `jitterMs`, `compress`, and `coalesceKey`.
+  `jitterMs`, `compress`, and `coalesceKey`. Each subscriber gets only its
+  topics. Legacy clients receive individual events without changing the
+  framing for other clients. Payload getters run once before delivery.
 - `platform.pressure` exposes `baseReason` before capacity protection and
   the live `protection` level. The effective `reason` and its transition
   callbacks keep their existing behavior.

@@ -1047,23 +1047,30 @@ const MAX_BATCH_BYTES = 1_048_576;
  * @param {string[]} envelopes
  * @param {string | null} [topic] common topic to hoist
  * @param {string | null} [event] common event to hoist
+ * @param {number[]} [ends] receives the exclusive event index after each frame
  * @returns {string[]}
  */
-export function wrapBatchEnvelopes(envelopes, topic = null, event = null) {
+export function wrapBatchEnvelopes(envelopes, topic = null, event = null, ends) {
 	// UTF-8 needs at most three bytes per UTF-16 code unit. Avoid byte
 	// scans for small batches and never join an unbounded input first.
 	if (topic !== null) {
 		const { header, items, units } = hoistedBatchParts(envelopes, topic, event);
-		if (units * 3 <= MAX_BATCH_BYTES) return [header + items.join(',') + ']}'];
-		return splitBatchFrames(header, items, envelopes);
+		if (units * 3 <= MAX_BATCH_BYTES) {
+			ends?.push(envelopes.length);
+			return [header + items.join(',') + ']}'];
+		}
+		return splitBatchFrames(header, items, envelopes, ends);
 	}
 	let units = BATCH_HEADER.length + 2 + envelopes.length;
 	for (let i = 0; i < envelopes.length; i++) units += envelopes[i].length;
-	if (units * 3 <= MAX_BATCH_BYTES) return [wrapBatchEnvelope(envelopes)];
-	return splitBatchFrames(BATCH_HEADER, envelopes, envelopes);
+	if (units * 3 <= MAX_BATCH_BYTES) {
+		ends?.push(envelopes.length);
+		return [wrapBatchEnvelope(envelopes)];
+	}
+	return splitBatchFrames(BATCH_HEADER, envelopes, envelopes, ends);
 }
 
-function splitBatchFrames(header, items, envelopes) {
+function splitBatchFrames(header, items, envelopes, ends) {
 	const frames = [];
 	const overhead = Buffer.byteLength(header) + 2;
 	let bytes = overhead;
@@ -1072,16 +1079,21 @@ function splitBatchFrames(header, items, envelopes) {
 		const size = Buffer.byteLength(items[i]);
 		if (i > start && bytes + 1 + size > MAX_BATCH_BYTES) {
 			frames.push(header + items.slice(start, i).join(',') + ']}');
+			ends?.push(i);
 			start = i;
 			bytes = overhead;
 		}
 		if (overhead + size > MAX_BATCH_BYTES) {
 			frames.push(envelopes[i]);
+			ends?.push(i + 1);
 			start = i + 1;
 			continue;
 		}
 		bytes += size + (i > start ? 1 : 0);
 	}
-	if (start < items.length) frames.push(header + items.slice(start).join(',') + ']}');
+	if (start < items.length) {
+		frames.push(header + items.slice(start).join(',') + ']}');
+		ends?.push(items.length);
+	}
 	return frames;
 }
