@@ -119,6 +119,27 @@ function codecDeclinesWireBatch(wire, event, datas, isRelay = false) {
 	return true;
 }
 
+// A wrapper around a bundled codec must still see every call to encode.
+/** @param {any} wire */
+function directFrameEncoder(wire) {
+	if (deliveryAuthorization.armed) return null;
+	const encoder = wire[FRAME_ENCODER];
+	if (!encoder || encoder.encode !== wire.encode || typeof encoder.write !== 'function') return null;
+	// Reading a codec property may itself run application code.
+	return deliveryAuthorization.armed ? null : encoder;
+}
+
+/**
+ * Encoding and announcing the id can both install a delivery policy. Only
+ * prepend a header to the writer's own payload while delivery is synchronous.
+ * @param {import('../wire.js').ByteWriter | null | undefined} scratch
+ * @param {Uint8Array} payload
+ */
+function directFrameWriter(scratch, payload) {
+	if (!scratch || payload.buffer !== scratch._buf.buffer || payload.byteOffset + payload.byteLength !== scratch.len) return;
+	if (!deliveryAuthorization.armed) return scratch;
+}
+
 /**
  * One relay-receive encode. An undefined state calls the stateless arity.
  * @param {any} wire @param {string} event @param {unknown} data @param {any} state
@@ -1953,6 +1974,7 @@ export const platform = {
 			return 0;
 		}
 		const operation = deliveryAuthorization.begin();
+		let scratch;
 		try {
 			let ud;
 			try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return 2; }
@@ -1962,13 +1984,14 @@ export const platform = {
 			let payload = null;
 			let schemaVersion = wire.schemaVersion;
 			if (caps && caps.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
-				if (wire.state) {
-					const state = ensureWireState(ws, ud, wire);
-					payload = wire.encode(event, data, state);
-					if (state != null && typeof state.schemaVersion === 'number') schemaVersion = state.schemaVersion;
-				} else {
-					payload = wire.encode(event, data);
-				}
+				const stateful = wire.state;
+				const state = stateful ? ensureWireState(ws, ud, wire) : undefined;
+				const encoder = directFrameEncoder(wire);
+				if (encoder) scratch = borrowFrameWriter();
+				payload = scratch
+					? encoder.write(event, data, state, scratch)
+					: stateful ? wire.encode(event, data, state) : wire.encode(event, data);
+				if (state != null && typeof state.schemaVersion === 'number') schemaVersion = state.schemaVersion;
 			}
 			if (payload == null) {
 				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
@@ -1989,16 +2012,23 @@ export const platform = {
 				if (result !== 2) bumpOutUserData(ud, json);
 				return result;
 			}
-			const frame = epoch !== null && seq !== null
-				? buildBinaryGenerationFrame(versionByte(schemaVersion), id, seq, epoch, payload)
-				: buildBinaryFrame(versionByte(schemaVersion, caps.has(WIRE_NO_SEQ_CAP)), id, seq === null ? 0 : seq, payload);
+			const generation = epoch !== null && seq !== null;
+			const version = versionByte(schemaVersion, !generation && caps.has(WIRE_NO_SEQ_CAP));
+			const writer = directFrameWriter(scratch, payload);
+			const frame = generation
+				? buildBinaryGenerationFrame(version, id, seq, epoch, payload, writer)
+				: buildBinaryFrame(version, id, seq === null ? 0 : seq, payload, writer);
 			let result;
-			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
+			try {
+				result = writer
+					? sendBorrowedFrame(ws, frame, compress, topic)
+					: deliveryAuthorization.send(ws, frame, true, compress, topic);
+			} catch { counters.closedWsAborts++; return 2; }
 			if (result !== 2) bumpOutUserData(ud, frame);
 			if (result === 2 && wire.state) poisonWireState(ws, ud, wire.capability);
 			return result;
-
 		} finally {
+			if (scratch) scratch.release();
 			deliveryAuthorization.finish(operation);
 		}
 	},
@@ -2083,48 +2113,49 @@ export const platform = {
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
 			const schemaVersion = versionByte(typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion, caps.has(WIRE_NO_SEQ_CAP));
-			const payload = wire.encode(event + '-batch', { updates: datas }, state);
-			if (payload == null) {
-				// The codec declined the batch (older codec, unrepresentable entry):
-				// the N sendWire bodies this call replaces.
-				let result = 1;
-				for (let i = 0; i < count; i++) {
-					const p = wire.encode(event, datas[i], state);
-					if (p == null) {
+			// Try the group first. Only a decline reaches the individual entries.
+			// Each attempt may replace the encoder, install a policy or reenter.
+			let result = 1;
+			for (let i = -1; i < count; i++) {
+				const grouped = i === -1;
+				const name = grouped ? event + '-batch' : event;
+				const data = grouped ? { updates: datas } : datas[i];
+				const encoder = directFrameEncoder(wire);
+				const scratch = encoder ? borrowFrameWriter() : null;
+				try {
+					const payload = scratch
+						? encoder.write(name, data, state, scratch)
+						: wire.encode(name, data, state);
+					if (payload == null) {
+						if (grouped) continue;
 						const json = (bodies ? bodies[i] : prefix + envelopeData(datas[i])) + '}';
 						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 						if (result !== 2) bumpOutUserData(ud, json);
 						continue;
 					}
-					if (!isUint8Array(p)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
+					if (!isUint8Array(payload)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
 					const id = ensureWireId(ws, ud, topic);
 					if (id === -1) {
 						poisonWireState(ws, ud, wire.capability);
-						return sendJsonFrom(i, datas);
+						return sendJsonFrom(grouped ? 0 : i, datas);
 					}
-					const frame = buildBinaryFrame(schemaVersion, id, 0, p);
-					try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
+					const writer = directFrameWriter(scratch, payload);
+					const frame = buildBinaryFrame(schemaVersion, id, 0, payload, writer);
+					try {
+						result = writer
+							? sendBorrowedFrame(ws, frame, compress, topic)
+							: deliveryAuthorization.send(ws, frame, true, compress, topic);
+					} catch { counters.closedWsAborts++; return 2; }
 					if (result !== 2) bumpOutUserData(ud, frame);
 					if (result === 2) {
 						poisonWireState(ws, ud, wire.capability);
-						return sendJsonFrom(i + 1, datas, 2);
+						return grouped ? 2 : sendJsonFrom(i + 1, datas, 2);
 					}
+					if (grouped) return result;
+				} finally {
+					if (scratch) scratch.release();
 				}
-				return result;
 			}
-			if (!isUint8Array(payload)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
-			const id = ensureWireId(ws, ud, topic);
-			if (id === -1) {
-				// Dropped wire-id announce; the batch encode already advanced this
-				// connection's dictionaries - the desync poisoning exists for.
-				poisonWireState(ws, ud, wire.capability);
-				return sendJsonFrom(0, datas);
-			}
-			const frame = buildBinaryFrame(schemaVersion, id, 0, payload);
-			let result;
-			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
-			if (result !== 2) bumpOutUserData(ud, frame);
-			if (result === 2) poisonWireState(ws, ud, wire.capability);
 			return result;
 		} finally {
 			deliveryAuthorization.finish(fanout);

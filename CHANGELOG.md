@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `sendWire` and `sendWireBatch` reuse a frame buffer for synchronous native
+  sends with the smooth and cursor codecs. Wrapped transports and deferred
+  deliveries still receive their own bytes.
 - `platform.metrics` is never `null` and `platform.metricsSnapshot()` always
   resolves to a Prometheus document across production, `createTestServer`, and
   the Vite dev server. When neither `websocket.metrics` nor

@@ -11,11 +11,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
-import { createCursor } from '../src/plugins/cursor/server.js';
+import { createCursor, createCursorWireCodec } from '../src/plugins/cursor/server.js';
+import { decodeCursor } from '../src/plugins/cursor/codec.js';
 import { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from '../src/subscriptions.js';
 import { WS_TOPIC_IDS } from '../src/runtime/utils/ws-symbols.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from '../src/runtime/utils/wire-retirement.js';
-import { parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
+import { FRAME_ENCODER, parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 import { setOperationalEventSink } from '../src/observability.js';
@@ -133,7 +134,141 @@ for (const surface of ['production', 'testing']) {
 		}
 
 		if (surface === 'production') {
-			it.each(['codec', 'send getter'])('keeps borrowed frames local when the %s installs a policy', async (source) => {
+			it('frames targeted acknowledgements, batches, declined entries and stateless cursors in place', async () => {
+				const { borrowFrameWriter } = await import('./fixture/build/wire.js');
+				const topic = 'targeted-' + ++serial;
+				const codec = createSmoothWireCodec();
+				const cursor = createCursorWireCodec({ dictionary: false });
+				const peer = await connect([topic], [codec.capability, cursor.capability, 'wire.noseq:1']);
+				const headers = [];
+				peer.client.ws.on('message', (bytes, binary) => {
+					if (binary) headers.push([bytes[0], bytes[1]]);
+				});
+				const writer = borrowFrameWriter();
+				const inPlace = vi.spyOn(writer, 'allocate');
+				writer.release();
+				try {
+					const ack = { id: 8, state: { x: 1, y: 2 }, t: 15 };
+					const updates = ['a', 'b'].map((key, x) => ({ key, data: { x, y: 5 } }));
+					platform.sendWire(peer.socket, topic, 'ack', ack, codec, { seq: 301, epoch: 256 });
+					platform.sendWireBatch(peer.socket, topic, 'update', updates.map(data => ({ data })), codec);
+					// Smooth declines remove-batch and invalid individual keys.
+					platform.sendWireBatch(peer.socket, topic, 'remove', ['a', null, 'b'].map(key => ({ data: { key } })), codec);
+					platform.sendWire(peer.socket, topic + '-cursor', 'remove', { key: 'c' }, cursor);
+					await barrier(peer);
+
+					const short = [3, codec.schemaVersion | 0x80];
+					expect(headers).toEqual([[4, codec.schemaVersion], short, short, short, [3, cursor.schemaVersion | 0x80]]);
+					const [first, grouped, a, b, last] = peer.binaryFrames;
+					expect(first).toMatchObject({ seq: 301, epoch: 256 });
+					const dict = new SmoothDecodeDict();
+					const decode = frame => decodeSmooth(frame.payload, dict, frame.schemaVersion);
+					expect(decode(first)).toEqual({ event: 'ack', data: ack });
+					expect(decode(grouped).data.updates).toEqual(updates);
+					expect([decode(a), decode(b)]).toEqual(['a', 'b'].map(key => ({ event: 'remove', data: { key } })));
+					expect(dataFrames(peer.client, topic).map(f => f.data)).toEqual([{ key: null }]);
+					expect(decodeCursor(last.payload, null, last.schemaVersion)).toEqual({ event: 'remove', data: { key: 'c' } });
+					expect(inPlace).toHaveBeenCalledTimes(5);
+				} finally {
+					inPlace.mockRestore();
+					await closeAll(peer);
+				}
+			});
+
+			it.each(['sendWire', 'sendWireBatch'])('%s releases a failed writer and respects replacement encoders', async lane => {
+				const topic = 'targeted-codec-' + ++serial;
+				const codec = createSmoothWireCodec();
+				const peer = await connect([topic], [codec.capability]);
+				const data = { key: 'a', data: { x: 1, y: 2 } };
+				const send = () => platform[lane](peer.socket, topic, 'update', lane === 'sendWire' ? data : [{ data }], codec);
+				const write = vi.spyOn(codec[FRAME_ENCODER], 'write')
+					.mockImplementationOnce(() => { throw new Error('write failed'); })
+					.mockImplementationOnce(() => Uint8Array.of(7));
+				try {
+					expect(send).toThrow('write failed');
+					send();
+					codec.encode = () => Uint8Array.of(9);
+					send();
+					await barrier(peer);
+					expect(peer.binaryFrames.map(f => [...f.payload])).toEqual([[7], [9]]);
+					expect(write).toHaveBeenCalledTimes(2);
+				} finally {
+					write.mockRestore();
+					await closeAll(peer);
+				}
+			});
+
+			it('gives a retaining socket wrapper independent bytes across nested and subsequent sends', async () => {
+				const topic = 'targeted-retained-' + ++serial;
+				const cursor = createCursorWireCodec({ dictionary: false });
+				const peer = await connect([topic], [SMOOTH_CAPABILITY, cursor.capability]);
+				const send = peer.socket.send;
+				const retained = [];
+				peer.socket.send = function (frame, binary, compress) {
+					if (binary) retained.push(frame);
+					return send.call(this, frame, binary, compress);
+				};
+				const codec = createSmoothWireCodec({ timeSource() {
+					platform.sendWire(peer.socket, topic + '-cursor', 'remove', { key: 'nested' }, cursor);
+					return 100;
+				} });
+				const write = vi.spyOn(cursor[FRAME_ENCODER], 'write');
+				try {
+					const entries = [{ data: { key: 'p', data: { x: 7, y: 1 } } }];
+					platform.sendWireBatch(peer.socket, topic, 'update', entries, codec);
+					for (const key of ['a', 'b']) platform.sendWire(peer.socket, topic + '-cursor', 'remove', { key }, cursor);
+					await barrier(peer);
+					expect(write).toHaveBeenCalledTimes(2);
+					const frames = retained.map(parseBinaryFrame);
+					expect(frames).toEqual(peer.binaryFrames);
+					expect([frames[0], frames[2], frames[3]].map(f => decodeCursor(f.payload).data.key)).toEqual(['nested', 'a', 'b']);
+					expect(decodeSmooth(frames[1].payload, new SmoothDecodeDict()).data.updates).toEqual([entries[0].data]);
+				} finally {
+					peer.socket.send = send;
+					write.mockRestore();
+					await closeAll(peer);
+				}
+			});
+
+			it('keeps distinct targeted payloads when a delivery decision defers several sends', async () => {
+				const { deliveryAuthorization } = await import('./fixture/build/handler/delivery-authorization.js');
+				const topic = 'targeted-deferred-' + ++serial;
+				const codec = createSmoothWireCodec();
+				const peer = await connect([topic], [codec.capability]);
+				const write = vi.spyOn(codec[FRAME_ENCODER], 'write');
+				const statuses = [];
+				try {
+					platform.authorizeDelivery((_ws, delivery) => {
+						if (delivery.event === 'start') {
+							const entries = [];
+							for (const x of [1, 2]) {
+								statuses.push(platform.sendWire(peer.socket, topic, 'ack', { id: x, t: 10 + x, state: x }, codec));
+								entries[0] = { data: { key: 'p', data: { x, y: 3 } } };
+								statuses.push(platform.sendWireBatch(peer.socket, topic, 'update', entries, codec));
+							}
+							entries.length = 0;
+						}
+						return true;
+					});
+					platform.send(peer.socket, topic, 'start', null);
+					await barrier(peer);
+					expect(statuses).toEqual([0, 0, 0, 0]);
+					expect(write).not.toHaveBeenCalled();
+					const dict = new SmoothDecodeDict();
+					const events = peer.binaryFrames.map(f => decodeSmooth(f.payload, dict));
+					expect(events.map(e => e.event)).toEqual(['ack', 'update-batch', 'ack', 'update-batch']);
+					expect(events.map(e => e.data.state ?? e.data.updates[0].data.x)).toEqual([1, 1, 2, 2]);
+				} finally {
+					write.mockRestore();
+					deliveryAuthorization.reset();
+					await closeAll(peer);
+				}
+			});
+
+			it.each([
+				['publishWire', 'codec'], ['publishWire', 'send getter'],
+				['sendWire', 'codec'], ['sendWireBatch', 'codec']
+			])('%s keeps borrowed frames local when the %s installs a policy', async (lane, source) => {
 				const built = fileURLToPath(new URL('./fixture/build/', import.meta.url));
 				const { borrowFrameWriter } = await import(pathToFileURL(path.join(built, 'wire.js')).href);
 				const { deliveryAuthorization } = await import(pathToFileURL(path.join(built, 'handler/delivery-authorization.js')).href);
@@ -164,7 +299,10 @@ for (const surface of ['production', 'testing']) {
 				writer.release();
 				try {
 					for (const x of [1, 2, 3]) {
-						platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
+						const data = { key: 'p', data: { x, y: 1 } };
+						if (lane === 'publishWire') platform.publishWire(topic, 'update', data, codec);
+						else if (lane === 'sendWire') platform.sendWire(peer.socket, topic, 'update', data, codec);
+						else platform.sendWireBatch(peer.socket, topic, 'update', [{ data }], codec);
 					}
 					expect(inPlace).toHaveBeenCalledTimes(source === 'codec' ? 1 : 2);
 					expect(deliveryAuthorization.holding).toBe(1);
@@ -173,7 +311,10 @@ for (const surface of ['production', 'testing']) {
 					allow(true);
 					await barrier(peer);
 					const dict = new SmoothDecodeDict();
-					expect(peer.binaryFrames.map(f => decodeSmooth(f.payload, dict)?.data?.data?.x)).toEqual([1, 2, 3]);
+					expect(peer.binaryFrames.map(f => {
+						const data = decodeSmooth(f.payload, dict)?.data;
+						return (lane === 'sendWireBatch' ? data?.updates[0] : data)?.data?.x;
+					})).toEqual([1, 2, 3]);
 				} finally {
 					allow(true);
 					inPlace.mockRestore();
