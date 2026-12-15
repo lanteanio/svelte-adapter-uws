@@ -177,7 +177,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 		// each entity was drawn before the rings are rebuilt.
 		this.lastX = 0;
 		this.lastY = 0;
-		this.hasLast = false;
+		this.lastFresh = -1;
 	}
 
 	/**
@@ -595,9 +595,19 @@ export function createSmoother(options) {
 			}
 			ring.lastX = out.x;
 			ring.lastY = out.y;
-			ring.hasLast = true;
+			ring.lastFresh = out.fresh;
 			if (s === SAMPLE_ACTIVE) motion = true;
 			return s;
+		},
+
+		// An observer must not consume a pending resume ease or change motion.
+		lastRenderedInto(key, out) {
+			const ring = rings.get(key);
+			if (!ring || ring.lastFresh < 0) return SAMPLE_EMPTY;
+			out.x = ring.lastX;
+			out.y = ring.lastY;
+			out.fresh = ring.lastFresh;
+			return SAMPLE_SETTLED;
 		},
 
 		/**
@@ -614,7 +624,7 @@ export function createSmoother(options) {
 		renderedSnapshot() {
 			const snap = new Map();
 			for (const [key, ring] of rings) {
-				if (ring.hasLast) {
+				if (ring.lastFresh >= 0) {
 					snap.set(key, { x: ring.lastX, y: ring.lastY, perMs: ring.peakSpeedPerMs(snapGapMs) });
 				}
 			}

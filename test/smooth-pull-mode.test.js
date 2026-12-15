@@ -1069,11 +1069,16 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 			ch.command({ dx: 4 });
 			fakeMono += 50;
 			expect(read()).toEqual([true, [['other', 10]]]);
-			expect(t.sent).toHaveLength(1);
-			const view = ch.sample();
-			expect(view.renderTime).toBeGreaterThan(before);
+			const view = ch.sample(fakeMono + 60_000);
+			expect(t.sent).toHaveLength(0);
+			expect(ch.stats().stalled).toBe(false);
+			expect(ch.stats().overflowed).toBe(false);
+			expect(view.renderTime).toBe(before);
 			expect(view.local.state.x).toBe(4);
+			expect(view.local.x).toBe(0);
 			frame();
+			expect(t.sent).toHaveLength(1);
+			expect(ch.sample().renderTime).toBeGreaterThan(before);
 			expect(seen).toEqual([75, 10]);
 			update(20);
 			frame();
@@ -1084,6 +1089,28 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 			frame();
 			expect(read()).toEqual([true, [['other', 30]]]);
 			expect(seen).toEqual([75, 10, 20, 30]);
+		} finally {
+			globalThis.requestAnimationFrame = original;
+			ch.destroy();
+		}
+	});
+
+	it('observes changes between positional and non-positional state before the next paint', async () => {
+		const original = globalThis.requestAnimationFrame;
+		let frame;
+		globalThis.requestAnimationFrame = cb => { frame = cb; return 1; };
+		const t = makeTransport({ states: [] });
+		const ch = createSmoothChannel({ apply: (_, cmd) => cmd, initial: { x: 20 }, transport: t });
+		try {
+			await drainMicrotasks();
+			ch.onFrame(() => {});
+			expect(ch.sample().local).toMatchObject({ positional: true, x: 20, y: NaN });
+			frame();
+			ch.command({ hidden: true });
+			expect(ch.sample().local).toMatchObject({ positional: false, x: NaN, y: NaN });
+			frame();
+			ch.command({ x: 9, y: 11 });
+			expect(ch.sample().local).toMatchObject({ positional: true, x: 9, y: 11 });
 		} finally {
 			globalThis.requestAnimationFrame = original;
 			ch.destroy();
@@ -1119,12 +1146,19 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 					}
 				}
 				const positions = [];
-				sampled.ch.sample((_key, x) => positions.push(x));
+				const previous = plain.painted.at(-1);
+				sampled.ch.sample((_key, x) => positions.push(x), fakeMono + 60_000);
+				if (previous) expect(positions).toEqual([previous[2]]);
+				expect(sampled.t.sent).toEqual(plain.t.sent);
 				const run = queue;
 				queue = [];
 				for (const cb of run) cb();
-				if (i % 2) frames.push(sampled.ch.sample(() => {}).changed);
-				expect(positions[0]).toBe(plain.painted.at(-1)[2]);
+				if (i % 2) {
+					const view = sampled.ch.sample((_key, x) => positions.push(x));
+					frames.push(view.changed);
+					expect(view.local.x).toBe(plain.painted.at(-1)[1]);
+					expect(positions[1]).toBe(plain.painted.at(-1)[2]);
+				}
 			}
 			expect(plain.painted.length).toBeGreaterThan(20);
 			expect(plain.painted.length).toBeLessThan(60);

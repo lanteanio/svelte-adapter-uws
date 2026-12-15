@@ -132,8 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The authority ignores duplicate or older ids.
 - The Smooth client exposes `mode`, `sample()`, `forEachRemote()`,
   `SmoothRenderMode`, `SmoothRemoteVisitor`, `SmoothLocalSample` and
-  `SmoothSample`. `sample()` and an attached `onFrame` callback each see
-  every change. Prediction can reuse an acknowledged command slot.
+  `SmoothSample`. With `onFrame` attached, `sample()` reads the current
+  view without advancing playback or flushing commands. Prediction can
+  reuse an acknowledged command slot.
 
 - Smooth updates, acknowledgements and cell batches support application
   state bytes. An acknowledgement sends only the fields that changed. Cell

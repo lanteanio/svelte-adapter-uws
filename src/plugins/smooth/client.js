@@ -480,8 +480,9 @@ export function createSmoothChannel(options) {
 	let smoothName = null;
 	let destroyed = false;
 	let revision = 0;
-	const painted = { seen: -1, moving: false };
-	const sampled = { seen: -1, moving: false };
+	let renderedRevision = -1;
+	let observedRevision = -1;
+	let localMoving = false;
 	let wasOverflowed = false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
@@ -540,7 +541,9 @@ export function createSmoothChannel(options) {
 
 	function visitRemoteEntry(state, key) {
 		if (state !== null && typeof state === 'object' && typeof state.x === 'number') {
-			const s = smoother.sampleInto(key, activeRenderTime, samplePoint);
+			const s = frameCb === null
+				? smoother.sampleInto(key, activeRenderTime, samplePoint)
+				: smoother.lastRenderedInto(key, samplePoint);
 			if (s === SAMPLE_EMPTY) {
 				activeVisitor(key, state.x, typeof state.y === 'number' ? state.y : NaN, state, undefined);
 			} else {
@@ -863,6 +866,7 @@ export function createSmoothChannel(options) {
 					cellOf.clear();
 					smoother.reset();
 					hasSampled = false;
+					renderedRevision = -1;
 				}
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
@@ -937,12 +941,10 @@ export function createSmoothChannel(options) {
 	}
 
 	/**
-	 * Advance to `mono` and report whether anything changed since the given
-	 * reader last asked.
+	 * Advance to `mono` and report whether the frame changed.
 	 * @param {number} mono
-	 * @param {{ seen: number, moving: boolean }} reader
 	 */
-	function stepFrame(mono, reader) {
+	function stepFrame(mono) {
 		stepping = true;
 		try {
 			flush(mono);
@@ -981,18 +983,15 @@ export function createSmoothChannel(options) {
 			// frames a packet happened to land in, quantizing motion to the wire
 			// rate. The flag only bridges playback: once every ring settles it
 			// stays false and the loop goes quiet again.
-			let moving = smoother.motionPending;
+			const moving = smoother.motionPending;
 			activeRenderTime = smoother.beginFrame(mono);
 			hasSampled = true;
-			const localMotion = predictor.renderInto(localPoint, mono);
-			if (localMotion) moving = true;
-			const changed = moving || reader.moving || reader.seen !== revision;
-			// The render loop and sample() draw independently. Motion that one of
-			// them played still has to reach the other's next frame.
-			if (moving) painted.moving = sampled.moving = true;
-			reader.seen = revision;
 			// Retain the preceding local verdict so the settling frame is painted.
-			reader.moving = localMotion;
+			const wasMoving = localMoving;
+			localMoving = predictor.renderInto(localPoint, mono);
+			const changed = moving || wasMoving || localMoving || renderedRevision !== revision;
+			renderedRevision = revision;
+			if (changed) observedRevision = -1;
 			return changed;
 		} finally {
 			stepping = false;
@@ -1002,7 +1001,7 @@ export function createSmoothChannel(options) {
 	function loop() {
 		if (destroyed) return;
 		raf = scheduleFrame(loop);
-		if (!stepFrame(monotonicNow(), painted) || frameCb === null) return;
+		if (!stepFrame(monotonicNow()) || frameCb === null) return;
 
 		const predicted = predictor.predicted;
 		let local = predicted;
@@ -1166,10 +1165,8 @@ export function createSmoothChannel(options) {
 		},
 
 		/**
-		 * Advance one render frame using the channel-owned view (flushes queued
-		 * commands per `cmdRate`, checks remote stall and prediction overflow,
-		 * advances interpolation, and renders local prediction/easing) and return
-		 * the reused channel-owned frame view. Accepts `sample()`,
+		 * Read the channel-owned frame view. Without an onFrame consumer, this
+		 * also advances the frame and flushes commands. Accepts `sample()`,
 		 * `sample(visitor, monoNow?)`, or `sample(monoNow?, visitor?)`. Browser
 		 * rAF callers should omit `monoNow` because the internal monotonic clock
 		 * is epoch-anchored rather than `DOMHighResTimeStamp`.
@@ -1193,15 +1190,26 @@ export function createSmoothChannel(options) {
 			} else {
 				monoNow = typeof a === 'number' ? a : b;
 			}
-			const changed = stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow(), sampled);
+			const observing = frameCb !== null;
+			const changed = observing
+				? observedRevision !== revision
+				: stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow());
 			if (destroyed) return clearFrameView();
+			observedRevision = revision;
 			const predicted = predictor.predicted;
 			frameLocal.state = predicted;
 			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
-			frameLocal.x = localPoint.x;
-			frameLocal.y = localPoint.y;
+			// A command can add or remove a position between paints.
+			const point = renderedRevision < 0 || Number.isNaN(localPoint.x) ? predicted : localPoint;
+			frameLocal.x = frameLocal.positional ? point.x : NaN;
+			frameLocal.y = frameLocal.positional && typeof point.y === 'number' ? point.y : NaN;
+			if (renderedRevision < 0) {
+				const now = monotonicNow();
+				frameView.renderTime = (smoother.clock.estServerNow(now) ?? now) - smoother.delay;
+			} else {
+				frameView.renderTime = activeRenderTime;
+			}
 			frameView.changed = changed;
-			frameView.renderTime = activeRenderTime;
 			frameView.remoteCount = merged.size;
 			if (visitor !== null) runRemoteVisitor(visitor);
 			return frameView;
@@ -1214,7 +1222,7 @@ export function createSmoothChannel(options) {
 		 */
 		forEachRemote(visitor) {
 			if (destroyed || typeof visitor !== 'function') return;
-			if (!hasSampled) {
+			if (!hasSampled && frameCb === null) {
 				activeRenderTime = smoother.beginFrame(monotonicNow());
 				hasSampled = true;
 			}
