@@ -276,6 +276,11 @@ export class ByteReader {
 		const first = this._buf[this.pos];
 		if (first === undefined) throw new RangeError();
 		if (first < 0x80) { this.pos++; return first; }
+		return this._longVarint(first);
+	}
+
+	/** @param {number} first first byte with the continuation bit set */
+	_longVarint(first) {
 		let result = first & 0x7f;
 		let mul = 128;
 		this.pos++;
@@ -340,7 +345,14 @@ export class ByteReader {
 		// field names. Decode the whole slice if any byte has its high bit set.
 		if (len <= 12) {
 			let key = '';
-			for (let i = start; i < start + len; i++) {
+			let i = start;
+			const buf = this._buf;
+			for (; i + 4 <= start + len; i += 4) {
+				const a = buf[i], b = buf[i + 1], c = buf[i + 2], d = buf[i + 3];
+				if ((a | b | c | d) >= 128) break;
+				key += String.fromCharCode(a, b, c, d);
+			}
+			for (; i < start + len; i++) {
 				const byte = this._buf[i];
 				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
 				key += String.fromCharCode(byte);

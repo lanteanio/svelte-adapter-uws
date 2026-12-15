@@ -248,67 +248,45 @@ export class KeyDecodeDict {
 	 * @returns {string | null}
 	 */
 	readKey(r) {
-		const v = r.varint();
-		if (!Number.isSafeInteger(v)) throw invalidKey();
-		if (v === 0) {
-			const id = r.varint();
-			if (!Number.isSafeInteger(id)) throw invalidKey();
-			if (!(id >= 0 && id < this.maxEntries)) throw invalidKey();
-			const key = r.str();
-			const prev = this.byId.get(id);
-			if (prev === undefined && !(this.byId.size < this.maxEntries)) {
-				throw invalidKey();
-			}
-			this.byId.set(id, key);
-			if (prev !== undefined && prev !== key && this.onEvict) {
-				this.onEvict(prev, id);
-			}
-			return key;
-		}
-		if (v === 1) return r.str();
-		const key = this.byId.get(v - 2);
-		return key === undefined ? null : key;
+		return readStagedKey(r, this);
 	}
 }
 
 /**
- * Read a keyref against `keyDict` without mutating `keyDict.byId` yet; any
- * `KEY-ASSIGN` bindings are recorded in `staged` and committed only after the
- * surrounding frame finishes validating.
+ * A frame can stage bindings until its last byte has been checked.
+ * Without a staging area, readKey applies each binding immediately.
  * @param {import('./wire.js').ByteReader} r
  * @param {KeyDecodeDict} keyDict
- * @param {{ byId: Map<number, string> | Record<number, string>, list: Array<number | string>, addedCount: number, stageEviction?: (key: string) => void }} staged
+ * @param {{ byId: Map<number, string> | null, list: Array<number | string>, addedCount: number, stageEviction?: (key: string) => void }} [staged]
  * @returns {string | null}
  */
 export function readStagedKey(r, keyDict, staged) {
 	const v = r.varint();
 	if (!Number.isSafeInteger(v)) throw invalidKey();
-	const byId = staged.byId;
-	const isMap = byId instanceof Map;
-	if (v === 0) {
-		const id = r.varint();
-		if (!Number.isSafeInteger(id)) throw invalidKey();
-		const maxEntries = keyDict.maxEntries ?? DEFAULT_MAX_ENTRIES;
-		if (!(id >= 0 && id < maxEntries)) throw invalidKey();
-		const key = r.str();
-		const prevStaged = isMap ? byId.get(id) : byId[id];
-		const prevExisting = prevStaged !== undefined ? prevStaged : keyDict.byId.get(id);
-		if (prevExisting === undefined && !(keyDict.byId.size + staged.addedCount < maxEntries)) {
-			throw invalidKey();
-		}
-		if (prevExisting === undefined) staged.addedCount++;
-		else if (prevExisting !== key) staged.stageEviction?.(prevExisting);
-		if (isMap) byId.set(id, key);
-		else byId[id] = key;
-		staged.list.push(id, key);
-		return key;
+	if (v >= 2) {
+		const id = v - 2;
+		return staged?.byId?.get(id) ?? keyDict.byId.get(id) ?? null;
 	}
-	if (v === 1) return r.str();
-	const refId = v - 2;
-	const stagedVal = isMap ? byId.get(refId) : byId[refId];
-	if (stagedVal !== undefined) return stagedVal;
-	const key = keyDict.byId.get(refId);
-	return key === undefined ? null : key;
+	return v === 1 ? r.str() : assignKey(r, keyDict, staged);
+}
+
+function assignKey(r, keyDict, staged) {
+	const id = r.varint();
+	const limit = keyDict.maxEntries ?? DEFAULT_MAX_ENTRIES;
+	if (!Number.isSafeInteger(id) || !(id >= 0 && id < limit)) throw invalidKey();
+	const key = r.str();
+	const prev = staged?.byId?.get(id) ?? keyDict.byId.get(id);
+	if (prev === undefined && !(keyDict.byId.size + (staged?.addedCount ?? 0) < limit)) throw invalidKey();
+	if (staged) {
+		if (prev === undefined) staged.addedCount++;
+		else if (prev !== key) staged.stageEviction?.(prev);
+		(staged.byId ??= new Map()).set(id, key);
+		staged.list.push(id, key);
+	} else {
+		keyDict.byId.set(id, key);
+		if (prev !== undefined && prev !== key) keyDict.onEvict?.(prev, id);
+	}
+	return key;
 }
 
 /**
@@ -355,18 +333,12 @@ export function writeDeltaStamp(w, dict, t = dict.timeSource()) {
 /**
  * Read a delta-coded server stamp, mirroring {@link writeDeltaStamp}.
  * @param {import('./wire.js').ByteReader} r
- * @param {{ lastT: number }} dict
+ * @param {number} lastT
  * @returns {number}
  */
-export function readDeltaStamp(r, dict) {
-	const v = r.varint();
-	if (!Number.isSafeInteger(v)) throw invalidKey();
-	if (dict.lastT < 0) {
-		dict.lastT = v;
-		return v;
-	}
-	const next = dict.lastT + v;
-	if (!Number.isSafeInteger(next)) throw invalidKey();
-	dict.lastT = next;
-	return next;
+export function readDeltaStamp(r, lastT) {
+	const delta = r.varint();
+	const t = lastT < 0 ? delta : lastT + delta;
+	if (!Number.isSafeInteger(t)) throw invalidKey();
+	return t;
 }

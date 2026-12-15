@@ -94,7 +94,7 @@
 
 import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
-import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
+import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue, readXYPair } from '../../runtime/wire-stream.js';
 import {
 	KeyEncodeDict,
 	KeyDecodeDict,
@@ -361,8 +361,8 @@ class CursorDecodeFrame {
 	constructor(dict) {
 		this.dict = dict;
 		this.lastT = dict.lastT;
-		/** @type {Map<number, string>} */
-		this.byId = new Map();
+		/** @type {Map<number, string> | null} */
+		this.byId = null;
 		/** @type {Array<number | string>} */
 		this.list = [];
 		this.addedCount = 0;
@@ -650,48 +650,38 @@ function readCursorFrame(r, frame, stamped, streamed) {
 	const op = r.u8();
 	switch (op) {
 		case OP_UPDATE: {
-			const t = stamped ? readStamp(r, frame) : undefined;
+			const t = stamped ? (frame.lastT = readStamp(r, frame.lastT)) : undefined;
 			const key = readKeyRef(r, frame);
 			if (key === null) return null;
-			let x;
-			let y;
+			let data;
 			if (streamed) {
 				const s = frame.stream(key);
 				const br = new BitReader(r._buf, r.pos);
-				x = readStreamValue(br, s.x);
-				y = readStreamValue(br, s.y);
+				data = { x: readStreamValue(br, s.x), y: readStreamValue(br, s.y) };
 				if (!br.done) return null;
 			} else {
-				x = r.f32();
-				y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
+				data = readXYPair(r);
+				if (!data || !r.done) return null;
 			}
-			const out = { event: 'update', data: { key, data: { x, y } } };
+			const out = { event: 'update', data: { key, data } };
 			if (t !== undefined) out.t = t;
 			return out;
 		}
 		case OP_BULK: {
-			const t = stamped ? readStamp(r, frame) : undefined;
+			const t = stamped ? (frame.lastT = readStamp(r, frame.lastT)) : undefined;
 			// Minimum per-entry bytes: 1-byte keyref + 8 bytes (two f32s) on
 			// raw frames, or 1-byte keyref + 4 bits (two minimal stream codes)
 			// on streamed frames (1.5 bytes per entry across the trailing bits).
 			const count = readBoundedCount(r, streamed ? 1.5 : 9);
 			if (count === null) return null;
-			const arr = [];
+			const arr = new Array(count);
 			if (streamed) {
 				for (let i = 0; i < count; i++) {
 					const key = readKeyRef(r, frame);
 					if (key === null) return null;
-					arr.push({ key, data: null });
+					arr[i] = { key, data: null };
 				}
-				const br = new BitReader(r._buf, r.pos);
-				for (let i = 0; i < count; i++) {
-					const s = frame.stream(arr[i].key);
-					const x = readStreamValue(br, s.x);
-					const y = readStreamValue(br, s.y);
-					arr[i].data = { x, y };
-				}
-				if (!br.done) return null;
+				if (!readPositions(new BitReader(r._buf, r.pos), frame, arr)) return null;
 				const out = { event: 'bulk', data: arr };
 				if (t !== undefined) out.t = t;
 				return out;
@@ -699,10 +689,9 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			for (let i = 0; i < count; i++) {
 				const key = readKeyRef(r, frame);
 				if (key === null) return null;
-				const x = r.f32();
-				const y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-				arr.push({ key, data: { x, y } });
+				const data = readXYPair(r);
+				if (!data) return null;
+				arr[i] = { key, data };
 			}
 			if (!r.done) return null;
 			const out = { event: 'bulk', data: arr };
@@ -739,5 +728,51 @@ function readCursorFrame(r, frame, stamped, streamed) {
 		}
 		default:
 			return null;
+	}
+}
+
+// Keep at most 1024 numeric snapshots, never the keys or their live slots.
+// A nested read borrows its own array.
+let spareStreams;
+
+/**
+ * Save a prefix of known streams in order. From the first new or evicted
+ * key, or when the log fills, stream() stages the rest of the frame.
+ * @param {BitReader} br
+ * @param {CursorDecodeFrame} frame
+ * @param {{ key: string, data: any }[]} rows
+ */
+function readPositions(br, frame, rows) {
+	const slots = frame.dict.slots;
+	const undo = spareStreams ?? [];
+	spareStreams = undefined;
+	let used = 0;
+	try {
+		for (let i = 0; i < rows.length; i++) {
+			const key = rows[i].key;
+			let pair = used < 1024 && !frame.streams && slots.get(key);
+			if (pair) {
+				undo[used] = cloneStreamSlot(pair.x, undo[used]);
+				undo[used + 1] = cloneStreamSlot(pair.y, undo[used + 1]);
+				used += 2;
+			} else {
+				pair = frame.stream(key);
+			}
+			const x = readStreamValue(br, pair.x);
+			const y = readStreamValue(br, pair.y);
+			rows[i].data = { x, y };
+		}
+		if (!br.done) return false;
+		used = 0;
+		return true;
+	} finally {
+		// Restore repeated keys from their last occurrence to their first.
+		while (used) {
+			used -= 2;
+			const pair = slots.get(rows[used / 2].key);
+			cloneStreamSlot(undo[used], pair.x);
+			cloneStreamSlot(undo[used + 1], pair.y);
+		}
+		spareStreams = undo;
 	}
 }

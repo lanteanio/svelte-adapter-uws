@@ -80,7 +80,9 @@ import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue,
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
+	cloneStreamSlot,
 	writeSmoothValue,
+	readXYPair,
 	readSmoothValue
 } from '../../runtime/wire-stream.js';
 import {
@@ -718,22 +720,6 @@ function zigzagEncode(n) {
 /** Decode a non-negative zigzag integer back to a signed integer. */
 function zigzagDecode(u) {
 	return (u % 2) === 0 ? u / 2 : -((u + 1) / 2);
-}
-
-/** A full snapshot for staged decodes and the numeric rollback journal. */
-function cloneStreamSlot(slot, out = createStreamSlot()) {
-	out.has = slot.has;
-	out.prev = slot.prev;
-	out.prevDelta = slot.prevDelta;
-	out.hasWindow = slot.hasWindow;
-	out.wLead = slot.wLead;
-	out.wLen = slot.wLen;
-	out.mode = slot.mode;
-	out.prevF32Bits = slot.prevF32Bits;
-	out.hasF32Window = slot.hasF32Window;
-	out.f32Lead = slot.f32Lead;
-	out.f32Trail = slot.f32Trail;
-	return out;
 }
 
 /** Defensive ceiling on a decoded batch's entry count. */
@@ -1815,7 +1801,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
  * the trailing bit block have also been read.
  * @param {import('../../runtime/wire.js').ByteReader} r
  * @param {SmoothDecodeDict} dict
- * @param {{ byId: Map<number, string>, list: Array<number | string>, addedCount: number }} [stagedFields]
+ * @param {{ byId: Map<number, string> | null, list: Array<number | string>, addedCount: number }} [stagedFields]
  */
 function readDeltaHead(r, dict, stagedFields) {
 	// References read directly until this frame assigns its first id.
@@ -2186,25 +2172,8 @@ function readStreams(br, rows) {
 	}
 }
 
-/**
- * Decode a smooth codec payload back into the `{ event, data }` shape the
- * JSON path would have dispatched. Returns null on an unknown opcode, an
- * unknown schema version, a dictionary desync, or a truncated / malformed
- * frame (the frame is then dropped). Update frames additionally carry their
- * server stamp as `t` on the returned object - the additive field the
- * interpolation ingest reads; ack frames carry `t` inside the data,
- * mirroring the JSON form. A batch frame decodes to ONE
- * `{ event: 'update-batch', data: { updates }, t }` envelope; the client
- * channel splits it back into per-entity updates sharing the stamp.
- *
- * @param {Uint8Array} payload - codec bytes (frame header already stripped)
- * @param {SmoothDecodeDict} [state] - per-connection dictionary, required.
- * @param {number} [schemaVersion] - the frame's 1-byte schema version.
- * @param {{ decodeBinary?: ((bytes: Uint8Array) => any) | null }} [options]
- * @returns {{ event: string, data: any, t?: number } | null}
- */
 function createStagedKeys(stageEviction) {
-	return { byId: new Map(), list: [], addedCount: 0, stageEviction };
+	return { byId: null, list: [], addedCount: 0, stageEviction };
 }
 
 function clearKeyState(dict, key) {
@@ -2224,13 +2193,23 @@ function readBinaryState(r, decodeBinary, exact) {
 	return decodeBinary(r.bytes(len));
 }
 
-function readXYPair(r) {
-	const x = r.f32();
-	const y = r.f32();
-	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-	return { x, y };
-}
-
+/**
+ * Decode a smooth codec payload back into the `{ event, data }` shape the
+ * JSON path would have dispatched. Returns null on an unknown opcode, an
+ * unknown schema version, a dictionary desync, or a truncated / malformed
+ * frame (the frame is then dropped). Update frames additionally carry their
+ * server stamp as `t` on the returned object - the additive field the
+ * interpolation ingest reads; ack frames carry `t` inside the data,
+ * mirroring the JSON form. A batch frame decodes to ONE
+ * `{ event: 'update-batch', data: { updates }, t }` envelope; the client
+ * channel splits it back into per-entity updates sharing the stamp.
+ *
+ * @param {Uint8Array} payload - codec bytes (frame header already stripped)
+ * @param {SmoothDecodeDict} [state] - per-connection dictionary, required.
+ * @param {number} [schemaVersion] - the frame's 1-byte schema version.
+ * @param {{ decodeBinary?: ((bytes: Uint8Array) => any) | null }} [options]
+ * @returns {{ event: string, data: any, t?: number } | null}
+ */
 export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSION, options) {
 	if (schemaVersion !== SMOOTH_SCHEMA_VERSION) return null;
 	const dict = state != null && state.byId instanceof Map ? state : null;
@@ -2246,7 +2225,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 			case OP_STATE_BINARY:
 			case OP_XY:
 			case OP_REMOVE: {
-				const t = op === OP_REMOVE ? undefined : readDeltaStamp(r, { lastT: dict.lastT });
+				const t = op === OP_REMOVE ? undefined : readDeltaStamp(r, dict.lastT);
 				// Only a zero keyref can assign an id. A nonzero low group
 				// lets existing references skip staging even on long varints.
 				let evicted;
@@ -2276,7 +2255,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				return { event: 'update', data: { key, data }, t };
 			}
 			case OP_UPDATE_BATCH: {
-				const t = readDeltaStamp(r, { lastT: dict.lastT });
+				const t = readDeltaStamp(r, dict.lastT);
 				const count = r.varint();
 				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;
 				const start = r.pos;
@@ -2287,74 +2266,60 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					return { event: 'update-batch', data: { updates: numeric }, t };
 				}
 				r.pos = start;
-				const staged = stageDict(dict);
-				const remove = (key) => clearKeyState(staged, key);
+				let staged;
+				const remove = key => clearKeyState(staged ??= stageDict(dict), key);
 				const stagedKeys = createStagedKeys(remove);
-				const stagedFields = createStagedKeys();
-				const heads = [];
+				let stagedFields;
+				const updates = new Array(count);
+				// Plain updates can fill their result immediately. Defer only
+				// the entries that touch a baseline or use the trailing bits.
+				let pending;
 				let anyBits = false;
 				for (let i = 0; i < count; i++) {
 					const sub = r.u8();
 					const key = readStagedKey(r, dict, stagedKeys);
 					if (key === null) return null;
+					let data;
 					if (sub === OP_XY) {
-						const out = readXYPair(r);
-						if (out === null) return null;
-						heads.push({ sub, key, out });
-						continue;
+						data = readXYPair(r);
+						if (data === null) return null;
+					} else if (sub === OP_STATE) {
+						data = JSON.parse(r.str());
+					} else if (sub === OP_STATE_BINARY) {
+						data = readBinaryState(r, decodeBinary, false);
+						if (data === INVALID) return null;
+					} else {
+						let head = null;
+						if (sub === OP_STATE_DELTA) {
+							head = readDeltaHead(r, dict, stagedFields ??= createStagedKeys());
+							if (head === null) return null;
+							if (head.numFields.length > 0) anyBits = true;
+						} else if (sub === OP_STATE_DELTA_SAME) {
+							anyBits = true;
+						} else if (sub !== OP_REMOVE) return null;
+						(pending ??= []).push({ i, sub, head });
 					}
-					if (sub === OP_STATE) {
-						heads.push({ sub, key, out: JSON.parse(r.str()) });
-						continue;
-					}
-					if (sub === OP_STATE_BINARY) {
-						const out = readBinaryState(r, decodeBinary, false);
-						if (out === INVALID) return null;
-						heads.push({ sub, key, out });
-						continue;
-					}
-					if (sub === OP_REMOVE) {
-						heads.push({ sub, key });
-						continue;
-					}
-					if (sub === OP_STATE_DELTA) {
-						const head = readDeltaHead(r, dict, stagedFields);
-						if (head === null) return null;
-						if (head.numFields.length > 0) anyBits = true;
-						heads.push({ sub, key, head });
-						continue;
-					}
-					if (sub === OP_STATE_DELTA_SAME) {
-						anyBits = true;
-						heads.push({ sub, key });
-						continue;
-					}
-					return null;
+					updates[i] = sub === OP_REMOVE ? { key, remove: true } : { key, data };
 				}
 				if (!anyBits && !r.done) return null;
 				const br = anyBits ? new BitReader(r._buf, r.pos) : null;
-				const updates = [];
-				for (let i = 0; i < count; i++) {
-					const { key, sub, head, out } = heads[i];
-					if (sub === OP_REMOVE) {
-						remove(key);
-						updates.push({ key, remove: true });
-						continue;
+				if (pending) {
+					staged ??= stageDict(dict);
+					for (const { i, sub, head } of pending) {
+						const update = updates[i];
+						if (sub === OP_REMOVE) remove(update.key);
+						else {
+							update.data = applyDeltaEntry(staged, update.key, head, br);
+							if (update.data === null) return null;
+						}
 					}
-					let data = out;
-					if (sub === OP_STATE_DELTA) data = applyDeltaEntry(staged, key, head, br);
-					if (sub === OP_STATE_DELTA_SAME) {
-						data = applyDeltaEntry(staged, key, null, br);
-						if (data === null) return null;
-					}
-					updates.push({ key, data });
 				}
 				if (anyBits && !br.done) return null;
 
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKeys);
-				commitStagedKeys(dict.fields, stagedFields);
-				commitStage(staged);
+				if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
+				if (staged) commitStage(staged);
 				return { event: 'update-batch', data: { updates }, t };
 			}
 			case OP_ACK: {

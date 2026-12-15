@@ -26,6 +26,22 @@ import {
 	CURSOR_SCHEMA_VERSION
 } from '../src/plugins/cursor/codec.js';
 
+describe('short text reads', () => {
+	it('keeps the entire UTF-8 field across four-byte groups and stops at its boundary', () => {
+		const encoder = new TextEncoder();
+		for (let length = 0; length <= 13; length++) {
+			for (const suffix of ['', '\u00e9', '\u6c34', '\u{1f642}']) {
+				const text = 'K'.repeat(length) + suffix + '!';
+				const bytes = encoder.encode(text);
+				const reader = new ByteReader(Uint8Array.of(7, bytes.length, ...bytes, 31).subarray(1));
+				expect(reader.str()).toBe(text);
+				expect(reader.u8()).toBe(31);
+				expect(reader.done).toBe(true);
+			}
+		}
+	});
+});
+
 describe('in-place frame assembly', () => {
 	it('prepends every header layout without overwriting borrowed bytes during reentry', () => {
 		const max = Number.MAX_SAFE_INTEGER;

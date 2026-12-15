@@ -39,6 +39,24 @@ function nonzeroPadding(bytes) {
 }
 
 describe('cursor frame completion', () => {
+	it('restores repeated streams when a group switches to new or overflow positions', () => {
+		let stamp = 0;
+		const encoder = new CursorStreamEncodeDict(() => ++stamp);
+		const dict = new CursorDecodeDict();
+		const decode = bytes => decodeCursor(bytes, dict, 4);
+		const point = (key, x) => ({ key, data: { x, y: x / 2 } });
+		const initial = [point('a', 1), point('b', 2)];
+		expect(decode(encodeCursor('bulk', initial, encoder)).data).toEqual(initial);
+		for (const group of [
+			[point('a', 3), point('a', 4), point('new', 5), point('a', 6)],
+			Array.from({ length: 520 }, (_, i) => point(i % 2 ? 'b' : 'a', 10 + i)),
+			[point('a', 2), point('b', 3), point('new', 6)]
+		]) {
+			const bytes = encodeCursor('bulk', group, encoder);
+			expect(checkFrame(dict, decode, bytes)).toEqual({ event: 'bulk', data: group, t: stamp });
+		}
+	});
+
 	it.each([1, 2, 3, 4])('commits only complete schema %i frames', version => {
 		let stamp = 40;
 		const now = () => ++stamp;

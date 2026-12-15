@@ -45,6 +45,24 @@ function u32ToF32(bits) {
 	return f32Words.f32[0];
 }
 
+// Read big-endian coordinate pairs without allocating a DataView per frame.
+// The word conversion shares the float stream's scalar scratch space.
+function coordinate(buf, i) {
+	return u32ToF32((buf[i] << 24) | (buf[i + 1] << 16) | (buf[i + 2] << 8) | buf[i + 3]);
+}
+
+/** @param {import('./wire.js').ByteReader} r */
+export function readXYPair(r) {
+	const buf = r._buf;
+	const i = r.pos;
+	if (i + 8 > buf.length) return null;
+	const x = coordinate(buf, i);
+	const y = coordinate(buf, i + 4);
+	r.pos = i + 8;
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+	return { x, y };
+}
+
 /** Every codec drops the frame without reading the reason. */
 function invalidStream() {
 	return new RangeError();
@@ -89,9 +107,9 @@ export function createStreamSlot() {
 /**
  * Shallow-copy a stream slot onto the same monomorphic StreamSlot shape.
  * @param {ReturnType<typeof createStreamSlot>} slot
+ * @param {ReturnType<typeof createStreamSlot>} [copy] reusable destination
  */
-export function cloneStreamSlot(slot) {
-	const copy = new StreamSlot();
+export function cloneStreamSlot(slot, copy = new StreamSlot()) {
 	copy.has = slot.has;
 	copy.prev = slot.prev;
 	copy.prevDelta = slot.prevDelta;
