@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import * as client from '../src/client-runtime.js';
 import {
 	now,
 	monotonicNow,
@@ -24,6 +25,36 @@ import {
 // otherwise a leaked virtual clock would poison the rest of the suite.
 afterEach(() => {
 	resetRuntimeEnv();
+	client.resetRuntimeEnv();
+});
+
+it('retained client helpers follow each override and return to native timers', async () => {
+	const { now, randomFloat, setTimer, clearTimer } = client;
+	const native = client.getRuntimeEnv();
+	const calls = [];
+	const active = client.setRuntimeEnv({
+		clock: { now() { return this.wallEpoch() + 1; }, wallEpoch: () => 40 },
+		rng: { float: () => 0.125 },
+		timers: {
+			set(fn, ms, arg) { calls.push(ms); fn(arg); return 42; },
+			clear(handle) { calls.push(handle); }
+		}
+	});
+	expect(client.getRuntimeEnv()).toBe(active);
+	expect(now()).toBe(41);
+	expect(randomFloat()).toBe(0.125);
+	clearTimer(setTimer(value => calls.push(value), 5, 'tick'));
+	expect(calls).toEqual([5, 'tick', 42]);
+	client.setRuntimeEnv({ clock: { now: () => 81 } });
+	expect(now()).toBe(81);
+	expect(client.getRuntimeEnv().rng.float).toBe(native.rng.float);
+	await expect(new Promise(resolve => setTimer(resolve, 0, 'native'))).resolves.toBe('native');
+	client.resetRuntimeEnv();
+	expect(client.getRuntimeEnv()).toBe(native);
+	const before = Date.now();
+	const wall = now();
+	expect(wall).toBeGreaterThanOrEqual(before);
+	expect(wall).toBeLessThanOrEqual(Date.now());
 });
 
 describe('default helpers bind to native primitives', () => {

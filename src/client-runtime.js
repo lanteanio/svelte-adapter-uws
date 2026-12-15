@@ -14,62 +14,57 @@ import { REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 // monotonic duration math when present; a fake-timer Date mock therefore
 // propagates straight into now() with no extra bridge.
 
-// Probing the globals happens inside this function, called once at load, so a
-// bundler can drop the whole environment from a bundle that never reads a
-// clock, a random source or a timer. A top-level probe would be kept as a
-// possible side effect.
+// Keep these probes independent. An entry that never queues a microtask
+// or reads a monotonic clock can drop the corresponding fallback.
+const monotonic = /* @__PURE__ */ systemClock();
+function systemClock() {
+	if (typeof globalThis.performance === 'undefined' || typeof globalThis.performance.now !== 'function') return () => Date.now();
+	// Fix the epoch once so a wall clock step cannot change a duration.
+	const epoch = Date.now() - globalThis.performance.now();
+	return () => epoch + globalThis.performance.now();
+}
+
+const enqueue = /* @__PURE__ */ systemMicrotask();
+function systemMicrotask() {
+	return typeof globalThis.queueMicrotask === 'function'
+		? cb => globalThis.queueMicrotask(cb)
+		: cb => Promise.resolve().then(cb);
+}
+
+// Only the simulator and introspection need a complete frozen object.
+// These methods always read the host, even while an override is active.
 function createDefaultEnv() {
-	const hasPerf = typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function';
-	// Snapshot at load: the wall time at performance.now() === 0. Adding
-	// performance.now() yields a monotonic ms-since-epoch value immune to clock steps.
-	const processStartEpoch = hasPerf ? Date.now() - globalThis.performance.now() : 0;
 	return Object.freeze({
-		clock: Object.freeze({
-			now: () => Date.now(),                                          // exact wall clock; direct read
-			monotonic: hasPerf ? () => processStartEpoch + globalThis.performance.now() : () => Date.now(), // duration math
-			wallEpoch: () => Date.now()                                     // exact wall clock; process-identity baseline
-		}),
-		rng: Object.freeze({
-			float: () => Math.random(),
-			u32: () => (Math.random() * 0x100000000) >>> 0
-		}),
+		clock: Object.freeze({ now: () => Date.now(), monotonic, wallEpoch: () => Date.now() }),
+		rng: Object.freeze({ float: () => Math.random(), u32: () => (Math.random() * 0x100000000) >>> 0 }),
 		timers: Object.freeze({
 			set: (cb, ms, ...a) => setTimeout(cb, ms, ...a),
 			setInterval: (cb, ms, ...a) => setInterval(cb, ms, ...a),
-			// No setImmediate in the browser: a zero-delay macrotask is the closest.
 			setImmediate: (cb, ...a) => setTimeout(cb, 0, ...a),
-			clear: (h) => clearTimeout(h),
-			clearInterval: (h) => clearInterval(h),
-			queueMicrotask: (typeof globalThis.queueMicrotask === 'function')
-				? (cb) => globalThis.queueMicrotask(cb)
-				: (cb) => Promise.resolve().then(cb)
+			clear: h => clearTimeout(h),
+			clearInterval: h => clearInterval(h),
+			queueMicrotask: enqueue
 		}),
-		tz: undefined // effective timezone for cron evaluation; undefined = real local TZ
+		tz: undefined
 	});
 }
-
-// One frozen environment object, one stable hidden class. In a real browser
-// `current === defaultEnv` for the whole page lifetime (no override ever
-// installs), so V8 sees a monomorphic shape and inlines the helpers to the
-// native primitives - zero measurable overhead on the hot path.
 const defaultEnv = /* @__PURE__ */ createDefaultEnv();
 
-let current = defaultEnv;
-
-// The named helpers are the ONLY thing client code imports. Each is a one-line
-// read over `current` - monomorphic in a real browser, inlined by V8.
-export const now = () => current.clock.now();
-export const monotonicNow = () => current.clock.monotonic();
-export const wallEpoch = () => current.clock.wallEpoch();
-export const randomFloat = () => current.rng.float();
-export const randomU32 = () => current.rng.u32();
-export const setTimer = (cb, ms, ...a) => current.timers.set(cb, ms, ...a);
-export const setIntervalTimer = (cb, ms, ...a) => current.timers.setInterval(cb, ms, ...a);
-export const setImmediateTimer = (cb, ...a) => current.timers.setImmediate(cb, ...a);
-export const clearTimer = (h) => current.timers.clear(h);
-export const clearIntervalTimer = (h) => current.timers.clearInterval(h);
-export const microtask = (cb) => current.timers.queueMicrotask(cb);
-export const effectiveTimeZone = () => current.tz;
+// Keep the helper identities stable for callers that retain a callback.
+// In a browser the overrides stay unset and unused helpers drop out.
+let current, clock, rng, timers;
+export const now = () => (clock ?? Date).now();
+export const monotonicNow = () => clock ? clock.monotonic() : monotonic();
+export const wallEpoch = () => clock ? clock.wallEpoch() : Date.now();
+export const randomFloat = () => rng ? rng.float() : Math.random();
+export const randomU32 = () => rng ? rng.u32() : (Math.random() * 0x100000000) >>> 0;
+export const setTimer = (cb, ms, ...a) => timers ? timers.set(cb, ms, ...a) : setTimeout(cb, ms, ...a);
+export const setIntervalTimer = (cb, ms, ...a) => timers ? timers.setInterval(cb, ms, ...a) : setInterval(cb, ms, ...a);
+export const setImmediateTimer = (cb, ...a) => timers ? timers.setImmediate(cb, ...a) : setTimeout(cb, 0, ...a);
+export const clearTimer = h => timers ? timers.clear(h) : clearTimeout(h);
+export const clearIntervalTimer = h => timers ? timers.clearInterval(h) : clearInterval(h);
+export const microtask = cb => timers ? timers.queueMicrotask(cb) : enqueue(cb);
+export const effectiveTimeZone = () => current?.tz;
 
 export const UNAUTHORIZED_CLOSE_CODE = 4401;
 
@@ -192,12 +187,13 @@ export function setRuntimeEnv(env, opts) {
 		timers: Object.freeze({ ...defaultEnv.timers, ...(env && env.timers) }),
 		tz: env && Object.prototype.hasOwnProperty.call(env, 'tz') ? env.tz : defaultEnv.tz
 	});
+	({ clock, rng, timers } = current);
 	return current;
 }
 
-// Restore the native environment. Cheap wholesale reassignment (no per-field
-// mutation), so the hidden class stays stable.
-export function resetRuntimeEnv() { current = defaultEnv; }
+export function resetRuntimeEnv() {
+	clock = rng = timers = current = undefined;
+}
 
 // Read-only accessor for the active env (test/sim introspection only).
-export function getRuntimeEnv() { return current; }
+export function getRuntimeEnv() { return current ?? defaultEnv; }
