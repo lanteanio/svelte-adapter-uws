@@ -168,3 +168,50 @@ describeUWS('cell codec native cohort fan-out', () => {
 		expect(frame.seq).toBe(env.seq);
 	});
 });
+
+describe('cell-batch getter and list mutation safety', () => {
+	it('reads data.entries once and returns null if a getter shrinks or grows the batch list', () => {
+		let entriesReads = 0;
+		const fixed = [{ key: 'a', data: { x: 1, y: 2 } }];
+		const batch = {
+			t: 42,
+			get entries() {
+				entriesReads++;
+				return fixed;
+			}
+		};
+		const bytes = encodeCell('cell-batch', batch);
+		expect(bytes).toBeInstanceOf(Uint8Array);
+		expect(entriesReads).toBe(1);
+		expect(decodeCell(bytes)).toEqual({
+			event: 'cell-batch',
+			t: 42,
+			data: { entries: [{ event: 'update', key: 'a', data: { x: 1, y: 2 } }] }
+		});
+
+		// Shrinking entries mid-encode must decline binary encoding instead of emitting a truncated frame
+		const shrinking = [];
+		shrinking.push(
+			{
+				key: 'first',
+				get data() {
+					shrinking.length = 1;
+					return { x: 1, y: 2 };
+				}
+			},
+			{ key: 'second', data: { x: 3, y: 4 } }
+		);
+		expect(encodeCell('cell-batch', { t: 43, entries: shrinking })).toBeNull();
+
+		// Growing entries mid-encode must also decline binary encoding
+		const growing = [];
+		growing.push({
+			key: 'first',
+			get data() {
+				growing.push({ key: 'added', data: { x: 9, y: 9 } });
+				return { x: 1, y: 2 };
+			}
+		});
+		expect(encodeCell('cell-batch', { t: 44, entries: growing })).toBeNull();
+	});
+});

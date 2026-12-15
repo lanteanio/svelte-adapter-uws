@@ -345,12 +345,18 @@ function encodeCellInternal(event, data, options, w) {
 			const flags = fullT ? CELL_FLAG_FULL_T : 0;
 
 			// Accept either unified `entries` or split `updates` + `removes`.
-			const rawEntries = Array.isArray(data.entries) ? data.entries : null;
-			const rawUpdates = rawEntries === null && Array.isArray(data.updates) ? data.updates : null;
-			const rawRemoves = rawEntries === null && Array.isArray(data.removes) ? data.removes : null;
-			const totalCount = rawEntries !== null
-				? rawEntries.length
-				: (rawUpdates !== null ? rawUpdates.length : 0) + (rawRemoves !== null ? rawRemoves.length : 0);
+			// Read each property and its length once so accessor-backed lists
+			// cannot be evaluated twice or silently diverge from `totalCount`.
+			const entriesVal = data.entries;
+			const rawEntries = Array.isArray(entriesVal) ? entriesVal : null;
+			const updatesVal = rawEntries === null ? data.updates : null;
+			const rawUpdates = Array.isArray(updatesVal) ? updatesVal : null;
+			const removesVal = rawEntries === null ? data.removes : null;
+			const rawRemoves = Array.isArray(removesVal) ? removesVal : null;
+			const entryCount = rawEntries !== null ? rawEntries.length : 0;
+			const updateCount = rawUpdates !== null ? rawUpdates.length : 0;
+			const removeCount = rawRemoves !== null ? rawRemoves.length : 0;
+			const totalCount = rawEntries !== null ? entryCount : updateCount + removeCount;
 			if (totalCount === 0 || totalCount > CELL_BATCH_MAX) return null;
 
 			// Pre-size large batches once without displacing the small reusable writer.
@@ -419,19 +425,22 @@ function encodeCellInternal(event, data, options, w) {
 			};
 
 			if (rawEntries !== null) {
-				for (let i = 0; i < rawEntries.length; i++) {
-					if (!writeEntry(rawEntries[i], false)) return null;
+				for (let i = 0; i < entryCount; i++) {
+					if (i >= rawEntries.length || !writeEntry(rawEntries[i], false)) return null;
 				}
+				if (rawEntries.length !== entryCount) return null;
 			} else {
 				if (rawUpdates !== null) {
-					for (let i = 0; i < rawUpdates.length; i++) {
-						if (!writeEntry(rawUpdates[i], false)) return null;
+					for (let i = 0; i < updateCount; i++) {
+						if (i >= rawUpdates.length || !writeEntry(rawUpdates[i], false)) return null;
 					}
+					if (rawUpdates.length !== updateCount) return null;
 				}
 				if (rawRemoves !== null) {
-					for (let i = 0; i < rawRemoves.length; i++) {
-						if (!writeEntry(rawRemoves[i], true)) return null;
+					for (let i = 0; i < removeCount; i++) {
+						if (i >= rawRemoves.length || !writeEntry(rawRemoves[i], true)) return null;
 					}
+					if (rawRemoves.length !== removeCount) return null;
 				}
 			}
 			return w.take();
