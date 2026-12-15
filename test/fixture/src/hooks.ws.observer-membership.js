@@ -6,6 +6,11 @@ const cursors = createCursor();
 const checks = new WeakMap();
 const pendingPresenceGrants = new WeakMap();
 const presenceSnapshots = new WeakMap();
+let stopping = false;
+
+export function init() {
+	stopping = false;
+}
 
 export function upgrade({ url }) {
 	return { identity: new URL(url, 'http://fixture.invalid').searchParams.get('id') };
@@ -24,7 +29,8 @@ export async function subscribe(ws, topic, ctx) {
 		return;
 	}
 	if (topic.startsWith('reconnect-')) await new Promise(resolve => setTimeout(resolve, 70));
-	return presence.hooks.subscribe(ws, topic, ctx);
+	// The socket can close while the delayed grant is outstanding.
+	if (!stopping && checks.has(ws)) return presence.hooks.subscribe(ws, topic, ctx);
 }
 
 export function message(ws, ctx) {
@@ -73,13 +79,18 @@ export function message(ws, ctx) {
 }
 
 export function close(ws, ctx) {
+	checks.delete(ws);
 	pendingPresenceGrants.get(ws)?.();
 	pendingPresenceGrants.delete(ws);
+	// The test server can shut down before the last socket closes. Calling
+	// the cleared tracker again would start a fresh heartbeat.
+	if (stopping) return;
 	presence.hooks.close(ws, ctx);
 	cursors.hooks.close(ws, ctx);
 }
 
 export function shutdown() {
+	stopping = true;
 	presence.clear();
 	cursors.clear();
 }
