@@ -68,9 +68,16 @@ server {
 `proxy_http_version 1.1` is required. nginx before 1.29.7 speaks HTTP/1.0 to the
 app otherwise, and the app refuses every request.
 
-If one app serves multiple public host names with `HOST_HEADER=x-forwarded-host`,
-add `proxy_set_header X-Forwarded-Host $host;` to each location and reject every
-other host name with a `default_server` block that returns `444`:
+If one app serves multiple public host names, set `HOST_HEADER=x-forwarded-host`
+and `PROTOCOL_HEADER=x-forwarded-proto` instead of `ORIGIN`. In each HTTPS
+location above, pass both the public name and scheme to the app.
+
+```nginx
+proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+Reject every other host name with a `default_server` block that returns `444`.
 
 ```nginx
 server {
