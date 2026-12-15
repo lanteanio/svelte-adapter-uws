@@ -93,6 +93,21 @@ describe('2-level envelopePrefixCache', () => {
 		for (const bucket of envelopePrefixCache.values()) expect(bucket.size).toBeGreaterThan(0);
 	});
 
+	it('tracks one candidate through the next 128 misses at capacity', () => {
+		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) envelopePrefix('user:' + i, 'ping');
+		envelopePrefix('first', 'ping'); // periodic admission
+		envelopePrefix('candidate', 'ping');
+		envelopePrefix('other', 'ping');
+		envelopePrefix('other', 'ping');
+		const topics = envelopePrefixCache.get('ping');
+		expect(topics.has('other')).toBe(false);
+		for (let i = 0; i < 125; i++) envelopePrefix('scan:' + i, 'ping');
+		expect(topics.has('candidate')).toBe(false);
+		envelopePrefix('candidate', 'ping');
+		expect(topics.has('candidate')).toBe(true);
+		expect(topics.size).toBe(ENVELOPE_CACHE_MAX);
+	});
+
 	it('admits several rooms opened after a full set of cold topics', () => {
 		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) envelopePrefix('user:' + i, 'ping');
 		for (let i = 0; i < 16384; i++) envelopePrefix('room:' + (i % 128), 'tick');
