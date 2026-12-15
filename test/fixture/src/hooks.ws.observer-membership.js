@@ -61,7 +61,7 @@ export function message(ws, ctx) {
 	} else if (msg.type === 'cursor-snapshot') cursors.hooks.message(ws, ctx);
 	else return;
 	// Both hooks start their asynchronous observation from a synchronous message
-	// callback. The probe uses topics that settle within this event-loop turn.
+	// callback. Report this turn separately from any deferred snapshot.
 	setImmediate(() => ctx.platform.send(ws, 'probe', 'observation', {
 		ref: msg.ref,
 		checks: checks.get(ws) ?? 0,
