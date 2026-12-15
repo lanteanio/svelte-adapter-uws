@@ -78,3 +78,8 @@ export function close(ws, ctx) {
 	presence.hooks.close(ws, ctx);
 	cursors.hooks.close(ws, ctx);
 }
+
+export function shutdown() {
+	presence.clear();
+	cursors.clear();
+}
