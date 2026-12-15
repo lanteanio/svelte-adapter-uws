@@ -107,24 +107,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browser bundle tests cap 13 entries at their recorded Brotli size plus
   the larger of 2% or 256 bytes. Smaller bundles pass. Smooth adds compact
   acknowledgements, numeric and cell decoding, and atomic grouped updates.
-  Client entries also include subscription recovery and wire validation.
+  The client recovers subscriptions and queued sends after page suspension.
+  Cursor validates a whole group before accepting its dictionary changes.
+  A read-only CRDT channel can replace local drafts with the server snapshot.
   Server state serialization checks stay out of browser commands.
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 6111 |
-  | connect | 12415 | 13166 |
-  | connectCore | 7187 | 7604 |
-  | on | 11045 | 11704 |
-  | crud | 11700 | 12304 |
-  | namespace connect + status | 12617 | 13297 |
-  | full client | 14806 | 15516 |
-  | presence/client | 12009 | 12685 |
-  | replay/client | 11831 | 12471 |
-  | crdt/client | 6685 | 7008 |
-  | crdt/channel | 36845 | 37571 |
-  | cursor/client (eager) | 18962 | 20203 |
-  | smooth/client | 24761 | 29385 |
+  | status | 5800 | 6443 |
+  | connect | 12415 | 13763 |
+  | connectCore | 7187 | 7955 |
+  | on | 11045 | 12328 |
+  | crud | 11700 | 12882 |
+  | namespace connect + status | 12617 | 13941 |
+  | full client | 14806 | 16142 |
+  | presence/client | 12009 | 13272 |
+  | replay/client | 11831 | 13073 |
+  | crdt/client | 6685 | 7177 |
+  | crdt/channel | 36845 | 38879 |
+  | cursor/client (eager) | 18962 | 21668 |
+  | smooth/client | 24761 | 31135 |
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
