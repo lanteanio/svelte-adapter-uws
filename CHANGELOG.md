@@ -373,6 +373,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A shared stateless wire codec can skip JSON on its first publish when all
   subscribers accept the binary announcement. A client that needs JSON
   still causes serialization before any data frame is stamped.
+- With `excludeWs`, shared stateless publishes now skip the JSON envelope
+  when the sender is the only JSON reader or all JSON readers subscribe to
+  other topics. This also applies to individual entries in `publishWireBatch`.
 - Safe URL checks classify Azure WireServer (`168.63.129.16`) and its
   mapped IPv6 forms as cloud metadata, including in DNS results.
 - Decimal proxy ports compare without leading zeros. Dynamic compression

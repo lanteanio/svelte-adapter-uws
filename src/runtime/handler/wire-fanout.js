@@ -62,6 +62,40 @@ export function encodeStatelessWirePayload(wire, event, data) {
 	return payload;
 }
 
+// An excluding shared publish uses per-socket ids, so it must not promote a
+// cold topic just to decide whether to serialize. On a promoted topic the
+// cohort count already answers unless the sender might be its only reader.
+export function createWireWalkJsonCheck({ connections, members, capCounts, sharedTopics, jsonRefs, hasPoisoned, isPoisoned }) {
+	return function needsJson(topic, wire, excludeWs) {
+		const shared = wire.shared;
+		const cap = wire.capability;
+		const entry = shared ? sharedTopics.get(topic) : undefined;
+		if (entry !== undefined && entry.capability === cap) {
+			const readers = jsonRefs(topic);
+			if (readers > 1) return true;
+			if (readers === 1) {
+				if (!connections.has(excludeWs)) return true;
+				try { if (!excludeWs.isSubscribed(entry.json)) return true; }
+				catch { return true; }
+			}
+			if (!hasPoisoned(cap)) return false;
+		} else if (connections.size > 0 && capCounts.count(cap) >= connections.size && !hasPoisoned(cap)) {
+			return false;
+		}
+		if (!shared) return true;
+
+		// Worker totals cannot locate a JSON reader or a peer degraded by a
+		// dropped per-socket id. Check the same recipients as the delivery walk.
+		for (const ws of members(topic)) {
+			if (ws === excludeWs) continue;
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && (!ud[WS_CAPS]?.has(cap) || isPoisoned(ud, cap))) return true;
+		}
+		return false;
+	};
+}
+
 /**
  * Deliver one already-encoded stateless payload to a subscriber set. Both the
  * production platform and the test platform call this implementation, so the

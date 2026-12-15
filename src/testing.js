@@ -32,7 +32,7 @@ import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake 
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { versionByte } from './runtime/utils/codec-version.js';
-import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
@@ -1533,6 +1533,10 @@ export async function createTestServer(input = {}) {
 	// process never co-mingle shared ids or refcounts. Production uses one table per
 	// worker (one server per worker), which the module default models.
 	const sharedWireIds = createSharedWireIdTable();
+	const wireWalkNeedsJson = createWireWalkJsonCheck({
+		connections: wsConnections, members: () => wsConnections, capCounts: capCountsT, sharedTopics: sharedTopicsT,
+		jsonRefs: sharedWireIds.jsonRefs, hasPoisoned: hasPoisonedWireCapT, isPoisoned: wireStatePoisonedT
+	});
 
 	// Cohort membership for shared binary fan-out (mirror of handler/cohort.js).
 	// `topic\0bin` / `topic\0json` are distinct exact-string topics on the app.
@@ -2387,12 +2391,7 @@ export async function createTestServer(input = {}) {
 							} else if (app.numSubscribers(topic) === 0) {
 								needEnvelope = false;
 							} else {
-								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
-								if (promoted !== undefined && promoted.capability === wire.capability) {
-									needEnvelope = hasPoisonedWireCapT(wire.capability) || sharedWireIds.jsonRefs(topic) > 0;
-								} else if (capCountsT.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size) {
-									needEnvelope = false;
-								}
+								needEnvelope = wireWalkNeedsJson(topic, wire, excludeWs);
 							}
 						}
 					} else if (capCountsT.has(wire.capability)) {
@@ -2806,12 +2805,7 @@ export async function createTestServer(input = {}) {
 							} else if (app.numSubscribers(topic) === 0) {
 								skipBody = true;
 							} else {
-								const promoted = wire.shared ? sharedTopicsT.get(topic) : undefined;
-								if (promoted !== undefined && promoted.capability === wire.capability) {
-									skipBody = !hasPoisonedWireCapT(wire.capability) && sharedWireIds.jsonRefs(topic) === 0;
-								} else {
-									skipBody = capCountsT.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size;
-								}
+								skipBody = !wireWalkNeedsJson(topic, wire, statelessExcludes[i] ?? sharedPreparedExclude);
 							}
 						}
 						prepared[i] = {

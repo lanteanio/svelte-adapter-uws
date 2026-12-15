@@ -202,6 +202,92 @@ for (const surface of ['production', 'testing']) {
 			}
 		});
 
+		it.each(['cold', 'promoted'])('checks only remaining shared cell readers when excluding a sender on a %s topic', async (mode) => {
+			const codec = createCellWireCodec();
+			const topic = 'cell-sender-' + ++serial;
+			const reader = await connect([topic], [CELL_CAPABILITY]);
+			const sender = await connect([topic], mode === 'cold' ? [CELL_CAPABILITY] : []);
+			const other = await connect([topic + '-other']);
+			try {
+				if (mode === 'promoted') {
+					platform.publishWire(topic, 'update', { key: 'seed', t: 1, data: { x: 0, y: 0 } }, codec);
+					expect(await sender.client.waitFor(f => f?.data?.key === 'seed', 2000)).not.toBeNull();
+				}
+				const single = trackedUpdate('one', { x: 3, y: 4, hp: 80 }, 2);
+				const pair = trackedUpdate('two', { x: 5, y: 6, hp: 75 }, 3);
+				platform.publishWire(topic, 'update', single.payload, codec, { excludeWs: sender.socket });
+				platform.publishWireBatch(topic, 'update', [
+					{ data: pair.payload, excludeWs: null },
+					{ data: pair.payload, excludeWs: sender.socket }
+				], codec, { excludeWs: sender.socket });
+				await barrier(reader);
+				await barrier(sender);
+				const keys = reader.binaryFrames.map(f => decodeCell(f.payload, f.schemaVersion).data.key);
+				expect(keys).toEqual(mode === 'cold' ? ['one', 'two', 'two'] : ['seed', 'one', 'two', 'two']);
+				expect(sender.binaryFrames).toHaveLength(0);
+				expect(await sender.client.waitFor(f => f?.topic === topic && f.event === 'update' && f.data.key !== 'seed', 0)).toBeNull();
+				expect([single.counts(), pair.counts()]).toEqual([{ outer: 0, inner: 1 }, { outer: 0, inner: 2 }]);
+			} finally {
+				reader.client.close();
+				sender.client.close();
+				other.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it.each(['cold', 'promoted'])('preflights a remaining JSON reader after an exclusion override on a %s topic', async (mode) => {
+			const topic = 'fallback-sender-' + ++serial;
+			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const bin = await connect([topic], [codec.capability]);
+			const json = await connect([topic]);
+			try {
+				if (mode === 'promoted') platform.publishWire(topic, 'tick', 1, codec);
+				expect(() => platform.publishWire(topic, 'tick', 2n, codec, { excludeWs: bin.socket })).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(topic, 'tick', [
+					{ data: 2 },
+					{ data: 3n, excludeWs: bin.socket }
+				], codec, { excludeWs: json.socket })).toThrow(TypeError);
+				platform.publishWire(topic, 'tick', 4, codec, { excludeWs: bin.socket });
+				expect(await json.client.waitFor(f => f?.topic === topic && f.data === 4, 2000))
+					.toMatchObject({ parsed: { seq: mode === 'cold' ? 1 : 2 } });
+				await barrier(bin);
+				expect(bin.binaryFrames).toHaveLength(mode === 'cold' ? 0 : 1);
+			} finally {
+				bin.client.close();
+				json.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it('requires JSON after a dropped per-socket wire id unless that reader is excluded', async () => {
+			const topic = 'fallback-degraded-' + ++serial;
+			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const bin = await connect([topic], [codec.capability]);
+			const peer = await connect([topic], [codec.capability]);
+			const send = peer.socket.send;
+			try {
+				platform.publishWire(topic, 'tick', 1, codec);
+				await barrier(peer);
+				peer.socket.send = function (payload, binary, compress) {
+					if (!binary && typeof payload === 'string' && payload.includes('"type":"wire-id"')) return 2;
+					return send.call(this, payload, binary, compress);
+				};
+				platform.publishWire(topic, 'tick', 2, codec, { excludeWs: bin.socket });
+				peer.socket.send = send;
+				expect(await peer.client.waitFor(f => f?.topic === topic && f.data === 2, 2000))
+					.toMatchObject({ parsed: { seq: 2 } });
+				expect(() => platform.publishWire(topic, 'tick', 3n, codec, { excludeWs: bin.socket })).toThrow(TypeError);
+				platform.publishWire(topic, 'tick', 4n, codec, { excludeWs: peer.socket });
+				await barrier(bin);
+				expect(bin.binaryFrames.map(f => f.seq)).toEqual([1, 3]);
+			} finally {
+				peer.socket.send = send;
+				bin.client.close();
+				peer.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
 		it.each(['mixed', 'refused'])('preflights the first shared fallback with %s readers', async (mode) => {
 			const topic = 'fallback-first-' + ++serial;
 			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };

@@ -51,7 +51,7 @@ const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, MAX_SHARED_TOPICS } from './shared-wire-id.js';
-import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
@@ -422,6 +422,11 @@ function prepareSharedTopic(topic, capability, mayPromote = true) {
 	return promoteSharedTopic(topic, capability);
 }
 
+const wireWalkNeedsJson = createWireWalkJsonCheck({
+	connections: wsConnections, members: topicSubscribers.members, capCounts, sharedTopics,
+	jsonRefs: sharedJsonCohortRefs, hasPoisoned: hasPoisonedWireCap, isPoisoned: wireStatePoisoned
+});
+
 /**
  * Return the `sharedTopics` entry for `topic`, pre-registering it on the first
  * subscription when `topic` matches a registered `shared: true` prefix.
@@ -759,12 +764,11 @@ export const platform = {
 	 * form, so a value with no JSON form throws then with no seq, watermark or
 	 * frame left behind. Only a stateless codec that encoded the value can skip
 	 * it, and only when nothing relays the frame or holds it for a resuming
-	 * client and either the topic has no local subscriber, the topic is a
-	 * promoted shared topic with no JSON reader (and, when `excludeWs` is set,
-	 * no connection degraded to JSON for this capability), or every live
-	 * connection decodes this capability and none is degraded to JSON. A stateful
-	 * codec always
-	 * serializes first, since any connection's encode may decline to JSON during
+	 * client. A shared publish can skip JSON when the topic is empty, its
+	 * binary cohort serves all readers, or `excludeWs` leaves only binary
+	 * recipients on this topic. An ordinary walk can skip it on an empty
+	 * topic or when every live connection decodes the capability.
+	 * A stateful codec serializes first, since any encode may decline during
 	 * the walk. A connection that needs the JSON form only after the stamp is
 	 * skipped when there is none, and reported as
 	 * `wire.json-fallback.unserializable`.
@@ -885,10 +889,8 @@ export const platform = {
 			// Whether this call needs the JSON form, decided once and before the
 			// stamp from what is known now. Only a stateless codec that encoded
 			// the value can do without it: nothing relays the frame or holds it
-			// for a resuming client, and the topic has no local subscriber, is a
-			// promoted shared topic with no JSON reader (and no degraded peer
-			// when excluding a socket), or every live connection decodes this
-			// capability. A stateful codec's per-connection encode may decline to
+			// for a resuming client, and no known recipient needs JSON.
+			// A stateful codec's per-connection encode may decline to
 			// JSON at any connection once the seq is stamped, so the origin always
 			// serializes for it; the relay receive half has no caller to refuse
 			// and keeps the skip. A batch entry was decided by its batch before
@@ -914,12 +916,7 @@ export const platform = {
 						} else if (app.numSubscribers(topic) === 0) {
 							needEnvelope = false;
 						} else {
-							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
-							if (promoted !== undefined && promoted.capability === wire.capability) {
-								needEnvelope = hasPoisonedWireCap(wire.capability) || sharedJsonCohortRefs(topic) > 0;
-							} else if (capCounts.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size) {
-								needEnvelope = false;
-							}
+							needEnvelope = wireWalkNeedsJson(topic, wire, excludeWs);
 						}
 					}
 				} else if (capCounts.has(wire.capability)) {
@@ -1374,9 +1371,10 @@ export const platform = {
 	 * same holds for a value with no JSON form where the call needs one and, on
 	 * the stateless lane, for a codec that throws or returns a non-Uint8Array:
 	 * every entry is encoded and serialized as its delivery requires before the
-	 * first is stamped or sent. The stateful lane always serializes every
-	 * entry; the stateless lane serializes an entry when publishWire would
-	 * for the same value (see there). A batch-level numeric `options.seq`
+	 * first is stamped or sent. The stateful lane serializes every entry.
+	 * Stateless entries use their effective exclusion. When a batch mixes
+	 * exclusions on a cold shared topic, entries sent to everyone still
+	 * need JSON before promotion. A batch-level numeric `options.seq`
 	 * stays refused outright: one number cannot be one-seq-per-entry.
 	 *
 	 * Degradation mirrors publishWire per connection: a codec that cannot
@@ -1560,12 +1558,7 @@ export const platform = {
 						} else if (app.numSubscribers(topic) === 0) {
 							skipBody = true;
 						} else {
-							const promoted = wire.shared ? sharedTopics.get(topic) : undefined;
-							if (promoted !== undefined && promoted.capability === wire.capability) {
-								skipBody = !hasPoisonedWireCap(wire.capability) && sharedJsonCohortRefs(topic) === 0;
-							} else {
-								skipBody = capCounts.has(wire.capability) && wsConnections.size > 0 && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size;
-							}
+							skipBody = !wireWalkNeedsJson(topic, wire, excludes[i] ?? sharedPreparedExclude);
 						}
 					}
 					prepared[i] = {

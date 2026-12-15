@@ -3346,13 +3346,12 @@ export interface Platform {
 	 * these holds when it is made: the codec has no `state` and `encode`
 	 * returned bytes for this value; nothing relays the frame to other workers
 	 * or holds it for a resuming client; and the topic has no local subscriber,
-	 * is a `shared` topic promoted with no JSON-reading subscriber (and, when
-	 * `excludeWs` is set, no connection degraded to JSON for this capability),
-	 * or every connection advertises the capability and none has been degraded
-	 * to JSON. On the first shared publish, cohort announcements run before
-	 * this check unless the registry is full or the batch excludes individual
-	 * sockets. A stateful
-	 * codec always needs it, because any connection's `encode` may return
+	 * its `shared` binary cohort serves all readers, or every live connection
+	 * decodes the capability. With `shared` and `excludeWs`, only the remaining
+	 * subscribers to this topic count, including any that degraded to JSON.
+	 * On the first shared publish, cohort announcements run before this check
+	 * unless the registry is full or the call excludes a socket. A stateful
+	 * codec always needs JSON, because any connection's `encode` may return
 	 * `null` once the walk runs. So the same value can go out as binary while
 	 * every reader decodes it and refuse once a JSON reader is present; convert
 	 * values such as a BigInt before publishing. A connection that needs the
@@ -3518,9 +3517,10 @@ export interface Platform {
 	 * payload it will send first, so a value with no JSON form where one is
 	 * needed, or a stateless codec that throws or returns an invalid result,
 	 * refuses the whole call with nothing delivered or stamped. The stateful
-	 * lane always needs every entry's JSON form; a stateless entry needs it
-	 * exactly when `publishWire` would for the same value, decided for the
-	 * whole batch before its first entry is stamped. A stateful codec encodes
+	 * lane always needs every entry's JSON form. Stateless entries use the
+	 * `publishWire` rules with each entry's effective exclusion. If only some
+	 * entries exclude a socket on a new shared topic, the adapter checks the
+	 * others for a valid JSON form before promotion. A stateful codec encodes
 	 * against each connection's own state during the walk, and that encode
 	 * cannot be taken back once it ran, so its exception propagates with
 	 * earlier deliveries and bookkeeping kept.
