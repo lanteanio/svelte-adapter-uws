@@ -32,7 +32,7 @@ export function canCorkPreparedBatch(ws) {
 	return transportSend !== undefined
 		&& !Object.hasOwn(ws, 'send') && ws.send === transportSend
 		&& !deliveryAuthorization.armed
-		&& !Object.hasOwn(ws, 'cork') && typeof ws.cork === 'function';
+		&& typeof ws.cork === 'function';
 }
 
 // Only the original synchronous transport call can consume a borrowed frame.

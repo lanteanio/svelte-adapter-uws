@@ -811,65 +811,84 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 		return;
 	}
 
+	/** @type {number | null} */
+	let fd = null;
+	const firstLen = Math.min(total, STATIC_BACKPRESSURE_THRESHOLD);
+	const firstBuf = Buffer.allocUnsafe(firstLen);
+	let firstRead = 0;
+	try {
+		fd = fs.openSync(filePath, 'r');
+		firstRead = fs.readSync(fd, firstBuf, 0, firstLen, start);
+	} catch {
+		if (fd !== null) {
+			try { fs.closeSync(fd); } catch {}
+			fd = null;
+		}
+		res.cork(() => {
+			res.writeStatus('500 Internal Server Error');
+			res.end();
+		});
+		return;
+	}
+	if (firstRead <= 0) {
+		try { fs.closeSync(fd); } catch {}
+		fd = null;
+		res.cork(() => {
+			res.writeStatus('500 Internal Server Error');
+			res.end();
+		});
+		return;
+	}
+
+	const firstSlice = firstRead < firstLen ? firstBuf.subarray(0, firstRead) : firstBuf;
 	let aborted = false;
 	let done = false;
 	let ended = false;
-	let headersSent = false;
 	let written = 0;
 	/** @type {Buffer | null} */
 	let pending = null;
 	let pendingStart = 0;
+	/** @type {import('node:fs').ReadStream | null} */
+	let stream = null;
 
-	const stream = fs.createReadStream(filePath, { start, end, highWaterMark: STATIC_BACKPRESSURE_THRESHOLD });
+	function closeFd() {
+		if (fd !== null) {
+			const toClose = fd;
+			fd = null;
+			try { fs.closeSync(toClose); } catch {}
+		}
+	}
+
 	onHttpAborted(res, () => {
 		aborted = true;
 		pending = null;
-		stream.destroy();
+		if (stream !== null) stream.destroy();
+		else closeFd();
 	});
 
-	function writeHead() {
+	let firstOk = false;
+	let firstFinished = false;
+	res.cork(() => {
+		if (aborted) return;
 		res.writeStatus(status);
 		res.writeHeader('content-type', contentType);
 		if (contentRange !== null) res.writeHeader('content-range', contentRange);
 		for (let i = 0; i < headers.length; i++) res.writeHeader(headers[i][0], headers[i][1]);
-		headersSent = true;
+		const pair = res.tryEnd(firstSlice, total);
+		firstOk = pair[0];
+		firstFinished = pair[1];
+	});
+
+	if (aborted || firstFinished) {
+		done = true;
+		closeFd();
+		return;
 	}
 
-	stream.on('data', (chunk) => {
-		if (aborted || done) {
-			stream.destroy();
-			return;
-		}
-		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-		if (buf.byteLength === 0) return;
-		const remaining = total - written;
-		if (remaining <= 0) {
-			done = true;
-			stream.destroy();
-			return;
-		}
-		const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
-		let ok = false;
-		let finished = false;
-		res.cork(() => {
-			if (aborted) return;
-			if (!headersSent) writeHead();
-			const pair = res.tryEnd(slice, total);
-			ok = pair[0];
-			finished = pair[1];
-		});
-		if (aborted || finished) {
-			done = true;
-			stream.destroy();
-			return;
-		}
-		if (ok) {
-			written += slice.byteLength;
-			return;
-		}
-		stream.pause();
-		pending = slice;
-		pendingStart = written;
+	const moreOnDisk = firstRead < total;
+	if (!moreOnDisk) closeFd();
+
+	function installWritableHandler() {
 		res.onWritable((offset) => {
 			if (aborted || done || pending === null) return true;
 			let wOk = false;
@@ -888,13 +907,17 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 			if (aborted || wDone) {
 				done = true;
 				pending = null;
-				stream.destroy();
+				if (stream !== null) stream.destroy();
+				else closeFd();
 				return true;
 			}
 			if (wOk) {
 				written = pendingStart + pending.byteLength;
 				pending = null;
-				if (ended) {
+				if (stream === null) {
+					if (moreOnDisk && written < total) startTailStream();
+					else if (written < total && !aborted) res.cork(() => { if (!aborted) res.close(); });
+				} else if (ended) {
 					if (written < total && !aborted) res.cork(() => { if (!aborted) res.close(); });
 				} else {
 					stream.resume();
@@ -903,38 +926,83 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 			}
 			return false;
 		});
-	});
+	}
 
-	stream.on('end', () => {
-		ended = true;
-		if (aborted || done) return;
-		if (!headersSent) {
+	function startTailStream() {
+		if (aborted || done || fd === null) return;
+		const ownedFd = fd;
+		fd = null;
+		stream = fs.createReadStream(filePath, {
+			fd: ownedFd,
+			start: start + firstRead,
+			end,
+			autoClose: true,
+			highWaterMark: STATIC_BACKPRESSURE_THRESHOLD
+		});
+
+		stream.on('data', (chunk) => {
+			if (aborted || done) {
+				stream?.destroy();
+				return;
+			}
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			if (buf.byteLength === 0) return;
+			const remaining = total - written;
+			if (remaining <= 0) {
+				done = true;
+				stream?.destroy();
+				return;
+			}
+			const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+			let ok = false;
+			let finished = false;
 			res.cork(() => {
 				if (aborted) return;
-				res.writeStatus('500 Internal Server Error');
-				res.end();
+				const pair = res.tryEnd(slice, total);
+				ok = pair[0];
+				finished = pair[1];
 			});
-			return;
-		}
-		if (pending === null && written < total) {
-			res.cork(() => { if (!aborted) res.close(); });
-		}
-	});
+			if (aborted || finished) {
+				done = true;
+				stream?.destroy();
+				return;
+			}
+			if (ok) {
+				written += slice.byteLength;
+				return;
+			}
+			stream?.pause();
+			pending = slice;
+			pendingStart = written;
+			installWritableHandler();
+		});
 
-	stream.on('error', () => {
-		if (aborted || done) return;
-		done = true;
-		pending = null;
-		res.cork(() => {
-			if (aborted) return;
-			if (!headersSent) {
-				res.writeStatus('500 Internal Server Error');
-				res.end();
-			} else {
-				res.close();
+		stream.on('end', () => {
+			ended = true;
+			if (aborted || done) return;
+			if (pending === null && written < total) {
+				res.cork(() => { if (!aborted) res.close(); });
 			}
 		});
-	});
+
+		stream.on('error', () => {
+			if (aborted || done) return;
+			done = true;
+			pending = null;
+			res.cork(() => { if (!aborted) res.close(); });
+		});
+	}
+
+	if (firstOk) {
+		written = firstRead;
+		if (moreOnDisk) startTailStream();
+		else if (!aborted) res.cork(() => { if (!aborted) res.close(); });
+		return;
+	}
+
+	pending = firstSlice;
+	pendingStart = 0;
+	installWritableHandler();
 }
 
 /**

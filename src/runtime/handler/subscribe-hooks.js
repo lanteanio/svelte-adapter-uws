@@ -193,7 +193,7 @@ export function hasUserSubscribeHook() {
  * @param {number | string | null} ref
  * @returns {0 | 1 | 2}
  */
-function buildSubscribedFrame(ws, topic, ref) {
+function resolveSubscribedEpoch(ws, topic) {
 	// epoch is an additive best-effort field. A throw in the live topicEpoch
 	// delegate (a per-topic store authority can be wired here in a cluster)
 	// must not block the ack or be charged to counters.closedWsAborts - that counter is
@@ -205,12 +205,13 @@ function buildSubscribedFrame(ws, topic, ref) {
 		const p = ws.getUserData()[WS_PLATFORM];
 		if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 	} catch { epoch = topicEpochValue(topic); }
-	return JSON.stringify({ type: 'subscribed', topic, ref, epoch });
+	return epoch;
 }
 
 export function sendSubscribed(ws, topic, ref) {
 	if (ref === null) return CONTROL_DELIVERED;
-	return sendControl(ws, buildSubscribedFrame(ws, topic, ref));
+	const epoch = resolveSubscribedEpoch(ws, topic);
+	return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
 }
 
 /**
@@ -228,7 +229,9 @@ export function sendSubscribedBatch(ws, topics, ref) {
 	if (topics.length === 1) return sendSubscribed(ws, topics[0], ref);
 	const frames = new Array(topics.length);
 	for (let i = 0; i < topics.length; i++) {
-		frames[i] = buildSubscribedFrame(ws, topics[i], ref);
+		const topic = topics[i];
+		const epoch = resolveSubscribedEpoch(ws, topic);
+		frames[i] = JSON.stringify({ type: 'subscribed', topic, ref, epoch });
 	}
 	return sendControlBatch(ws, frames);
 }

@@ -2096,7 +2096,7 @@ if (WS_ENABLED) {
 			// skip the header map allocation so 503 rejections stay allocation-free.
 			const upgradeUrl = req.getUrl();
 			const upgradeQuery = req.getQuery();
-			const underSiege = postureLevel() === 'siege';
+			const postureNow = postureLevel();
 			/** @type {Record<string, string> | null} */
 			let headers = null;
 			/** @type {string | null} */
@@ -2105,7 +2105,7 @@ if (WS_ENABLED) {
 			let handshake = null;
 			let handshakeRefusal = invalidRequestTarget(upgradeUrl, upgradeQuery) ? 400 : null;
 			if (handshakeRefusal === null) {
-				if (underSiege) {
+				if (postureNow === 'siege') {
 					handshake = readUwsHandshake(req);
 				} else {
 					headers = {};
@@ -2171,7 +2171,7 @@ if (WS_ENABLED) {
 			// Siege refuses every NEW upgrade at static-serve cost, even
 			// while the gate has free slots - no slot is acquired, so an
 			// existing connection is never touched.
-			if (underSiege) {
+			if (postureLevel() === 'siege') {
 				if (rejectFramingEarly()) return;
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
