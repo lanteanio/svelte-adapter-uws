@@ -5163,11 +5163,15 @@ export default function uws(options = {}) {
 			// goes on to the application.
 			server.middlewares.use((req, res, next) => {
 				const url = req.url || '';
-				if (req.method !== 'GET' || !url.startsWith(wsPath) || new URL(url, 'http://localhost').pathname !== wsPath ||
-					!isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {
-					next();
-					return;
+				if (req.method !== 'GET' || !url.startsWith(wsPath)) return next();
+				let pathname;
+				try {
+					pathname = new URL(url, 'http://localhost').pathname;
+				} catch {
+					// At a root mount every path reaches this middleware.
+					return next();
 				}
+				if (pathname !== wsPath || !isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) return next();
 				res.statusCode = 400;
 				res.setHeader('content-type', 'text/plain');
 				res.end('Bad Request');
@@ -5519,7 +5523,9 @@ export default function uws(options = {}) {
 						return counts;
 					}
 				});
-				/** @type {Set<import('node:http').ServerResponse>} */
+				const MAX_DASHBOARD_STREAMS = 32;
+				/** @typedef {{ res: import('node:http').ServerResponse, blocked: boolean }} DashboardStream */
+				/** @type {Set<DashboardStream>} */
 				const dashboardStreams = new Set();
 				/** @type {ReturnType<typeof setInterval> | null} */
 				let dashboardTimer = null;
@@ -5529,9 +5535,41 @@ export default function uws(options = {}) {
 						dashboardTimer = null;
 					}
 				};
-				server.httpServer?.once('close', () => {
+				/** @param {DashboardStream} stream */
+				const releaseDashboardStream = (stream) => {
+					dashboardStreams.delete(stream);
+					if (dashboardStreams.size === 0) stopDashboardTimer();
+				};
+				/** @param {DashboardStream} stream @param {string} frame */
+				const writeDashboardFrame = (stream, frame) => {
+					const { res } = stream;
+					try {
+						if (!res.write(frame)) {
+							stream.blocked = true;
+							res.once('drain', () => { stream.blocked = false; });
+						}
+					} catch {
+						releaseDashboardStream(stream);
+						res.destroy();
+					}
+				};
+				const dashboardFrame = () => 'data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n';
+				const broadcastDashboard = () => {
+					// Share one fresh snapshot among writable streams. A slow
+					// observer skips updates until it drains, without a backlog.
+					let frame;
 					for (const stream of dashboardStreams) {
-						try { stream.end(); } catch { /* already gone */ }
+						const { res } = stream;
+						if (res.destroyed || res.writableEnded) releaseDashboardStream(stream);
+						else if (!stream.blocked && !res.writableNeedDrain) {
+							frame ??= dashboardFrame();
+							writeDashboardFrame(stream, frame);
+						}
+					}
+				};
+				server.httpServer?.once('close', () => {
+					for (const { res } of dashboardStreams) {
+						try { res.end(); } catch { /* already gone */ }
 					}
 					dashboardStreams.clear();
 					stopDashboardTimer();
@@ -5568,7 +5606,8 @@ export default function uws(options = {}) {
 					const access = checkDashboardAccess({
 						remoteAddress: req.socket?.remoteAddress,
 						host: dashboardHeaders['host'] ?? null,
-						origin: dashboardHeaders['origin'] ?? null
+						origin: dashboardHeaders['origin'] ?? null,
+						secFetchSite: dashboardHeaders['sec-fetch-site']
 					});
 					if (!access.allowed) {
 						refuse(403, 'Forbidden: dev dashboard is loopback-only (' + access.reason + ')');
@@ -5606,34 +5645,25 @@ export default function uws(options = {}) {
 						return;
 					}
 					if (subPath === '/events') {
+						if (dashboardStreams.size >= MAX_DASHBOARD_STREAMS) {
+							refuse(503, 'Too many open dashboard event streams');
+							return;
+						}
 						res.statusCode = 200;
 						res.setHeader('content-type', 'text/event-stream');
 						res.setHeader('cache-control', 'no-store');
-						res.write('retry: 2000\n\n');
-						res.write('data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n');
-						dashboardStreams.add(res);
-						if (dashboardTimer === null) {
-							dashboardTimer = setInterval(() => {
-								if (dashboardStreams.size === 0) {
-									stopDashboardTimer();
-									return;
-								}
-								const frame = 'data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n';
-								for (const stream of dashboardStreams) {
-									// A destroyed response never throws synchronously on
-									// write (the error is async), so drop it explicitly
-									// rather than waiting on its close handler.
-									if (stream.destroyed) { dashboardStreams.delete(stream); continue; }
-									try { stream.write(frame); } catch { dashboardStreams.delete(stream); }
-								}
-							}, 1000);
+						// The incoming request can finish long before its event stream.
+						const stream = { res, blocked: false };
+						const release = () => releaseDashboardStream(stream);
+						res.once('close', release);
+						res.once('error', release);
+						dashboardStreams.add(stream);
+						writeDashboardFrame(stream, 'retry: 2000\n\n' + dashboardFrame());
+						if (dashboardTimer === null && dashboardStreams.size > 0) {
+							dashboardTimer = setInterval(broadcastDashboard, 1000);
 							// A watched dashboard must never hold the dev process open.
 							if (typeof dashboardTimer.unref === 'function') dashboardTimer.unref();
 						}
-						req.on('close', () => {
-							dashboardStreams.delete(res);
-							if (dashboardStreams.size === 0) stopDashboardTimer();
-						});
 						return;
 					}
 					refuse(404, 'Not Found');

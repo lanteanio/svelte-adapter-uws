@@ -131,18 +131,14 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 			// origin as, and the port merge below would otherwise tidy some of
 			// them (`a:80:`) into one.
 			if (!requestHost || invalidHost(requestHost)) return false;
-			const rawScheme = (trustProxyHeaders && ctx.protocolHeader && headers[ctx.protocolHeader])
-				|| (ctx.isTls ? 'https' : 'http');
-			const requestScheme = rawScheme.toLowerCase();
-			if (requestScheme !== 'http' && requestScheme !== 'https') return false;
+			const claimed = trustProxyHeaders && ctx.protocolHeader ? headers[ctx.protocolHeader] : undefined;
+			const requestScheme = originScheme(claimed, ctx.isTls);
+			if (!requestScheme) return false;
 			// Merge PORT_HEADER into the host the same way get_origin() does,
 			// so proxies that split host/port across headers still match.
 			const requestPort = trustProxyHeaders && ctx.portHeader ? headers[ctx.portHeader] : undefined;
-			let expectedHost = requestHost;
-			if (requestPort) {
-				if (!PORT.test(requestPort)) return false;
-				expectedHost = withPort(requestHost, requestPort);
-			}
+			let expectedHost = requestPort ? withPort(requestHost, requestPort) : requestHost;
+			if (!expectedHost) return false;
 			expectedHost = expectedHost.toLowerCase();
 			// Strip the default port so "example.com" matches "example.com:443"
 			// (URL.host omits the port when it is the default for the scheme).
@@ -278,7 +274,18 @@ export function describeUnsafeSameOriginConfig(input) {
  * @property {string} portHeader      - lowercased PORT_HEADER name, '' when unset
  */
 
-/** A port as RFC 3986 spells one. */
+/**
+ * A proxy sends a literal scheme token. Apply the same case folding
+ * to request URLs and WebSocket origin comparisons.
+ * @param {string | undefined} claimed
+ * @param {boolean} isTls
+ */
+function originScheme(claimed, isTls) {
+	if (!claimed) return isTls ? 'https' : 'http';
+	const scheme = claimed.toLowerCase();
+	return scheme === 'http' || scheme === 'https' ? scheme : null;
+}
+
 const PORT = /^[0-9]+$/;
 
 /**
@@ -311,19 +318,8 @@ export class OriginHeaderError extends Error {
  * @returns {string}
  */
 export function originFromHeaders(headers, source) {
-	const defaultProtocol = source.isTls ? 'https' : 'http';
-	let protocol = defaultProtocol;
-	if (source.protocolHeader) {
-		const claimed = headers[source.protocolHeader];
-		if (claimed) {
-			try {
-				protocol = decodeURIComponent(claimed).toLowerCase();
-			} catch {
-				throw new OriginHeaderError(source.protocolHeader, "'http' or 'https'");
-			}
-		}
-	}
-	if (protocol !== 'http' && protocol !== 'https') {
+	const protocol = originScheme(source.protocolHeader && headers[source.protocolHeader], source.isTls);
+	if (!protocol) {
 		throw new OriginHeaderError(source.protocolHeader, "'http' or 'https'");
 	}
 
@@ -335,22 +331,26 @@ export function originFromHeaders(headers, source) {
 
 	const port = source.portHeader ? headers[source.portHeader] : undefined;
 	if (!port) return `${protocol}://${host}`;
-	if (!PORT.test(port)) throw new OriginHeaderError(source.portHeader, 'a port number');
-	return `${protocol}://${withPort(host, port)}`;
+	const authority = withPort(host, port);
+	if (!authority) throw new OriginHeaderError(source.portHeader, 'a port number from 0 to 65535');
+	return `${protocol}://${authority}`;
 }
 
 /**
  * The host with PORT_HEADER's port in place of its own. The Host header often
  * carries one, e.g. "example.com:3000", and an empty one ("example.com:") is
  * replaced too. Shared by the origin and the Origin comparison, so the two
- * merge PORT_HEADER alike.
+ * merge PORT_HEADER alike. Returns null for a non-decimal or out-of-range port.
  *
  * @param {string} host
  * @param {string} port
  */
 function withPort(host, port) {
-	// The URL parser compares ports as decimal, including a padded default.
-	return host.replace(/:[0-9]*$/, '') + ':' + port.replace(/^0+(?=[0-9])/, '');
+	// Convert only decimal digits, including padded defaults and port zero.
+	if (!PORT.test(port)) return null;
+	const number = Number(port);
+	if (number > 65535) return null;
+	return host.replace(/:[0-9]*$/, '') + ':' + number;
 }
 
 /**

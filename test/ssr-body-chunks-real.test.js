@@ -166,6 +166,19 @@ function read(url, options = {}) {
 	});
 	/** The body `shape=ready` produces. */
 	const readyBody = (count, size) => Buffer.concat(Array.from({ length: count }, (_, i) => Buffer.alloc(size, 97 + i % 26)));
+	it.each([
+		['TeXt/PLAIN', 4096, 'gzip'],
+		['Application/Json  ; profile="Sample"', 65536, 'gzip'],
+		['Application/Octet-Stream', 4096, undefined]
+	])('negotiates compression for %s without modifying the header', async (type, size, coding) => {
+		const path = '/body-chunks?shape=ready&count=2&size=' + size + '&type=' + encodeURIComponent(type);
+		const response = await read(server.httpUrl + path, { method: 'POST', headers: { 'accept-encoding': 'gzip' } });
+		expect(response.status).toBe(200);
+		expect(response.headers['content-type']).toBe(type);
+		expect(response.headers['content-encoding']).toBe(coding);
+		expect((coding ? gunzipSync(response.body) : response.body).equals(readyBody(2, size))).toBe(true);
+	});
+
 	const COOKIE = { headers: { cookie: 'session=test' } };
 	it.each([['post', { method: 'POST' }], ['credentialed', COOKIE]])('sends a body of ready chunks complete to a %s request', async (lane, options) => {
 		for (const [count, size] of [[2, 600], [3000, 7], [40, 4096], [10, 102400], [1024, 1024]]) {

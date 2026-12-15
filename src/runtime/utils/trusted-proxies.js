@@ -129,24 +129,17 @@ export function createTrustedProxyMatcher(spec, setting = 'TRUSTED_PROXIES') {
 		if ((prefix !== null && !/^\d+$/.test(prefix)) || bits > maxBits) {
 			throw new Error(`${setting} entry "${entry}" has an invalid prefix length (0-${maxBits})`);
 		}
-		if (parsed.family === 4 && parsed.mapped) {
-			// A mapped /104 and an IPv4 /8 name the same network. Also accept
-			// the historical dotted spelling ::ffff:10.0.0.0/8.
-			const dotted = rawHost.includes('.');
-			if (dotted && bits > 32 && bits < 96) {
-				throw new Error(`${setting} entry "${entry}" has an invalid mapped prefix length (0-32 or 96-128)`);
+		if (parsed.family === 4) {
+			// A mapped /104 is IPv4 /8. Only the historical dotted form
+			// ::ffff:10.0.0.0/8 also accepts a direct IPv4 prefix.
+			if (parsed.mapped) {
+				const dotted = rawHost.includes('.');
+				if (bits >= 96) bits -= 96;
+				else if (bits > 32 || !dotted) {
+					const valid = dotted ? '0-32 or 96-128' : '96-128';
+					throw new Error(`${setting} entry "${entry}" has an invalid mapped prefix length (${valid})`);
+				}
 			}
-			const legacyDotted = dotted && bits <= 32;
-			if (bits >= 96 || legacyDotted) {
-				const v4Bits = legacyDotted ? bits : bits - 96;
-				const mask = v4Bits === 0 ? 0 : (~0 << (32 - v4Bits)) >>> 0;
-				ipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });
-			} else {
-				const v6 = (0xffffn << 32n) | BigInt(parsed.v4);
-				const shift = BigInt(128 - bits);
-				ipv6.push({ shift, net: v6 >> shift });
-			}
-		} else if (parsed.family === 4) {
 			const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
 			ipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });
 		} else {

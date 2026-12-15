@@ -7,7 +7,9 @@
 // render asserts the source travels into the document.
 
 import { describe, it, expect, afterEach } from 'vitest';
+import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
+import { createInterface } from 'node:readline';
 import uws from '../src/vite.js';
 import { bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import {
@@ -43,7 +45,7 @@ async function bootDev(pluginOptions = {}) {
 	const server = await bootViteDev({ pluginOptions: { allowedOrigins: '*', ...pluginOptions }, handler: { open() {} } });
 	servers.push(server);
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	return { port: server.port };
+	return server;
 }
 
 /**
@@ -71,6 +73,30 @@ function fetchDash(port, subPath, { host = `localhost:${port}`, origin, method =
 		if (body !== undefined) req.write(body);
 		req.end();
 	});
+}
+
+async function openDashboardStream(port) {
+	const req = httpRequest({
+		host: '127.0.0.1',
+		port,
+		path: '/__uws/dashboard/events',
+		headers: { host: `localhost:${port}`, accept: 'text/event-stream', 'sec-fetch-site': 'same-origin' }
+	});
+	requests.push(req);
+	const response = once(req, 'response');
+	req.end();
+	return (await response)[0];
+}
+
+async function* snapshotFrames(response) {
+	let data = '';
+	for await (const line of createInterface({ input: response })) {
+		if (line.startsWith('data: ')) data += line.slice(6);
+		else if (!line && data) {
+			yield JSON.parse(data);
+			data = '';
+		}
+	}
 }
 
 /** The embedded snapshot JSON, extracted and parsed from a rendered page. */
@@ -138,6 +164,16 @@ describe('the dev dashboard units', () => {
 		no({ remoteAddress: '127.0.0.1', host: '[::1' });
 		no({ remoteAddress: '127.0.0.1', host: 'localhost:5173:extra' });
 		no({ remoteAddress: '127.0.0.1', host: 'localhost:5173', origin: 'not a url' });
+	});
+
+	it('recognizes browser navigation and same-origin dashboard requests', () => {
+		const local = { remoteAddress: '127.0.0.1', host: 'localhost:5173' };
+		for (const site of [undefined, 'none', 'same-origin']) {
+			expect(checkDashboardAccess({ ...local, secFetchSite: site }).allowed).toBe(true);
+		}
+		for (const site of ['same-site', 'cross-site']) {
+			expect(checkDashboardAccess({ ...local, secFetchSite: site }).allowed).toBe(false);
+		}
 	});
 
 	it('stamps strictly increasing sequence numbers across every snapshot path', () => {
@@ -228,50 +264,80 @@ describe('the dev dashboard endpoint against the real plugin', () => {
 		expect(pageSeq).toBeGreaterThan(1000);
 	});
 
+	it('leaves ordinary GET paths to Vite at a root WebSocket mount', async () => {
+		const { port } = await bootDev({ path: '/' });
+		for (const path of ['//', '/?page=1', '/items']) {
+			expect((await fetchDash(port, path, { base: '' })).status, path).toBe(APP_STATUS);
+		}
+	});
+
+	it('counts 32 live responses independently of completed requests and reuses a closed slot', async () => {
+		const { port, httpServer } = await bootDev();
+		const accepted = once(httpServer, 'request');
+		const first = await openDashboardStream(port);
+		const [request, response] = await accepted;
+		if (!request.closed) {
+			const completed = once(request, 'close');
+			request.resume();
+			await completed;
+		}
+		expect(first.statusCode).toBe(200);
+		for (let i = 1; i < 32; i++) expect((await openDashboardStream(port)).statusCode).toBe(200);
+		expect((await openDashboardStream(port)).statusCode).toBe(503);
+		expect((await fetchDash(port, '/snapshot')).status).toBe(200);
+		const released = once(response, 'close');
+		first.destroy();
+		await released;
+		expect((await openDashboardStream(port)).statusCode).toBe(200);
+		expect((await openDashboardStream(port)).statusCode).toBe(503);
+	});
+
+	it('skips updates for a full event stream until drain while another stream stays live', async () => {
+		const { port, httpServer } = await bootDev();
+		const accepted = once(httpServer, 'request');
+		const slow = snapshotFrames(await openDashboardStream(port));
+		const [, response] = await accepted;
+		await slow.next();
+		const live = snapshotFrames(await openDashboardStream(port));
+		await live.next();
+
+		// One SSE comment leaves just enough room for the next snapshot
+		// to cross Node's high water mark while the socket is corked.
+		const socket = response.socket;
+		socket.cork();
+		try {
+			expect(response.write(':' + ' '.repeat(response.writableHighWaterMark - 64) + '\n\n')).toBe(true);
+			const buffered = (await live.next()).value.seq;
+			expect(response.writableNeedDrain).toBe(true);
+			const length = response.writableLength;
+			const skipped = (await live.next()).value.seq;
+			expect(response.writableLength).toBe(length);
+			const drained = once(response, 'drain');
+			socket.uncork();
+			await drained;
+			expect((await slow.next()).value.seq).toBe(buffered);
+			expect((await slow.next()).value.seq).toBeGreaterThan(skipped);
+		} finally {
+			if (socket.writableCorked) socket.uncork();
+		}
+	}, 12000);
+
 	it('streams a real client subscription into the SSE frames', async () => {
 		const { port } = await bootDev();
 
 		// Open the stream first, as the browser would.
-		/** @type {string[]} */
-		const frames = [];
-		let buffered = '';
-		const stream = await new Promise((resolve, reject) => {
-			const req = httpRequest({
-				host: '127.0.0.1',
-				port,
-				path: '/__uws/dashboard/events',
-				method: 'GET',
-				headers: { host: `localhost:${port}`, accept: 'text/event-stream' }
-			}, (res) => {
-				expect(res.statusCode).toBe(200);
-				expect(res.headers['content-type']).toBe('text/event-stream');
-				res.setEncoding('utf8');
-				res.on('data', (chunk) => {
-					buffered += chunk;
-					let cut;
-					while ((cut = buffered.indexOf('\n\n')) !== -1) {
-						const block = buffered.slice(0, cut);
-						buffered = buffered.slice(cut + 2);
-						const data = block.split('\n').filter((l) => l.startsWith('data: '))
-							.map((l) => l.slice(6)).join('');
-						if (data) frames.push(data);
-					}
-				});
-				resolve(req);
-			});
-			requests.push(req);
-			req.once('error', reject);
-			req.end();
-		});
-
-		const waitForFrame = async (predicate, ms = 5000) => {
-			const deadline = Date.now() + ms;
-			for (;;) {
-				const hit = frames.map((f) => JSON.parse(f)).find(predicate);
-				if (hit) return hit;
-				if (Date.now() >= deadline) return null;
-				await new Promise((r) => setTimeout(r, 25));
+		const stream = await openDashboardStream(port);
+		expect(stream.statusCode).toBe(200);
+		expect(stream.headers['content-type']).toBe('text/event-stream');
+		const frames = snapshotFrames(stream);
+		const waitForFrame = async (predicate) => {
+			const deadline = Date.now() + 5000;
+			while (Date.now() < deadline) {
+				const { value, done } = await frames.next();
+				if (done) break;
+				if (predicate(value)) return value;
 			}
+			return null;
 		};
 
 		const initial = await waitForFrame((s) => s.seq >= 1);

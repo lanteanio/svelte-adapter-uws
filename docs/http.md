@@ -145,8 +145,8 @@ request's `Host` or the headers you configured. Use these values.
 | Setting | Accepted value |
 | --- | --- |
 | `HOST_HEADER` | Hostname, IPv4 address or bracketed IPv6 address, optionally with a port |
-| `PORT_HEADER` | Port number. Leading zeros are ignored in URLs and origin comparisons. |
-| `PROTOCOL_HEADER` | `http` or `https` |
+| `PORT_HEADER` | Decimal port from 0 to 65535. URLs and origin comparisons ignore leading zeros. |
+| `PROTOCOL_HEADER` | `http` or `https` in any letter case, without URL encoding. |
 
 Invalid values return HTTP 400 before application code runs. The adapter
 warns once for each refused configured header. Built assets and health
@@ -179,6 +179,11 @@ The adapter checks the immediate socket peer before using `ADDRESS_HEADER`,
 `HOST_HEADER`, `PROTOCOL_HEADER` or `PORT_HEADER`. If the peer is unlisted,
 the URL uses `Host` and the listener's TLS state. An allowlist containing
 only commas or whitespace stops startup.
+
+IPv4-mapped IPv6 addresses use prefixes from 96 to 128. For example,
+`::ffff:a00:0/104` covers the same range as `10.0.0.0/8`. Dotted notation
+also accepts IPv4 prefixes from 0 to 32, as in `::ffff:10.0.0.0/8`.
+An IPv6 range such as `::/0` matches only IPv6 peers.
 
 For `X-Forwarded-For`, include every proxy between the listener and the
 position you want to inspect.

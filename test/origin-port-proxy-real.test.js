@@ -37,6 +37,7 @@ import { hasUWS, rawUpgrade, startRealRuntime } from './helpers/real-runtime.js'
 
 	it.each([
 		['HTTPS', 'example.com', '443'], ['hTtP', 'example.com', '80'],
+		['http', 'example.com', '000'], ['https', '[::1]', '00065535'],
 		['http', 'example.com', '8080'], ['https', 'example.com', '4433'],
 		['http', '[2001:80::1]', '80'], ['https', '[2001:443::1]', '443']
 	])('preserves %s host %s with forwarded port %s', async (scheme, host, port) => {

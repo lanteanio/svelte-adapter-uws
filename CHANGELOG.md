@@ -56,6 +56,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The [Vite dashboard](./docs/dev-dashboard.md) allows up to 32 live event
+  streams per server. Slow readers skip snapshots while their output drains.
+  When the browser sends fetch metadata, the dashboard accepts direct
+  navigation and same-origin requests.
+- [Forwarded protocols and ports](./docs/http.md#forward-the-public-origin)
+  accept literal `http` or `https` in any case and decimal ports from 0 to
+  65535. Hexadecimal IPv4-mapped proxy ranges require a prefix of 96 to
+  128. Dotted IPv4-mapped addresses still accept IPv4 prefixes.
+
 - Connections using flow control retain the grant count on the server.
   The queue and deadline live only on the client. Built-in capability names
   share storage across sockets while each socket keeps its own set.
@@ -294,6 +303,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSR compression recognizes mixed-case media types and preserves the
+  original Content-Type header.
+- With the WebSocket endpoint at `/`, an unparseable request path passes
+  through to Vite without a URL parsing exception.
 - Graceful shutdown now waits for static downloads and replies that still
   need to read a request body. Ordinary HTTP responses starting during
   shutdown signal `Connection: close` so clients can reconnect elsewhere.

@@ -607,7 +607,7 @@ describe('get_origin', () => {
 
 	it('refuses a port header that is not a port number', () => {
 		const ported = { ...defaults, port_header: 'x-forwarded-port' };
-		for (const port of ['80/other', '0x50', '1e3', 'Infinity', '-1', ' 80', '80?']) {
+		for (const port of ['80/other', '0x50', '1e3', 'Infinity', '-1', ' 80', '80?', '65536', '00065536']) {
 			let caught = null;
 			try { get_origin({ host: 'example.com', 'x-forwarded-port': port }, ported); } catch (err) { caught = err; }
 			expect(caught?.header, port).toBe('x-forwarded-port');
@@ -619,7 +619,7 @@ describe('get_origin', () => {
 
 	it('refuses a protocol header that is not http or https, a malformed escape included', () => {
 		const proto = { ...defaults, protocol_header: 'x-forwarded-proto' };
-		for (const value of ['ftp', 'https, https', 'HTTPs:', '%E0%A4%A']) {
+		for (const value of ['ftp', 'https, https', 'HTTPs:', '%E0%A4%A', '%68ttps']) {
 			let caught = null;
 			try { get_origin({ host: 'example.com', 'x-forwarded-proto': value }, proto); } catch (err) { caught = err; }
 			expect(caught?.header, value).toBe('x-forwarded-proto');

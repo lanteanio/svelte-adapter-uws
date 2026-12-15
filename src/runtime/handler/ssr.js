@@ -1823,8 +1823,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 					responseMayBeCompressed(response.headers)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
-					const ct = semi === -1 ? ctRaw : ctRaw.slice(0, semi).trimEnd();
-					if (COMPRESSIBLE_TYPES.has(ct)) {
+					const type = semi === -1 ? ctRaw : ctRaw.slice(0, semi);
+					if (COMPRESSIBLE_TYPES.has(type.trim().toLowerCase())) {
 						// The header's weights decide, not a substring: `br;q=0` is a
 						// refusal, and `gzip;q=1, br;q=0.5` prefers gzip.
 						const chosen = negotiateEncoding(acceptEncoding, true, true, zstdCompressSync !== null && zstdCompress !== null);

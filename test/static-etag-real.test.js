@@ -163,6 +163,19 @@ describeUWS('static entity tags on the wire', () => {
 				expect(range.headers['content-range']).toBe(coding === 'identity' ? `bytes 0-9/${CONTENT.length}` : undefined);
 			});
 		}
+		it(method + ' serves immutable byte ranges and falls back to full content with If-Range', async () => {
+			const part = await request(server.port, method, 'identity', { Range: 'bytes=0-9' }, immutable);
+			expect(part.status).toBe(206);
+			expect(part.headers['accept-ranges']).toBe('bytes');
+			expect(part.headers['content-range']).toBe('bytes 0-9/' + CONTENT.length);
+			expect(part.body).toEqual(method === 'HEAD' ? Buffer.alloc(0) : CONTENT.subarray(0, 10));
+			const full = await request(server.port, method, 'identity', {
+				Range: 'bytes=0-9', 'If-Range': variants.identity.headers.etag
+			}, immutable);
+			expect(full.status).toBe(200);
+			expect(full.headers['content-range']).toBeUndefined();
+			expect(full.body).toEqual(method === 'HEAD' ? Buffer.alloc(0) : CONTENT);
+		});
 		it(method + ' retains immutable wildcard and missing-validator behavior', async () => {
 			for (const [value, status] of [['*', 304], [variants.identity.headers.etag, 200], ['W/' + variants.identity.headers.etag, 200]]) {
 				const res = await request(server.port, method, 'identity', { 'If-None-Match': value }, immutable);

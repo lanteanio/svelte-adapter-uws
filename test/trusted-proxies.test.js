@@ -28,6 +28,24 @@ describe('createTrustedProxyMatcher', () => {
 		expect(() => createTrustedProxyMatcher('::ffff:10.0.0.0/33')).toThrow(/prefix length/);
 	});
 
+	it.each(['::ffff:0:0/0', '::ffff:0:0/64', '::ffff:a00:0/80', '0:0:0:0:0:FFFF:0000:0000/95'])(
+		'requires a complete mapped prefix in hexadecimal CIDR %s', rule => {
+			expect(() => createTrustedProxyMatcher(rule, 'APP_TRUSTED_PROXIES'))
+				.toThrow(/APP_TRUSTED_PROXIES.*mapped prefix length.*96-128/);
+		}
+	);
+
+	it('accepts both ends of a mapped range and the dotted IPv4 shorthand', () => {
+		for (const rule of ['::ffff:0:0/96', '::ffff:0.0.0.0/0']) {
+			const allV4 = createTrustedProxyMatcher(rule);
+			expect(allV4.match('192.0.2.1')).toBe(true);
+			expect(allV4.match('2001:db8::1')).toBe(false);
+		}
+		const oneV4 = createTrustedProxyMatcher('::ffff:c000:201/128');
+		expect(oneV4.match('192.0.2.1')).toBe(true);
+		expect(oneV4.match('192.0.2.2')).toBe(false);
+	});
+
 	it('matches an exact IPv4 address', () => {
 		const m = createTrustedProxyMatcher('10.1.2.3');
 		expect(m.match('10.1.2.3')).toBe(true);

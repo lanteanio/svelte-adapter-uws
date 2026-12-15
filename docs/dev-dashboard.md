@@ -31,6 +31,11 @@ mount spelling rule (see [Adapter options](adapter-options.md)) and, like
 path beneath it, neither `websocket.path` nor `websocket.authPath` may sit
 at or under it. The plugin refuses such a config.
 
+Each Vite server accepts up to 32 live connections to the dashboard's
+`/events` stream. Further streams receive HTTP 503 until one closes. The
+page, snapshot and report stay available. A slow connection skips updates
+until its output drains, then receives the next fresh snapshot.
+
 ## The diagnostic report
 
 `/__uws/dashboard/report` downloads the same page as a static HTML attachment
@@ -40,8 +45,8 @@ the dev session's topic names, so review it before sharing.
 
 ## Access control
 
-The endpoint is loopback-only on three layers, and a refused request has its
-unread body drained first so the refusal actually reaches the client:
+The dashboard accepts local requests. It drains an unread request body
+before returning a refusal.
 
 - the **socket** must be loopback - `vite dev --host` binds the listener
   wide, and diagnostics for every connection on the machine must not be
@@ -59,6 +64,8 @@ unread body drained first so the refusal actually reaches the client:
 - the **`Origin` header**, when the browser sends one, must itself be a
   loopback origin, closing cross-site fetches from pages already running on
   a non-loopback origin of the same machine.
+- The **`Sec-Fetch-Site` header**, when present, must be `same-origin` for
+  dashboard requests or `none` for direct navigation, such as a bookmark.
 
 ## Snapshot consistency
 

@@ -98,7 +98,7 @@ export function acceptSnapshot(lastSeq, nextSeq) {
 
 /**
  * The dashboard's request gate, pure over its inputs so it is testable
- * without a socket. Loopback-only, defended on three layers:
+ * without a socket. The dashboard is local to this machine.
  *
  * - the SOCKET must be loopback: the dev server may be bound wide (`--host`),
  *   and diagnostics for every connection on the machine must not be readable
@@ -113,8 +113,10 @@ export function acceptSnapshot(lastSeq, nextSeq) {
  * - the ORIGIN header, when the browser sends one, must itself be a loopback
  *   origin, closing cross-site fetches from pages that already run on a
  *   non-loopback origin of this machine.
+ * - Sec-Fetch-Site, when provided, identifies direct navigation or a
+ *   request from the dashboard's own origin.
  *
- * @param {{ remoteAddress?: string | null, host?: string | null, origin?: string | null }} input
+ * @param {{ remoteAddress?: string | null, host?: string | null, origin?: string | null, secFetchSite?: string | null }} input
  * @returns {{ allowed: true } | { allowed: false, reason: string }}
  */
 export function checkDashboardAccess(input) {
@@ -123,6 +125,12 @@ export function checkDashboardAccess(input) {
 	}
 	if (!isLoopbackHostHeader(input.host)) {
 		return { allowed: false, reason: 'host header is not a loopback host' };
+	}
+	if (input.secFetchSite) {
+		const site = input.secFetchSite.trim().toLowerCase();
+		if (site !== 'same-origin' && site !== 'none') {
+			return { allowed: false, reason: 'fetch metadata is not same-origin' };
+		}
 	}
 	if (typeof input.origin === 'string' && input.origin.length > 0) {
 		let originHost;
