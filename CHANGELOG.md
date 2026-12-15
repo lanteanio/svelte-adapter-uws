@@ -309,6 +309,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through to Vite without a URL parsing exception.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.
+- Cursor and Smooth now discard incomplete updates and unexpected trailing
+  data without advancing the connection's dictionaries or numeric streams.
+  Streamed cursor positions also preserve negative zero.
+
 - Graceful shutdown now waits for static downloads and replies that still
   need to read a request body. Ordinary HTTP responses starting during
   shutdown signal `Connection: close` so clients can reconnect elsewhere.

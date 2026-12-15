@@ -162,6 +162,53 @@ describe('wire-stream temporal codec', () => {
 		expect(roundTrip(vals).out).toEqual(vals);
 	});
 
+	it('keeps signed zero through mode changes and falls back to XOR for an unsafe difference', () => {
+		const values = [1, -0, -0, 0.125, -0, 0, -1, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER];
+		expect(roundTrip(values).out).toEqual(values);
+		const slot = Object.assign(createStreamSlot(), { has: true, prev: -1, prevDelta: Number.MAX_SAFE_INTEGER });
+		const w = new BitWriter();
+		writeStreamValue(w, slot, Number.MAX_SAFE_INTEGER);
+		expect(new BitReader(w.finish()).readBit()).toBe(1);
+		expect(slot.prevDelta).toBe(0);
+	});
+
+	it('accepts only finite initial samples without advancing the slot on failure', () => {
+		for (const value of [Infinity, -Infinity, NaN]) {
+			const slot = createStreamSlot();
+			const bytes = new Uint8Array(8);
+			new DataView(bytes.buffer).setFloat64(0, value);
+			expect(() => readStreamValue(new BitReader(bytes), slot)).toThrow(RangeError);
+			expect(() => writeStreamValue(new BitWriter(), slot, value)).toThrow(RangeError);
+			expect(slot).toEqual(createStreamSlot());
+		}
+	});
+
+	it('keeps the previous number and window until the complete sample is valid', () => {
+		const slot = Object.assign(createStreamSlot(), { has: true, prev: 1 });
+		function reject(bits) {
+			const prior = { ...slot };
+			const w = new BitWriter();
+			for (const [value, width] of bits) w.writeBits(value, width);
+			expect(() => readStreamValue(new BitReader(w.finish()), slot)).toThrow(RangeError);
+			expect(slot).toEqual(prior);
+		}
+		reject([[6, 3], [0, 32], [0, 32]]); // window reuse before the first window
+		reject([[7, 3], [63, 6], [1, 6], [0, 2]]); // a span ending after bit 64
+		reject([[7, 3], [1, 6], [0, 6], [1, 1]]); // 1 XOR the high exponent bit is Infinity
+		slot.hasWindow = true;
+		slot.wLead = 2;
+		slot.wLen = 3;
+		reject([[7, 3], [0, 6], [63, 6], [1, 1]]); // short replacement window
+		slot.prev = 0.5;
+		reject([[0, 2]]);
+		slot.prev = Number.MAX_SAFE_INTEGER;
+		slot.prevDelta = 1;
+		reject([[0, 2]]);
+		slot.prev = -1;
+		slot.prevDelta = Number.MAX_SAFE_INTEGER;
+		reject([[2, 3], [1, 7]]);
+	});
+
 	it('round-trips 300 random mixed series exactly (property)', () => {
 		const rnd = lcg(0x1234);
 		for (let t = 0; t < 300; t++) {

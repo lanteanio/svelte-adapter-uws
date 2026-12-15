@@ -261,7 +261,7 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 			prev = id;
 			out.push({ id, cmd });
 		}
-		return out;
+		return r.done ? out : null;
 	} catch {
 		return null;
 	}
@@ -1809,31 +1809,20 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 }
 
 /**
- * True when a `BitReader` has consumed the entire buffer with zero trailing
- * bytes and zero non-zero padding bits in the final partial byte.
- * @param {import('../../runtime/wire-bits.js').BitReader} br
- */
-function isBitReaderExactEnd(br) {
-	if (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;
-	if (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;
-	return true;
-}
-
-/**
  * Read one field-delta head (numeric field names, literal field/value pairs,
  * removed field names) off the byte-aligned section. Returns null on a keyref
- * desync. Shared by the single delta frame and the batch entries; the numeric
- * VALUES ride a bit block the caller hands to {@link applyDeltaEntry}.
- * When `stagedFields` is supplied, `KEY-ASSIGN` bindings on `dict.fields` are
- * staged rather than mutating `dict.fields` immediately.
+ * desync. The caller commits field assignments once the numeric values in
+ * the trailing bit block have also been read.
  * @param {import('../../runtime/wire.js').ByteReader} r
  * @param {SmoothDecodeDict} dict
  * @param {{ byId: Map<number, string>, list: Array<number | string>, addedCount: number }} [stagedFields]
  */
 function readDeltaHead(r, dict, stagedFields) {
-	const readFieldKey = stagedFields !== undefined
-		? () => readStagedKey(r, dict.fields, stagedFields)
-		: () => dict.fields.readKey(r);
+	// References read directly until this frame assigns its first id.
+	const readFieldKey = () => {
+		if (!stagedFields && r._buf[r.pos] > 1) return dict.fields.byId.get(r.varint() - 2) ?? null;
+		return readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());
+	};
 	const nNum = r.varint();
 	if (!Number.isSafeInteger(nNum) || nNum > r.remaining) return null;
 	const numFields = [];
@@ -1848,7 +1837,7 @@ function readDeltaHead(r, dict, stagedFields) {
 	for (let i = 0; i < nLit; i++) {
 		const fname = readFieldKey();
 		if (fname === null) return null;
-		litPairs.push([fname, readValue(r)]);
+		litPairs.push(fname, readValue(r));
 	}
 	const nRem = r.varint();
 	if (!Number.isSafeInteger(nRem) || nRem > r.remaining) return null;
@@ -1858,7 +1847,7 @@ function readDeltaHead(r, dict, stagedFields) {
 		if (fname === null) return null;
 		remFields.push(fname);
 	}
-	return { numFields, litPairs, remFields };
+	return { numFields, litPairs, remFields, stagedFields };
 }
 
 /**
@@ -1962,13 +1951,13 @@ function copyState(value) {
  * decoded objects and `dict.baseline` in V8 fast-property mode while
  * preserving own-data `'__proto__'`.
  * @param {Record<string, any> | undefined} prev
- * @param {Array<[string, any]>} litPairs
+ * @param {any[]} litPairs Alternating field names and values.
  * @param {string[]} remFields
  */
 function buildDeltaBase(prev, litPairs, remFields) {
 	if (remFields.length === 0) {
 		const out = prev === undefined ? {} : { ...prev };
-		for (let i = 0; i < litPairs.length; i++) setDecodedField(out, litPairs[i][0], litPairs[i][1]);
+		for (let i = 0; i < litPairs.length; i += 2) setDecodedField(out, litPairs[i], litPairs[i + 1]);
 		return out;
 	}
 	const singleRem = remFields.length === 1 ? remFields[0] : null;
@@ -1982,95 +1971,100 @@ function buildDeltaBase(prev, litPairs, remFields) {
 			setDecodedField(out, k, prev[k]);
 		}
 	}
-	for (let i = 0; i < litPairs.length; i++) {
-		const k = litPairs[i][0];
+	for (let i = 0; i < litPairs.length; i += 2) {
+		const k = litPairs[i];
 		if (removed !== null ? removed.has(k) : k === singleRem) continue;
-		setDecodedField(out, k, litPairs[i][1]);
+		setDecodedField(out, k, litPairs[i + 1]);
 	}
 	return out;
 }
 
+// A successful key assignment may release a slot at the dictionary limit.
+function hasRoom(map, limit, evicted) {
+	return map.size < limit || (evicted !== undefined && map.size - 1 < limit && map.has(evicted));
+}
+
 /**
- * Apply one decoded field-delta entry: reconstruct the state from the key's
- * baseline plus the head, pull the numeric values off `br`, and advance the
- * key's delta state (baseline, slots, remembered numeric set). A fresh object
- * each frame (never the one handed to the consumer last time), so a
- * downstream reader mutating a frame cannot corrupt the reconstruction basis.
+ * Apply one delta or repeat the last field set when the head is absent.
+ * Grouped updates already have a private dictionary. A single update or
+ * acknowledgement needs only the changed numeric streams until its exact end.
  * @param {SmoothDecodeDict} dict
  * @param {string} key
  * @param {ReturnType<typeof readDeltaHead>} head
- * @param {import('../../runtime/wire-bits.js').BitReader | null} br
+ * @param {BitReader | null} br
+ * @param {boolean} [exact]
+ * @param {string} [evicted]
  */
-function applyDeltaEntry(dict, key, head, br) {
+function applyDeltaEntry(dict, key, head, br, exact = false, evicted) {
 	const maxKeys = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const prev = dict.baseline.get(key);
-	if (prev === undefined && !(dict.baseline.size < maxKeys)) {
+	const fields = head ? head.numFields : dict.lastNum.get(key);
+	const current = dict.slots.get(key);
+	if (!head) {
+		if (!fields?.length || !current || prev === undefined) return null;
+	} else if ((prev === undefined && !hasRoom(dict.baseline, maxKeys, evicted)) ||
+		(!dict.lastNum.has(key) && !hasRoom(dict.lastNum, maxKeys, evicted)) ||
+		(fields.length && !current && !hasRoom(dict.slots, maxKeys, evicted))) {
 		throw new RangeError();
 	}
-	if (!dict.lastNum.has(key) && !(dict.lastNum.size < maxKeys)) {
-		throw new RangeError();
-	}
-	let keySlots = dict.slots.get(key);
-	if (head.numFields.length > 0 && keySlots === undefined && !(dict.slots.size < maxKeys)) {
-		throw new RangeError();
-	}
-	const out = buildDeltaBase(prev, head.litPairs, head.remFields);
-	if (head.numFields.length > 0) {
-		if (keySlots === undefined) {
-			keySlots = new Map();
-			dict.slots.set(key, keySlots);
-		}
-		for (let i = 0; i < head.numFields.length; i++) {
-			const f = head.numFields[i];
-			let slot = keySlots.get(f);
+
+	const out = head ? buildDeltaBase(prev, head.litPairs, head.remFields) : { ...prev };
+	const slots = current ?? (fields.length ? new Map() : null);
+	const undo = exact && current && fields.length ? spareUndo ?? [] : null;
+	if (undo) spareUndo = undefined;
+	let used = 0;
+	try {
+		for (let i = 0; i < fields.length; i++) {
+			const field = fields[i];
+			let slot = slots.get(field);
 			if (slot === undefined) {
-				if (!(keySlots.size < maxFields)) {
-					throw new RangeError();
-				}
+				if (!head || !(slots.size < maxFields)) throw new RangeError();
 				slot = createStreamSlot();
-				keySlots.set(f, slot);
+				slots.set(field, slot);
+				if (undo) undo[used++] = undefined;
+			} else if (undo) {
+				undo[used] = cloneStreamSlot(slot, undo[used]);
+				used++;
 			}
-			setDecodedField(out, f, readSmoothValue(br, slot));
+			setDecodedField(out, field, readSmoothValue(br, slot));
 		}
+		if (exact && !br.done) return null;
+		used = 0;
+	} finally {
+		// Restore repeated fields in reverse order, including a new field
+		// first introduced by the incomplete update.
+		while (used) {
+			const field = fields[--used];
+			if (undo[used]) cloneStreamSlot(undo[used], slots.get(field));
+			else slots.delete(field);
+		}
+		if (undo && undo.length <= 1024) spareUndo = undo;
 	}
-	if (keySlots !== undefined) {
-		numericOrders.delete(keySlots);
-		for (let i = 0; i < head.litPairs.length; i++) keySlots.delete(head.litPairs[i][0]);
-		for (let i = 0; i < head.remFields.length; i++) keySlots.delete(head.remFields[i]);
+	if (head) {
+		if (slots) {
+			if (!current) dict.slots.set(key, slots);
+			numericOrders.delete(slots);
+			for (let i = 0; i < head.litPairs.length; i += 2) slots.delete(head.litPairs[i]);
+			for (let i = 0; i < head.remFields.length; i++) slots.delete(head.remFields[i]);
+		}
+		dict.lastNum.set(key, fields);
 	}
-	dict.lastNum.set(key, head.numFields);
 	dict.baseline.set(key, out);
 	return out;
 }
 
-/**
- * Apply one repeat-set entry: the field list is the key's remembered numeric
- * set from its previous delta frame. Null (a dropped frame) when the mirror
- * state is missing - a desync this connection heals from on reconnect. The
- * slot presence is verified for EVERY field before the first bit is read, so
- * a rejected entry leaves the stream slots untouched.
- * @param {SmoothDecodeDict} dict
- * @param {string} key
- * @param {import('../../runtime/wire-bits.js').BitReader} br
- */
-function applySameEntry(dict, key, br) {
-	const fields = dict.lastNum.get(key);
-	if (fields === undefined || fields.length === 0) return null;
-	const prev = dict.baseline.get(key);
-	if (prev === undefined) return null;
-	const keySlots = dict.slots.get(key);
-	if (keySlots === undefined) return null;
-	for (let i = 0; i < fields.length; i++) {
-		if (keySlots.get(fields[i]) === undefined) return null;
-	}
-	const out = { ...prev };
-	for (let i = 0; i < fields.length; i++) {
-		const slot = keySlots.get(fields[i]);
-		setDecodedField(out, fields[i], readSmoothValue(br, slot));
-	}
-	dict.baseline.set(key, out);
-	return out;
+function readSingleDelta(r, dict, key, same, evicted) {
+	const head = same ? null : readDeltaHead(r, dict);
+	if (!same && !head) return null;
+	const br = same || head.numFields.length ? new BitReader(r._buf, r.pos) : null;
+	if (!br && !r.done) return null;
+	const data = applyDeltaEntry(dict, key, head, br, !!br, evicted);
+	if (data === null) return null;
+	// The bit reader consumed the complete tail, including its padding.
+	r.pos = r._buf.length;
+	if (head?.stagedFields) commitStagedKeys(dict.fields, head.stagedFields);
+	return data;
 }
 
 let spareUndo;
@@ -2174,7 +2168,7 @@ function readStreams(br, rows) {
 				setDecodedField(data, f, readSmoothValue(br, stream));
 			}
 		}
-		if (!isBitReaderExactEnd(br)) return false;
+		if (!br.done) return false;
 		used = 0;
 		return true;
 	} finally {
@@ -2230,10 +2224,10 @@ function readBinaryState(r, decodeBinary, exact) {
 	return decodeBinary(r.bytes(len));
 }
 
-function readXYPair(r, requireFinite) {
+function readXYPair(r) {
 	const x = r.f32();
 	const y = r.f32();
-	if (requireFinite && (!Number.isFinite(x) || !Number.isFinite(y))) return null;
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 	return { x, y };
 }
 
@@ -2246,52 +2240,43 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 		const r = new StateReader(payload);
 		const op = r.u8();
 		switch (op) {
-			case OP_STATE: {
-				const t = readDeltaStamp(r, dict);
-				const key = dict.readKey(r);
+			case OP_STATE_DELTA:
+			case OP_STATE_DELTA_SAME:
+			case OP_STATE:
+			case OP_STATE_BINARY:
+			case OP_XY:
+			case OP_REMOVE: {
+				const t = op === OP_REMOVE ? undefined : readDeltaStamp(r, { lastT: dict.lastT });
+				// Only a zero keyref can assign an id. A nonzero low group
+				// lets existing references skip staging even on long varints.
+				let evicted;
+				const staged = (r._buf[r.pos] & 0x7f) ? null : createStagedKeys(k => { evicted = k; });
+				const key = staged ? readStagedKey(r, dict, staged) : dict.readKey(r);
 				if (key === null) return null;
-				const data = JSON.parse(r.str());
-				return { event: 'update', data: { key, data }, t };
-			}
-			case OP_STATE_BINARY: {
-				const prevLastT = dict.lastT;
-				const t = readDeltaStamp(r, dict);
-				dict.lastT = prevLastT;
-				const stagedKey = createStagedKeys();
-				const key = readStagedKey(r, dict, stagedKey);
-				if (key === null) return null;
-				const data = readBinaryState(r, decodeBinary, true);
-				if (data === INVALID) return null;
+				let data;
+				if (op === OP_STATE_BINARY) {
+					data = readBinaryState(r, decodeBinary, true);
+					if (data === INVALID) return null;
+				} else if (op === OP_XY) {
+					data = readXYPair(r);
+					if (data === null) return null;
+				} else if (op === OP_STATE) {
+					data = JSON.parse(r.str());
+				} else if (op !== OP_REMOVE) {
+					data = readSingleDelta(r, dict, key, op === OP_STATE_DELTA_SAME, evicted);
+					if (data === null) return null;
+				}
+				if (!r.done) return null;
+				if (staged) commitStagedKeys(dict, staged);
+				if (op === OP_REMOVE) {
+					clearKeyState(dict, key);
+					return { event: 'remove', data: { key } };
+				}
 				dict.lastT = t;
-				commitStagedKeys(dict, stagedKey);
 				return { event: 'update', data: { key, data }, t };
-			}
-			case OP_STATE_DELTA: {
-				const t = readDeltaStamp(r, dict);
-				const key = dict.readKey(r);
-				if (key === null) return null;
-				const head = readDeltaHead(r, dict);
-				if (head === null) return null;
-				const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
-				const out = applyDeltaEntry(dict, key, head, br);
-				return { event: 'update', data: { key, data: out }, t };
-			}
-			case OP_STATE_DELTA_SAME: {
-				const t = readDeltaStamp(r, dict);
-				const key = dict.readKey(r);
-				if (key === null) return null;
-				const out = applySameEntry(dict, key, new BitReader(r._buf, r.pos));
-				if (out === null) return null;
-				return { event: 'update', data: { key, data: out }, t };
 			}
 			case OP_UPDATE_BATCH: {
-
-				// OP_UPDATE_BATCH: transactional decode across stamp, entity
-				// key dictionary, field dictionary, per-entity baselines/slots,
-				// removals, and trailing bit stream exact-end verification.
-				const prevLastT = dict.lastT;
-				const t = readDeltaStamp(r, dict);
-				dict.lastT = prevLastT;
+				const t = readDeltaStamp(r, { lastT: dict.lastT });
 				const count = r.varint();
 				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;
 				const start = r.pos;
@@ -2313,7 +2298,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					const key = readStagedKey(r, dict, stagedKeys);
 					if (key === null) return null;
 					if (sub === OP_XY) {
-						const out = readXYPair(r, true);
+						const out = readXYPair(r);
 						if (out === null) return null;
 						heads.push({ sub, key, out });
 						continue;
@@ -2359,24 +2344,18 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					let data = out;
 					if (sub === OP_STATE_DELTA) data = applyDeltaEntry(staged, key, head, br);
 					if (sub === OP_STATE_DELTA_SAME) {
-						data = applySameEntry(staged, key, br);
+						data = applyDeltaEntry(staged, key, null, br);
 						if (data === null) return null;
 					}
 					updates.push({ key, data });
 				}
-				if (anyBits && !isBitReaderExactEnd(br)) return null;
+				if (anyBits && !br.done) return null;
 
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKeys);
 				commitStagedKeys(dict.fields, stagedFields);
 				commitStage(staged);
 				return { event: 'update-batch', data: { updates }, t };
-			}
-			case OP_XY: {
-				const t = readDeltaStamp(r, dict);
-				const key = dict.readKey(r);
-				if (key === null) return null;
-				return { event: 'update', data: { key, data: readXYPair(r, false) }, t };
 			}
 			case OP_ACK: {
 				// OP_ACK: `[OP_ACK][ackFlags][id][t][payload...]`.
@@ -2409,7 +2388,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 
 				let state;
 				if (sub === ACK_SUB_XY) {
-					state = readXYPair(r, true);
+					state = readXYPair(r);
 					if (state === null) return null;
 				} else if (sub === ACK_SUB_JSON) {
 					state = JSON.parse(r.str());
@@ -2421,39 +2400,14 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				} else if (sub === ACK_SUB_DELTA) {
 					const same = r.u8();
 					if (same > 1) return null;
-					const { ack } = dict;
-					if (same) {
-						const fields = ack.lastNum.get('');
-						if (!fields?.length) return null;
-						const streams = ack.slots.get('');
-						const data = { ...ack.baseline.get('') };
-						if (!readStreams(new BitReader(r._buf, r.pos), [{ list: fields.map(f => streams.get(f)), fields, data }])) return null;
-						ack.baseline.set('', state = data);
-					} else {
-						const staged = stageDict(ack);
-						const stagedFields = createStagedKeys();
-						const head = readDeltaHead(r, dict, stagedFields);
-						if (head === null) return null;
-						const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
-						state = applyDeltaEntry(staged, '', head, br);
-						if (br ? !isBitReaderExactEnd(br) : !r.done) return null;
-						commitStagedKeys(dict.fields, stagedFields);
-						commitStage(staged);
-					}
-					// The bits that follow the head were read to their exact end.
-					r.pos = r._buf.length;
+					state = readSingleDelta(r, dict.ack, '', same);
+					if (state === null) return null;
 					state = copyState(state);
 				} else return null;
 				if (!r.done) return null;
 				dict.lastAckId = id;
 				dict.lastAckT = t;
 				return { event: 'ack', data: { id, state, t } };
-			}
-			case OP_REMOVE: {
-				const key = dict.readKey(r);
-				if (key === null) return null;
-				clearKeyState(dict, key);
-				return { event: 'remove', data: { key } };
 			}
 			default:
 				return null;

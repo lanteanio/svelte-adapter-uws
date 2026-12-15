@@ -99,6 +99,20 @@ describe('ByteWriter / ByteReader', () => {
 		expect(r.str()).toBe('unicode éñ☃');
 	});
 
+	it.each(['f32', 'f64'])('bounds %s reads to the payload and advances only on success', type => {
+		const w = new ByteWriter();
+		w.u8(0xff);
+		w[type](123.5);
+		w[type](-2.25);
+		const bytes = w.take();
+		const r = new ByteReader(bytes.subarray(1, -1));
+		expect(r[type]()).toBe(123.5);
+		const pos = r.pos;
+		expect(() => r[type]()).toThrow(RangeError);
+		expect(r.pos).toBe(pos);
+		expect(r.u8()).toBe(bytes[1 + pos]);
+	});
+
 	it('throws RangeError on read past end', () => {
 		const r = new ByteReader(new Uint8Array([1]));
 		r.u8();

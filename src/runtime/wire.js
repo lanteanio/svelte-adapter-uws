@@ -248,7 +248,7 @@ export class ByteReader {
 	/** @param {Uint8Array} buf */
 	constructor(buf) {
 		this._buf = buf;
-		this._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+		this._floats = null;
 		this.pos = 0;
 		// Slots reserved by the compact JSON-value decoder across this frame.
 		this.valueNodes = 0;
@@ -300,18 +300,23 @@ export class ByteReader {
 		throw new RangeError();
 	}
 
+	// Most frames carry only bytes, varints and a separate numeric bit stream.
+	// Limit the view to the payload so float reads also check its bounds.
+	get _view() {
+		const buf = this._buf;
+		return this._floats ??= new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	}
+
 	/** @returns {number} big-endian float32 */
 	f32() {
-		if (this.pos + 4 > this._buf.length) throw new RangeError();
-		const v = this._view.getFloat32(this.pos, false);
+		const v = this._view.getFloat32(this.pos);
 		this.pos += 4;
 		return v;
 	}
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		if (this.pos + 8 > this._buf.length) throw new RangeError();
-		const v = this._view.getFloat64(this.pos, false);
+		const v = this._view.getFloat64(this.pos);
 		this.pos += 8;
 		return v;
 	}

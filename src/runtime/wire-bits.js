@@ -183,6 +183,12 @@ export class BitReader {
 		this._bit = 0; // 0..7, MSB first
 	}
 
+	/** Only zero padding may remain in the final, partially read byte. */
+	get done() {
+		if (!this._bit) return this._byte === this._buf.length;
+		return this._byte + 1 === this._buf.length && (this._buf[this._byte] & ((1 << (8 - this._bit)) - 1)) === 0;
+	}
+
 	/** @returns {number} 0 or 1 */
 	readBit() {
 		if (this._byte >= this._buf.length) throw new RangeError();

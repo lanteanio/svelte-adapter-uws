@@ -151,6 +151,7 @@ const DOD_MAX = 2147483648;
  *   to a literal path).
  */
 export function writeStreamValue(bw, slot, value) {
+	if (!Number.isFinite(value)) throw invalidStream();
 	if (!slot.has) {
 		const { hi, lo } = f64ToWords(value, pair);
 		bw.writeBits(hi, 32);
@@ -164,10 +165,11 @@ export function writeStreamValue(bw, slot, value) {
 	// Int path when both ends are SAFE integers (so the delta arithmetic is
 	// exact) and the double-difference lands in the escape range; otherwise the
 	// XOR path (also exact - it round-trips the raw bits).
-	if (Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev)) {
+	// Addition loses the sign of -0, which would change the next XOR baseline.
+	if (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {
 		const delta = value - slot.prev;
 		const dod = delta - slot.prevDelta;
-		if (dod >= -DOD_MAX && dod < DOD_MAX) {
+		if (Number.isSafeInteger(delta) && Number.isSafeInteger(dod) && dod >= -DOD_MAX && dod < DOD_MAX) {
 			bw.writeBit(0); // int mode
 			if (dod === 0) {
 				bw.writeBit(0);
@@ -205,48 +207,20 @@ export function writeStreamValue(bw, slot, value) {
  */
 export function readStreamValue(br, slot) {
 	if (!slot.has) {
-		const hi = br.readBits(32);
-		const lo = br.readBits(32);
-		const value = wordsToF64(hi, lo);
+		const value = wordsToF64(br.readBits(32), br.readBits(32));
+		if (!Number.isFinite(value)) throw invalidStream();
 		slot.has = true;
 		slot.prev = value;
-		slot.prevDelta = 0;
 		slot.hasWindow = false;
-		return value;
+	} else if (br.readBit() === 0) {
+		return applyIntegerDelta(slot, br.readBit() === 0 ? 0 : readDodNonZero(br));
+	} else if (br.readBit()) {
+		return readFloatDelta(br, slot);
+	} else if (!Number.isFinite(slot.prev)) {
+		throw invalidStream();
 	}
-	if (br.readBit() === 0) {
-		// Int mode.
-		const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
-		const delta = slot.prevDelta + dod;
-		const value = slot.prev + delta;
-		slot.prev = value;
-		slot.prevDelta = delta;
-		return value;
-	}
-	// Float mode.
-	let value;
-	const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
-	if (br.readBit() === 0) {
-		value = slot.prev; // identical to prev
-	} else {
-		let lead;
-		let len;
-		if (br.readBit() === 0) {
-			lead = slot.wLead;
-			len = slot.wLen;
-		} else {
-			lead = br.readBits(6);
-			len = br.readBits(6) + 1;
-			slot.hasWindow = true;
-			slot.wLead = lead;
-			slot.wLen = len;
-		}
-		const x = readSpan(br, lead, len);
-		value = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);
-	}
-	slot.prev = value;
 	slot.prevDelta = 0;
-	return value;
+	return slot.prev;
 }
 
 /** Write a non-zero signed delta-of-delta using the 7/9/12/32-bit buckets. */
@@ -349,8 +323,8 @@ function writeF64XorNonZero(bw, slot, xhi, xlo) {
 }
 
 /** Read a non-zero 64-bit Gorilla XOR payload and reconstruct the next finite float64. */
-function readF64XorNonZero(br, slot) {
-	const pv = f64ToWords(slot.prev);
+function readFloatDelta(br, slot) {
+	const { hi, lo } = f64ToWords(slot.prev, pair);
 	let lead;
 	let len;
 	let newWindow = false;
@@ -365,7 +339,7 @@ function readF64XorNonZero(br, slot) {
 		newWindow = true;
 	}
 	const x = readSpan(br, lead, len);
-	const value = wordsToF64((x.hi ^ pv.hi) >>> 0, (x.lo ^ pv.lo) >>> 0);
+	const value = wordsToF64((x.hi ^ hi) >>> 0, (x.lo ^ lo) >>> 0);
 	if (!Number.isFinite(value)) throw invalidStream();
 	if (newWindow) {
 		slot.hasWindow = true;
@@ -374,13 +348,18 @@ function readF64XorNonZero(br, slot) {
 	}
 	slot.prev = value;
 	slot.prevDelta = 0;
+	return value;
+}
+
+function readF64XorNonZero(br, slot) {
+	const value = readFloatDelta(br, slot);
 	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
 	slot.mode = 'f64';
 	return value;
 }
 
-/** Apply a decoded integer delta-of-delta on the Smooth stream and advance the slot. */
-function applyIntDod(slot, dod) {
+/** Both stream formats use the same safe integer delta-of-delta arithmetic. */
+function applyIntegerDelta(slot, dod) {
 	if (!Number.isSafeInteger(slot.prev)) {
 		throw invalidStream();
 	}
@@ -391,6 +370,11 @@ function applyIntDod(slot, dod) {
 	}
 	slot.prev = value;
 	slot.prevDelta = delta;
+	return value;
+}
+
+function applyIntDod(slot, dod) {
+	const value = applyIntegerDelta(slot, dod);
 	slot.prevF32Bits = f32ToU32(value);
 	slot.mode = 'int';
 	return value;

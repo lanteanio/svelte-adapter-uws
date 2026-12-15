@@ -1141,6 +1141,10 @@ The binary wire forms, negotiated per connection by capability:
 - **Short-id dictionary (`cursor.protocol:3`, schema 2), the default for capable clients.** Each cursor key is announced once, then referenced by a 1-2 byte per-connection id, so the key bytes leave the wire after the first frame and the decoder resolves the id from a cached map - **no per-entry string decode**. For realistic clustered keys this lands a warm `bulk` at **88.7% smaller than JSON** with a **14.6x faster decode than `JSON.parse`** (3.6x the full-string wire's in-process 4.1x). No `JSON.parse` on the cursor receive path at all.
 - **Temporally-streamed positions (`cursor.protocol:5`, schema 4), for smoothing clients.** On top of the stamped dictionary wire (`cursor.protocol:4`, schema 3 - see the interpolation section below), each cursor's position is bit-packed against that cursor's _previous_ sample instead of sent as two raw float32s: whole-pixel drift costs a few bits per axis, fractional drift a couple of bytes. The streamed value is the float32-narrowed position, so a client decodes exactly what the float32 wire would have delivered - the precision contract never changes across versions, only the bytes drop. Advertised automatically by smoothing cursor pipelines; the per-cursor stream state is per-connection, cleared by that cursor's `remove`, and reset on reconnect.
 
+The decoder accepts only complete frames with finite coordinates. Streamed
+positions preserve signed zero. A dropped frame leaves the last accepted
+timestamp, key bindings and position history in place.
+
 **Measured:** For the 221-entry in-process-key corpus, the full-string frame was
 82.9% smaller than JSON and decoded 4.1x faster. The warm short-id frame was
 86.0% smaller and decoded 18.2x faster than JSON. With realistic clustered
@@ -1569,6 +1573,10 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
 use their existing schema 1 capabilities. Update all workers and browser
 assets together when moving from an earlier prerelease.
+
+Smooth applies a binary update only after reading the complete frame. A
+truncated value, a nonfinite coordinate, extra bytes or nonzero padding
+leave the previous state and field dictionaries unchanged.
 
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
