@@ -299,9 +299,11 @@ describe('grant-model wiring - source guards', () => {
 		// Both plugins hand the check's reason back to their subscribe hooks,
 		// which answer a wire subscribe to the tap channel with it.
 		const presenceTap = [
-			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>',
-			'(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))',
-			');',
+			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {',
+			"if (wait && !await wait) return 'RATE_LIMITED';",
+			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
+			'return reason;',
+			'});',
 			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
 		];
 		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
@@ -310,9 +312,11 @@ describe('grant-model wiring - source guards', () => {
 		// passes it.
 		const cursorTap = [
 			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
-			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>',
-			'(reason = await platform.checkSubscribe(ws, topic, check))',
-			');',
+			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
+			"if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';",
+			'reason = await platform.checkSubscribe(ws, topic, check);',
+			'return reason;',
+			'});',
 			'if (!authorized || cancelled()) return false;',
 			'if (install()) return true;'
 		];
@@ -321,7 +325,7 @@ describe('grant-model wiring - source guards', () => {
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);', 'the observer lane passes it');
+		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});
