@@ -1,4 +1,4 @@
-// Real-socket tests for CRDT channel mount teardown against a live uWS server
+// Real-socket tests for CRDT sync and mount teardown against a live uWS server
 // enforcing the 128-mount-per-document cap and both async-guard race orderings
 // (close arriving after the server claims the pending mount vs close arriving
 // before the server claims it while an async guard is still awaiting).
@@ -14,7 +14,7 @@ import { createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/serv
 const MAX_DOC_MOUNTS = 128;
 const DOC = 'shared-doc';
 
-(hasUWS ? describe : describe.skip)('CRDT channel mid-sync destroy over a live socket', () => {
+(hasUWS ? describe : describe.skip)('CRDT channel sync over a live socket', () => {
 	let test, connection, clientSocket, eventsUnsub;
 	const opened = [];
 	const authority = createCrdtAuthority();
@@ -164,7 +164,7 @@ const DOC = 'shared-doc';
 				ok: true,
 				result: {
 					topic: docName,
-					access: { read: true, write: true, comment: false },
+					access: { read: true, write: frame.mode !== 'read-only', comment: false },
 					diff: diff === null ? [] : Array.from(diff),
 					sv: sv === null ? [] : Array.from(sv)
 				}
@@ -228,20 +228,20 @@ const DOC = 'shared-doc';
 		notify();
 	}
 
-	function makeTransport(mode = 'normal') {
+	function makeTransport(mode = 'normal', doc = DOC) {
 		return {
 			sendUpdate(bytes) {
-				connection.send({ type: 'crdt-update', doc: DOC, bytes });
+				connection.send({ type: 'crdt-update', doc, bytes });
 			},
 			sync(sv, mountId) {
 				const id = ++nextRpcId;
 				return new Promise((resolve, reject) => {
 					pendingRpcs.set(id, { resolve, reject });
-					connection.send({ type: 'crdt-sync', id, doc: DOC, sv, mountId, mode });
+					connection.send({ type: 'crdt-sync', id, doc, sv, mountId, mode });
 				});
 			},
 			close(mountId) {
-				connection.send({ type: 'crdt-close', doc: DOC, mountId });
+				connection.send({ type: 'crdt-close', doc, mountId });
 			}
 		};
 	}
@@ -308,6 +308,52 @@ const DOC = 'shared-doc';
 		connection?.close();
 		authority.destroy();
 		await test?.close();
+	});
+
+	it('corrects rejected edits on the same facets and keeps their subscriptions live', async () => {
+		const name = 'read-only';
+		const topic = CRDT_TOPIC_PREFIX + name;
+		client.setTopicManaged(topic);
+		await authority.acquire(name);
+		const book = new Y.Doc();
+		book.getMap('root').set('price', 5);
+		book.getArray('list').push(['A', 'B']);
+		book.getText('title').insert(0, 'Book');
+		authority.applyUpdate(name, Y.encodeStateAsUpdate(book));
+		const ch = createCrdtChannel({ transport: makeTransport('read-only', name) });
+		const map = ch.map(), list = ch.array('list'), text = ch.text('title');
+		try {
+			map.set('draft', 1);
+			list.push('wrong');
+			text.insert(0, 'draft');
+			const discarded = text.anchorRange(1, 4);
+			const changes = [], deltas = [], titles = [];
+			map.onChange(keys => changes.push([...keys].sort()));
+			list.onChange(delta => deltas.push(delta));
+			text.onChange(() => { titles.push(text.toString()); notify(); });
+			ch.onState(notify);
+			await waitUntil(() => ch.synced, 'read-only sync');
+			expect(ch.readOnly).toBe(true);
+			expect(map.toJSON()).toEqual({ price: 5 });
+			expect(list.toArray()).toEqual(['A', 'B']);
+			expect(changes).toEqual([['draft', 'price']]);
+			expect(deltas).toEqual([[{ delete: 1 }, { insert: ['A', 'B'] }]]);
+			expect(titles).toEqual(['Book']);
+			expect(text.resolveRange(discarded)).toBeNull();
+			const anchor = text.anchorRange(0, 4);
+			const sv = Y.encodeStateVector(book);
+			book.getText('title').insert(4, '!');
+			const bytes = authority.applyUpdate(name, Y.encodeStateAsUpdate(book, sv));
+			test.platform.publishWire(topic, 'crdt', { op: 'update', bytes: Array.from(bytes) }, codec);
+			await waitUntil(() => titles.length === 2, 'live update');
+			expect(titles[1]).toBe('Book!');
+			expect(text.resolveRange(anchor)).toEqual({ start: 0, end: 4 });
+		} finally {
+			ch.destroy();
+			await waitUntil(() => authority.refs(name) === 1, 'read-only close');
+			authority.release(name);
+			book.destroy();
+		}
 	});
 
 	it('sends neither sync nor close when destroyed before sync dispatches', async () => {

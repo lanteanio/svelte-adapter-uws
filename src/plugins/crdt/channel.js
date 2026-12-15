@@ -37,15 +37,14 @@
  *     every silent drop converges without waiting for a reconnect.
  *
  * Read-only mounts: when the access record says `write: false`, the facet
- * mutators throw. A CRDT cannot "reconcile away" local-only edits (nothing
- * deletes them), so silently accepting writes that the server will reject
- * would fork the local view forever; failing fast plus the surfaced
- * `readOnly` flag (so the UI disables inputs) is the honest contract.
+ * mutators throw. A complete snapshot corrects optimistic edits in place,
+ * including local deletions an ordinary merge cannot undo.
  *
  * @module svelte-adapter-uws/plugins/crdt/channel
  */
 
 import * as Y from 'yjs';
+import { restoreSnapshot } from './rollback.js';
 import { on, status, bindIngress } from '../../client.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
@@ -195,6 +194,9 @@ export function createCrdtChannel(options) {
 	let destroyed = false;
 	let synced = false;
 	let everSynced = false;
+	// State vectors do not acknowledge deletes. Even after an upload, a
+	// later downgrade needs one full exchange to confirm local edits.
+	let localWrites = false;
 	let degraded = false;
 	/** Dispatched transport.sync calls that have not settled yet. */
 	let inFlightSyncs = 0;
@@ -211,6 +213,7 @@ export function createCrdtChannel(options) {
 	let lastStatus = '';
 	/** @type {{ read: boolean, write: boolean, comment: boolean } | null} */
 	let access = null;
+	const replacing = () => localWrites && access?.write === false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
 	/** @type {(() => void) | null} */
@@ -222,17 +225,14 @@ export function createCrdtChannel(options) {
 	/** @type {any} */
 	let reconcileTimer = null;
 	/**
-	 * Frames buffered while the first sync is in flight (topic unknown).
+	 * Frames received while waiting for the topic or a replacement snapshot.
 	 * @type {Array<{ topic: string, bytes: Uint8Array }>}
 	 */
 	let presyncBuffer = [];
 	/** @type {((state: { synced: boolean, degraded: boolean, access: { read: boolean, write: boolean, comment: boolean } | null }) => void) | null} */
 	let stateCb = null;
-	/**
-	 * Facet kind per container name, to fail fast on a kind conflict.
-	 * @type {Map<string, string>}
-	 */
-	const facetKinds = new Map();
+	// All handles for a name follow the same root when a snapshot replaces it.
+	const facets = new Map();
 
 	function notifyState() {
 		if (stateCb === null || destroyed) return;
@@ -274,14 +274,21 @@ export function createCrdtChannel(options) {
 	// queue.
 	function onDocUpdate(update, origin) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
+		localWrites = true;
 		if (!synced) return;
 		sendUpstream(update);
 	}
 	doc.on('update', onDocUpdate);
 
+	function bufferFrame(topic, bytes) {
+		if (presyncBuffer.length >= PRESYNC_BUFFER_CAP) presyncBuffer.shift();
+		presyncBuffer.push({ topic, bytes: new Uint8Array(bytes) });
+	}
+
 	/** Apply remote bytes; a malformed update drops without corrupting the doc. */
 	function applyRemote(u8) {
 		if (u8.length === 0) return; // an empty diff carries nothing
+		if (replacing()) return bufferFrame(wireTopic, u8);
 		try {
 			Y.applyUpdate(doc, u8, REMOTE_ORIGIN);
 		} catch {
@@ -317,8 +324,7 @@ export function createCrdtChannel(options) {
 			return;
 		}
 		if (syncInFlightGen === -1) return;
-		if (presyncBuffer.length >= PRESYNC_BUFFER_CAP) presyncBuffer.shift();
-		presyncBuffer.push({ topic: frame.topic, bytes: new Uint8Array(frame.bytes) });
+		bufferFrame(frame.topic, frame.bytes);
 	});
 
 	/**
@@ -384,9 +390,10 @@ export function createCrdtChannel(options) {
 		if (syncInFlightGen === syncGen) return;
 		const gen = syncGen;
 		syncInFlightGen = gen;
+		const snapshot = wireTopic === null || replacing();
 		let sv;
 		try {
-			sv = Array.from(Y.encodeStateVector(doc));
+			sv = snapshot ? [0] : Array.from(Y.encodeStateVector(doc));
 		} catch {
 			sv = [];
 		}
@@ -425,17 +432,17 @@ export function createCrdtChannel(options) {
 				// the mount on destroy().
 				if (hasReply) everSynced = true;
 				if (gen !== syncGen) return; // a stale epoch's reply: discard
-				if (!hasReply) {
+				// Bind once. An unnamed initial sync or a reply for another
+				// topic must never replace this replica.
+				const name = reply?.topic;
+				const topic = name == null ? wireTopic : typeof name === 'string' && name && CRDT_TOPIC_PREFIX + name;
+				const record = reply?.access;
+				const invalid = record != null && (typeof record !== 'object' || Array.isArray(record)
+					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
+				if (!hasReply || invalid || !topic || (wireTopic && topic !== wireTopic)) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
-				}
-				if (wireTopic === null && typeof reply.topic === 'string' && reply.topic.length > 0) {
-					// The first successful sync names the wire topic; the taps
-					// bind once and survive reconnects (stores are name-keyed).
-					wireTopic = CRDT_TOPIC_PREFIX + reply.topic;
-					bindTap();
-					if (destroyed) return;
 				}
 				// The server re-runs the guard on every sync (a mid-session
 				// downgrade takes effect through this reply), and the background
@@ -444,11 +451,11 @@ export function createCrdtChannel(options) {
 				// callback, even on an otherwise-silent healthy reconcile, or the
 				// UI keeps inputs enabled while the mutators throw.
 				let accessChanged = false;
-				if (reply.access !== null && typeof reply.access === 'object') {
+				if (record != null) {
 					const next = {
-						read: !!reply.access.read,
-						write: !!reply.access.write,
-						comment: !!reply.access.comment
+						read: !!record.read,
+						write: !!record.write,
+						comment: !!record.comment
 					};
 					accessChanged = access === null
 						|| access.read !== next.read
@@ -456,12 +463,34 @@ export function createCrdtChannel(options) {
 						|| access.comment !== next.comment;
 					access = next;
 				}
-				if (reply.diff !== undefined && reply.diff !== null) {
-					const diff = toBytes(reply.diff);
-					if (diff !== null) {
-						applyRemote(diff);
-						if (destroyed) return;
+				if (wireTopic === null) {
+					wireTopic = topic;
+					bindTap();
+					if (destroyed) return;
+				}
+				const diff = toBytes(reply.diff);
+				const vector = toBytes(reply.sv);
+				if (replacing()) {
+					const changed = synced || accessChanged;
+					synced = false;
+					if (!snapshot) {
+						// A delta omits structs already present in the local vector.
+						if (changed) notifyState();
+						if (lastStatus === 'open') resync();
+						return;
 					}
+					if ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {
+						if (degraded && changed) notifyState();
+						setDegraded(true);
+						scheduleRetry();
+						return;
+					}
+					localWrites = false;
+					if (destroyed || gen !== syncGen) return;
+					checkPending();
+				} else if (diff !== null) {
+					applyRemote(diff);
+					if (destroyed) return;
 				}
 				// Replay anything that raced past the diff while the topic was
 				// unknown; overlap is a no-op (idempotent merge).
@@ -474,26 +503,16 @@ export function createCrdtChannel(options) {
 					}
 					if (destroyed) return;
 				}
-				if (wireTopic === null) {
-					// A reply that never named the topic cannot receive frames:
-					// the exchange is incomplete, not synced. Keep recovering.
-					setDegraded(true);
-					scheduleRetry();
-					return;
-				}
 				// Upload exactly what the server lacks (the offline flush). A
 				// read-only mount skips it: the server would reject the bytes.
-				if (reply.sv !== undefined && reply.sv !== null && (access === null || access.write)) {
-					const serverSv = toBytes(reply.sv);
-					if (serverSv !== null && serverSv.length > 0) {
-						let mine = null;
-						try {
-							mine = Y.encodeStateAsUpdate(doc, serverSv);
-						} catch { /* malformed server vector: skip the upload, stay correct */ }
-						if (mine !== null && !isEmptyUpdate(mine)) {
-							sendUpstream(mine);
-							if (destroyed) return;
-						}
+				if (vector?.length && access?.write !== false) {
+					let mine = null;
+					try {
+						mine = Y.encodeStateAsUpdate(doc, vector);
+					} catch { /* malformed server vector: skip the upload, stay correct */ }
+					if (mine !== null && !isEmptyUpdate(mine)) {
+						sendUpstream(mine);
+						if (destroyed) return;
 					}
 				}
 				if (lastStatus !== 'open' && !(lastStatus === 'suspended' && synced)) {
@@ -592,7 +611,7 @@ export function createCrdtChannel(options) {
 	scheduleReconcile();
 
 	function assertWritable() {
-		if (access !== null && !access.write) {
+		if (access?.write === false) {
 			throw new Error(
 				'crdt: this document is read-only for this connection (the guard returned write: false); ' +
 				'check .readOnly before mutating'
@@ -600,30 +619,35 @@ export function createCrdtChannel(options) {
 		}
 	}
 
-	function facetKind(name, kind) {
-		const existing = facetKinds.get(name);
-		if (existing !== undefined && existing !== kind) {
-			throw new Error('crdt: container "' + name + '" is already a ' + existing + '; one name, one kind');
+	function facet(name, kind, Type) {
+		let root = facets.get(name);
+		if (!root) {
+			root = { kind, type: doc.get(name, Type), listeners: new Map() };
+			facets.set(name, root);
+		} else if (root.kind !== kind) {
+			throw new Error('crdt: container "' + name + '" is already a ' + root.kind + '; one name, one kind');
 		}
-		facetKinds.set(name, kind);
+		return root;
 	}
 
 	/**
 	 * Wire one observer to a Yjs type, isolating reactive-layer callbacks.
-	 * @param {any} type
+	 * @param {any} root
 	 * @param {(event: any) => any} translate
 	 */
-	function makeOnChange(type, translate) {
+	function makeOnChange(root, translate) {
 		return (cb) => {
 			if (typeof cb !== 'function') throw new TypeError('crdt: onChange callback must be a function');
+			if (destroyed) return () => {};
 			const observer = (event) => {
 				if (destroyed) return;
-				let payload;
-				try { payload = translate(event); } catch { return; }
-				try { cb(payload); } catch { /* one bad consumer must not break the apply */ }
+				try { cb(translate(event)); } catch { /* isolate consumers */ }
 			};
-			type.observe(observer);
-			return () => { try { type.unobserve(observer); } catch { /* destroyed doc */ } };
+			root.listeners.set(observer, cb);
+			root.type.observe(observer);
+			return () => {
+				if (root.listeners.delete(observer)) root.type.unobserve(observer);
+			};
 		};
 	}
 
@@ -636,30 +660,29 @@ export function createCrdtChannel(options) {
 		 * @param {string} [name]
 		 */
 		map(name = 'root') {
-			facetKind(name, 'map');
-			const t = doc.getMap(name);
+			const root = facet(name, 'map', Y.Map);
 			return {
-				get(key) { return t.get(key); },
-				has(key) { return t.has(key); },
-				get size() { return t.size; },
-				keys() { return t.keys(); },
-				values() { return t.values(); },
-				entries() { return t.entries(); },
-				toJSON() { return t.toJSON(); },
+				get(key) { return root.type.get(key); },
+				has(key) { return root.type.has(key); },
+				get size() { return root.type.size; },
+				keys() { return root.type.keys(); },
+				values() { return root.type.values(); },
+				entries() { return root.type.entries(); },
+				toJSON() { return root.type.toJSON(); },
 				set(key, value) {
 					assertWritable();
-					doc.transact(() => { t.set(key, value); });
+					doc.transact(() => { root.type.set(key, value); });
 				},
 				delete(key) {
 					assertWritable();
-					doc.transact(() => { t.delete(key); });
+					doc.transact(() => { root.type.delete(key); });
 				},
 				clear() {
 					assertWritable();
-					doc.transact(() => { t.clear(); });
+					doc.transact(() => { root.type.clear(); });
 				},
 				/** cb receives the Set of changed keys (read back what you need). */
-				onChange: makeOnChange(t, (event) => new Set(event.keysChanged))
+				onChange: makeOnChange(root, (event) => new Set(event.keysChanged))
 			};
 		},
 
@@ -669,29 +692,28 @@ export function createCrdtChannel(options) {
 		 * @param {string} [name]
 		 */
 		array(name = 'root') {
-			facetKind(name, 'array');
-			const t = doc.getArray(name);
+			const root = facet(name, 'array', Y.Array);
 			return {
-				at(i) { return t.get(i); },
-				get length() { return t.length; },
-				toArray() { return t.toArray(); },
-				toJSON() { return t.toJSON(); },
+				at(i) { return root.type.get(i); },
+				get length() { return root.type.length; },
+				toArray() { return root.type.toArray(); },
+				toJSON() { return root.type.toJSON(); },
 				push(...items) {
 					assertWritable();
 					if (items.length === 0) return;
-					doc.transact(() => { t.push(items); });
+					doc.transact(() => { root.type.push(items); });
 				},
 				insert(index, ...items) {
 					assertWritable();
 					if (items.length === 0) return;
-					doc.transact(() => { t.insert(index, items); });
+					doc.transact(() => { root.type.insert(index, items); });
 				},
 				delete(index, length = 1) {
 					assertWritable();
-					doc.transact(() => { t.delete(index, length); });
+					doc.transact(() => { root.type.delete(index, length); });
 				},
 				/** cb receives the positional delta ({retain}/{insert}/{delete} steps). */
-				onChange: makeOnChange(t, (event) => event.changes.delta)
+				onChange: makeOnChange(root, (event) => event.changes.delta)
 			};
 		},
 
@@ -700,23 +722,22 @@ export function createCrdtChannel(options) {
 		 * @param {string} [name]
 		 */
 		text(name = 'root') {
-			facetKind(name, 'text');
-			const t = doc.getText(name);
+			const root = facet(name, 'text', Y.Text);
 			const clampIndex = (i) => {
 				const n = Math.floor(Number(i));
 				if (!Number.isFinite(n) || n < 0) return 0;
-				return n > t.length ? t.length : n;
+				return n > root.type.length ? root.type.length : n;
 			};
 			return {
-				toString() { return t.toString(); },
-				get length() { return t.length; },
+				toString() { return root.type.toString(); },
+				get length() { return root.type.length; },
 				insert(index, content) {
 					assertWritable();
-					doc.transact(() => { t.insert(index, content); });
+					doc.transact(() => { root.type.insert(index, content); });
 				},
 				delete(index, length = 1) {
 					assertWritable();
-					doc.transact(() => { t.delete(index, length); });
+					doc.transact(() => { root.type.delete(index, length); });
 				},
 				/**
 				 * Encode a [start, end) range as a position anchor that survives concurrent
@@ -730,8 +751,8 @@ export function createCrdtChannel(options) {
 				 * @param {number} start @param {number} end @returns {Uint8Array}
 				 */
 				anchorRange(start, end) {
-					const rs = Y.createRelativePositionFromTypeIndex(t, clampIndex(start), 0);
-					const re = Y.createRelativePositionFromTypeIndex(t, clampIndex(end), -1);
+					const rs = Y.createRelativePositionFromTypeIndex(root.type, clampIndex(start), 0);
+					const re = Y.createRelativePositionFromTypeIndex(root.type, clampIndex(end), -1);
 					return packRangeAnchor(Y.encodeRelativePosition(rs), Y.encodeRelativePosition(re));
 				},
 				/**
@@ -763,7 +784,7 @@ export function createCrdtChannel(options) {
 					}
 				},
 				/** cb fires after each change; read `toString()` for the value. */
-				onChange: makeOnChange(t, () => undefined)
+				onChange: makeOnChange(root, () => undefined)
 			};
 		},
 
@@ -796,7 +817,7 @@ export function createCrdtChannel(options) {
 
 		/** True when the guard granted read but not write. */
 		get readOnly() {
-			return access !== null && !access.write;
+			return access?.write === false;
 		},
 
 		/** True after a successful sync on the CURRENT connection. */
@@ -840,6 +861,10 @@ export function createCrdtChannel(options) {
 			}
 			presyncBuffer = [];
 			stateCb = null;
+			for (const { type, listeners } of facets.values()) {
+				for (const observer of listeners.keys()) type.unobserve(observer);
+				listeners.clear();
+			}
 			doc.off('update', onDocUpdate);
 			try { doc.destroy(); } catch { /* ignore */ }
 		}

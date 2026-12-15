@@ -363,11 +363,211 @@ describe('read-only mounts', () => {
 		await flush();
 		expect(ch.readOnly).toBe(true);
 		expect(s.uploads.length).toBe(0);
+		expect(ch.map().has('local')).toBe(false);
 		expect(() => ch.map().set('x', 1)).toThrow('read-only');
 		expect(() => ch.array('list').push(1)).toThrow('read-only');
 		expect(() => ch.text('t').insert(0, 'a')).toThrow('read-only');
 		expect(() => ch.transact(() => {})).toThrow('read-only');
 		ch.destroy();
+	});
+
+	it('restores a local deletion on downgrade, retaining frames that race the full snapshot', async () => {
+		const s = makeServer();
+		const ch = createCrdtChannel({ transport: s.transport, gc: false });
+		const map = ch.map();
+		let mounted;
+		ch.transact(tx => {
+			mounted = tx.doc;
+			map.set('confirmed', 1);
+		});
+		expect(mounted).toBeInstanceOf(Y.Doc);
+		await flush();
+		expect(s.doc.getMap('root').get('confirmed')).toBe(1);
+		clientModule.connect().close();
+		map.delete('confirmed');
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		let resume;
+		s.transport.sync = async (sv, id) => {
+			const reply = await exchange(sv, id);
+			if (sv.length === 1) await new Promise(resolve => { resume = resolve; });
+			return reply;
+		};
+		clientModule.connect();
+		await flush();
+		expect(ch.readOnly).toBe(true);
+		expect(ch.synced).toBe(false);
+		expect(s.syncs.at(-1)).toEqual([0]);
+		const ws = MockWebSocket._last;
+		const update = captureUpdate(s.doc, () => s.doc.getMap('root').set('live', 2));
+		ws.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: [...update] } });
+		resume();
+		await flush();
+		expect(map.toJSON()).toEqual({ confirmed: 1, live: 2 });
+		expect(mounted.getMap('root').toJSON()).toEqual({ confirmed: 1, live: 2 });
+		expect(s.uploads).toHaveLength(1);
+		s.access.write = true;
+		s.transport.sync = exchange;
+		ch.resync();
+		await flush();
+		ch.transact(tx => {
+			expect(tx.doc).toBe(mounted);
+			map.set('later', 3);
+		});
+		expect(s.doc.getMap('root').toJSON()).toEqual({ confirmed: 1, live: 2, later: 3 });
+		ch.destroy();
+	});
+
+	it('refreshes text anchors when a correction preserves the displayed text', async () => {
+		const s = makeServer();
+		s.access.write = false;
+		s.doc.getText('title').insert(0, 'first');
+		const ch = createCrdtChannel({ transport: s.transport });
+		const title = ch.text('title');
+		title.insert(0, 'first');
+		const anchor = title.anchorRange(1, 3);
+		expect(title.resolveRange(anchor)).toEqual({ start: 1, end: 3 });
+		const seen = [];
+		title.onChange(() => seen.push(title.resolveRange(anchor)));
+		await flush();
+		expect(ch.synced && ch.readOnly).toBe(true);
+		expect(title.toString()).toBe('first');
+		expect(title.resolveRange(anchor)).toBeNull();
+		expect(seen).toEqual([null]);
+		ch.destroy();
+	});
+
+	it('forwards nested edits from the corrected document after write access returns', async () => {
+		const s = makeServer();
+		s.access.write = false;
+		const folder = new Y.Map();
+		s.doc.getMap('root').set('folder', folder);
+		folder.set('list', new Y.Array());
+		folder.get('list').push([new Y.Text('title')]);
+		folder.set('attachment', new Y.Doc({ guid: 'attachment' }));
+		const ch = createCrdtChannel({ transport: s.transport });
+		const map = ch.map();
+		let mounted;
+		ch.transact(tx => {
+			mounted = tx.doc;
+			map.set('draft', 1);
+		});
+		await flush();
+		expect(ch.synced && ch.readOnly).toBe(true);
+		expect(map.has('draft')).toBe(false);
+		expect(s.uploads).toHaveLength(0);
+		s.access.write = true;
+		ch.resync();
+		await flush();
+		const restored = map.get('folder');
+		restored.set('done', true);
+		expect(folder.get('done')).toBe(true);
+		const list = restored.get('list');
+		list.get(0).insert(5, '!');
+		list.push(['append']);
+		expect(folder.get('list').toJSON()).toEqual(['title!', 'append']);
+		expect(s.uploads).toHaveLength(3);
+		expect(mounted.getSubdocs().has(restored.get('attachment'))).toBe(true);
+		ch.destroy();
+	});
+
+	it('keeps discarded nested handles detached after a write grant', async () => {
+		const s = makeServer();
+		s.access.write = false;
+		const ch = createCrdtChannel({ transport: s.transport });
+		const discarded = new Y.Map();
+		ch.map().set('local', discarded);
+		await flush();
+		expect(ch.synced && ch.readOnly).toBe(true);
+		s.access.write = true;
+		ch.resync();
+		await flush();
+		discarded.set('stale', true);
+		expect(s.uploads).toHaveLength(0);
+		ch.map().set('live', true);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ live: true });
+		ch.destroy();
+	});
+
+	it('accepts a complete server state vector in either client order', async () => {
+		const s = makeServer();
+		s.doc.clientID = 7;
+		s.doc.getMap('root').set('one', 7);
+		const peer = new Y.Doc();
+		peer.clientID = 3;
+		peer.getMap('root').set('two', 3);
+		Y.applyUpdate(s.doc, Y.encodeStateAsUpdate(peer));
+		peer.destroy();
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		s.transport.sync = async (sv, id) => ({
+			...await exchange(sv, id),
+			sv: Uint8Array.of(2, 3, 1, 7, 1)
+		});
+		const ch = createCrdtChannel({ transport: s.transport });
+		const map = ch.map();
+		map.set('draft', 1);
+		await flush();
+		expect(map.toJSON()).toEqual({ one: 7, two: 3 });
+		expect(ch.synced && ch.readOnly).toBe(true);
+		expect(ch.degraded).toBe(false);
+		expect(s.uploads).toHaveLength(0);
+		ch.destroy();
+	});
+
+	it.each(['missing', 'unnamed', 'partial', 'wrong vector', 'trailing bytes', 'invalid access'])('keeps the draft on a %s snapshot and retries', async problem => {
+		const s = makeServer();
+		const serverMap = s.doc.getMap('root');
+		serverMap.set('accepted', 1);
+		const basis = Y.encodeStateVector(s.doc);
+		serverMap.set('other', 2);
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		s.transport.sync = async (sv, id) => {
+			const reply = await exchange(sv, id);
+			if (problem === 'missing') reply.diff = null;
+			if (problem === 'unnamed') reply.topic = '';
+			if (problem === 'invalid access') reply.access = { read: true, write: 0 };
+			if (problem === 'wrong vector') reply.sv = basis;
+			if (problem === 'trailing bytes') reply.sv.push(0);
+			if (problem === 'partial') {
+				reply.diff = Y.encodeStateAsUpdate(s.doc, basis);
+				reply.sv = undefined;
+			}
+			return reply;
+		};
+		const ch = createCrdtChannel({ transport: s.transport });
+		const map = ch.map();
+		map.set('draft', 3);
+		await flush();
+		expect(ch.degraded).toBe(true);
+		expect(ch.synced).toBe(false);
+		expect(map.toJSON()).toEqual({ draft: 3 });
+		s.transport.sync = exchange;
+		s.access.write = true;
+		ch.resync();
+		await flush();
+		expect(ch.synced).toBe(true);
+		expect(serverMap.toJSON()).toEqual({ accepted: 1, other: 2, draft: 3 });
+		expect(s.uploads).toHaveLength(1);
+		ch.destroy();
+	});
+
+	it('honors unsubscribe and teardown during a correction', async () => {
+		const s = makeServer();
+		s.access.write = false;
+		const ch = createCrdtChannel({ transport: s.transport });
+		const map = ch.map();
+		map.set('draft', 1);
+		const calls = [];
+		map.onChange(() => { calls.push('first'); stop(); });
+		const stop = map.onChange(() => calls.push('removed'));
+		map.onChange(() => { calls.push('last'); ch.destroy(); });
+		map.onChange(() => calls.push('destroyed'));
+		await flush();
+		expect(calls).toEqual(['first', 'last']);
+		expect(ch.synced).toBe(false);
+		expect(s.uploads).toHaveLength(0);
 	});
 });
 

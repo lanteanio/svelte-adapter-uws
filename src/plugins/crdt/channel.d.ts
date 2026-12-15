@@ -15,7 +15,8 @@ export interface CrdtChannelTransport {
 	 * topic (bare name, without the `__crdt:` prefix), the access record, the
 	 * missing-structs diff, and the server's own state vector. The mount id
 	 * lets the server count mounts (not syncs) when several channels on one
-	 * connection resolve to the same document.
+	 * connection resolve to the same document. A state vector of `[0]`
+	 * requests the full document, including after a write downgrade.
 	 */
 	sync: (stateVector: number[], mountId: number) => Promise<{
 		topic?: string;
@@ -125,7 +126,11 @@ export interface CrdtChannel {
 	resync(): void;
 	/** The current access record, or null before the first sync reply. */
 	readonly access: CrdtAccess | null;
-	/** True when the guard granted read but not write (UI: disable inputs). */
+	/**
+	 * True when the guard granted read but not write. Disable editing.
+	 * The next complete server snapshot corrects optimistic edits and
+	 * notifies existing facet observers before the channel reports synced.
+	 */
 	readonly readOnly: boolean;
 	/** True after a successful sync on the current connection. */
 	readonly synced: boolean;
