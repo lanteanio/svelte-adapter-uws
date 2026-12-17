@@ -193,6 +193,23 @@ describe('createTestServer startup', () => {
 		}
 	});
 
+	it.runIf(hasUWS).each([[false], [0], [''], ['x'], [[]]])('warns and delivers with options %j', async options => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const server = await createTestServer(options);
+		let client;
+		try {
+			expect(warn.mock.calls.flat().join(' ')).toMatch(/options must be an object.*defaults/);
+			client = await connectRealClient(server.wsUrl);
+			client.send({ type: 'subscribe', topic: 'clock', ref: 1 });
+			expect(await client.waitFor(m => m?.type === 'subscribed' && m.topic === 'clock')).toBeTruthy();
+			server.platform.publish('clock', 'tick', 42);
+			expect((await client.waitFor(m => m?.event === 'tick'))?.parsed).toMatchObject({ topic: 'clock', data: 42 });
+		} finally {
+			client?.close();
+			await server.close();
+		}
+	});
+
 	it('keeps the original cause of a thrown bind error and names the requested endpoint', async () => {
 		const cause = Object.assign(new Error('bind refused'), { code: 'EADDRINUSE' });
 		const start = simulated({ host: '::1', port: 4321 }, () => { throw cause; });

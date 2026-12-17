@@ -39,8 +39,14 @@ function staticHook(handler, name) {
 
 /** Validate listener settings and handler exports before creating the native app. */
 export function readTestServerOptions(input) {
-	if (!input || typeof input !== 'object' || Array.isArray(input)) {
-		throw new TypeError('createTestServer options must be an object');
+	const notObject = 'createTestServer options must be an object';
+	if (input === null) throw new TypeError(notObject);
+	const warnings = [];
+	// A disabled `enabled && options` and other non-objects start with the
+	// defaults and a warning; only null is an error.
+	if (typeof input !== 'object' || Array.isArray(input)) {
+		warnings.push(notObject + ', got ' + (Array.isArray(input) ? 'an array' : describeValue(input)) + '. Using the defaults');
+		input = {};
 	}
 	// Check and use the same values even for getters. Only the names of
 	// unknown settings matter. Keep the handler itself live for test doubles.
@@ -54,7 +60,6 @@ export function readTestServerOptions(input) {
 	}
 	const { host, handler = {}, primaryInit } = options;
 	let { port = 0 } = options;
-	const warnings = [];
 	if (!Number.isInteger(port) || port < 0 || port > 65535) {
 		const problem = 'createTestServer port must be an integer from 0 to 65535, got ' + describeValue(port, { min: 0, max: 65535 });
 		if (typeof port !== 'number' && port !== '') throw new RangeError(problem);
