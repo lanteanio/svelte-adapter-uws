@@ -1592,6 +1592,11 @@ leave the previous state and field dictionaries unchanged.
 - Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
   Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
   a previous cell cannot remove an entity that has already moved.
+- A discrete event published as `event` on a cell topic, the `#all` cell
+  included, reaches `channel.onEvent` with `origin: 'server'`. The cell
+  codec sends it as JSON. `channel.cellEvents` is `true` on channels that
+  deliver these themselves, so a wrapper that reads cell events from the
+  topic store can check it and skip its own delivery.
 - An entry's string `key` identifies the entity, also when the row holds an
   `entityId` of its own. To send short numeric ids instead, pass
   `numericIds: true` to `createCellWireCodec`. Give each room a

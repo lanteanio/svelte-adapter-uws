@@ -362,6 +362,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shutdown signal `Connection: close` so clients can reconnect elsewhere.
 - Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
   that keeps its socket can still resume playback in place.
+- A Smooth channel on a `cells: true` topic now delivers discrete events
+  published on its cell topics to `onEvent`. The new `cellEvents` property
+  is `true`, so a wrapper that delivered them itself can stop doing so.
 - A background tab whose timers the browser throttles now drops a dead
   socket and reconnects. A late liveness check sends one more probe and
   the silence check waits one more interval, where both used to postpone
