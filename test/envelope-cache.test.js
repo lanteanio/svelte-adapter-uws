@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	ENVELOPE_CACHE_MAX,
+	ENVELOPE_CACHE_NAME_MAX,
 	envelopePrefix,
 	clearEnvelopePrefixCache,
 	trimEnvelopePrefixCache,
@@ -64,6 +65,19 @@ describe('2-level envelopePrefixCache', () => {
 		expect(() => envelopePrefix('topic', 'bad\nev')).toThrow('invalid character');
 		expect(envelopePrefixCacheSize()).toBe(4);
 		expect(envelopePrefixCache.size).toBe(4);
+	});
+
+	it.each(['topic', 'event'])('never holds a pair whose %s makes the names longer than the bound', (axis) => {
+		const name = (n) => 'r'.repeat(n);
+		const pair = (n) => axis === 'topic' ? [name(n), 'reply'] : ['reply', name(n)];
+		const over = pair(ENVELOPE_CACHE_NAME_MAX - 4);
+		for (let i = 0; i < 3; i++) {
+			expect(envelopePrefix(...over)).toBe('{"topic":"' + over[0] + '","event":"' + over[1] + '","data":');
+		}
+		expect(envelopePrefixCacheSize()).toBe(0);
+		expect(() => envelopePrefix(...pair(ENVELOPE_CACHE_NAME_MAX).map((s, i) => i === 0 ? s + '"' : s))).toThrow('invalid character');
+		envelopePrefix(...pair(ENVELOPE_CACHE_NAME_MAX - 5));
+		expect(envelopePrefixCacheSize()).toBe(1);
 	});
 
 	it.each(['topic', 'event'])('admits a busy late %s while resisting a one-pass scan at capacity', (axis) => {

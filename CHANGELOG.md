@@ -250,7 +250,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a separate handshake. Upgrade clients and servers together.
 
 - The envelope prefix cache holds up to 8,192 topic and event pairs.
-  At capacity a busy new room can enter before the next sweep. Raw socket
+  At capacity a busy new room can enter before the next sweep. A pair whose
+  topic and event exceed 512 characters together is not cached. Raw socket
   publishes reuse the original publish function captured on the connection.
 
 - A stateful codec that declines a publish can use native JSON fan-out.
