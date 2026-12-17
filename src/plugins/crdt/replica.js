@@ -395,6 +395,11 @@ function scanContentDocOpts(u8, state) {
 }
 
 /**
+ * Per-source admission ceilings, fixed for an authority's lifetime.
+ * @typedef {{ maxRootTypes?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number }} AdmissionLimits
+ */
+
+/**
  * Strictly validate Yjs v1 wire framing before calling Y.decodeUpdate:
  * - bounded safe varints (rejects NaN / overflow / truncation)
  * - unique client IDs across struct sections and numberOfStructs > 0
@@ -406,14 +411,10 @@ function scanContentDocOpts(u8, state) {
  * - `sameAnchor` when an item not yet covered by `doc` has an origin equal to
  *   its rightOrigin, and with `structs` the byte layout of every struct
  * @param {Uint8Array} u8
- * @param {{
- *   doc?: Y.Doc | null,
- *   knownRoots?: Set<string> | null,
- *   maxRootTypes?: number,
- *   maxSamePositionInserts?: number,
- *   maxUpdateStructs?: number,
- *   structs?: ScannedStruct[] | null
- * }} [limits]
+ * @param {AdmissionLimits | undefined} limits
+ * @param {Y.Doc | null} [doc]
+ * @param {Set<string> | null} [knownRoots]
+ * @param {ScannedStruct[] | null} [structSink]
  * @returns {{
  *   ok: boolean,
  *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
@@ -423,16 +424,14 @@ function scanContentDocOpts(u8, state) {
  *   sameAnchor?: boolean
  * }}
  */
-function scanUpdateV1(u8, limits = undefined) {
+function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = null) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
 	if (numClients < 0 || numClients > u8.length - state.pos) return { ok: false };
-	const knownRoots = limits?.knownRoots ?? null;
 	const maxRootTypes = limits?.maxRootTypes ?? Infinity;
 	const maxSamePositionInserts = limits?.maxSamePositionInserts ?? Infinity;
 	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
-	const docStore = limits?.doc ? limits.doc.store : null;
-	const structSink = limits?.structs ?? null;
+	const docStore = doc ? doc.store : null;
 	let sameAnchor = false;
 	const trackRoots = knownRoots !== null;
 	const checkRootCap = Number.isFinite(maxRootTypes);
@@ -730,7 +729,7 @@ function writeVarUint(out, pos, n) {
 function rewriteSameAnchorItems(u8, doc) {
 	/** @type {ScannedStruct[]} */
 	const structs = [];
-	if (!scanUpdateV1(u8, { doc, structs }).ok) return null;
+	if (!scanUpdateV1(u8, undefined, doc, null, structs).ok) return null;
 	/** @type {Map<number, { from: number, to: number }>} */
 	const sections = new Map();
 	for (let i = 0; i < structs.length; i++) {
@@ -1029,13 +1028,14 @@ function isTypeOrAncestorDeleted(type) {
  *   left of `rItem`, and neither `rItem.origin` nor `lItem.rightOrigin`
  *   lying strictly between them (nor `rItem.origin` inside `lItem` past `leftClock`).
  * The ordering walk covers only the span between the anchors, the same span
- * Yjs scans for concurrent inserts, and is charged to `walk`.
+ * Yjs scans for concurrent inserts, and is charged to `walk`; without a walk
+ * the answer is false whenever the anchors are not adjacent.
  * @param {Y.Doc} doc
  * @param {Y.Item | null} lItem
  * @param {number} leftClock
  * @param {Y.Item | null} rItem
  * @param {number} rightClock
- * @param {ListWalk} walk
+ * @param {ListWalk | null} walk
  * @returns {boolean}
  */
 function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
@@ -1055,10 +1055,15 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
 	if (rightClock !== rItem.id.clock) {
 		return false;
 	}
-	const roItem = rItem.origin ? getDocItem(doc, rItem.origin) : null;
-	if (roItem === lItem && rItem.origin.clock > leftClock) return false;
+	// rItem's origin inside lItem past leftClock would be skipped. A clock
+	// range test, so adjacent anchors cost no struct lookup.
+	const ro = rItem.origin;
+	if (ro !== null && ro.client === lItem.id.client && ro.clock > leftClock && ro.clock < lItem.id.clock + lItem.length) {
+		return false;
+	}
 	if (lItem.right === rItem) return true;
-	if (lItem.right === null || rItem.left === null) return false;
+	if (lItem.right === null || rItem.left === null || walk === null) return false;
+	const roItem = ro !== null ? getDocItem(doc, ro) : null;
 	const lrItem = lItem.rightOrigin ? getDocItem(doc, lItem.rightOrigin) : null;
 	if (
 		(roItem !== null && roItem.right === rItem && roItem !== lItem) ||
@@ -1447,11 +1452,12 @@ function countCascadeItems(type, limit) {
 }
 
 /**
- * Find the integrated anchor item and its shared list without splitting it.
+ * Find the integrated item holding the anchor unit read at `state.pos`,
+ * without splitting it, and leave the unit's clock in `state.clock`.
  * @param {Uint8Array} u8
- * @param {{ pos: number }} state
+ * @param {{ pos: number, clock: number }} state
  * @param {Y.Doc} doc
- * @returns {{ item: Y.Item, clock: number, parent: Y.AbstractType } | null}
+ * @returns {Y.Item | null} an item of an unkeyed list, or null
  */
 function readTextAnchor(u8, state, doc) {
 	const client = readStrictVarUint(u8, state);
@@ -1462,9 +1468,23 @@ function readTextAnchor(u8, state, doc) {
 	const last = items[items.length - 1];
 	if (clock >= last.id.clock + last.length) return null;
 	const item = items[Y.findIndexSS(items, clock)];
-	return item instanceof Y.Item && item.parentSub === null && item.parent instanceof Y.AbstractType
-		? { item, clock, parent: item.parent }
-		: null;
+	if (!(item instanceof Y.Item) || item.parentSub !== null || !(item.parent instanceof Y.AbstractType)) return null;
+	state.clock = clock;
+	return item;
+}
+
+/** Frozen text-insert analyses by minimum growth, built on first use. */
+const TEXT_INSERT_ANALYSES = /** @type {Array<typeof TEXT_INSERT_ANALYSIS>} */ ([]);
+
+/** @param {number} minGrowthBytes */
+function textInsertAnalysis(minGrowthBytes) {
+	if (minGrowthBytes > 64) return { ...TEXT_INSERT_ANALYSIS, minGrowthBytes };
+	let analysis = TEXT_INSERT_ANALYSES[minGrowthBytes];
+	if (analysis === undefined) {
+		analysis = Object.freeze({ ...TEXT_INSERT_ANALYSIS, minGrowthBytes });
+		TEXT_INSERT_ANALYSES[minGrowthBytes] = analysis;
+	}
+	return analysis;
 }
 
 /**
@@ -1475,38 +1495,44 @@ function readTextAnchor(u8, state, doc) {
  * run instead.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @param {ListWalk} walk
  * @param {boolean} checkConflict
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc, walk, checkConflict) {
+function isAnchoredTextInsert(u8, doc, checkConflict) {
 	// Exactly one client section and one struct, with no pending retry work.
 	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
-	const state = { pos: 2 };
+	const state = { pos: 2, clock: -1 };
 	const client = readStrictVarUint(u8, state);
 	const clock = readStrictVarUint(u8, state);
 	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return 0;
 	const info = u8[state.pos++];
 	// ContentString, no keyed parent and at least one inherited anchor.
 	if ((info & 63) !== 4 || (info & 192) === 0) return 0;
-	const hasLeft = (info & 128) !== 0;
-	const left = hasLeft ? readTextAnchor(u8, state, doc) : null;
-	if (hasLeft && left === null) return 0;
-	const hasRight = (info & 64) !== 0;
-	const right = hasRight ? readTextAnchor(u8, state, doc) : null;
-	if (hasRight && (right === null || (hasLeft && left.parent !== right.parent))) return 0;
+	let lItem = null;
+	let lClock = -1;
+	if ((info & 128) !== 0) {
+		lItem = readTextAnchor(u8, state, doc);
+		if (lItem === null) return 0;
+		lClock = state.clock;
+	}
+	let rItem = null;
+	let rClock = -1;
+	if ((info & 64) !== 0) {
+		rItem = readTextAnchor(u8, state, doc);
+		if (rItem === null || (lItem !== null && lItem.parent !== rItem.parent)) return 0;
+		rClock = state.clock;
+	}
 	if (checkConflict) {
-		const adjacent = hasLeft
-			? ((hasRight && left.item === right.item && left.clock + 1 === right.clock) ||
-				(left.clock === left.item.id.clock + left.item.length - 1 && left.item.right === (hasRight ? right.item : null)))
-			: (right.clock === right.item.id.clock && right.item.left === null);
+		const adjacent = lItem !== null
+			? ((lItem === rItem && lClock + 1 === rClock) ||
+				(lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem))
+			: (rClock === rItem.id.clock && rItem.left === null);
 		if (!adjacent) return 0;
 	}
-	const parent = left ? left.parent : right.parent;
+	const parent = lItem !== null ? lItem.parent : rItem.parent;
 	if (isTypeOrAncestorDeleted(parent)) return 0;
-	if (!isValidDocYataAnchors(doc, left ? left.item : null, left ? left.clock : -1, right ? right.item : null, right ? right.clock : -1, walk)) {
-		return 0;
-	}
+	// Anchors that need a walk to verify go through the general path.
+	if (!isValidDocYataAnchors(doc, lItem, lClock, rItem, rClock, null)) return 0;
 	const length = readStrictVarUint(u8, state);
 	const end = state.pos + length;
 	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
@@ -1514,11 +1540,14 @@ function isAnchoredTextInsert(u8, doc, walk, checkConflict) {
 	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return 0;
 	const validUtf8 = length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
 	if (!validUtf8) return 0;
-	const rightId = right ? { client: right.item.id.client, clock: right.clock } : null;
-	const canMerge = clock > 0 && hasLeft &&
-		left.item.id.client === client && left.clock === clock - 1 &&
-		left.item.content instanceof Y.ContentString && !left.item.deleted &&
-		sameId(left.item.rightOrigin, rightId);
+	let canMerge = false;
+	if (clock > 0 && lItem !== null && lItem.id.client === client && lClock === clock - 1 &&
+		lItem.content instanceof Y.ContentString && !lItem.deleted) {
+		const lro = lItem.rightOrigin;
+		canMerge = rItem === null
+			? lro === null
+			: lro !== null && lro.client === rItem.id.client && lro.clock === rClock;
+	}
 	return (clock === 0 ? 2 + varUintLen(client) : 0) + (canMerge ? 0 : 2) + length;
 }
 
@@ -1536,11 +1565,14 @@ function isAnchoredTextInsert(u8, doc, walk, checkConflict) {
  * direct-apply byte bound.
  *
  * A frame holding an item whose origin equals its rightOrigin comes back as
- * `sameAnchor` unless `limits.sameAnchorRewritten` is set: the caller admits
+ * `sameAnchor` unless `sameAnchorRewritten` is set: the caller admits
  * `rewriteSameAnchorItems(u8, doc)` in its place and analyzes that.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
+ * @param {AdmissionLimits} [limits]
+ * @param {Set<string> | null} [knownRoots] root names the document already holds
+ * @param {boolean} [sameAnchorRewritten]
  * @returns {{
  *   valid: boolean,
  *   sameAnchor?: boolean,
@@ -1555,20 +1587,14 @@ function isAnchoredTextInsert(u8, doc, walk, checkConflict) {
  *   numDeleteRanges: number
  * }}
  */
-function analyzeUpdate(u8, doc, limits = undefined) {
+function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAnchorRewritten = false) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
-	// Every walk along an integrated list during this admission draws on one
-	// conflict-step budget, so the cost of a frame never depends on how long
-	// the lists it anchors into are.
-	const walk = createListWalk(checkSamePos ? maxSamePos * 64 : Infinity);
-	const textMinGrowth = isAnchoredTextInsert(u8, doc, walk, checkSamePos);
-	if (textMinGrowth > 0) {
-		return textMinGrowth === 1 ? TEXT_INSERT_ANALYSIS : { ...TEXT_INSERT_ANALYSIS, minGrowthBytes: textMinGrowth };
-	}
-	const scan = scanUpdateV1(u8, limits ? { ...limits, doc } : undefined);
+	const textMinGrowth = isAnchoredTextInsert(u8, doc, checkSamePos);
+	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
+	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
 		if (scan.refusalCode) {
 			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: scan.refusalCode, limit: scan.limit, actual: scan.actual };
@@ -1577,7 +1603,11 @@ function analyzeUpdate(u8, doc, limits = undefined) {
 	}
 	// A same-anchor item left in a rewritten frame has a GC struct as its
 	// origin unit, which Yjs integrates as a GC struct; the checks below see it.
-	if (scan.sameAnchor && !limits?.sameAnchorRewritten) return SAME_ANCHOR_ANALYSIS;
+	if (scan.sameAnchor && !sameAnchorRewritten) return SAME_ANCHOR_ANALYSIS;
+	// Every walk along an integrated list during this admission draws on one
+	// conflict-step budget, so the cost of a frame never depends on how long
+	// the lists it anchors into are.
+	const walk = createListWalk(checkSamePos ? maxSamePos * 64 : Infinity);
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -2686,6 +2716,10 @@ export function createCrdtAuthority(options = {}) {
 	 */
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
+	/** @type {AdmissionLimits} */
+	const clientLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts, maxUpdateStructs });
+	/** @type {AdmissionLimits} */
+	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity });
 	let destroyed = false;
 
 	// Each document keeps its small repeat. Larger repeats share a few slots
@@ -3131,16 +3165,15 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
-					const loadLimits = { knownRoots: rec.knownRootTypes, maxRootTypes, sameAnchorRewritten: false };
-					let loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits);
+					const loadLimits = { maxRootTypes };
+					let loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes);
 					if (loadAnalysis.sameAnchor) {
 						// A snapshot stored before admission rewrote this shape loads
 						// the way a live update carrying it is admitted.
 						const rewritten = rewriteSameAnchorItems(bytes, rec.doc);
 						if (rewritten !== null) {
 							bytes = rewritten;
-							loadLimits.sameAnchorRewritten = true;
-							loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits);
+							loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes, true);
 						}
 					}
 					if (!loadAnalysis.valid) {
@@ -3498,14 +3531,8 @@ export function createCrdtAuthority(options = {}) {
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const limits = {
-			knownRoots: rec.knownRootTypes,
-			maxRootTypes,
-			maxSamePositionInserts: source === 'client' ? maxSamePositionInserts : Infinity,
-			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity,
-			sameAnchorRewritten: false
-		};
-		let analysis = analyzeUpdate(u8, rec.doc, limits);
+		const limits = source === 'client' ? clientLimits : clusterLimits;
+		let analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes);
 		if (analysis.sameAnchor) {
 			// From here on the rewritten frame is the update: it is analyzed,
 			// applied, stored and fanned out, and it keys the duplicate caches.
@@ -3517,8 +3544,7 @@ export function createCrdtAuthority(options = {}) {
 			if (isKnownDuplicate(rec, source, u8)) {
 				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 			}
-			limits.sameAnchorRewritten = true;
-			analysis = analyzeUpdate(u8, rec.doc, limits);
+			analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes, true);
 		}
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
