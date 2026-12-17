@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as enc from 'lib0/encoding';
 
@@ -9,7 +11,9 @@ const counters = vi.hoisted(() => ({
 	inEncode: 0,
 	countingEnabled: false,
 	listSteps: 0,
-	countingListSteps: false
+	countingListSteps: false,
+	/** @type {WeakRef<object>[] | null} */
+	docRefs: null
 }));
 
 vi.mock('yjs', async (importOriginal) => {
@@ -32,6 +36,7 @@ vi.mock('yjs', async (importOriginal) => {
 	class CountingDoc extends actual.Doc {
 		constructor(opts) {
 			super(opts);
+			counters.docRefs?.push(new WeakRef(this));
 			const rawShare = this.share;
 			const recordStep = () => {
 				if (!counters.countingEnabled) return;
@@ -112,14 +117,82 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
 			expect(counters.decodeCalls).toBe(measured);
 			expect(auth.admitUpdate('b', frame).applied).toBe(true);
+			// The client's proof does not answer the same bytes from the cluster.
+			const beforeCluster = counters.decodeCalls;
 			expect(auth.admitUpdate('a', frame, { source: 'cluster' }).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBeGreaterThan(beforeCluster);
+			// Both proofs are kept: neither source decodes the frame again.
 			const fromCluster = counters.decodeCalls;
 			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
-			expect(counters.decodeCalls).toBeGreaterThan(fromCluster);
+			expect(auth.admitUpdate('a', frame, { source: 'cluster' }).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(fromCluster);
 		} finally {
 			auth.destroy();
 			source.destroy();
 		}
+	});
+
+	/** A frame over 256 bytes that one client's 32 text roots produce. @param {number} client */
+	function largeFrame(client) {
+		const source = new Y.Doc();
+		source.clientID = client;
+		for (let i = 0; i < 32; i++) source.getText('text-' + i).insert(0, 'line ' + i);
+		const frame = Y.encodeStateAsUpdate(source);
+		source.destroy();
+		expect(frame.length).toBeGreaterThan(256);
+		return frame;
+	}
+
+	it('answers alternating large duplicates without decoding them again, up to eight of them', async () => {
+		const frames = Array.from({ length: 9 }, (_, i) => largeFrame(100 + i));
+		const auth = createCrdtAuthority();
+		try {
+			await auth.acquire('a');
+			for (const f of frames) expect(auth.admitUpdate('a', f).applied).toBe(true);
+			// Proving a frame redundant decodes it once.
+			for (const f of frames.slice(0, 2)) expect(auth.admitUpdate('a', f).code).toBe('DUPLICATE');
+			const warm = counters.decodeCalls;
+			for (let i = 0; i < 10; i++) expect(auth.admitUpdate('a', frames[i % 2]).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(warm);
+			// Seven more fill the set past eight; frames[0] was used least recently.
+			for (const f of frames.slice(2)) expect(auth.admitUpdate('a', f).code).toBe('DUPLICATE');
+			const full = counters.decodeCalls;
+			expect(auth.admitUpdate('a', frames[1]).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(full);
+			expect(auth.admitUpdate('a', frames[0]).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(full + 1);
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('releases its documents and remembered duplicates on destroy while still referenced', async () => {
+		setFlagsFromString('--expose-gc');
+		const gc = runInNewContext('gc');
+		const frame = largeFrame(100);
+		const auth = createCrdtAuthority();
+		/** @type {WeakRef<object>[]} */
+		const docs = [];
+		counters.docRefs = docs;
+		try {
+			await auth.acquire('a');
+			expect(auth.admitUpdate('a', frame).applied).toBe(true);
+			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
+		} finally {
+			counters.docRefs = null;
+		}
+		expect(docs.length).toBeGreaterThan(0);
+		auth.destroy();
+		// V8 can hold a recent admission's closure, and with it the document,
+		// while it optimizes that code, so collection gets a few chances.
+		let released = false;
+		for (let attempt = 0; attempt < 50 && !released; attempt++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			gc();
+			released = docs.every((ref) => ref.deref() === undefined);
+		}
+		expect(released).toBe(true);
+		expect(auth.admitUpdate('a', frame).code).toBe('DESTROYED');
 	});
 
 	async function measureShareStepsForRootCount(rootCount) {

@@ -115,6 +115,10 @@ export class CrdtAuthorityError extends Error {
  */
 const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
 const MAX_CACHED_NOOP_BYTES = 256;
+/** Larger proven no-ops an authority keeps, each at most DEFAULT_MAX_UPDATE_BYTES. */
+const MAX_LARGE_REPEATS = 8;
+/** Ceiling on the bytes of all larger proven no-ops an authority keeps. */
+const MAX_LARGE_REPEAT_BYTES = 1024 * 1024;
 // Match lib0/string.utf8TextDecoder (`ignoreBOM: true`) so leading U+FEFF bytes
 // are preserved verbatim instead of stripped into colliding root names.
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
@@ -2684,25 +2688,49 @@ export function createCrdtAuthority(options = {}) {
 	const topics = new Map();
 	let destroyed = false;
 
-	// Each document keeps its small repeat. Share one more slot across the
-	// authority for larger repeats, bounded even with custom byte ceilings.
-	/** @type {{ owner: TopicRecord, source: string, bytes: Uint8Array } | null} */
-	let largeRepeat = null;
+	// Each document keeps its small repeat. Larger repeats share a few slots
+	// across the authority, least recently used first, bounded per entry and
+	// in total even with custom byte ceilings.
+	/** @type {Array<{ owner: TopicRecord, source: string, bytes: Uint8Array }>} */
+	let largeRepeats = [];
+	let largeRepeatBytes = 0;
+	/** @param {TopicRecord} rec @param {string} source @param {Uint8Array} bytes */
 	function rememberDuplicate(rec, source, bytes) {
-		if (bytes.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(bytes);
-		else if (bytes.length <= DEFAULT_MAX_UPDATE_BYTES) {
-			largeRepeat = { owner: rec, source, bytes: new Uint8Array(bytes) };
+		if (bytes.length <= MAX_CACHED_NOOP_BYTES) {
+			rec.lastNoop = new Uint8Array(bytes);
+			return;
 		}
+		if (bytes.length > DEFAULT_MAX_UPDATE_BYTES) return;
+		largeRepeats.push({ owner: rec, source, bytes: new Uint8Array(bytes) });
+		largeRepeatBytes += bytes.length;
+		while (largeRepeats.length > MAX_LARGE_REPEATS || largeRepeatBytes > MAX_LARGE_REPEAT_BYTES) {
+			largeRepeatBytes -= /** @type {{ bytes: Uint8Array }} */ (largeRepeats.shift()).bytes.length;
+		}
+	}
+	/** @param {TopicRecord | null} rec forget the entries of this document, or all of them */
+	function forgetLargeRepeats(rec) {
+		largeRepeats = rec === null ? [] : largeRepeats.filter((entry) => entry.owner !== rec);
+		largeRepeatBytes = 0;
+		for (const entry of largeRepeats) largeRepeatBytes += entry.bytes.length;
 	}
 	// Once a merge proves an update redundant it stays redundant: CRDT state
 	// only advances. The copies are private, so callers can mutate their input
 	// without changing the cached bytes.
 	/** @param {TopicRecord} rec @param {string} source @param {Uint8Array} u8 */
 	function isKnownDuplicate(rec, source, u8) {
-		return u8.length <= MAX_CACHED_NOOP_BYTES
-			? rec.lastNoop !== null && sameBytes(rec.lastNoop, u8)
-			: largeRepeat?.owner === rec && largeRepeat.source === source &&
-				largeRepeat.bytes.length === u8.length && Buffer.compare(largeRepeat.bytes, u8) === 0;
+		if (u8.length <= MAX_CACHED_NOOP_BYTES) return rec.lastNoop !== null && sameBytes(rec.lastNoop, u8);
+		for (let i = largeRepeats.length - 1; i >= 0; i--) {
+			const entry = largeRepeats[i];
+			if (entry.owner === rec && entry.source === source &&
+				entry.bytes.length === u8.length && Buffer.compare(entry.bytes, u8) === 0) {
+				if (i !== largeRepeats.length - 1) {
+					largeRepeats.splice(i, 1);
+					largeRepeats.push(entry);
+				}
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -2999,7 +3027,7 @@ export function createCrdtAuthority(options = {}) {
 
 	/** Destroy a record's doc and forget the topic. */
 	function unload(topic, rec) {
-		if (largeRepeat?.owner === rec) largeRepeat = null;
+		forgetLargeRepeats(rec);
 		clearSchedule(rec);
 		rec.cachedEncoded = null;
 		// Nothing is normally in flight here (a clean unload follows a settled
@@ -4004,6 +4032,7 @@ export function createCrdtAuthority(options = {}) {
 				try { rec.doc.destroy(); } catch { /* ignore */ }
 			}
 			topics.clear();
+			forgetLargeRepeats(null);
 		}
 	};
 }
