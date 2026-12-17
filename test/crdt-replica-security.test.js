@@ -1011,3 +1011,29 @@ describe('CRDT authority items whose origin equals their rightOrigin', () => {
 		}
 	});
 });
+
+describe('CRDT authority covered structs that wait on a dependency', () => {
+	it('admits one whose dependency comes later in the same frame and stays equal to diff()', async () => {
+		// Yjs takes the higher client first: A:1-2 overlaps the integrated A:1
+		// and names B:0, sent after it, as origin. Yjs integrates B:0, then
+		// skips A:1 and appends A:2 after it, exactly as the dry run does.
+		const A = 12; const B = 11;
+		const frames = [
+			anyFrame([[A, 0, [{ any: [1, 2] }]]]),
+			anyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]])
+		];
+		expect(await verifyEquivalenceSequence(frames.map(toHex))).toEqual(['applied', 'applied']);
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		try {
+			for (const f of frames) expect(auth.admitUpdate('t', f).applied).toBe(true);
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.store.pendingStructs).toBeNull();
+			expect(replica.getArray('arr').toJSON()).toEqual([1, 9, 2, 3]);
+			replica.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+});

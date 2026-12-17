@@ -1986,12 +1986,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 						}
 					}
 					if (missing !== null) {
-						// An already-covered or partially-overlapping struct cannot
-						// legitimately wait on an unapplied dependency: Yjs parks it on
-						// incremental subscribers while mergeUpdates drops the covered
-						// prefix and integrates any tail or interacts differently with
-						// subsequent deletes, diverging from diff().
-						if (offset > 0) return { ok: false, restByClient };
+						// Yjs waits on the dependency even for a struct that overlaps
+						// clocks it already holds. Found later in this frame, both
+						// integrate it alike; parked, the struct is refused below,
+						// because mergeUpdates drops its covered prefix and diff()
+						// would no longer match incremental subscribers.
 						stack.push(stackHead);
 						const dep = clientRefs.get(missing);
 						if (!dep || dep.i >= dep.refs.length) {
