@@ -166,6 +166,34 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
+	it('admits honest deletes without decoding them through Yjs', async () => {
+		const editor = new Y.Doc();
+		editor.clientID = 3;
+		/** @type {Uint8Array[]} */
+		const updates = [];
+		editor.on('update', (u) => updates.push(u));
+		editor.getText('t').insert(0, 'hello world');
+		editor.getText('t').delete(2, 3);
+		editor.getText('t').delete(0, 1);
+		const auth = createCrdtAuthority();
+		try {
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', updates[0]).applied).toBe(true);
+			const before = counters.decodeCalls;
+			expect(auth.admitUpdate('t', updates[1]).applied).toBe(true);
+			expect(auth.admitUpdate('t', updates[2]).applied).toBe(true);
+			expect(auth.admitUpdate('t', updates[1]).code).toBe('DUPLICATE');
+			expect(counters.decodeCalls).toBe(before);
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getText('t').toString()).toBe(editor.getText('t').toString());
+			replica.destroy();
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
 	it('releases its documents and remembered duplicates on destroy while still referenced', async () => {
 		setFlagsFromString('--expose-gc');
 		const gc = runInNewContext('gc');

@@ -1552,6 +1552,131 @@ function isAnchoredTextInsert(u8, doc, checkConflict) {
 }
 
 /**
+ * Classify a frame's delete ranges against the replica: whether they reach
+ * clocks it lacks (pending), touch integrated clocks, are already applied,
+ * or need exact staging, and how many items a delete-only cascade visits.
+ * @param {Map<number, Array<{ clock: number, len: number }>>} dsClients
+ * @param {Y.Doc} doc
+ * @param {(client: number) => number} afterClockOf a client's clock once the frame's structs integrate
+ * @param {boolean} hasStructs
+ * @param {boolean} hasComplexDelete already known to need exact staging
+ */
+function classifyDeleteRanges(dsClients, doc, afterClockOf, hasStructs, hasComplexDelete) {
+	let createsPending = false;
+	let deletesIntegrated = false;
+	let allDeletesAlreadyApplied = true;
+	let deleteScanSteps = 0;
+	let cascadeItems = 0;
+	for (const [client, items] of dsClients) {
+		const baseClock = Y.getState(doc.store, client);
+		const afterClock = afterClockOf(client);
+		const existing = doc.store.clients.get(client);
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
+			const end = item.clock + item.len;
+			if (item.clock < baseClock) deletesIntegrated = true;
+			if (end > afterClock) {
+				createsPending = true;
+				allDeletesAlreadyApplied = false;
+				continue;
+			}
+			if (end > baseClock) {
+				allDeletesAlreadyApplied = false;
+				hasComplexDelete = true;
+				continue;
+			}
+			if (!existing || existing.length === 0 || item.clock < existing[0].id.clock) {
+				allDeletesAlreadyApplied = false;
+				hasComplexDelete = true;
+				continue;
+			}
+			let idx = Y.findIndexSS(existing, item.clock);
+			while (idx < existing.length) {
+				const st = existing[idx];
+				if (st.id.clock >= end) break;
+				if (++deleteScanSteps > 64) {
+					allDeletesAlreadyApplied = false;
+					hasComplexDelete = true;
+					break;
+				}
+				if (!(st instanceof Y.GC) && !(st instanceof Y.Item && st.deleted)) {
+					allDeletesAlreadyApplied = false;
+					if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) {
+						hasComplexDelete = true;
+					} else if (st.content instanceof Y.ContentType && !hasComplexDelete) {
+						// Retained pending structures stay out of the cascade:
+						// an update that would retry or apply them takes
+						// exact staging (`touchesPending`).
+						if (hasStructs) {
+							hasComplexDelete = true;
+						} else {
+							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
+							if (count < 0) hasComplexDelete = true;
+							else cascadeItems += count;
+						}
+					}
+				}
+				idx++;
+			}
+		}
+	}
+	return { createsPending, deletesIntegrated, allDeletesAlreadyApplied, hasComplexDelete, cascadeItems };
+}
+
+/**
+ * Analyze a frame that carries only deletes, the shape of an honest delete,
+ * without decoding it through Yjs or dry-running structs. Only while the
+ * replica holds no pending structs or deletes, and only for a delete set the
+ * general analysis would read the same way; otherwise returns null and the
+ * general analysis runs. The answer is the one the general analysis gives.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ */
+function analyzeDeleteOnly(u8, doc) {
+	if (u8[0] !== 0 || doc.store.pendingStructs || doc.store.pendingDs) return null;
+	const state = { pos: 1 };
+	const numDsClients = readStrictVarUint(u8, state);
+	if (numDsClients <= 0 || numDsClients > u8.length - state.pos) return null;
+	/** @type {Map<number, Array<{ clock: number, len: number }>>} */
+	const dsClients = new Map();
+	let numDeleteRanges = 0;
+	for (let c = 0; c < numDsClients; c++) {
+		const client = readStrictVarUint(u8, state);
+		if (client < 0 || dsClients.has(client)) return null;
+		const numDels = readStrictVarUint(u8, state);
+		if (numDels <= 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return null;
+		/** @type {Array<{ clock: number, len: number }>} */
+		const ranges = [];
+		let prevEnd = 0;
+		for (let i = 0; i < numDels; i++) {
+			const clock = readStrictVarUint(u8, state);
+			const len = readStrictVarUint(u8, state);
+			if (clock < prevEnd || len <= 0 || !Number.isSafeInteger(clock + len)) return null;
+			prevEnd = clock + len;
+			ranges.push({ clock, len });
+		}
+		dsClients.set(client, ranges);
+		numDeleteRanges += numDels;
+	}
+	if (state.pos !== u8.length) return null;
+	const dels = classifyDeleteRanges(dsClients, doc, (client) => Y.getState(doc.store, client), false, false);
+	return {
+		valid: true,
+		noop: dels.allDeletesAlreadyApplied,
+		createsPending: dels.createsPending,
+		touchesPending: false,
+		clockGap: null,
+		pendingOnly: dels.createsPending && !dels.hasComplexDelete && !dels.deletesIntegrated ? new Map() : null,
+		hasComplexDelete: dels.hasComplexDelete,
+		cascadeItems: dels.cascadeItems,
+		numStructs: 0,
+		numDeleteRanges,
+		minGrowthBytes: 0,
+		newRoots: null
+	};
+}
+
+/**
  * Fully decode, structurally validate, and classify an inbound Yjs v1 update
  * BEFORE applying it to the authoritative `Y.Doc`, including a read-only
  * dry-run of struct integration and any triggered `pendingStructs` retry.
@@ -1594,6 +1719,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	const checkSamePos = Number.isFinite(maxSamePos);
 	const textMinGrowth = isAnchoredTextInsert(u8, doc, checkSamePos);
 	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
+	const deleteOnly = analyzeDeleteOnly(u8, doc);
+	if (deleteOnly !== null) return deleteOnly;
 	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
 		if (scan.refusalCode) {
@@ -2386,66 +2513,13 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		}
 	}
 
-	let createsPending = pass1.restByClient.size > 0;
-	let deletesIntegrated = false;
-	let allDeletesAlreadyApplied = true;
-	let deleteScanSteps = 0;
-	let cascadeItems = 0;
-	for (const [client, items] of decoded.ds.clients) {
-		const baseClock = Y.getState(doc.store, client);
-		const afterClock = vGetState(client);
-		const existing = doc.store.clients.get(client);
-		for (let i = 0; i < items.length; i++) {
-			const item = items[i];
-			const end = item.clock + item.len;
-			if (item.clock < baseClock) deletesIntegrated = true;
-			if (end > afterClock) {
-				createsPending = true;
-				allDeletesAlreadyApplied = false;
-				continue;
-			}
-			if (end > baseClock) {
-				allDeletesAlreadyApplied = false;
-				hasComplexDelete = true;
-				continue;
-			}
-			if (!existing || existing.length === 0 || item.clock < existing[0].id.clock) {
-				allDeletesAlreadyApplied = false;
-				hasComplexDelete = true;
-				continue;
-			}
-			let idx = Y.findIndexSS(existing, item.clock);
-			while (idx < existing.length) {
-				const st = existing[idx];
-				if (st.id.clock >= end) break;
-				if (++deleteScanSteps > 64) {
-					allDeletesAlreadyApplied = false;
-					hasComplexDelete = true;
-					break;
-				}
-				if (!(st instanceof Y.GC) && !(st instanceof Y.Item && st.deleted)) {
-					allDeletesAlreadyApplied = false;
-					if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) {
-						hasComplexDelete = true;
-					} else if (st.content instanceof Y.ContentType && !hasComplexDelete) {
-						// Retained pending structures stay out of the cascade:
-						// an update that would retry or apply them takes
-						// exact staging (`touchesPending`).
-						if (decoded.structs.length !== 0) {
-							hasComplexDelete = true;
-						} else {
-							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
-							if (count < 0) hasComplexDelete = true;
-							else cascadeItems += count;
-						}
-					}
-				}
-				idx++;
-			}
-		}
-	}
+	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0, hasComplexDelete);
+	const createsPending = pass1.restByClient.size > 0 || dels.createsPending;
+	const deletesIntegrated = dels.deletesIntegrated;
+	const cascadeItems = dels.cascadeItems;
+	hasComplexDelete = dels.hasComplexDelete;
 
-	const noop = virtualAdded.size === 0 && pass1.restByClient.size === 0 && allDeletesAlreadyApplied;
+	const noop = virtualAdded.size === 0 && pass1.restByClient.size === 0 && dels.allDeletesAlreadyApplied;
 	const first = decoded.structs[0];
 	return {
 		valid: true,
