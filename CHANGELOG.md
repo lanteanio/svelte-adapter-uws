@@ -110,11 +110,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `websocket.metrics` and `platform.setMetrics(registry)` continue to replace
   the built-in registry (refusing with an error if instruments were already
   registered on the built-in registry).
-- The server warns at startup when `PROXY_PROTOCOL`, `WS_DEBUG`,
-  `RESTART_ON_STATE_DIVERGENCE` or `SSL_WATCH` holds a value that does not do
-  what it says, such as `PROXY_PROTOCOL=true` (off) or `SSL_WATCH=false` (on),
-  and when `RECONNECT_DISPERSAL_MS` falls back to 5000. The values mean what
-  they meant before.
+- The server warns once at startup when `PROXY_PROTOCOL`, `WS_DEBUG`,
+  `RESTART_ON_STATE_DIVERGENCE` or `SSL_WATCH` holds anything but `0`, `1`,
+  an empty value or the word for its default, such as `PROXY_PROTOCOL=true`
+  (still off) or `SSL_WATCH=false` (still on), and when
+  `RECONNECT_DISPERSAL_MS` falls back to 5000. The values mean what they
+  meant before.
 - A response body handed over in several ready chunks is sent complete, with
   `Content-Length` and compression, up to 1 MiB. It used to stream
   uncompressed after the second chunk for requests with credentials and for
