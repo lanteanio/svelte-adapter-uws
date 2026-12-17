@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as enc from 'lib0/encoding';
 
 const counters = vi.hoisted(() => ({
 	shareSteps: 0,
@@ -6,11 +7,28 @@ const counters = vi.hoisted(() => ({
 	encodeCalls: 0,
 	decodeCalls: 0,
 	inEncode: 0,
-	countingEnabled: false
+	countingEnabled: false,
+	listSteps: 0,
+	countingListSteps: false
 }));
 
 vi.mock('yjs', async (importOriginal) => {
 	const actual = await importOriginal();
+	// Yjs assigns `left` / `right` on its items, so prototype accessors see
+	// every read of a list link, by Yjs and by the authority alike.
+	for (const link of ['left', 'right']) {
+		const slot = Symbol(link);
+		Object.defineProperty(actual.Item.prototype, link, {
+			configurable: true,
+			get() {
+				if (counters.countingListSteps) counters.listSteps++;
+				return this[slot];
+			},
+			set(value) {
+				this[slot] = value;
+			}
+		});
+	}
 	class CountingDoc extends actual.Doc {
 		constructor(opts) {
 			super(opts);
@@ -254,5 +272,151 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			auth.destroy();
 			baseDoc.destroy();
 		}
+	});
+
+	/**
+	 * Encode one client's run of single-byte ContentBinary items, which Yjs
+	 * never merges, as a Yjs v1 update. Each item is `{ o?, r? }` with anchors
+	 * as `[client, clock]`; an item with no anchors goes into root array 'a'.
+	 * @param {number} client @param {number} clock @param {Array<{ o?: number[], r?: number[] }>} items
+	 */
+	function binaryRun(client, clock, items) {
+		const e = enc.createEncoder();
+		enc.writeVarUint(e, 1);
+		enc.writeVarUint(e, items.length);
+		enc.writeVarUint(e, client);
+		enc.writeVarUint(e, clock);
+		for (const it of items) {
+			enc.writeUint8(e, 3 | (it.o ? 128 : 0) | (it.r ? 64 : 0));
+			if (it.o) { enc.writeVarUint(e, it.o[0]); enc.writeVarUint(e, it.o[1]); }
+			if (it.r) { enc.writeVarUint(e, it.r[0]); enc.writeVarUint(e, it.r[1]); }
+			if (!it.o && !it.r) { enc.writeVarUint(e, 1); enc.writeVarString(e, 'a'); }
+			enc.writeVarUint8Array(e, new Uint8Array([0]));
+		}
+		enc.writeVarUint(e, 0);
+		return enc.toUint8Array(e);
+	}
+
+	/** @param {ReturnType<typeof createCrdtAuthority>} auth @param {Uint8Array} frame @param {object} [options] */
+	function countListSteps(auth, frame, options) {
+		counters.listSteps = 0;
+		counters.countingListSteps = true;
+		try {
+			return { res: auth.admitUpdate('t', frame, options), steps: counters.listSteps };
+		} finally {
+			counters.countingListSteps = false;
+		}
+	}
+
+	const LIST = 7;
+	const BLOCK = 8;
+	const PROBE = 9;
+
+	/**
+	 * A list of `listItems` items in root array 'a', each anchored to the one
+	 * before, then `blockItems` items that all take the list tail as origin,
+	 * which Yjs lays out newest first.
+	 * @param {number} listItems @param {number} blockItems
+	 * @param {{ source?: 'client' | 'cluster' }} [blockOptions]
+	 */
+	async function longListAuthority(listItems, blockItems, blockOptions) {
+		const auth = createCrdtAuthority({ maxDocumentBytes: 4 * 1024 * 1024 });
+		await auth.acquire('t');
+		for (let clock = 0; clock < listItems; clock += 4096) {
+			const items = [];
+			for (let c = clock; c < Math.min(clock + 4096, listItems); c++) items.push(c === 0 ? {} : { o: [LIST, c - 1] });
+			expect(auth.admitUpdate('t', binaryRun(LIST, clock, items)).applied).toBe(true);
+		}
+		const block = Array.from({ length: blockItems }, () => ({ o: [LIST, listItems - 1] }));
+		expect(auth.admitUpdate('t', binaryRun(BLOCK, 0, block), blockOptions).applied).toBe(true);
+		return auth;
+	}
+
+	it('walks the same list steps per admission for a 1,000-item and a 100,000-item list', async () => {
+		/** @param {number} listItems */
+		async function stepsPerProbe(listItems) {
+			const auth = await longListAuthority(listItems, 200);
+			try {
+				const steps = [];
+				// BLOCK:150 lies 100 list steps left of BLOCK:50, and neither
+				// anchor's own origin lies between them.
+				for (let k = 0; k < 3; k++) {
+					const { res, steps: n } = countListSteps(auth, binaryRun(PROBE, k, [{ o: [BLOCK, 150], r: [BLOCK, 50] }]));
+					expect(res.applied).toBe(true);
+					steps.push(n);
+				}
+				return steps;
+			} finally {
+				auth.destroy();
+			}
+		}
+		const short = await stepsPerProbe(1000);
+		const long = await stepsPerProbe(100_000);
+		expect(long).toEqual(short);
+		for (const n of short) expect(n).toBeLessThan(1000);
+	});
+
+	it('refuses anchors further apart than the frame budget after walking only the budget', async () => {
+		// 20,000 items share one origin; the cluster source carries no
+		// same-position cap, the client frame below does.
+		const auth = await longListAuthority(2, 20_000, { source: 'cluster' });
+		try {
+			const far = countListSteps(auth, binaryRun(PROBE, 0, [{ o: [BLOCK, 19_999], r: [BLOCK, 0] }]));
+			expect(far.res).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', limit: 256 * 64 });
+			expect(far.steps).toBeLessThan(256 * 64 + 1000);
+			// Anchors within the budget pass the same check.
+			const near = countListSteps(auth, binaryRun(PROBE, 0, [{ o: [BLOCK, 19_999], r: [BLOCK, 19_000] }]));
+			expect(near.res.applied).toBe(true);
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('walks the gap between shared integrated anchors a fixed number of times for a run of chained items', async () => {
+		/**
+		 * Another editor fills the gap between two maps with `gap` items, then
+		 * an offline editor's 300 items typed into the same gap arrive.
+		 * @param {number} gap
+		 */
+		async function offlineRunSteps(gap) {
+			const seed = new Y.Doc();
+			seed.clientID = 1;
+			seed.getArray('arr').insert(0, [new Y.Map(), new Y.Map()]);
+			const base = Y.encodeStateAsUpdate(seed);
+			const other = new Y.Doc();
+			other.clientID = 3;
+			Y.applyUpdate(other, base);
+			other.transact(() => {
+				for (let i = 0; i < gap; i++) other.getArray('arr').insert(1 + i, [new Y.Map()]);
+			});
+			const offline = new Y.Doc();
+			offline.clientID = 2;
+			Y.applyUpdate(offline, base);
+			offline.transact(() => {
+				for (let i = 0; i < 300; i++) offline.getArray('arr').insert(1 + i, [new Y.Map()]);
+			});
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', base).applied).toBe(true);
+				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(other, Y.encodeStateVector(seed))).applied).toBe(true);
+				const { res, steps } = countListSteps(auth, Y.encodeStateAsUpdate(offline, Y.encodeStateVector(seed)));
+				// Walking the gap once per item, 300 x 2,000 steps, would run
+				// past the 16,384-step budget and refuse this honest frame.
+				expect(res.applied).toBe(true);
+				const replica = new Y.Doc();
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(replica.getArray('arr').length).toBe(gap + 302);
+				replica.destroy();
+				return steps;
+			} finally {
+				auth.destroy();
+				for (const d of [seed, other, offline]) d.destroy();
+			}
+		}
+		const small = await offlineRunSteps(2000);
+		const large = await offlineRunSteps(4000);
+		// The anchor check and the conflict window each cross the gap once.
+		expect(large - small).toBeLessThanOrEqual(2 * 2000);
 	});
 });

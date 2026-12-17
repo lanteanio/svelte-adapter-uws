@@ -39,7 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that unit is in neither the update nor the document. Stored snapshots
   holding the shape load the same way. Over-cap inserts and parked updates
   are also refused in O(frame) without rebuilding the document on every
-  rejection.
+  rejection. The anchor-order check walks only the list between an item's
+  anchors and draws on the step budget a client update already has for
+  concurrent inserts (64 steps per `maxSamePositionInserts`); an update whose
+  anchors lie further apart is refused with `UPDATE_TOO_COMPLEX`, so no
+  update costs time in proportion to the document's length.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
