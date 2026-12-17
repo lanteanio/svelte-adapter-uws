@@ -725,7 +725,8 @@ export function createRateLimit(options) {
 				: principalBucketKey(ws);
 			const t = now();
 
-			cleanup(t);
+			// Checked here so the common small map never pays for the call.
+			if (buckets.size > CLEANUP_THRESHOLD) cleanup(t);
 
 			let bucket = buckets.get(key);
 			/** @type {{ key: string, banned: boolean } | null} */
