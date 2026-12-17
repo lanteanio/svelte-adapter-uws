@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { parseExpressionAt } from 'acorn';
 import WebSocket from 'ws';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { encodeValue, decodeValueExact } from '../src/runtime/wire-value.js';
@@ -447,9 +448,33 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 		it('removes orphaned peerDependenciesMeta["uWebSockets.js"] and documents browser support in README', () => {
 			const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 			expect(pkg.peerDependenciesMeta?.['uWebSockets.js']).toBeUndefined();
+			for (const name of Object.keys(pkg.peerDependenciesMeta ?? {})) {
+				expect(pkg.peerDependencies, name).toHaveProperty([name]);
+			}
 			const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 			expect(readme).toContain('Chromium, Firefox and WebKit');
 			expect(readme).not.toMatch(/tested in Safari/i);
+		});
+
+		it('matches each dependency name literally when externalizing the server bundle', () => {
+			// Evaluate the mapper the build hands to rollup, as written in the source.
+			const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+			const call = 'Object.keys(pkg.dependencies || {}).map(';
+			const at = src.indexOf(call);
+			expect(at).toBeGreaterThan(-1);
+			const node = parseExpressionAt(src, at + call.length, { ecmaVersion: 'latest', sourceType: 'module' });
+			const toPattern = new Function('return (' + src.slice(node.start, node.end) + ')')();
+			const external = (name, id) => toPattern(name).test(id);
+			expect(external('lodash.merge', 'lodash.merge')).toBe(true);
+			expect(external('lodash.merge', 'lodash.merge/fp')).toBe(true);
+			expect(external('lodash.merge', 'lodashXmerge')).toBe(false);
+			expect(external('a+b', 'aab')).toBe(false);
+			expect(external('a(b', 'a(b/sub')).toBe(true);
+			expect(external('@scope/pkg', '@scope/pkg/sub')).toBe(true);
+			expect(external('@scope/pkg', '@scope/pkg2')).toBe(false);
+			// An empty key would otherwise externalize every absolute import.
+			expect(external('', '/srv/app/server.js')).toBe(false);
+			expect(external('', '')).toBe(false);
 		});
 	});
 });
