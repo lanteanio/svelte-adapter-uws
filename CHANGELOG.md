@@ -465,6 +465,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Coalesced relay refusals now increment the `coalesced` metric series.
   A refused frame does not establish local subscriber delivery.
+- A cluster worker that exits before it can be asked for its metrics keeps
+  its last counter and histogram totals in the scrape. Its counters used to
+  drop for one scrape, which Prometheus reads as a reset. A worker that
+  answers and then exits during a scrape is no longer counted in
+  `metrics_snapshot_workers_reporting`.
 - Invalid compression limits and cluster worker counts report bounds and
   types without including the rejected setting.
 - Browser tests build each fixture before starting the server readiness timer.
