@@ -265,9 +265,12 @@ pressure sample (maxBufferedBytes); createTestServer and the Vite plugin report
 no pressure sample.
 
 With a policy installed, a publish no longer rides the native topic fan-out: it
-walks every local connection, asks the policy for each subscriber and sends to
-each one separately. Its cost is therefore O(connections) per publish rather than
-O(subscribers), with one shared parse per adapter call and a policy call per recipient. It still
+visits the topic's local subscribers, asks the policy for each one and sends to
+each one separately. In production the walk starts from the topic's indexed
+subscribers, so it costs O(subscribers) per publish. A socket that joined the
+native topic outside the adapter (a raw `ws.subscribe`) makes the walk visit
+every local connection, and createTestServer and the Vite plugin always do. There
+is at most one shared parse per adapter call and a policy call per recipient. It still
 answers as the native publish does: true when the topic had a subscriber, whatever
 each send returned. A policy that answers from state the worker already holds
 keeps the per-recipient cost to one function call.

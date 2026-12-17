@@ -329,8 +329,10 @@ frame and queues later frames for that socket in order.
   the queue during decisions and backpressure. Its default is
   `websocket.maxBackpressure` (1 MiB).
 
-With this policy, `publish` visits every local connection, costing
-O(connections). Raw `ws.send` and `ws.publish` calls and bytes already
+With this policy, `publish` visits the topic's local subscribers one by one,
+costing O(subscribers) in production. A raw `ws.subscribe` outside the adapter,
+createTestServer and `vite dev` make it visit every local connection
+instead. Raw `ws.send` and `ws.publish` calls and bytes already
 accepted by the transport are outside the policy.
 See [authorization before application delivery](./native-security.md#authorization-before-application-delivery)
 for ordering, accounting and diagnostics.

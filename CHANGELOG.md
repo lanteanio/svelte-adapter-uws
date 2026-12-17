@@ -95,6 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connections using flow control retain the grant count on the server.
   The queue and deadline live only on the client. Built-in capability names
   share storage across sockets while each socket keeps its own set.
+- With `authorizeDelivery` installed, a production publish visits the topic's
+  subscribers instead of every local connection. The policy sees a copy of
+  plain object data taken before serialization, so the frame is not parsed
+  again.
 - `sendWire` and `sendWireBatch` reuse a frame buffer for synchronous native
   sends with the smooth and cursor codecs. Wrapped transports and deferred
   deliveries still receive their own bytes.

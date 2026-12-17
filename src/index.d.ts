@@ -4594,8 +4594,10 @@ export interface Platform {
 	 * `bufferedAmount` and the pressure sample.
 	 *
 	 * With a policy installed a publish no longer uses the native topic
-	 * fan-out: it walks every local connection and sends to each subscriber
-	 * separately, so it costs O(connections) per publish. It still returns
+	 * fan-out: it walks the topic's local subscribers and sends to each one
+	 * separately, so it costs O(subscribers) per publish in production
+	 * (O(connections) after a raw `ws.subscribe` outside the adapter, and under
+	 * createTestServer and the Vite plugin). It still returns
 	 * true when the topic had a subscriber, whatever each send returned.
 	 *
 	 * A refusal ends the connection with 1013, a retry-class close: the bundled
