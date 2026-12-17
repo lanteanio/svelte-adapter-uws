@@ -37,16 +37,28 @@ describe('runtime and plugin hardening', () => {
 	describe('ratelimit cleanup throttling', () => {
 		it('throttles cleanup above 1,000 active buckets and avoids O(N^2) stalls', () => {
 			let nowMs = 10_000;
-			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => nowMs } });
-			const rl = createRateLimit({ points: 100, interval: 50 });
+			// A sweep reads the exact clock once; an unbanned consume never does.
+			let sweeps = 0;
+			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => { sweeps++; return nowMs; } } });
 
-			for (let i = 0; i < 2000; i++) rl.consume(mockWs('ip-' + i));
-			// Advance 200ms (> interval 50ms, < 1000ms floor): cleanup must stay throttled.
+			// Unexpired buckets: without the cooldown every consume walks all of them.
+			const live = createRateLimit({ points: 100, interval: 60_000 });
+			for (let i = 0; i < 2000; i++) live.consume(mockWs('ip-' + i));
 			nowMs += 200;
-			const start = performance.now();
+			sweeps = 0;
+			for (let i = 0; i < 4000; i++) live.consume(mockWs('hot-' + (i % 50)));
+			expect(sweeps).toBe(0);
+			nowMs += 60_000;
+			live.consume(mockWs('hot-0'));
+			expect(sweeps).toBe(1);
+
+			// Advance 200ms (> interval 50ms, < 1000ms floor): cleanup must stay throttled.
+			const rl = createRateLimit({ points: 100, interval: 50 });
+			for (let i = 0; i < 2000; i++) rl.consume(mockWs('ip-' + i));
+			nowMs += 200;
+			sweeps = 0;
 			for (let i = 0; i < 4000; i++) rl.consume(mockWs('hot-' + (i % 50)));
-			const elapsed = performance.now() - start;
-			expect(elapsed).toBeLessThan(250);
+			expect(sweeps).toBe(0);
 		});
 
 		it('runs throttled cap-pressure sweep between 1,000ms and cleanupInterval before evictOne in consume() and ban()', () => {
