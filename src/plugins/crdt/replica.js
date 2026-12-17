@@ -399,20 +399,24 @@ function scanContentDocOpts(u8, state) {
  * - zero trailing bytes past the DeleteSet
  * - optional O(frame) enforcement of maxUpdateStructs, maxRootTypes, and
  *   per-frame same-position concurrent inserts before Yjs decodes structs
+ * - `sameAnchor` when an item not yet covered by `doc` has an origin equal to
+ *   its rightOrigin, and with `structs` the byte layout of every struct
  * @param {Uint8Array} u8
  * @param {{
  *   doc?: Y.Doc | null,
  *   knownRoots?: Set<string> | null,
  *   maxRootTypes?: number,
  *   maxSamePositionInserts?: number,
- *   maxUpdateStructs?: number
+ *   maxUpdateStructs?: number,
+ *   structs?: ScannedStruct[] | null
  * }} [limits]
  * @returns {{
  *   ok: boolean,
  *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
  *   limit?: number,
  *   actual?: number,
- *   newRoots?: Set<string> | null
+ *   newRoots?: Set<string> | null,
+ *   sameAnchor?: boolean
  * }}
  */
 function scanUpdateV1(u8, limits = undefined) {
@@ -424,6 +428,8 @@ function scanUpdateV1(u8, limits = undefined) {
 	const maxSamePositionInserts = limits?.maxSamePositionInserts ?? Infinity;
 	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
 	const docStore = limits?.doc ? limits.doc.store : null;
+	const structSink = limits?.structs ?? null;
+	let sameAnchor = false;
 	const trackRoots = knownRoots !== null;
 	const checkRootCap = Number.isFinite(maxRootTypes);
 	const checkSlotCap = Number.isFinite(maxSamePositionInserts);
@@ -453,6 +459,8 @@ function scanUpdateV1(u8, limits = undefined) {
 		const baseClock = docStore ? Y.getState(docStore, client) : 0;
 		for (let i = 0; i < numberOfStructs; i++) {
 			if (state.pos >= u8.length) return { ok: false };
+			const infoPos = state.pos;
+			const startClock = clock;
 			const info = u8[state.pos++];
 			const tag = info & 31;
 			if (tag === 0) {
@@ -460,12 +468,14 @@ function scanUpdateV1(u8, limits = undefined) {
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
+				structSink?.push({ kind: 'gc', client, clock: startClock, end: clock, infoPos, rightOrigin: null, rStart: -1, rEnd: -1, sameAnchor: false });
 			} else if (tag === 10) {
 				if (info !== 10) return { ok: false };
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
+				structSink?.push({ kind: 'skip', client, clock: startClock, end: clock, infoPos, rightOrigin: null, rStart: -1, rEnd: -1, sameAnchor: false });
 			} else if (tag >= 1 && tag <= 9) {
 				const hasOrigin = (info & 128) !== 0;
 				const hasRightOrigin = (info & 64) !== 0;
@@ -478,11 +488,13 @@ function scanUpdateV1(u8, limits = undefined) {
 					oClock = readStrictVarUint(u8, state);
 					if (oClient < 0 || oClock < 0) return { ok: false };
 				}
+				const rStart = state.pos;
 				if (hasRightOrigin) {
 					rClient = readStrictVarUint(u8, state);
 					rClock = readStrictVarUint(u8, state);
 					if (rClient < 0 || rClock < 0) return { ok: false };
 				}
+				const rEnd = state.pos;
 				/** @type {Uint8Array | null} */
 				let nameSlice = null;
 				let parentClient = -1;
@@ -579,7 +591,15 @@ function scanUpdateV1(u8, limits = undefined) {
 				// checking `localClock`, defer covered root slices and enforce `maxRootTypes`
 				// below whenever the update has any uncovered struct or delete entry that
 				// could cause `Y.applyUpdate` to run.
-				if (baseClock === 0 || clock > baseClock) {
+				const uncovered = baseClock === 0 || clock > baseClock;
+				const itemSameAnchor = uncovered && hasOrigin && hasRightOrigin && oClient === rClient && oClock === rClock;
+				if (itemSameAnchor) sameAnchor = true;
+				structSink?.push({
+					kind: 'item', client, clock: startClock, end: clock, infoPos,
+					rightOrigin: hasRightOrigin ? { client: rClient, clock: rClock } : null,
+					rStart, rEnd, sameAnchor: itemSameAnchor
+				});
+				if (uncovered) {
 					hasUncoveredStruct = true;
 					let rootName = null;
 					if (nameSlice !== null && (trackRoots || checkSlotCap)) {
@@ -654,7 +674,149 @@ function scanUpdateV1(u8, limits = undefined) {
 			}
 		}
 	}
-	return { ok: true, newRoots };
+	return { ok: true, newRoots, sameAnchor };
+}
+
+/**
+ * @typedef {{
+ *   kind: 'item' | 'gc' | 'skip',
+ *   client: number,
+ *   clock: number,
+ *   end: number,
+ *   infoPos: number,
+ *   rightOrigin: { client: number, clock: number } | null,
+ *   rStart: number,
+ *   rEnd: number,
+ *   sameAnchor: boolean
+ * }} ScannedStruct
+ */
+
+/** A same-anchor item whose origin unit is a GC struct: Yjs turns it into one too. */
+const KEEP_ANCHOR = Symbol('keep');
+/** A same-anchor item whose origin unit is neither integrated nor in the frame. */
+const UNRESOLVED_ANCHOR = Symbol('unresolved');
+
+/** @param {Uint8Array} out @param {number} pos @param {number} n */
+function writeVarUint(out, pos, n) {
+	while (n > 0x7f) {
+		out[pos++] = 0x80 | (n % 128);
+		n = Math.floor(n / 128);
+	}
+	out[pos++] = n;
+	return pos;
+}
+
+/**
+ * Give every not yet integrated item whose origin equals its rightOrigin the
+ * rightOrigin of the item that holds that origin unit, taken from the frame
+ * or from `doc`, or no rightOrigin when that item has none.
+ *
+ * Y.UndoManager emits this shape when it restores content. Yjs integrates it
+ * against two different neighbours depending on how the holding item is
+ * split, so a live subscriber and a replica rebuilt from encoded state can
+ * order it differently. Rewritten, it is an ordinary insert right after its
+ * origin that every replica places alike. An item whose origin unit is a GC
+ * struct keeps its bytes, because Yjs turns it into a GC struct either way.
+ *
+ * @param {Uint8Array} u8 a frame `scanUpdateV1` accepts
+ * @param {Y.Doc} doc
+ * @returns {Uint8Array | null} the frame to admit in place of `u8`, or `null`
+ *   when an origin cannot be resolved
+ */
+function rewriteSameAnchorItems(u8, doc) {
+	/** @type {ScannedStruct[]} */
+	const structs = [];
+	if (!scanUpdateV1(u8, { doc, structs }).ok) return null;
+	/** @type {Map<number, { from: number, to: number }>} */
+	const sections = new Map();
+	for (let i = 0; i < structs.length; i++) {
+		const sec = sections.get(structs[i].client);
+		if (sec === undefined) sections.set(structs[i].client, { from: i, to: i + 1 });
+		else sec.to = i + 1;
+	}
+	/** @type {Map<ScannedStruct, { client: number, clock: number } | null | symbol>} */
+	const resolved = new Map();
+
+	/**
+	 * @param {ScannedStruct} st
+	 * @returns {{ client: number, clock: number } | null | symbol}
+	 */
+	function resolveStruct(st) {
+		const known = resolved.get(st);
+		if (known !== undefined) return known;
+		// An origin chain that leads back to this item can never integrate.
+		resolved.set(st, UNRESOLVED_ANCHOR);
+		// The scanner flags an item only when its rightOrigin equals its origin.
+		const anchor = st.rightOrigin;
+		let right = anchor === null ? UNRESOLVED_ANCHOR : rightAnchorOf(anchor.client, anchor.clock);
+		if (right !== null && typeof right === 'object' && right.client === anchor.client && right.clock === anchor.clock) {
+			right = UNRESOLVED_ANCHOR;
+		}
+		resolved.set(st, right);
+		return right;
+	}
+
+	/**
+	 * @param {number} client
+	 * @param {number} clock
+	 * @returns {{ client: number, clock: number } | null | symbol}
+	 */
+	function rightAnchorOf(client, clock) {
+		if (clock < Y.getState(doc.store, client)) {
+			const list = doc.store.clients.get(client);
+			if (!list || list.length === 0 || clock < list[0].id.clock) return UNRESOLVED_ANCHOR;
+			const holder = list[Y.findIndexSS(list, clock)];
+			if (!(holder instanceof Y.Item)) return KEEP_ANCHOR;
+			return holder.rightOrigin === null ? null : { client: holder.rightOrigin.client, clock: holder.rightOrigin.clock };
+		}
+		const sec = sections.get(client);
+		if (sec === undefined) return UNRESOLVED_ANCHOR;
+		let lo = sec.from;
+		let hi = sec.to - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const holder = structs[mid];
+			if (clock < holder.clock) hi = mid - 1;
+			else if (clock >= holder.end) lo = mid + 1;
+			else if (holder.kind === 'gc') return KEEP_ANCHOR;
+			else if (holder.kind === 'skip') return UNRESOLVED_ANCHOR;
+			else if (holder.sameAnchor) return resolveStruct(holder);
+			else return holder.rightOrigin;
+		}
+		return UNRESOLVED_ANCHOR;
+	}
+
+	/** @type {Array<{ st: ScannedStruct, right: { client: number, clock: number } | null }>} */
+	const edits = [];
+	let length = u8.length;
+	for (const st of structs) {
+		if (!st.sameAnchor) continue;
+		const right = resolveStruct(st);
+		if (right === UNRESOLVED_ANCHOR) return null;
+		if (right === KEEP_ANCHOR) continue;
+		const next = /** @type {{ client: number, clock: number } | null} */ (right);
+		edits.push({ st, right: next });
+		length += (next === null ? 0 : varUintLen(next.client) + varUintLen(next.clock)) - (st.rEnd - st.rStart);
+	}
+	if (edits.length === 0) return u8;
+	const out = new Uint8Array(length);
+	let src = 0;
+	let dst = 0;
+	for (const { st, right } of edits) {
+		out.set(u8.subarray(src, st.infoPos), dst);
+		dst += st.infoPos - src;
+		// Clearing the rightOrigin flag keeps the origin, so no parent info follows.
+		out[dst++] = right === null ? u8[st.infoPos] & ~64 : u8[st.infoPos];
+		out.set(u8.subarray(st.infoPos + 1, st.rStart), dst);
+		dst += st.rStart - st.infoPos - 1;
+		if (right !== null) {
+			dst = writeVarUint(out, dst, right.client);
+			dst = writeVarUint(out, dst, right.clock);
+		}
+		src = st.rEnd;
+	}
+	out.set(u8.subarray(src), dst);
+	return out;
 }
 
 /**
@@ -1260,6 +1422,9 @@ const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	minGrowthBytes: 0
 });
 
+/** The frame holds a same-anchor item: rewrite it (rewriteSameAnchorItems) and analyze again. */
+const SAME_ANCHOR_ANALYSIS = Object.freeze({ ...INVALID_UPDATE_ANALYSIS, sameAnchor: true });
+
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	valid: true,
 	noop: true,
@@ -1433,10 +1598,15 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = f
  * (`hasComplexDelete`), and its struct/delete counts for the conservative
  * direct-apply byte bound.
  *
+ * A frame holding an item whose origin equals its rightOrigin comes back as
+ * `sameAnchor` unless `limits.sameAnchorRewritten` is set: the caller admits
+ * `rewriteSameAnchorItems(u8, doc)` in its place and analyzes that.
+ *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
  * @returns {{
  *   valid: boolean,
+ *   sameAnchor?: boolean,
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
@@ -1464,6 +1634,9 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 		}
 		return INVALID_UPDATE_ANALYSIS;
 	}
+	// A same-anchor item left in a rewritten frame has a GC struct as its
+	// origin unit, which Yjs integrates as a GC struct; the checks below see it.
+	if (scan.sameAnchor && !limits?.sameAnchorRewritten) return SAME_ANCHOR_ANALYSIS;
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -2579,6 +2752,16 @@ export function createCrdtAuthority(options = {}) {
 			largeRepeat = { owner: rec, source, bytes: new Uint8Array(bytes) };
 		}
 	}
+	// Once a merge proves an update redundant it stays redundant: CRDT state
+	// only advances. The copies are private, so callers can mutate their input
+	// without changing the cached bytes.
+	/** @param {TopicRecord} rec @param {string} source @param {Uint8Array} u8 */
+	function isKnownDuplicate(rec, source, u8) {
+		return u8.length <= MAX_CACHED_NOOP_BYTES
+			? rec.lastNoop !== null && sameBytes(rec.lastNoop, u8)
+			: largeRepeat?.owner === rec && largeRepeat.source === source &&
+				largeRepeat.bytes.length === u8.length && Buffer.compare(largeRepeat.bytes, u8) === 0;
+	}
 
 	/**
 	 * Compute and record exact encoded + pending bytes for `rec.doc`, tightening
@@ -2973,17 +3156,25 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load must return bytes (Uint8Array or number[]) or null'
 						);
 					}
-					const bytes = norm.bytes;
+					let bytes = norm.bytes;
 					if (bytes.length === 0) {
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
-					const loadAnalysis = analyzeUpdate(bytes, rec.doc, rec, {
-						knownRoots: rec.knownRootTypes,
-						maxRootTypes
-					});
+					const loadLimits = { knownRoots: rec.knownRootTypes, maxRootTypes, sameAnchorRewritten: false };
+					let loadAnalysis = analyzeUpdate(bytes, rec.doc, rec, loadLimits);
+					if (loadAnalysis.sameAnchor) {
+						// A snapshot stored before admission rewrote this shape loads
+						// the way a live update carrying it is admitted.
+						const rewritten = rewriteSameAnchorItems(bytes, rec.doc);
+						if (rewritten !== null) {
+							bytes = rewritten;
+							loadLimits.sameAnchorRewritten = true;
+							loadAnalysis = analyzeUpdate(bytes, rec.doc, rec, loadLimits);
+						}
+					}
 					if (!loadAnalysis.valid) {
 						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
 							throw new CrdtAuthorityError(
@@ -3329,29 +3520,39 @@ export function createCrdtAuthority(options = {}) {
 			}
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
-		const u8 = norm.bytes;
+		let u8 = norm.bytes;
 		if (u8.length === 0) {
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
-		// Once a merge proves an update redundant it stays redundant: CRDT
-		// state only advances. Keep one small copy for repeated relay frames;
-		// callers can mutate their input without changing the cached bytes.
-		if (u8.length <= MAX_CACHED_NOOP_BYTES
-			? rec.lastNoop && sameBytes(rec.lastNoop, u8)
-			: largeRepeat?.owner === rec && largeRepeat.source === source &&
-				largeRepeat.bytes.length === u8.length && Buffer.compare(largeRepeat.bytes, u8) === 0) {
+		if (isKnownDuplicate(rec, source, u8)) {
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
 		// Validate, decode, and classify the full update before touching any doc:
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const analysis = analyzeUpdate(u8, rec.doc, rec, {
+		const limits = {
 			knownRoots: rec.knownRootTypes,
 			maxRootTypes,
 			maxSamePositionInserts: source === 'client' ? maxSamePositionInserts : Infinity,
-			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity
-		});
+			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity,
+			sameAnchorRewritten: false
+		};
+		let analysis = analyzeUpdate(u8, rec.doc, rec, limits);
+		if (analysis.sameAnchor) {
+			// From here on the rewritten frame is the update: it is analyzed,
+			// applied, stored and fanned out, and it keys the duplicate caches.
+			const rewritten = rewriteSameAnchorItems(u8, rec.doc);
+			if (rewritten === null) {
+				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
+			}
+			u8 = rewritten;
+			if (isKnownDuplicate(rec, source, u8)) {
+				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
+			}
+			limits.sameAnchorRewritten = true;
+			analysis = analyzeUpdate(u8, rec.doc, rec, limits);
+		}
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
 				return {

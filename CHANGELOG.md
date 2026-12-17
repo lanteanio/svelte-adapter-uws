@@ -28,11 +28,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the usual denial for a refused request with a reference. Server grants stay
   in place.
 - The CRDT replica authority now refuses crafted Yjs updates that park
-  already-covered clocks, violate YATA anchor ordering, equivocate against
-  pending structs, or would unblock parked structs only on full-state diffs,
-  keeping incremental subscribers aligned with `diff()` snapshots. Over-cap
-  inserts and parked updates are also refused in O(frame) without rebuilding
-  the document on every rejection.
+  already-covered clocks, place an item between anchors that are out of
+  order or skip one of their own anchors, equivocate against pending structs,
+  or would unblock parked structs only on full-state diffs, keeping
+  incremental subscribers aligned with `diff()` snapshots. `Y.UndoManager`
+  can emit an item whose origin and right origin are the same unit, which
+  Yjs places differently live and from stored state. The authority gives
+  such an item the right origin of the item holding that unit, then applies,
+  stores and fans out the rewritten update; it refuses the update only when
+  that unit is in neither the update nor the document. Stored snapshots
+  holding the shape load the same way. Over-cap inserts and parked updates
+  are also refused in O(frame) without rebuilding the document on every
+  rejection.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only

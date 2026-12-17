@@ -792,3 +792,222 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 		}
 	});
 });
+
+/** @param {Uint8Array} update */
+function sameAnchorItems(update) {
+	return Y.decodeUpdate(update).structs.filter((s) =>
+		s instanceof Y.Item && s.origin !== null && s.rightOrigin !== null &&
+		s.origin.client === s.rightOrigin.client && s.origin.clock === s.rightOrigin.clock);
+}
+
+/**
+ * Encode client sections of ContentAny items as one Yjs v1 update. Each entry
+ * of `items` is `{ any, o?, r?, parent? }` with `o` / `r` as `[client, clock]`,
+ * `{ gc: length }` or `{ skip: length }`.
+ * @param {Array<[number, number, any[]]>} sections
+ */
+function anyFrame(sections) {
+	const e = enc.createEncoder();
+	enc.writeVarUint(e, sections.length);
+	for (const [client, clock, items] of sections) {
+		enc.writeVarUint(e, items.length);
+		enc.writeVarUint(e, client);
+		enc.writeVarUint(e, clock);
+		for (const it of items) {
+			if (it.gc || it.skip) {
+				enc.writeUint8(e, it.gc ? 0 : 10);
+				enc.writeVarUint(e, it.gc || it.skip);
+				continue;
+			}
+			enc.writeUint8(e, 8 | (it.o ? 128 : 0) | (it.r ? 64 : 0));
+			if (it.o) { enc.writeVarUint(e, it.o[0]); enc.writeVarUint(e, it.o[1]); }
+			if (it.r) { enc.writeVarUint(e, it.r[0]); enc.writeVarUint(e, it.r[1]); }
+			if (!it.o && !it.r) { enc.writeVarUint(e, 1); enc.writeVarString(e, it.parent ?? 'arr'); }
+			enc.writeVarUint(e, it.any.length);
+			for (const v of it.any) enc.writeAny(e, v);
+		}
+	}
+	enc.writeVarUint(e, 0);
+	return enc.toUint8Array(e);
+}
+
+/** @param {Uint8Array} bytes */
+const toHex = (bytes) => Buffer.from(bytes).toString('hex');
+
+/** @param {Uint8Array} update @param {number} client @param {number} clock */
+function rightOriginOf(update, client, clock) {
+	const st = Y.decodeUpdate(update).structs.find((s) => s.id.client === client && s.id.clock === clock);
+	return st.rightOrigin === null ? null : [st.rightOrigin.client, st.rightOrigin.clock];
+}
+
+/**
+ * Two editors, Y.UndoManager on the second with captureTimeout 0: delete a
+ * nested array, undo the delete, then edit inside the restored array. Every
+ * update either editor emits goes to `deliver` in emission order.
+ * @param {(update: Uint8Array) => void} deliver
+ * @returns {Y.Doc} the editor that holds every edit; the caller destroys it
+ */
+function undoRestoresNestedArray(deliver) {
+	const e0 = new Y.Doc(); e0.clientID = 101;
+	const e2 = new Y.Doc(); e2.clientID = 103;
+	const um2 = new Y.UndoManager([e2.getText('text'), e2.getArray('arr'), e2.getMap('root')], { captureTimeout: 0 });
+	/** @type {Uint8Array[]} */
+	const queue = [];
+	for (const d of [e0, e2]) d.on('update', (u) => queue.push(u));
+	const flush = () => { for (const u of queue.splice(0)) deliver(u); };
+	e2.getArray('arr').insert(0, [new Y.Array()]); flush();
+	e2.getArray('arr').get(0).insert(0, [6]); flush();
+	um2.undo(); flush();
+	um2.redo(); flush();
+	Y.applyUpdate(e0, Y.encodeStateAsUpdate(e2, Y.encodeStateVector(e0))); flush();
+	e0.getArray('arr').get(0).insert(1, [7]); flush();
+	Y.applyUpdate(e2, Y.encodeStateAsUpdate(e0, Y.encodeStateVector(e2))); flush();
+	e2.getArray('arr').delete(0, 1); flush();
+	um2.undo(); flush();
+	Y.applyUpdate(e0, Y.encodeStateAsUpdate(e2, Y.encodeStateVector(e0))); flush();
+	e0.getArray('arr').get(0).insert(0, ['after']); flush();
+	um2.destroy();
+	e2.destroy();
+	return e0;
+}
+
+describe('CRDT authority items whose origin equals their rightOrigin', () => {
+	it('admits Y.UndoManager restoring a deleted nested array and ends equal to the editors', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const sub = new Y.Doc();
+		const codes = [];
+		let shaped = 0;
+		let editor = null;
+		try {
+			editor = undoRestoresNestedArray((u) => {
+				if (sameAnchorItems(u).length > 0) shaped++;
+				const res = auth.admitUpdate('t', u);
+				codes.push(res.applied ? 'applied' : res.code);
+				if (!res.applied) return;
+				expect(sameAnchorItems(res.bytes)).toEqual([]);
+				Y.applyUpdate(sub, res.bytes);
+				const rebuilt = new Y.Doc();
+				Y.applyUpdate(rebuilt, auth.diff('t'));
+				expect(rawView(sub)).toBe(rawView(rebuilt));
+				rebuilt.destroy();
+			});
+			expect(shaped).toBeGreaterThan(0);
+			expect(codes.filter((c) => c !== 'applied' && c !== 'DUPLICATE')).toEqual([]);
+			const authority = new Y.Doc();
+			Y.applyUpdate(authority, auth.diff('t'));
+			expect(authority.store.pendingStructs).toBeNull();
+			expect(authority.getArray('arr').toJSON()).toEqual([['after', 6, 7]]);
+			expect(authority.getArray('arr').toJSON()).toEqual(editor.getArray('arr').toJSON());
+			authority.destroy();
+		} finally {
+			auth.destroy();
+			sub.destroy();
+			editor?.destroy();
+		}
+	});
+
+	it('loads a stored snapshot that holds the shape and places the item after its origin', async () => {
+		// A replica that applied these updates unchanged stores the shape.
+		const stored = new Y.Doc();
+		undoRestoresNestedArray((u) => Y.applyUpdate(stored, u)).destroy();
+		const snapshot = Y.encodeStateAsUpdate(stored);
+		stored.destroy();
+		expect(sameAnchorItems(snapshot).length).toBeGreaterThan(0);
+
+		const auth = createCrdtAuthority({ persist: { load: async () => snapshot } });
+		try {
+			await auth.acquire('t');
+			const loaded = new Y.Doc();
+			Y.applyUpdate(loaded, auth.diff('t'));
+			expect(sameAnchorItems(auth.diff('t'))).toEqual([]);
+			expect(loaded.getArray('arr').toJSON()).toEqual([['after', 6, 7]]);
+			loaded.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('keeps subscribers equal to diff() when the origin is the last unit of a two-unit item', async () => {
+		// Accepted unchanged, frame 4 leaves a live subscriber at [78][hello][s2]
+		// and a replica rebuilt from diff() at [78,s2][hello].
+		const codes = await verifyEquivalenceSequence([
+			'01019901000701036172720000',
+			'01039801000001080103617272027d8e01770273320101036172720200',
+			'01029901010001c79901019901010000',
+			'01029901010a02c49801029801020568656c6c6f00'
+		]);
+		expect(codes).toEqual(['applied', 'applied', 'applied', 'applied']);
+	});
+
+	it('takes the rightOrigin of the holding item from the frame or the document', async () => {
+		const A = 11; const B = 12; const C = 13; const D = 14;
+		const f1 = anyFrame([[A, 0, [{ any: [1] }, { any: [3], o: [A, 0] }]]]);
+		// B:0 sits between A:0 and A:1, and B:1 names B:0 as both anchors.
+		const f2 = anyFrame([[B, 0, [{ any: [2], o: [A, 0], r: [A, 1] }, { any: [9], o: [B, 0], r: [B, 0] }]]]);
+		// The holding item B:0 is integrated by now.
+		const f3 = anyFrame([[C, 0, [{ any: [7], o: [B, 0], r: [B, 0] }]]]);
+		// D:0 anchors inside the two-unit A:2-3 and D:1 holds D:0's unit, itself rewritten.
+		const f4 = anyFrame([[A, 2, [{ any: [4, 5], o: [A, 1] }]]]);
+		const f5 = anyFrame([[D, 0, [{ any: [8], o: [A, 2], r: [A, 2] }, { any: [0], o: [D, 0], r: [D, 0] }]]]);
+		const codes = await verifyEquivalenceSequence([f1, f2, f3, f4, f5].map(toHex));
+		expect(codes).toEqual(['applied', 'applied', 'applied', 'applied', 'applied']);
+
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', f1).applied).toBe(true);
+			const r2 = auth.admitUpdate('t', f2);
+			expect(rightOriginOf(r2.bytes, B, 1)).toEqual([A, 1]);
+			expect(rightOriginOf(r2.bytes, B, 0)).toEqual([A, 1]);
+			const r3 = auth.admitUpdate('t', f3);
+			expect(rightOriginOf(r3.bytes, C, 0)).toEqual([A, 1]);
+			expect(auth.admitUpdate('t', f4).applied).toBe(true);
+			const r5 = auth.admitUpdate('t', f5);
+			expect(rightOriginOf(r5.bytes, D, 0)).toBe(null);
+			expect(rightOriginOf(r5.bytes, D, 1)).toBe(null);
+			// The rewritten frame is what the duplicate check remembers and matches.
+			expect(auth.admitUpdate('t', f5).code).toBe('DUPLICATE');
+			expect(auth.admitUpdate('t', r5.bytes).code).toBe('DUPLICATE');
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('refuses a same-anchor item whose origin unit is in neither the frame nor the document', async () => {
+		const A = 11; const E = 15; const F = 16;
+		const f1 = anyFrame([[A, 0, [{ any: [1] }]]]);
+		const cases = {
+			unknownClient: anyFrame([[E, 0, [{ any: [5], o: [99, 0], r: [99, 0] }]]]),
+			pastTheClock: anyFrame([[E, 0, [{ any: ['E'], o: [A, 4], r: [A, 4] }]]]),
+			skippedUnit: anyFrame([[A, 1, [{ skip: 2 }, { any: [5], o: [A, 2], r: [A, 2] }]]]),
+			originCycle: anyFrame([
+				[F, 0, [{ any: [6], o: [E, 0], r: [E, 0] }]],
+				[E, 0, [{ any: [5], o: [F, 0], r: [F, 0] }]]
+			])
+		};
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', f1).applied).toBe(true);
+			const before = auth.diff('t');
+			for (const frame of Object.values(cases)) {
+				expect(auth.admitUpdate('t', frame).code).toBe('MALFORMED_UPDATE');
+				expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(before))).toBe(0);
+			}
+			// Nothing was parked, so the holder's own frame integrates and the
+			// refused frame is admitted, rewritten, once it is sent again.
+			expect(auth.admitUpdate('t', anyFrame([[A, 1, [{ any: [2, 3, 4, 5], o: [A, 0] }]]])).applied).toBe(true);
+			const resent = auth.admitUpdate('t', cases.pastTheClock);
+			expect(resent.applied).toBe(true);
+			expect(rightOriginOf(resent.bytes, E, 0)).toBe(null);
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.store.pendingStructs).toBeNull();
+			expect(replica.getArray('arr').toJSON()).toEqual([1, 2, 3, 4, 5, 'E']);
+			replica.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+});

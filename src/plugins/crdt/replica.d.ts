@@ -340,6 +340,8 @@ export interface CrdtAuthority {
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), malformed payloads
 	 * (`MALFORMED_UPDATE`), and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
+	 * Fan out `bytes` from an applied result, not the input: an item whose
+	 * origin equals its right origin is rewritten before it is applied.
 	 */
 	admitUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): CrdtApplyResult;
 	/**
