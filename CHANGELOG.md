@@ -357,14 +357,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cursor and Smooth now discard incomplete updates and unexpected trailing
   data without advancing the connection's dictionaries or numeric streams.
   Streamed cursor positions also preserve negative zero.
-
 - Graceful shutdown now waits for static downloads and replies that still
   need to read a request body. Ordinary HTTP responses starting during
   shutdown signal `Connection: close` so clients can reconnect elsewhere.
-
 - Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
   that keeps its socket can still resume playback in place.
-
 - A client that held a flow-control lease no longer stops sending
   subscribes after it reconnects to a server without one. The lease, its
   queue and the degraded signal reset with every new socket.
@@ -399,7 +396,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name in single updates, groups and JSON messages.
 - Presence uses JSON for fields and roster keys containing unpaired
   surrogates, preserving distinct keys and the original text.
-
 - Cell updates and Smooth acknowledgements preserve unpaired surrogates
   in nested text and field names, including in mixed cell batches.
 - A nested Smooth `drain()` skips entities already being processed and
@@ -413,11 +409,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their rings are live and retire them on clear, eviction or collection,
   keeping live topics and cold subscribers aligned with the platform epoch
   across sustained topic churn while rejecting old cursors after replacement.
-
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
-
 - Reading an empty replay topic (`since()`, `read()`, `currentEpoch()`,
   `cachedEpoch()`) keeps a sequence-zero cursor valid even when the read
   happens before server startup or between server runs in the same worker.
@@ -426,7 +420,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generation, including when a wrapper forwards `publish` and its options
   to the built-in platform. Subscribers that joined before or after the
   read can recover missed messages on reconnect.
-
 - Repeated Vite config evaluations in a SvelteKit build now warn once for
   the same set of unrecognized `uws()` options.
 - `createTestServer` warns about misspelled options and hook names. It also
@@ -472,7 +465,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A refused welcome releases the connection permit before application
   hooks run. A throwing close callback no longer strands a client socket.
   Typed metric consumers can use the Smooth source.
-
 - Recovery stops when the socket closes, including in Vite and the test
   server. An upgrade failure after a response starts no longer writes a
   second status. Simulated draining cannot reopen a closed test server.
@@ -481,19 +473,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event names before running a codec.
 - Cluster relays forward complete frames together and preserve queued
   bytes when a sender reuses a Buffer.
-
 - TypeScript accepts async `open`, `message`, `drain` and `close` handlers
   on both the server and `createTestServer`. Existing synchronous callbacks
   keep their return types. Hook scheduling is unchanged.
-
-
 - TLS startup identifies the setting and path for unreadable files, invalid
   PEM data, and mismatched certificates and keys before opening a listener.
 - Public cursor and smooth encoders ignore extra arguments. Their internal
   send buffers stay private to native delivery.
 - The ecosystem upgrade guide links directly to the 0.6 migration instructions
   for extensions and svelte-realtime.
-
 - Coalesced relay refusals now increment the `coalesced` metric series.
   A refused frame does not establish local subscriber delivery.
 - A cluster worker that exits before it can be asked for its metrics keeps
@@ -504,7 +492,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Invalid compression limits and cluster worker counts report bounds and
   types without including the rejected setting.
 - Browser tests build each fixture before starting the server readiness timer.
-
 - Smooth clients wait for sync before sending input, including after a
   reconnect or resync. They keep the newest 256 unsent commands in order.
 - Yarn Plug'n'Play builds resolve tracing providers in the generated server
