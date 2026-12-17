@@ -371,6 +371,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   queue and the degraded signal reset with every new socket.
 - A frozen page releases its connection and cursor worker socket and resumes
   with its subscriptions, replay offsets and remaining retries intact.
+- A page with a cursor canvas can enter the back/forward cache. On
+  `pagehide` the cursor worker closes its socket with code 1000 and keeps
+  its canvas; after `pageshow` it reconnects once the main connection is
+  open. A worker socket still opening after 15 seconds is closed and
+  retried. Unmounting a topic's cursor store or canvas releases the
+  identity capture `move()` holds for it, and `move()` holds at most 64,
+  so moving through many rooms no longer accumulates listeners.
 - Async request results and errors stay on their original socket. A
   disconnect during a queued send preserves the unsent messages in order.
   A direct `sendQueued` error still reaches the caller while nested sends
