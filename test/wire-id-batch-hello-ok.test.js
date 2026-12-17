@@ -666,6 +666,14 @@ describe('in-process testing.js surface: hello-ok, unsubscribe-batch, wire-id-ba
 		await hello(true, 1);
 		peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
 		await until(() => peer.json.some((f) => f.type === 'subscribed'));
+		// A second subscriber keeps the capability, so the binary cohort stays
+		// live and what the first peer receives depends on its own membership.
+		const anchor = await connectRaw(server.wsUrl);
+		openSockets.push(anchor);
+		anchor.ws.send(JSON.stringify({ type: 'hello', caps: [HELLO_OK_CAP, ...caps, codec.capability] }));
+		await until(() => anchor.json.some((f) => f.type === 'hello-ok'));
+		anchor.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+		await until(() => anchor.json.some((f) => f.type === 'subscribed'));
 		const publish = (v) => server.platform.publishWire(topic, 'snap', { v }, codec, { seq: false });
 		publish(1);
 		await hello(false, 2);
@@ -673,8 +681,10 @@ describe('in-process testing.js surface: hello-ok, unsubscribe-batch, wire-id-ba
 		await hello(true, 3);
 		publish(3);
 		await hello(true, 4);
+		await until(() => anchor.binary.length === 3);
 		expect(peer.json.filter((f) => f.event === 'snap').map((f) => f.data.v)).toEqual([2]);
 		expect(peer.binary.map((frame) => parseBinaryFrame(frame).payload[0])).toEqual([1, 3]);
+		expect(anchor.binary.map((frame) => parseBinaryFrame(frame).payload[0])).toEqual([1, 2, 3]);
 	});
 
 	it.each([true, false])('splits large UTF-8 batches without repeating commits, mixed peers %s', async (mixed) => {

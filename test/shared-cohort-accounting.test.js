@@ -390,3 +390,49 @@ describeUWS('the outcome counter counts native calls, not logical publishes', ()
 		}
 	});
 });
+
+describeUWS('a repeated hello moves a live member between cohorts on the built runtime', () => {
+	let server;
+
+	beforeAll(async () => {
+		server = await startRealRuntime({ variant: 'default' });
+	}, 400000);
+
+	afterAll(async () => {
+		await server?.stop();
+	});
+
+	it('serves JSON to a connection whose re-sent hello drops the capability, binary again once it returns', async () => {
+		// A second member keeps the capability, so the binary cohort stays live
+		// and what the first connection receives depends on its own membership.
+		const topic = 'cohort-rehello';
+		const mover = await connectClient(server.wsUrl, [CAP], topic);
+		const anchor = await connectClient(server.wsUrl, [CAP], topic);
+		// One socket's frames are handled in order: the echo coming back means
+		// the hello sent before it has been applied.
+		let syncs = 0;
+		const hello = async (caps) => {
+			const token = 'sync-' + ++syncs;
+			mover.send({ type: 'hello', caps });
+			mover.send({ type: 'echo', payload: token });
+			await until(() => mover.frames.json.some((f) => f.event === 'echo' && f.data === token), 'the hello applied');
+		};
+		const publish = async (n) => {
+			anchor.send({ type: 'shared-publish', topic, n, options: { seq: false } });
+			await until(() => anchor.frames.binary.length >= n, `shared frame ${n} at the member that kept the capability`);
+		};
+		try {
+			await publish(1);
+			await hello([]);
+			await publish(2);
+			await hello([CAP]);
+			await publish(3);
+			await until(() => mover.frames.binary.length + mover.frames.json.filter((f) => f.event === 'snapshot').length >= 3, 'three snapshots at the moving connection');
+			expect(mover.frames.json.filter((f) => f.event === 'snapshot').map((f) => f.data.n)).toEqual([2]);
+			expect(mover.frames.binary).toHaveLength(2);
+		} finally {
+			mover.close();
+			anchor.close();
+		}
+	});
+});
