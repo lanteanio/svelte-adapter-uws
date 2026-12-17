@@ -378,6 +378,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried. Unmounting a topic's cursor store or canvas releases the
   identity capture `move()` holds for it, and `move()` holds at most 64,
   so moving through many rooms no longer accumulates listeners.
+- `maxReconnectAttempts: 0` now also holds when a page returns from the
+  back/forward cache or the browser reports it is online or visible again:
+  the connection fails with `EXHAUSTED` instead of opening a second socket
+  on the same URL. These events no longer reset a finite retry count either.
 - Async request results and errors stay on their original socket. A
   disconnect during a queued send preserves the unsent messages in order.
   A direct `sendQueued` error still reaches the caller while nested sends
