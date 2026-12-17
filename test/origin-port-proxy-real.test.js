@@ -35,6 +35,16 @@ import { hasUWS, rawUpgrade, startRealRuntime } from './helpers/real-runtime.js'
 		expect((await postAuth(headers)).status).toBe(403);
 	});
 
+	it.each([['scheme %68ttps', '%68ttps', '443'], ['port 65536', 'https', '65536']])('refuses forwarded %s on every lane', async (_, scheme, port) => {
+		const headers = { 'x-forwarded-host': 'example.com', 'x-forwarded-proto': scheme,
+			'x-forwarded-port': port, origin: 'https://example.com' };
+		expect((await rawUpgrade(server.port, headers)).status).toBe('403');
+		expect((await postAuth(headers)).status).toBe(403);
+		const page = await fetch(server.httpUrl + '/', { headers });
+		expect(page.status).toBe(400);
+		await page.text();
+	});
+
 	it.each([
 		['HTTPS', 'example.com', '443'], ['hTtP', 'example.com', '80'],
 		['http', 'example.com', '000'], ['https', '[::1]', '00065535'],

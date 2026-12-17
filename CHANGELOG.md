@@ -80,8 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   navigation and same-origin requests.
 - [Forwarded protocols and ports](./docs/http.md#forward-the-public-origin)
   accept literal `http` or `https` in any case and decimal ports from 0 to
-  65535. Hexadecimal IPv4-mapped proxy ranges require a prefix of 96 to
-  128. Dotted IPv4-mapped addresses still accept IPv4 prefixes.
+  65535. A percent-encoded scheme such as `%68ttps` now answers 400 on SSR
+  requests, as the WebSocket origin check already refused it. Hexadecimal
+  IPv4-mapped proxy ranges require a prefix of 96 to 128 and refuse startup
+  otherwise. Dotted IPv4-mapped addresses still accept IPv4 prefixes.
 
 - Connections using flow control retain the grant count on the server.
   The queue and deadline live only on the client. Built-in capability names
