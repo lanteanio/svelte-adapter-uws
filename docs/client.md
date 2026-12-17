@@ -535,13 +535,17 @@ socket reporting open indefinitely. The client advertises `liveness:1`.
    sends `{"type":"liveness"}`. The server echoes it.
 2. With no incoming frame within 15 seconds, the client drops the socket
    without waiting for a close handshake and reconnects with resume.
-3. A late timer, such as in a throttled tab, triggers another probe.
+3. A late timer, such as in a throttled tab, triggers one more probe.
+   If a later check still finds no incoming frame after 15 seconds of
+   awake time since that probe, the socket is dropped. Time the device
+   spent asleep does not count.
    A probe queued behind other sends gets more time as the queue drains,
    and at most three additional intervals without progress.
 
 Without confirmation, the client checks every 30 seconds and drops a
 socket after more than 150 seconds of silence (2.5 times the server's
-default idle timeout).
+default idle timeout). When the browser throttles the check, the socket
+gets one more check, at least 15 seconds of awake time later.
 
 <a id="origin-validation"></a>
 
