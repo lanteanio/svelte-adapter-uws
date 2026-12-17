@@ -4157,16 +4157,20 @@ export interface Platform {
 	 *
 	 * @example
 	 * ```js
+	 * import { threadId } from 'node:worker_threads';
+	 *
 	 * // Safe only for { seq: false } publishes forwarded from onCommit:
 	 * platform.publish(topic, event, data, {
 	 *   seq: false,
 	 *   onCommit({ relayed }) {
-	 *     if (relayed) bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 *     bus.publish(channel, JSON.stringify({ origin: platform.processId, thread: threadId, relayed, topic, event, data }));
 	 *   }
 	 * });
 	 * bus.on('message', (raw) => {
 	 *   const msg = JSON.parse(raw);
-	 *   if (msg.origin === platform.processId) return; // already relayed here
+	 *   // Skip our own publish, and one the built-in relay already brought here.
+	 *   // `relayed` is false with one worker or a refused relay.
+	 *   if (msg.origin === platform.processId && (msg.thread === threadId || msg.relayed)) return;
 	 *   platform.deliverReceived(msg.topic, msg.event, msg.data, { seq: false });
 	 * });
 	 * ```
