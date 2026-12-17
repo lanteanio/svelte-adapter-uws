@@ -332,6 +332,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through to Vite without a URL parsing exception.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.
+- A throttled topic keeps its cadence after a trailing publish throws, and
+  `flush()` sends the remaining topics before it rethrows the first error.
+  Cancelling a topic from inside its own publish leaves no cooldown timer.
+- After `lock.clear()`, a holder that started before the clear no longer
+  releases the key held by a later caller, so callers that arrive afterwards
+  still wait their turn. A waiter that times out leaves the queue at once and
+  frees its place under `maxWaitersPerKey`.
 - Read-only CRDT mounts now discard unaccepted edits after a complete sync.
   Existing map, array and text observers see the corrected server state.
 - Cursor and Smooth now discard incomplete updates and unexpected trailing

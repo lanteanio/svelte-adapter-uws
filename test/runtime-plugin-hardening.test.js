@@ -210,38 +210,66 @@ describe('runtime and plugin hardening', () => {
 	});
 
 	describe('throttle trailing tick throw and re-entrant cancel safety', () => {
-		it('survives throwing trailing publish and leaves no cooldown timer after re-entrant cancel', async () => {
-			const calls = [];
-			let shouldCancel = false;
-			const lim = throttle(40);
-			const platform = {
-				publish(_topic, _event, data) {
-					calls.push(data);
-					if (data === 'boom') throw new Error('bad payload');
-					if (shouldCancel) {
-						shouldCancel = false;
+		// Fake timers: a late first tick restarts the cooldown from the real send,
+		// so wall-clock waits fail whenever the event loop stalls.
+		it('survives throwing trailing publish and leaves no cooldown timer after re-entrant cancel', () => {
+			vi.useFakeTimers();
+			try {
+				const calls = [];
+				let shouldCancel = false;
+				const lim = throttle(40);
+				const platform = {
+					publish(_topic, _event, data) {
+						calls.push(data);
+						if (data === 'boom') throw new Error('bad payload');
+						if (shouldCancel) {
+							shouldCancel = false;
+							lim.cancel('t');
+						}
+					}
+				};
+				lim.publish(platform, 't', 'e', 'lead');
+				lim.publish(platform, 't', 'e', 'boom');
+				vi.advanceTimersByTime(110);
+				expect(calls).toEqual(['lead', 'boom']);
+				expect(vi.getTimerCount()).toBe(0);
+
+				// Subsequent publish after trailing failure still works cleanly.
+				lim.publish(platform, 't', 'e', 'after');
+				shouldCancel = true;
+				lim.publish(platform, 't', 'e', 'cancel-me');
+				// The trailing 'cancel-me' tick re-entrantly cancels 't' and must not re-arm it.
+				vi.advanceTimersByTime(60);
+				expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me']);
+				expect(vi.getTimerCount()).toBe(0);
+
+				lim.publish(platform, 't', 'e', 'immediate-leading');
+				expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me', 'immediate-leading']);
+				lim.cancel();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('arms no cooldown when the leading publish cancels its own topic', () => {
+			vi.useFakeTimers();
+			try {
+				const calls = [];
+				const lim = throttle(40);
+				const platform = {
+					publish(_topic, _event, data) {
+						calls.push(data);
 						lim.cancel('t');
 					}
-				}
-			};
-			lim.publish(platform, 't', 'e', 'lead');
-			lim.publish(platform, 't', 'e', 'boom');
-			await new Promise((r) => setTimeout(r, 110));
-			expect(calls).toEqual(['lead', 'boom']);
-
-			// Subsequent publish after trailing failure still works cleanly.
-			lim.publish(platform, 't', 'e', 'after');
-			shouldCancel = true;
-			lim.publish(platform, 't', 'e', 'cancel-me');
-			// Wait for the trailing 'cancel-me' tick (40ms) to fire and re-entrantly cancel('t').
-			await new Promise((r) => setTimeout(r, 60));
-			expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me']);
-
-			// If re-entrant cancel('t') leaked a cooldown timer on the cancelled state,
-			// publishing immediately here would defer instead of firing on the leading edge.
-			lim.publish(platform, 't', 'e', 'immediate-leading');
-			expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me', 'immediate-leading']);
-			lim.cancel();
+				};
+				lim.publish(platform, 't', 'e', 1);
+				expect(vi.getTimerCount()).toBe(0);
+				lim.publish(platform, 't', 'e', 2);
+				expect(calls).toEqual([1, 2]);
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('flushAll publishes remaining topics when one throws and rethrows first error', () => {
