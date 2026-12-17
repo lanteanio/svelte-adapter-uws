@@ -284,8 +284,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     followers never run. An identical repeated `Content-Length` is still served
     on non-reading lanes.
   - **HTTP/1.0 and oversized headers**: HTTP/1.0 requests now return `400`
-    instead of `505`, and header blocks over 4 KiB, over 100 headers, or with
-    an empty header name return `400` instead of `431`. Operators alerting on
+    instead of `505`, and header blocks over 4 KiB or over 100 headers return
+    `400` instead of `431`. A header line with an empty name, which next.99
+    served, now returns `400` as well. Operators alerting on
     `505` (such as nginx before 1.29.7 with its default `proxy_http_version 1.0`,
     or HAProxy's default `option httpchk`) should watch for `400`.
   - **Raw target bytes and `OPTIONS *`**: raw target bytes outside visible

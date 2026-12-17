@@ -178,8 +178,9 @@ body drain) at two points:
   prerendered pages, probes, the holding page, and deployments using `ORIGIN` or
   `HOST_HEADER`); `Transfer-Encoding` alongside `Content-Length` (including an empty
   `Transfer-Encoding`); any request line other than `HTTP/1.1` (returning `400`
-  instead of `505`); header blocks exceeding 4 KiB, more than 100 headers, or an
-  empty header name (returning `400` instead of `431`); and raw target bytes outside
+  instead of `505`); header blocks exceeding 4 KiB or more than 100 headers
+  (returning `400` instead of `431`); a header line with an empty name (served by
+  uWebSockets.js 20.69); and raw target bytes outside
   visible ASCII (`0x21`-`0x7E`). Because no adapter handler runs, these refusals are
   not counted in metrics, traces, or `WS_DEBUG` logs.
 - **After the route handler returns**:
