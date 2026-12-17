@@ -11,6 +11,7 @@ import { collectRequestHeaders } from './request-headers.js';
 
 const DEFAULT_MAX_DEFERRED = 1024;
 
+/** @param {import('uWebSockets.js').WebSocket<any>} ws */
 function closeSilentConnection(ws) {
 	try { ws.end(1008, 'First message timeout'); }
 	catch {
