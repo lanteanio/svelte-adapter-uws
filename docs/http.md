@@ -120,7 +120,7 @@ HOST=127.0.0.1 ORIGIN=https://example.com ADDRESS_HEADER=x-forwarded-for TRUSTED
 
 `TRUSTED_PROXIES` is the address the proxy connects from, so for a proxy in its own container set it to that container's address or network. Without `ADDRESS_HEADER`, every visitor shares the proxy's address and shares one WebSocket upgrade rate-limit bucket.
 
-Use `HOST_HEADER` only when one app serves several public host names. The proxy must refuse every other host name (for nginx, add a `default_server` block that returns `444` and pass `proxy_set_header X-Forwarded-Host $host;` on allowed locations):
+Use `HOST_HEADER` only when one app serves several public host names. The proxy must refuse every other host name and set the forwarded host and scheme itself. For nginx, add a `default_server` block that returns `444`, and pass `proxy_set_header X-Forwarded-Host $host;` and `proxy_set_header X-Forwarded-Proto $scheme;` in each allowed location (see the [proxy guide](./proxies.md#nginx)):
 
 ```bash
 HOST=127.0.0.1 PROTOCOL_HEADER=x-forwarded-proto HOST_HEADER=x-forwarded-host ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build

@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeping incremental subscribers aligned with `diff()` snapshots. Over-cap
   inserts and parked updates are also refused in O(frame) without rebuilding
   the document on every rejection.
+- The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
+  and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
+  the host name behind an nginx that answers every name, and an `ORIGIN`-only
+  line made all visitors share one upgrade rate limit. Keep `HOST_HEADER` for
+  apps with several host names, behind a proxy that refuses every other name;
+  the [proxy guide](./docs/proxies.md#nginx) shows how. The upgrade rate-limit
+  warning now names `TRUSTED_PROXIES` next to `ADDRESS_HEADER`.
 
 ### Added
 

@@ -13,8 +13,8 @@ CLUSTER_WORKERS=auto node build
 # Fixed number of workers
 CLUSTER_WORKERS=4 node build
 
-# Combined with other options
-CLUSTER_WORKERS=auto PORT=8080 ORIGIN=https://example.com node build
+# Combined with other options, behind a TLS proxy on the same machine
+CLUSTER_WORKERS=auto HOST=127.0.0.1 PORT=8080 ORIGIN=https://example.com ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 node build
 ```
 
 If a worker crashes, it is automatically restarted with exponential backoff (100ms initial, doubling up to 5s, max 50 attempts before the primary exits). On `SIGTERM`/`SIGINT`, the primary tells all workers to drain in-flight requests and shut down gracefully.
