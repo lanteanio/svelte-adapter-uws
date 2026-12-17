@@ -268,6 +268,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Vite plugin builds tracing, waiting room and primary initialization
   modules with the server. Without the plugin, builds explain how to add
   it if esbuild is unavailable.
+- `vite` is an optional peer dependency (5 to 8), which the types in
+  `svelte-adapter-uws/vite` need under strict pnpm and Yarn Plug'n'Play.
+  Without the Vite plugin, a build that bundles server modules loads
+  `esbuild` and `vite` from the application when the adapter cannot reach
+  them, and falls back to `process.env` for the environment when the
+  application has no `vite`.
 - Installing the adapter no longer runs a native check or requires pnpm
   build script approval. Client-only projects and builds that select another
   adapter need no opt-out. The adapter and generated server report missing

@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { rollup } from 'rollup';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
-import { serverBundleResolver } from '../src/build-resolve.js';
+import { resolveHostModule, serverBundleResolver } from '../src/build-resolve.js';
 
 const dirs = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -514,5 +514,33 @@ describe('installed dependency closure', () => {
 		}).map(([, name]) => name);
 		expect([...new Set(dependents)]).toEqual(['@sveltejs/vite-plugin-svelte']);
 		expect([...installedClosure(lock.packages, { without: ['@sveltejs/vite-plugin-svelte'] }).values()]).not.toContain('deepmerge');
+	});
+});
+
+// Build tools the adapter does not depend on: found in its own graph, else in
+// the application root, as with a strict pnpm or Plug'n'Play install.
+describe('build tool resolution from the application', () => {
+	const app = () => tree({
+		'package.json': { name: 'app', type: 'module' },
+		'node_modules/app-only-tool/package.json': { name: 'app-only-tool', type: 'module', exports: './index.js' },
+		'node_modules/app-only-tool/index.js': "export const loadEnv = () => ({ FROM: 'app' });\n",
+		'node_modules/broken-tool/package.json': { name: 'broken-tool', type: 'module', exports: './index.js' },
+		'node_modules/broken-tool/index.js': "import 'broken-tool-dependency';\nexport const x = 1;\n",
+		'node_modules/app-only-tool-plugin/package.json': { name: 'app-only-tool-plugin', type: 'module', exports: './index.js' },
+		'node_modules/app-only-tool-plugin/index.js': "import 'app-only-tool-plugin-missing';\n"
+	});
+
+	it('prefers the adapter graph and falls back to the application root', async () => {
+		const root = app();
+		expect(typeof (await resolveHostModule('rollup', root)).rollup).toBe('function');
+		expect((await resolveHostModule('app-only-tool', root)).loadEnv()).toEqual({ FROM: 'app' });
+	});
+
+	it('resolves to null only when the package itself is missing', async () => {
+		const root = app();
+		expect(await resolveHostModule('absent-build-tool', root)).toBeNull();
+		await expect(resolveHostModule('broken-tool', root)).rejects.toThrow('broken-tool-dependency');
+		// A missing package whose name only starts with the specifier is not the specifier.
+		await expect(resolveHostModule('app-only-tool-plugin', root)).rejects.toThrow('app-only-tool-plugin-missing');
 	});
 });

@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, realpathSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 import { randomUuid } from './runtime/runtime.js';
 import { rollup } from 'rollup';
@@ -22,7 +21,7 @@ import {
 import { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys } from './websocket-option-keys.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
-import { serverBundleResolver } from './build-resolve.js';
+import { resolveHostModule, serverBundleResolver } from './build-resolve.js';
 import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './module-option.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
@@ -933,38 +932,6 @@ export default function (opts = {}) {
 			// correctly. The shared config is built once on first use.
 			/** @type {{ esbuild: any, aliasMap: Record<string,string>, publicPrefix: string, allEnv: Record<string,string>, version: string } | null} */
 			let esbuildCtx = null;
-			/**
-			 * Resolve a build-time host module (`esbuild` or `vite`) from the adapter
-			 * graph first, then from the consumer project root so strict pnpm / Yarn
-			 * PnP installs without hoisted devDependencies still resolve it cleanly.
-			 * @param {string} specifier
-			 * @param {string} rootDir
-			 */
-			async function resolveHostModule(specifier, rootDir) {
-				const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-				const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
-				const matchesSpecifier = (err) => {
-					const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
-						|| err?.code === 'MODULE_NOT_FOUND'
-						|| err?.pnpCode === 'UNDECLARED_DEPENDENCY';
-					return missing && typeof err?.message === 'string' && missingTarget.test(err.message);
-				};
-				try {
-					return await import(specifier);
-				} catch (error) {
-					if (!matchesSpecifier(error)) throw error;
-					let resolved;
-					try {
-						const hostRequire = createRequire(path.join(rootDir, 'package.json'));
-						resolved = hostRequire.resolve(specifier);
-					} catch (fallbackError) {
-						if (!matchesSpecifier(fallbackError)) throw fallbackError;
-						return null;
-					}
-					return await import(pathToFileURL(resolved).href);
-				}
-			}
-
 			/**
 			 * @param {string} entry - path to the user module to bundle
 			 * @param {string} outfile - destination in the build temp dir

@@ -1,5 +1,5 @@
 import { readFileSync, realpath as realpathCallback, statSync } from 'node:fs';
-import { isBuiltin } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -487,4 +487,40 @@ export function serverBundleResolver() {
 			}
 		}
 	};
+}
+
+/**
+ * Import a build tool (`esbuild`, `vite`) the adapter does not depend on.
+ * Tries the adapter's own module graph first, then the application root, so
+ * strict pnpm and Yarn Plug'n'Play installs that do not hoist the
+ * application's packages still find it. Resolves to null when neither has the
+ * package. Any other failure, including a missing dependency of the package
+ * itself, is rethrown.
+ * @param {string} specifier
+ * @param {string} rootDir
+ * @returns {Promise<any>}
+ */
+export async function resolveHostModule(specifier, rootDir) {
+	const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
+	/** @param {any} err */
+	const matchesSpecifier = (err) => {
+		const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
+			|| err?.code === 'MODULE_NOT_FOUND'
+			|| err?.pnpCode === 'UNDECLARED_DEPENDENCY';
+		return missing && typeof err?.message === 'string' && missingTarget.test(err.message);
+	};
+	try {
+		return await import(specifier);
+	} catch (error) {
+		if (!matchesSpecifier(error)) throw error;
+		let resolved;
+		try {
+			resolved = createRequire(path.join(rootDir, 'package.json')).resolve(specifier);
+		} catch (fallbackError) {
+			if (!matchesSpecifier(fallbackError)) throw fallbackError;
+			return null;
+		}
+		return await import(pathToFileURL(resolved).href);
+	}
 }

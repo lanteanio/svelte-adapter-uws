@@ -401,20 +401,18 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 		});
 	});
 
-	describe('packaging peerDependencies and guarded host resolution', () => {
-		it('declares optional vite peerDependency for src/vite.d.ts and guards vite dynamic import without masking transitive errors', () => {
+	describe('packaging peerDependencies', () => {
+		it('declares vite as an optional peer for src/vite.d.ts', () => {
 			const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 			expect(pkg.peerDependencies.vite).toBe('^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0');
 			expect(pkg.peerDependenciesMeta.vite).toEqual({ optional: true });
+		});
 
+		it('loads vite and esbuild only through the application fallback', () => {
 			const indexSrc = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-			expect(indexSrc).not.toMatch(/await import\('vite'\)/);
+			expect(indexSrc).not.toMatch(/import\(\s*['"](?:vite|esbuild)['"]\s*\)|from\s+['"](?:vite|esbuild)['"]/);
 			expect(indexSrc).toContain("resolveHostModule('vite'");
-			// Ensure hostRequire.resolve fallback does not swallow import() errors from resolved modules.
-			const fnMatch = indexSrc.match(/async function resolveHostModule[\s\S]*?\n\t\t\t\}/);
-			expect(fnMatch).toBeTruthy();
-			expect(fnMatch[0]).toContain('Cannot find (?:package|module)');
-			expect(fnMatch[0]).toMatch(/return null;\s*\}\s*return await import\(pathToFileURL\(resolved\)\.href\);/);
+			expect(indexSrc).toContain("resolveHostModule('esbuild'");
 		});
 	});
 
