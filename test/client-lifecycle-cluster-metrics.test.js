@@ -353,6 +353,8 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			expect(degraded.at(-1)).toBe(false);
 
 			s2.openWithWelcome();
+			// What a server without flow control answers to the hello: no lease.
+			s2.receive({ type: 'hello-ok', t: Date.now(), unsubscribeBatch: true });
 			const u2 = conn.on('topic-b').subscribe(() => {});
 			await Promise.resolve();
 			const sentFrames = s2.sent.map((x) => JSON.parse(x));

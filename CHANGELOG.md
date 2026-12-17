@@ -337,6 +337,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth rebuilds the remote roster when a hidden tab reconnects. A tab
   that keeps its socket can still resume playback in place.
 
+- A client that held a flow-control lease no longer stops sending
+  subscribes after it reconnects to a server without one. The lease, its
+  queue and the degraded signal reset with every new socket.
 - A frozen page releases its connection and cursor worker socket and resumes
   with its subscriptions, replay offsets and remaining retries intact.
 - Async request results and errors stay on their original socket. A
