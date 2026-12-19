@@ -502,7 +502,7 @@ export function serverBundleResolver() {
  */
 export async function resolveHostModule(specifier, rootDir) {
 	const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
+	const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}(?![\\w@/.-]))`);
 	/** @param {any} err */
 	const matchesSpecifier = (err) => {
 		const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
@@ -521,6 +521,9 @@ export async function resolveHostModule(specifier, rootDir) {
 			if (!matchesSpecifier(fallbackError)) throw fallbackError;
 			return null;
 		}
-		return await import(pathToFileURL(resolved).href);
+		const mod = await import(pathToFileURL(resolved).href);
+		// This fallback resolves as require() does. Vite 5 answers with its CommonJS
+		// entry, and Node finds most of its functions on the default export only.
+		return mod.default && typeof mod.default === 'object' ? { ...mod.default, ...mod } : mod;
 	}
 }

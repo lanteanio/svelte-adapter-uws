@@ -4,7 +4,7 @@
 // case asserts is the value the deployed server would compute.
 
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -526,9 +526,27 @@ describe('build tool resolution from the application', () => {
 		'node_modules/app-only-tool/index.js': "export const loadEnv = () => ({ FROM: 'app' });\n",
 		'node_modules/broken-tool/package.json': { name: 'broken-tool', type: 'module', exports: './index.js' },
 		'node_modules/broken-tool/index.js': "import 'broken-tool-dependency';\nexport const x = 1;\n",
-		'node_modules/app-only-tool-plugin/package.json': { name: 'app-only-tool-plugin', type: 'module', exports: './index.js' },
-		'node_modules/app-only-tool-plugin/index.js': "import 'app-only-tool-plugin-missing';\n"
+		// Vite 5's shape: functions copied onto module.exports, which Node cannot list by name.
+		'node_modules/cjs-tool/package.json': { name: 'cjs-tool', type: 'module', exports: { import: './index.js', require: './index.cjs' } },
+		'node_modules/cjs-tool/index.js': 'export const loadEnv = () => null;\n',
+		'node_modules/cjs-tool/index.cjs': "Object.assign(module.exports, { loadEnv: () => ({ FROM: 'cjs' }) });\n"
 	});
+
+	// Vitest lists every CommonJS export by name and Node does not, so these
+	// cases ask a copy of the resolver, whose own graph holds `files`, in plain Node.
+	function answerInNode(specifier, root, files = {}) {
+		const adapter = tree({
+			'package.json': { name: 'adapter', type: 'module' },
+			'node_modules/@rollup/pluginutils/package.json': { name: '@rollup/pluginutils', type: 'module', exports: './index.js' },
+			'node_modules/@rollup/pluginutils/index.js': 'export const createFilter = () => () => true;\n',
+			'ask.js': "import { resolveHostModule } from './build-resolve.js';\n" +
+				'const [specifier, root] = process.argv.slice(2);\n' +
+				"console.log(await resolveHostModule(specifier, root).then((tool) => 'loaded from ' + tool.loadEnv().FROM, (error) => 'rejected: ' + error.message));\n",
+			...files
+		});
+		copyFileSync(new URL('../src/build-resolve.js', import.meta.url), path.join(adapter, 'build-resolve.js'));
+		return execFileSync(process.execPath, [path.join(adapter, 'ask.js'), specifier, root], { encoding: 'utf8' });
+	}
 
 	it('prefers the adapter graph and falls back to the application root', async () => {
 		const root = app();
@@ -540,7 +558,22 @@ describe('build tool resolution from the application', () => {
 		const root = app();
 		expect(await resolveHostModule('absent-build-tool', root)).toBeNull();
 		await expect(resolveHostModule('broken-tool', root)).rejects.toThrow('broken-tool-dependency');
-		// A missing package whose name only starts with the specifier is not the specifier.
-		await expect(resolveHostModule('app-only-tool-plugin', root)).rejects.toThrow('app-only-tool-plugin-missing');
 	});
+
+	it('finds the functions of a tool whose application copy loads as CommonJS', () => {
+		expect(answerInNode('cjs-tool', app())).toContain('loaded from cjs');
+	}, 20000);
+
+	// The application has a working copy, which must not hide the broken one. The
+	// missing package's name only starts with the tool's.
+	it.each([
+		['Node', "import 'app-only-tool-helper';\n"],
+		["Plug'n'Play", "throw Object.assign(new Error(\"app-only-tool tried to access app-only-tool-helper, but it isn't declared\"), { code: 'MODULE_NOT_FOUND', pnpCode: 'UNDECLARED_DEPENDENCY' });\n"]
+	])('rethrows a missing dependency of a tool in the adapter graph, as %s reports it', (_, source) => {
+		const answer = answerInNode('app-only-tool', app(), {
+			'node_modules/app-only-tool/package.json': { name: 'app-only-tool', type: 'module', exports: './index.js' },
+			'node_modules/app-only-tool/index.js': source
+		});
+		expect(answer).toMatch(/^rejected: .*app-only-tool-helper/);
+	}, 20000);
 });
