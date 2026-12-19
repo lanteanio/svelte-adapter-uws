@@ -253,10 +253,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RECONNECT_DISPERSAL_MS` falls back to 5000. The values mean what they
   meant before.
 - A response body handed over in several ready chunks is sent complete, with
-  `Content-Length` and compression, up to 1 MiB. It used to stream
-  uncompressed after the second chunk for requests with credentials and for
-  methods other than GET. Bodies that wait for a chunk and event streams
-  still start at once.
+  `Content-Length` and under the usual compression rules, up to 1 MiB. It
+  used to stream uncompressed after the second chunk for requests with
+  credentials and for methods other than GET. Requests with credentials stay
+  uncompressed unless `compressCredentialedResponses` is on. Bodies that wait
+  for a chunk and event streams still start at once.
+- With `precompress`, the build also writes zstd (`.zst`) files beside the
+  Brotli and gzip ones. Static files, rendered pages and API responses answer
+  `Content-Encoding: zstd` to clients that accept it. This needs Node 22.15
+  or 24; older versions keep Brotli and gzip.
+- Static files over 4 MiB, and files beyond 64 MiB in total per worker, are
+  read from disk on each request instead of being held in memory. Keep the
+  build directory in place while the server runs.
+- With WebSocket compression on, text frames under 256 bytes and binary
+  frames under 512 bytes are sent uncompressed, also with `compress: true`.
 - Cursor and Smooth write short sequences of packed numbers without
   allocating a temporary byte view.
 - Smooth reuses numeric stream lookups for consecutive updates in the
@@ -680,6 +690,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back/forward cache or the browser reports it is online or visible again:
   the connection fails with `EXHAUSTED` instead of opening a second socket
   on the same URL. These events no longer reset a finite retry count either.
+- In Firefox a link to a file download closes the page's WebSocket. The
+  client now reconnects within 250 ms if the page stays open, where it used
+  to wait for its ordinary retry delay.
 - Async request results and errors stay on their original socket. A
   disconnect during a queued send preserves the unsent messages in order.
   A direct `sendQueued` error still reaches the caller while nested sends
@@ -700,8 +713,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   even for very large offsets. Multiple, malformed and unsatisfiable ranges
   still return the full file for immutable assets.
 - A download of a static file resumes with the `ETag` it was served with. The
-  uncompressed file now has a strong `ETag` instead of a weak one. Browsers
-  that cached the earlier tag still revalidate with `304`.
+  uncompressed file now has a strong `ETag` instead of a weak one.
 - A custom codec with a `schemaVersion` above 127 no longer drops the zero
   sequence from frames to clients that expect one. The client still receives
   the low seven bits, and the adapter now [reports](./docs/errors.md#adapter-err-wire-schema-version)

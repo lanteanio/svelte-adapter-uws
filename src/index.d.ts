@@ -4158,8 +4158,8 @@ export interface Platform {
 	 * It is not a secret and is safe to put on the wire. The intended use is an
 	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
 	 * relay reach this process's workers: stamp outgoing messages with it and
-	 * drop incoming ones that carry this process's id, which the relay already
-	 * delivered.
+	 * drop the incoming ones that carry this process's id and that the relay
+	 * already delivered.
 	 *
 	 * In a multi-worker runtime, stamping `platform.processId` to drop local
 	 * echoes is safe only for `{ seq: false }` (or `null`) publishes. Ordered

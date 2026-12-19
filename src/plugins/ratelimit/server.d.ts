@@ -84,9 +84,9 @@ export interface RateLimitOptions<UserData = unknown> {
 
 	/**
 	 * Hard cap on retained buckets. When the map crosses this size on a
-	 * new insert, one entry is evicted to make room. The lazy expired-entry
-	 * sweep at 1000+ entries still runs first; the hard cap protects against
-	 * sustained DDoS where every entry is unexpired.
+	 * new insert, one entry is evicted to make room. Above 1,000 buckets
+	 * a sweep of expired entries runs first, at most once per second; the hard
+	 * cap protects against sustained DDoS where every entry is unexpired.
 	 *
 	 * The victim is the least active entry of a sample, where activity is the
 	 * allowance drawn across the current window and the one before it - so a
