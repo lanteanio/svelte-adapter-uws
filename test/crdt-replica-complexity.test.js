@@ -12,6 +12,7 @@ const counters = vi.hoisted(() => ({
 	countingEnabled: false,
 	listSteps: 0,
 	countingListSteps: false,
+	rangeReads: 0,
 	/** @type {WeakRef<object>[] | null} */
 	docRefs: null
 }));
@@ -33,6 +34,19 @@ vi.mock('yjs', async (importOriginal) => {
 			}
 		});
 	}
+	// The same for the length of a delete range, whose class Yjs keeps to itself.
+	const range = actual.decodeUpdate(new Uint8Array([0, 1, 5, 1, 0, 1])).ds.clients.get(5)[0];
+	const length = Symbol('len');
+	Object.defineProperty(Object.getPrototypeOf(range), 'len', {
+		configurable: true,
+		get() {
+			counters.rangeReads++;
+			return this[length];
+		},
+		set(value) {
+			this[length] = value;
+		}
+	});
 	class CountingDoc extends actual.Doc {
 		constructor(opts) {
 			super(opts);
@@ -520,4 +534,74 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		// The anchor check and the conflict window each cross the gap once.
 		expect(large - small).toBeLessThanOrEqual(2 * 2000);
 	});
-});
+
+	it('climbs from a container to the root once per update, not once per item', async () => {
+		const depth = 400;
+		const editor = new Y.Doc();
+		editor.clientID = 1;
+		let innermost = editor.getArray('a');
+		for (let i = 0; i < depth; i++) {
+			innermost.insert(0, [new Y.Array()]);
+			innermost = innermost.get(0);
+		}
+		const auth = createCrdtAuthority({ persist: { load: () => Y.encodeStateAsUpdate(editor) } });
+		await auth.acquire('t');
+		const before = Y.encodeStateVector(editor);
+		for (let i = 0; i < depth; i++) innermost.insert(i, [new Uint8Array([i & 255])]);
+		const update = Y.encodeStateAsUpdate(editor, before);
+		// Then one item into each container, the innermost first.
+		const beforeEach = Y.encodeStateVector(editor);
+		const containers = [];
+		for (let t = editor.getArray('a').get(0); t !== innermost; t = t.get(0)) containers.unshift(t);
+		for (const t of containers) t.insert(1, [new Uint8Array([0])]);
+		const spread = Y.encodeStateAsUpdate(editor, beforeEach);
+		const deleted = vi.spyOn(Y.Item.prototype, 'deleted', 'get');
+		try {
+			expect(auth.admitUpdate('t', update).applied).toBe(true);
+			expect(deleted.mock.calls.length).toBeLessThan(20 * depth);
+			deleted.mockClear();
+			expect(auth.admitUpdate('t', spread).applied).toBe(true);
+			expect(deleted.mock.calls.length).toBeLessThan(20 * depth);
+		} finally {
+			deleted.mockRestore();
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+	it('reads the delete ranges a map value needs, not the whole delete set', async () => {
+		const OWNER = 5;
+		const VALUES = 100;
+		/** @param {number} ranges */
+		async function readsPerFrame(ranges) {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const source = new Y.Doc();
+			source.clientID = OWNER;
+			source.getText('text').insert(0, 'x'.repeat(2 * ranges));
+			try {
+				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(source)).applied).toBe(true);
+				// Two-unit map values, all deleted by the last range of the same
+				// update, after one range for every second character of the text.
+				const e = enc.createEncoder();
+				for (const n of [1, VALUES, OWNER, 2 * ranges]) enc.writeVarUint(e, n);
+				for (let i = 0; i < VALUES; i++) {
+					enc.writeUint8(e, 4 | 32);
+					enc.writeVarUint(e, 1);
+					for (const text of ['map', 'key' + i, 'ab']) enc.writeVarString(e, text);
+				}
+				for (const n of [1, OWNER, ranges + 1]) enc.writeVarUint(e, n);
+				for (let i = 0; i < ranges; i++) for (const n of [2 * i, 1]) enc.writeVarUint(e, n);
+				for (const n of [2 * ranges, 2 * VALUES]) enc.writeVarUint(e, n);
+				counters.rangeReads = 0;
+				expect(auth.admitUpdate('t', enc.toUint8Array(e)).applied).toBe(true);
+				return counters.rangeReads;
+			} finally {
+				auth.destroy();
+				source.destroy();
+			}
+		}
+		const small = await readsPerFrame(500);
+		const large = await readsPerFrame(1000);
+		expect(large).toBeLessThan(2.5 * small);
+		expect(large).toBeLessThan(100 * 1000);
+	});});

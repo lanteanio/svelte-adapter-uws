@@ -552,12 +552,14 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 						if (byteLen <= 0 || state.pos + byteLen > u8.length) return { ok: false };
 						const start = state.pos;
 						const end = start + byteLen;
-						if (!isUtf8(u8.subarray(start, end))) return { ok: false };
 						let utf16Len = 0;
+						let bits = 0;
 						for (let p = start; p < end; p++) {
 							const b = u8[p];
+							bits |= b;
 							if ((b & 0xc0) !== 0x80) utf16Len += b >= 0xf0 ? 2 : 1;
 						}
+						if (bits > 127 && !isUtf8(u8.subarray(start, end))) return { ok: false };
 						if (utf16Len <= 0 || !Number.isSafeInteger(clock + utf16Len)) return { ok: false };
 						state.pos = end;
 						clock += utf16Len;
@@ -1004,16 +1006,26 @@ function walksRightTo(from, to, avoidA, avoidB, walk, memoName) {
 /**
  * Whether `type` or any of its nested-container ancestors is already deleted.
  * @param {Y.AbstractType} type
+ * @param {Map<Y.AbstractType, boolean> | null} [known] earlier answers for an
+ *   unchanged document; takes the one for every container on the way up, so
+ *   all containers of a frame together climb each one once
  * @returns {boolean}
  */
-function isTypeOrAncestorDeleted(type) {
+function isTypeOrAncestorDeleted(type, known = null) {
 	/** @type {any} */
 	let cur = type;
+	let deleted = false;
 	while (cur instanceof Y.AbstractType && cur._item !== null) {
-		if (cur._item.deleted) return true;
+		const answer = known?.get(cur);
+		if (answer !== undefined) deleted = answer;
+		else if (cur._item.deleted) deleted = true;
+		if (deleted || answer !== undefined) break;
 		cur = cur._item.parent;
 	}
-	return false;
+	if (known !== null) {
+		for (let t = /** @type {any} */ (type); t !== cur; t = t._item.parent) known.set(t, deleted);
+	}
+	return deleted;
 }
 
 /**
@@ -1076,8 +1088,25 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
 }
 
 /**
+ * Index of the first of these sorted delete items that ends after `clock`.
+ * @param {Array<{ clock: number, len: number }> | undefined} ds
+ * @param {number} clock
+ */
+function firstDeleteEndingAfter(ds, clock) {
+	let lo = 0;
+	let hi = ds ? ds.length : 0;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (ds[mid].clock + ds[mid].len <= clock) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
+/**
  * Whether every clock in `[start, end)` is covered by the union of two sorted
- * delete-item lists (`dsA` and `dsB`, either optional).
+ * delete-item lists (`dsA` and `dsB`, either optional). Reads only the items
+ * that reach into the range.
  * @param {Array<{ clock: number, len: number }> | undefined} dsA
  * @param {Array<{ clock: number, len: number }> | undefined} dsB
  * @param {number} start
@@ -1086,8 +1115,8 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
  */
 function isRangeCoveredByDeletes(dsA, dsB, start, end) {
 	let cursor = start;
-	let ia = 0;
-	let ib = 0;
+	let ia = firstDeleteEndingAfter(dsA, start);
+	let ib = firstDeleteEndingAfter(dsB, start);
 	const la = dsA ? dsA.length : 0;
 	const lb = dsB ? dsB.length : 0;
 	while (cursor < end && (ia < la || ib < lb)) {
@@ -1799,6 +1828,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	const countedNewClients = new Set();
 	/** @type {Map<any, Set<string>>} */
 	const seenKeyedByParent = new Map();
+	/** @type {Map<Y.AbstractType, boolean>} */
+	const deletedParents = new Map();
 	/** @type {Map<string, number> | null} */
 	let frameAnchorCounts = null;
 	/** @type {Map<string, number> | null} */
@@ -2320,7 +2351,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 							}
 							if (trackGrowth && offset === 0 && res.resolvedParent !== null && !stackHead.isDeletedContent && stackHead.minBytes > 0) {
 								const liveParent = resolveLiveType(res.resolvedParent.parentKey, doc);
-								const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent);
+								const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent, deletedParents);
 								const parentIsNewNested = typeof res.resolvedParent.parentKey === 'string' && res.resolvedParent.parentKey.startsWith('i:') && liveParent === null;
 								if (!parentDeleted && !parentIsNewNested) {
 									if (Y.getState(doc.store, client) === 0 && !countedNewClients.has(client)) {

@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   concurrent inserts (64 steps per `maxSamePositionInserts`); an update whose
   anchors lie further apart is refused with `UPDATE_TOO_COMPLEX`, so no
   update costs time in proportion to the document's length.
+- Small crafted CRDT updates could keep a worker busy for seconds. The cost of
+  an update now grows with its own size.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
