@@ -360,6 +360,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Writing one map key of a shared document again and again, as dragging a card
+  does, no longer copies the document on the server from the tenth write on.
 - SSR compression recognizes mixed-case media types and preserves the
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes

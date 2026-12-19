@@ -2332,20 +2332,12 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 									// map can delete and GC earlier payloads within this update.
 									implicitOverwriteCount++;
 								} else if (!hasComplexDelete) {
-									let cur = liveType._map.get(res.resolvedParent.parentSub);
-									if (cur !== undefined) {
+									// Yjs deletes a value as soon as another one follows it, so only
+									// the last one can still hold a container.
+									const last = liveType._map.get(res.resolvedParent.parentSub);
+									if (last !== undefined) {
 										implicitOverwriteCount++;
-										let hops = 0;
-										while (cur !== null) {
-											if (
-												++hops > 8 ||
-												(!cur.deleted && (cur.content instanceof Y.ContentType || cur.content instanceof Y.ContentDoc))
-											) {
-												hasComplexDelete = true;
-												break;
-											}
-											cur = cur.left;
-										}
+										hasComplexDelete = !last.deleted && (last.content instanceof Y.ContentType || last.content instanceof Y.ContentDoc);
 									}
 								}
 							}

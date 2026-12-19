@@ -604,4 +604,33 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		const large = await readsPerFrame(1000);
 		expect(large).toBeLessThan(2.5 * small);
 		expect(large).toBeLessThan(100 * 1000);
-	});});
+	});
+
+	it('copies no document for a map key that was written many times', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editor = new Y.Doc();
+		const card = editor.getMap('card');
+		const refused = [];
+		editor.on('update', (u) => { if (!auth.admitUpdate('t', u).applied) refused.push(u); });
+		try {
+			for (let i = 0; i < 20; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
+			counters.docRefs = [];
+			for (let i = 20; i < 40; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
+			expect(counters.docRefs).toHaveLength(0);
+			counters.docRefs = null;
+			// A value that is a container takes its content with it.
+			card.set('x', new Y.Map([['a', 1]]));
+			card.set('x', 'plain');
+			expect(refused).toHaveLength(0);
+			const stored = new Y.Doc();
+			Y.applyUpdate(stored, auth.diff('t'));
+			expect(stored.getMap('card').toJSON()).toEqual({ x: 'plain', y: 39 });
+			stored.destroy();
+		} finally {
+			counters.docRefs = null;
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+});
