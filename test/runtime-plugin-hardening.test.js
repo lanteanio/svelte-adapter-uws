@@ -257,8 +257,15 @@ describe('runtime and plugin hardening', () => {
 				};
 				lim.publish(platform, 't', 'e', 'lead');
 				lim.publish(platform, 't', 'e', 'boom');
-				vi.advanceTimersByTime(110);
+				vi.advanceTimersByTime(50);
 				expect(calls).toEqual(['lead', 'boom']);
+				// The failed send at 40 ms started a cooldown like any other.
+				lim.publish(platform, 't', 'e', 'held');
+				expect(calls).toEqual(['lead', 'boom']);
+				vi.advanceTimersByTime(30);
+				expect(calls).toEqual(['lead', 'boom', 'held']);
+				calls.length = 2;
+				vi.advanceTimersByTime(110);
 				expect(vi.getTimerCount()).toBe(0);
 
 				// Subsequent publish after trailing failure still works cleanly.
