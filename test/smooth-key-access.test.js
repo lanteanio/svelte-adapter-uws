@@ -563,3 +563,23 @@ it('reads nested ACK getters once when comparing against an existing ACK baselin
 	expect(updated).toBeInstanceOf(Uint8Array);
 	expect(decodeSmooth(updated, dec, 1).data.state).toEqual({ info: {} });
 });
+
+
+it('preserves a direct ACK label across a nested-send replan', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const send = (id, state) => encodeSmooth('ack', { id, t: id, state }, enc);
+	expect(decodeSmooth(send(1, { tag: 'old' }), dec, 1)?.data.state).toEqual({ tag: 'old' });
+	let reads = 0;
+	let nested;
+	const state = { get tag() {
+		reads++;
+		if (reads === 1) nested = decodeSmooth(send(2, { tag: 'inner' }), dec, 1);
+		return 'outer';
+	} };
+	expect(decodeSmooth(send(3, state), dec, 1)?.data.state).toEqual({ tag: 'outer' });
+	expect(nested?.data.state).toEqual({ tag: 'inner' });
+	expect(reads).toBe(1);
+	expect(decodeSmooth(send(4, { tag: 'outer' }), dec, 1)?.data.state).toEqual({ tag: 'outer' });
+	expect(decodeSmooth(send(5, { tag: 'next' }), dec, 1)?.data.state).toEqual({ tag: 'next' });
+});
