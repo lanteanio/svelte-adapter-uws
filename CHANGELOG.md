@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Smooth decoder checks the minimum size of an update batch with integer
+  arithmetic, even when the frame has an odd number of bytes left.
 - Traced WebSocket messages start independent spans linked to the upgrade.
   Cluster relays preserve each publish's trace context. Policy-deferred
   operations keep their registration context, including explicit detachment.

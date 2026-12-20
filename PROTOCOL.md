@@ -1300,7 +1300,8 @@ from the stamp before it.
 A batch entry is `[opcode:u8][key]` followed by the fields that the same opcode
 has after its key, without the `numbers`. The numbers of all entries follow
 the last entry as a single bit stream in entry order. Opcodes 1, 2, 4, 5, 6
-and 8 may appear in a batch. A batch carries at most 65,536 entries.
+and 8 may appear in a batch. A batch carries 1 to 65,536 entries. The decoder
+rejects a count if fewer than two bytes per entry remain for the opcode and key.
 
 ```
 delta = [n:varint][field]*n  [m:varint][field, wire-value]*m  [k:varint][field]*k

@@ -12,6 +12,9 @@ import { decodeValue, writeValue, TAG_ARRAY, TAG_OBJECT } from '../src/runtime/w
 import {
 	SmoothEncodeDict,
 	SmoothDecodeDict,
+	OP_REMOVE,
+	OP_STATE_BINARY,
+	OP_UPDATE_BATCH,
 	encodeSmooth,
 	encodeSmoothInto,
 	decodeSmooth
@@ -263,6 +266,42 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 		for (const [bits, val] of entries) {
 			expect(br.readBits(bits)).toBe(val >>> 0);
 		}
+	});
+
+	it('checks the two-byte minimum for update entries without a fractional length', () => {
+		const decoded = [];
+		const dict = new SmoothDecodeDict({ decodeBinary(bytes) {
+			decoded.push(...bytes);
+			return bytes[0];
+		} });
+		dict.byId.set(0, 'a');
+		dict.byId.set(1, 'b');
+		dict.baseline.set('a', { x: 1 });
+		// One complete binary entry, but too few bytes for three entries.
+		const binary = Uint8Array.of(OP_UPDATE_BATCH, 0, 3, OP_STATE_BINARY, 2, 1, 42);
+		expect(decodeSmooth(binary, dict)).toBeNull();
+		expect(decoded).toEqual([]);
+		const frame = Uint8Array.of(OP_UPDATE_BATCH, 9, 2, OP_REMOVE, 2, OP_REMOVE, 3);
+		expect(decodeSmooth(frame.subarray(0, -1), dict)).toBeNull();
+		expect(dict.lastT).toBe(-1);
+		expect(dict.baseline.get('a')).toEqual({ x: 1 });
+		expect(decodeSmooth(frame, dict)).toEqual({
+			event: 'update-batch', t: 9,
+			data: { updates: [{ key: 'a', remove: true }, { key: 'b', remove: true }] }
+		});
+		expect(dict.baseline.has('a')).toBe(false);
+		binary[2] = 1;
+		expect(decodeSmooth(binary, dict)?.data.updates).toEqual([{ key: 'a', data: 42 }]);
+		expect(decoded).toEqual([42]);
+
+		// Dividing an odd byte count by two forces a fractional intermediate.
+		const code = execFileSync(process.execPath, [
+			'--print-bytecode', '--print-bytecode-filter=decodeSmooth', '--input-type=module', '-e',
+			`import { decodeSmooth, SmoothDecodeDict } from './src/plugins/smooth/codec.js';
+			decodeSmooth(Uint8Array.of(${frame}), new SmoothDecodeDict());`
+		], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+		expect(code).toContain('function: decodeSmooth');
+		expect(code.match(/\bDivSmi\s+\[2\]/g)).toBeNull();
 	});
 
 	it('rejects huge varint element counts safely without oversized allocations', () => {
