@@ -1637,6 +1637,10 @@ entities the decoder reuses the active numeric streams and waits for the
 entire group before retiring a field. An incomplete group leaves the
 previous state intact.
 
+An owner acknowledgement with one changed text field writes that field
+directly into the outgoing frame. The encoder remembers a detached value,
+so a short label sliced from a larger string can outlive its source.
+
 ```js
 import { createCommandBundler } from "svelte-adapter-uws/plugins/smooth/client";
 

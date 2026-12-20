@@ -76,7 +76,7 @@
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { StateReader } from './state-reader.js';
-import { CompactValueLimitError, StateRequiresJSON, writePlainValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writePlainValue, writeStateValue, writeStringValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -896,6 +896,7 @@ function createPlanSlot() {
 		remStart: 0,
 		remEnd: 0,
 		litBytes: /** @type {Uint8Array | null} */ (null),
+		litText: /** @type {string | undefined} */ (undefined),
 		litOffsets: /** @type {number[] | null} */ (null),
 		valueNodes: 0,
 		json: /** @type {string | null} */ (null),
@@ -975,6 +976,7 @@ function clearFields(slot) {
 	slot.log = undefined;
 	slot.original = undefined;
 	slot.litBytes = null;
+	slot.litText = undefined;
 	slot.litOffsets = null;
 }
 
@@ -1097,6 +1099,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	let lw;
 	let litOffsets;
 	let litBytes = null;
+	let litText;
 	let finalValueNodes = valueNodes;
 	try {
 		for (let i = 0; i < size; i++) {
@@ -1128,10 +1131,22 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				numbers[numBuf.length - numStart] = v;
 				numBuf.push(k);
 			} else {
+				// One changing ACK label can go directly into the frame.
+				// Validate before committing any dictionary assignments.
+				if (ack && lw === undefined && litText === undefined && typeof v === 'string' && v.isWellFormed()) {
+					litBuf.push(k);
+					litText = v;
+					continue;
+				}
 				if (lw === undefined) {
 					lw = acquireScratchWriter(64);
 					lw.valueNodes = valueNodes;
 					litOffsets = [0];
+					if (litText !== undefined) {
+						writeStateValue(lw, litText);
+						litOffsets.push(lw.len);
+						litText = undefined;
+					}
 				}
 				litBuf.push(k);
 				const item = ack ? v : readStateItem(v, k, values, i, slot);
@@ -1190,6 +1205,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	slot.remStart = remStart;
 	slot.remEnd = remBuf.length;
 	slot.litBytes = litBytes;
+	slot.litText = litText;
 	slot.litOffsets = litOffsets ?? null;
 	slot.valueNodes = finalValueNodes;
 }
@@ -1238,6 +1254,14 @@ function writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, r
 		w.varint(litEnd - litStart);
 		for (let i = litStart; i < litEnd; i++) {
 			dict.fields.writeKey(w, litBuf[i]);
+			if (plan.litText !== undefined) {
+				const start = w.len;
+				writeStringValue(w, plan.litText);
+				// Read back the wire copy. A short slice of a large application
+				// string must not pin its backing store in the ACK baseline.
+				plan.litBytes = w._buf.subarray(start, w.len);
+				continue;
+			}
 			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart],
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]

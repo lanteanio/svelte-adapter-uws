@@ -399,7 +399,7 @@ export function writeStateName(w, name) {
  * @param {ByteWriter} w
  * @param {string} s
  */
-function writeStringValue(w, s) {
+export function writeStringValue(w, s) {
 	if (writeAscii(w, s, INLINE_STR_BASE, INLINE_STR_MAX)) return;
 	const len = s.length;
 	// Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so strings longer

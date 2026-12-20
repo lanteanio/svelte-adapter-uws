@@ -34,6 +34,30 @@ it('ignores extra arguments to the public smooth encoder', () => {
 	expect(codec.encode('update', data, enc, SMOOTH_SCHEMA_VERSION)).toEqual(expected);
 });
 
+it('writes a single changed ACK label directly and detaches its baseline from the writer', () => {
+	class MeasuredWriter extends ByteWriter {
+		copied = 0;
+		bytes(data) {
+			this.copied += data.byteLength;
+			super.bytes(data);
+		}
+	}
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	let id = 0;
+	for (const state of [
+		{ tag: '' }, { tag: 'x'.repeat(256) }, { tag: '\u2603' }, { tag: '\u2603' },
+		{ tag: 'a', mode: 'playing' }, { tag: 'b', mode: 'playing' }, { tag: '\ud800' }, { tag: 'c' }
+	]) {
+		const writer = new MeasuredWriter(2);
+		const data = { id: ++id, t: id, state };
+		const frame = encodeSmoothInto('ack', data, enc, writer);
+		writer._buf.fill(0);
+		expect(decodeSmooth(frame, dec).data).toEqual(data);
+		if (id <= 4) expect(writer.copied).toBe(0);
+	}
+});
+
 it('can reuse byte and bit buffers without changing smooth deltas or retained codec outputs', () => {
 	const normal = new SmoothEncodeDict(() => 1234);
 	const borrowed = new SmoothEncodeDict(() => 1234);

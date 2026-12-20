@@ -38,15 +38,15 @@ const BROTLI_BYTES = {
 	connect: 13806,
 	connectCore: 8047,
 	on: 12186,
-	crud: 12795,
-	'namespace connect + status': 13986,
+	crud: 12788,
+	'namespace connect + status': 13981,
 	full: 16202,
 	'plugins/presence/client': 13137,
 	'plugins/replay/client': 12960,
 	'plugins/crdt/client': 7177,
 	'plugins/crdt/channel': 38810,
-	'plugins/cursor/client (eager)': 21598,
-	'plugins/smooth/client': 30819
+	'plugins/cursor/client (eager)': 21559,
+	'plugins/smooth/client': 30859
 };
 
 const checkedSizes = new Set();

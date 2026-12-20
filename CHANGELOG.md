@@ -165,8 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | status | 5800 | 6341 |
   | connect | 12415 | 13815 |
   | connectCore | 7187 | 8047 |
-  | on | 11045 | 12165 |
-  | crud | 11700 | 12778 |
+  | on | 11045 | 12192 |
+  | crud | 11700 | 12788 |
   | namespace connect + status | 12617 | 13981 |
   | full client | 14806 | 16202 |
   | presence/client | 12009 | 13150 |
@@ -174,10 +174,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | crdt/client | 6685 | 7177 |
   | crdt/channel | 36845 | 38817 |
   | cursor/client (eager) | 18962 | 21559 |
-  | smooth/client | 24761 | 30819 |
+  | smooth/client | 24761 | 30859 |
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.
+  Acknowledgements with one changed label avoid an intermediate byte copy.
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
