@@ -39,7 +39,7 @@ export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
 		event: 'runtime.subscription.open',
 		severity: 'warn',
 		dataClass: 'operational',
-		message: 'Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.',
+		message: 'Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.',
 		attributes: {}
 	});
 	return true;

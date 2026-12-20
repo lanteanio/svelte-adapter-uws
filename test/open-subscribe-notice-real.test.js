@@ -1,16 +1,12 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
-import uws from '../src/vite.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { markSideEffectHooks, registerPrefixSubscribeGate } from '../src/subscriptions.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, freePort, hasUWS } from './helpers/real-runtime.js';
-import { bootViteDev, nodeBuiltins } from './helpers/vite-dev.js';
+import { bootViteDev } from './helpers/vite-dev.js';
 import { variantOut } from './fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -50,8 +46,8 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 	it('is printed once for public subscriptions, also with several workers', async () => {
 		const single = await run('resumeopen');
 		expect(single.open).toHaveLength(1);
-		expect(single.open[0]).toContain('Export a subscribe hook');
-		expect(single.open[0]).toContain('websocket.authorizeWireSubscribe');
+		expect(single.open[0]).toContain('Check access in subscribeBatch if present, or in subscribe');
+		expect(single.open[0]).toContain('websocket.authorizeWireSubscribe to "strict"');
 		expect(single.unbounded).toHaveLength(1);
 		expect(single.unbounded[0]).toContain('websocket.upgradeAdmission.maxConnections');
 		const cluster = await run('resumeopen', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });
@@ -63,6 +59,10 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		expect((await run('addresscapacity')).unbounded).toEqual([]);
 	}, 400000);
 
+	it('stays silent with WebSockets disabled', async () => {
+		expect((await run('noprecompress')).open).toEqual([]);
+	}, 400000);
+
 	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire'], ['an upgrade hook and only a plugin hook', 'upgradegrant'], ['an upgrade hook with a plugin subscribeBatch masking subscribe', 'mixedsubhooks']])(
 		'stays away with %s', async (_what, variant) => {
 			expect((await run(variant)).open).toEqual([]);
@@ -70,6 +70,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 });
 
 const GATE = '@notice/';
+const NO_FILE = { handler: undefined };
 const cases = [
 	['no hook at all', {}, {}, 1],
 	['an upgrade hook alone', { upgrade: () => ({ id: 1 }) }, {}, 0],
@@ -114,7 +115,12 @@ for (const surface of ['test server', 'vite dev']) {
 			close = null;
 		});
 
-		it.each(cases)('with %s', async (_name, handler, options, expected) => {
+		it.each(surface === 'vite dev' ? [
+			...cases,
+			['no handler file', {}, NO_FILE, 1],
+			['no handler file and the option on', {}, { ...NO_FILE, authorizeWireSubscribe: true }, 0],
+			['no handler file and the option stated as false', {}, { ...NO_FILE, authorizeWireSubscribe: false }, 0]
+		] : cases)('with %s', async (_name, handler, options, expected) => {
 			await start(handler, options);
 			if (expected) await expect.poll(() => events.length, { timeout: 5000 }).toBe(1);
 			else await new Promise((resolve) => setTimeout(resolve, 400));
@@ -128,78 +134,20 @@ for (const surface of ['test server', 'vite dev']) {
 			expect(events).toHaveLength(0);
 		});
 
-		it('still admits the subscription', async () => {
-			const port = await start({}, {});
+		it.each([
+			['without a hook', {}, {}],
+			...(surface === 'vite dev' ? [['without a handler file', {}, NO_FILE]] : []),
+			['when only the plugin batch hook runs', markSideEffectHooks({
+				subscribe: () => false, subscribeBatch() {}
+			}, ['subscribeBatch']), {}]
+		])('warns and admits a public subscription %s', async (_name, handler, options) => {
+			const port = await start(handler, options);
 			const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
 			try {
 				client.send({ type: 'subscribe', topic: 'user:someone', ref: 1 });
 				expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 3000)).not.toBeNull();
+				expect(events).toHaveLength(1);
 			} finally { client.close(); }
 		});
 	});
 }
-
-describe('the open-subscription notice on Vite dev without a handler file', () => {
-	const noticed = Symbol.for('adapter-uws.open-subscribe-noticed');
-	const events = [];
-	let close = null;
-
-	async function startNoHandler(pluginOptions = {}) {
-		delete globalThis[noticed];
-		events.length = 0;
-		setOperationalEventSink((record) => { if (record.event === EVENT) events.push(record); });
-		const root = mkdtempSync(path.join(tmpdir(), 'uws-vite-no-handler-'));
-		const server = await createServer({
-			configFile: false,
-			root,
-			logLevel: 'silent',
-			clearScreen: false,
-			appType: 'custom',
-			environments: { ssr: { resolve: { builtins: nodeBuiltins } } },
-			optimizeDeps: { noDiscovery: true, include: [] },
-			server: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false },
-			plugins: [uws({ allowedOrigins: '*', ...pluginOptions })]
-		});
-		const httpServer = server.httpServer;
-		await new Promise((resolve, reject) => {
-			httpServer.once('error', reject);
-			httpServer.listen(0, '127.0.0.1', () => {
-				httpServer.off('error', reject);
-				resolve(undefined);
-			});
-		});
-		const port = /** @type {import('node:net').AddressInfo} */ (httpServer.address()).port;
-		close = async () => {
-			await server.close();
-			rmSync(root, { recursive: true, force: true });
-		};
-		return port;
-	}
-
-	afterEach(async () => {
-		setOperationalEventSink(null);
-		globalThis[noticed] = true;
-		await close?.();
-		close = null;
-	});
-
-	it('emits once when no handler file or policy option is configured, and admits subscriptions', async () => {
-		const port = await startNoHandler();
-		await expect.poll(() => events.length, { timeout: 5000 }).toBe(1);
-		expect(events[0]).toMatchObject({ severity: 'warn', component: 'runtime.subscription' });
-		const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
-		try {
-			client.send({ type: 'subscribe', topic: 'public:lobby', ref: 1 });
-			expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 3000)).not.toBeNull();
-		} finally { client.close(); }
-	});
-
-	it.each([
-		['explicit false', { authorizeWireSubscribe: false }],
-		['explicit true', { authorizeWireSubscribe: true }]
-	])('stays away with no handler file when %s is set', async (_label, pluginOptions) => {
-		await startNoHandler(pluginOptions);
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		expect(events).toHaveLength(0);
-	});
-});

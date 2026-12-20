@@ -341,7 +341,7 @@ restriction for applications that deliberately use public `__` topics.
 
 When your WebSocket handler exports `upgrade` and no application `subscribe` or `subscribeBatch` hook, clients can only subscribe to topics the server has granted to that connection. Use `platform.subscribe(ws, topic)` to grant a topic. For an ungranted topic, a client request with a `ref` receives `subscribe-denied` with reason `FORBIDDEN`. This applies to individual requests and each topic in a batch. The default follows each connection that passed the upgrade hook. Replacing the hook affects future connections.
 
-Without `upgrade` or an application subscription hook, clients can subscribe to any valid non-system topic by default. The server [says so once at startup](./errors.md#adapter-err-subscribe-open) if no policy has been set by the end of `init`.
+Without `upgrade` or an application subscription hook, clients can subscribe to any valid non-system topic by default. The server [says so once at startup](./errors.md#adapter-err-subscribe-open) if no policy has been set by the end of `init`. The notice checks `subscribeBatch` first because it handles single requests too. If a plugin supplies that hook only for bookkeeping, an exported `subscribe` cannot decide access. Check access in the active hook.
 
 - Set `websocket.authorizeWireSubscribe: false` to allow public topics even behind `upgrade`. This silences the notice. Application hooks still run.
 - Set `websocket.authorizeWireSubscribe: true` or call `platform.authorizeWireSubscribe()` to require grants even without `upgrade`. If you export an application [subscription hook](./authentication.md#authentication), that hook decides which topics a client can join.
