@@ -155,8 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cursor validates a whole group before accepting its dictionary changes.
   A read-only CRDT channel can replace local drafts with the server snapshot.
   Server state serialization checks stay out of browser commands.
-  Implicit connections omit debug messages that only an explicit connection
-  can enable.
+  Status-only imports omit unused clock helpers. Implicit connections omit
+  five debug notices about overload, revocation, binary ingress, permanent
+  closure and dropped sends. Explicit connections retain them in debug mode.
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |

@@ -242,11 +242,13 @@ describe('browser client bundles', () => {
 		}
 	});
 
-	it('keeps auth and binary writers out of a status-only bundle', async () => {
+	it('keeps auth, binary writers and unused clocks out of a status-only bundle', async () => {
 		const bundle = await bundleForBrowser(ENTRIES.status);
 		expect(Object.keys(bundle.modules)).not.toContain('src/client-ingress.js');
 		expect(Object.keys(bundle.modules)).not.toContain('src/runtime/wire.js');
 		expect(bundle.text).not.toContain('auth-preflight');
+		expect(bundle.text).not.toContain('wallEpoch');
+		expect(bundle.text).not.toContain('setImmediate');
 	});
 
 	it('keeps topics out of the core connection and a complete RPC-only import', async () => {
@@ -427,6 +429,9 @@ describe('trimmed bundles run', () => {
 		expect(text).not.toContain('subscribe-batch');
 		expect(text).not.toContain('client.message.overloaded');
 		expect(text).not.toContain('client.connection.revoked');
+		expect(text).not.toContain('client.ingress.available');
+		expect(text).not.toContain('permanently closed (code');
+		expect(text).not.toContain('svti.me/send-dropped');
 		expect(report.caps).toEqual(CAPS);
 		expect(report.url).toBe('ws://app.test/ws');
 		expect(report.seen).toEqual(['connecting', 'open', 'failed']);

@@ -465,6 +465,11 @@ ws.sendQueued({ type: "important", data: "..." });
 ws.close();
 ```
 
+Calling `connect({ debug: true })` includes console reports for overload,
+revocation, binary ingress, permanent closure and dropped sends. A page
+that imports only the status store omits those reports and the unused
+clock helpers. The connection still reports status changes to the store.
+
 ## RPC-only clients
 
 `connectCore(options)` opens the same shared socket as `connect()`. Use
