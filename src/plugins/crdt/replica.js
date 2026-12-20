@@ -204,6 +204,52 @@ function measureDocument(doc) {
 	return { encoded, integratedBytes: integrated.byteLength, encodedBytes, pendingBytes, totalBytes: encodedBytes + pendingBytes };
 }
 
+/**
+ * Yjs collects an event at every ancestor of each changed container. A
+ * deeply nested edit can take gigabytes. The server has no type observers.
+ * @param {Y.Transaction} transaction
+ */
+function suppressNestedEvents(transaction) {
+	// With its event a text also asks for the cleanup of its formatting.
+	if (!transaction.local) for (const type of transaction.changed.keys()) {
+		if (type instanceof Y.Text && type._hasFormatting && !type._item?.deleted) transaction._needFormattingCleanup = true;
+	}
+	transaction.changed.clear();
+}
+
+/**
+ * Capture visible changes before Yjs calls the listener that clears them.
+ * Only a transaction with no visible changes or deletes needs a clock check:
+ * integrating an already deleted struct can still advance a writer.
+ * @param {Y.Doc} doc
+ * @param {Uint8Array} bytes
+ */
+function applyAndDetectChange(doc, bytes) {
+	let changed = false;
+	const tx = Y.transact(doc, transaction => {
+		try {
+			Y.applyUpdate(doc, bytes, REMOTE_ORIGIN);
+			changed = transaction.changed.size > 0;
+		} finally {
+			// The authority's untyped roots have no ancestor events. Install
+			// the listener on the first nested change, before Yjs cleans up
+			// this transaction. Its listener set keeps one copy per document,
+			// including for follow-up transactions that clean up formatting.
+			for (const type of transaction.changed.keys()) {
+				if (type._item === null) continue;
+				doc.on('beforeObserverCalls', suppressNestedEvents);
+				break;
+			}
+		}
+		return transaction;
+	}, REMOTE_ORIGIN);
+	if (changed || tx.deleteSet.clients.size > 0) return true;
+	for (const [client, clock] of tx.afterState) {
+		if (tx.beforeState.get(client) !== clock) return true;
+	}
+	return false;
+}
+
 /** @param {Uint8Array | null | undefined} left @param {Uint8Array | null | undefined} right */
 function sameBytes(left, right) {
 	if (left === right) return true;
@@ -3286,7 +3332,7 @@ export function createCrdtAuthority(options = {}) {
 						);
 					}
 					try {
-						Y.applyUpdate(rec.doc, bytes, REMOTE_ORIGIN);
+						applyAndDetectChange(rec.doc, bytes);
 					} catch {
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
@@ -3547,14 +3593,7 @@ export function createCrdtAuthority(options = {}) {
 			// Yjs replaces the buffers but mutates the missing-clock map.
 			if (previous) trial.pendingStructs = { missing: new Map(previous.missing), update: previous.update };
 			trial.pendingDs = store.pendingDs;
-			const tx = Y.transact(preview, transaction => {
-				Y.applyUpdate(preview, u8, REMOTE_ORIGIN);
-				return transaction;
-			}, REMOTE_ORIGIN);
-			if (tx.changed.size || tx.deleteSet.clients.size) return null;
-			for (const [client, clock] of tx.afterState) {
-				if (tx.beforeState.get(client) !== clock) return null;
-			}
+			if (applyAndDetectChange(preview, u8)) return null;
 			const pending = trial.pendingStructs;
 			const deletes = trial.pendingDs;
 			const charge = pendingChargeOf(pending?.update ?? null, deletes, store);
@@ -3708,17 +3747,14 @@ export function createCrdtAuthority(options = {}) {
 				base = rec.docBytesBound;
 			}
 			if (base !== null && base + expansion + charge <= maxDocumentBytes) {
-				let transaction;
+				let changed;
 				let strayDeletes = null;
 				// Yjs re-reads and re-encodes `pendingDs` after every update.
 				// With no range reachable that pass changes nothing, so the
 				// buffer sits out and keeps exactly the bytes it was charged.
 				store.pendingDs = null;
 				try {
-					transaction = Y.transact(rec.doc, tx => {
-						Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
-						return tx;
-					}, REMOTE_ORIGIN);
+					changed = applyAndDetectChange(rec.doc, u8);
 				} catch {
 					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				} finally {
@@ -3729,10 +3765,6 @@ export function createCrdtAuthority(options = {}) {
 				}
 				const drifted = strayDeletes !== null || store.pendingStructs !== keptStructs ||
 					(store.pendingStructs?.update ?? null) !== keptStructsUpdate;
-				let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
-				if (!changed) for (const [client, clock] of transaction.afterState) {
-					if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
-				}
 				if (!changed && !drifted) {
 					rememberDuplicate(rec, source, u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
@@ -3827,7 +3859,7 @@ export function createCrdtAuthority(options = {}) {
 				// incremental trajectory as live subscribers while keeping
 				// `rec.doc` untouched on refusal or error.
 				if (rec.doc.store.clients.size > 0) {
-					Y.applyUpdate(staged, encodeIntegrated(rec.doc), REMOTE_ORIGIN);
+					applyAndDetectChange(staged, encodeIntegrated(rec.doc));
 				}
 				if (rec.doc.store.pendingStructs) {
 					staged.store.pendingStructs = {
@@ -3843,26 +3875,17 @@ export function createCrdtAuthority(options = {}) {
 				if (snap === null) {
 					snap = refreshExactBytes(rec, true).encoded;
 				}
-				Y.applyUpdate(staged, snap, REMOTE_ORIGIN);
+				applyAndDetectChange(staged, snap);
 			}
 			// Out-of-order structs and deletes are durable state too, even
 			// before their missing predecessors let a transaction integrate them.
 			const pendingStructs = staged.store.pendingStructs?.update;
 			const pendingDeletes = staged.store.pendingDs;
-			let transaction;
+			let changed;
 			try {
-				transaction = Y.transact(staged, tx => {
-					Y.applyUpdate(staged, u8, REMOTE_ORIGIN);
-					return tx;
-				}, REMOTE_ORIGIN);
+				changed = applyAndDetectChange(staged, u8);
 			} catch {
 				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
-			}
-			let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
-			// Integrating an already-deleted struct may advance a clock without
-			// changing a visible type. The transaction owns the captured vectors.
-			if (!changed) for (const [client, clock] of transaction.afterState) {
-				if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
 			}
 			if (!changed && sameBytes(pendingStructs, staged.store.pendingStructs?.update)
 				&& sameBytes(pendingDeletes, staged.store.pendingDs)) {

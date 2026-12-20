@@ -633,4 +633,101 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			editor.destroy();
 		}
 	});
+
+	it('recognizes typing without searching the other writers for a changed clock', async () => {
+		const auth = createCrdtAuthority();
+		const editor = new Y.Doc();
+		const docs = counters.docRefs = [];
+		try {
+			await auth.acquire('t');
+			counters.docRefs = null;
+			for (let i = 1; i <= 32; i++) {
+				editor.clientID = i;
+				const update = captureUpdate(editor, () => editor.getText('t').insert(i - 1, 'a'));
+				expect(auth.admitUpdate('t', update).applied).toBe(true);
+			}
+			let reads = 0;
+			let transactions = 0;
+			expect(docs).toHaveLength(1);
+			docs[0].deref().on('afterTransactionCleanup', ({ afterState }) => {
+				transactions++;
+				afterState[Symbol.iterator] = function* () {
+					for (const entry of this.entries()) {
+						reads++;
+						yield entry;
+					}
+				};
+			});
+			const update = captureUpdate(editor, () => editor.getText('t').insert(32, 'b'));
+			expect(auth.admitUpdate('t', update).applied).toBe(true);
+			expect(transactions).toBe(1);
+			expect(reads).toBe(0);
+		} finally {
+			counters.docRefs = null;
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('counts an offline edit in a deleted parent even when only the clock advances', async () => {
+		const auth = createCrdtAuthority();
+		const editor = new Y.Doc();
+		const offline = new Y.Doc();
+		try {
+			await auth.acquire('t');
+			editor.getMap('m').set('one', new Y.Map());
+			const initial = Y.encodeStateAsUpdate(editor);
+			expect(auth.admitUpdate('t', initial).applied).toBe(true);
+			Y.applyUpdate(offline, initial);
+			const edit = captureUpdate(offline, () => offline.getMap('m').get('one').set('x', 1));
+			const remove = captureUpdate(editor, () => editor.getMap('m').delete('one'));
+			expect(auth.admitUpdate('t', remove).applied).toBe(true);
+			expect(auth.admitUpdate('t', edit).applied).toBe(true);
+			expect(auth.admitUpdate('t', edit).code).toBe('DUPLICATE');
+			const clocks = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(auth.diff('t')));
+			expect(clocks.get(offline.clientID)).toBe(1);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			offline.destroy();
+		}
+	});
+
+	it('builds no change events for containers inside containers', async () => {
+		const DEPTH = 1000;
+		const auth = createCrdtAuthority();
+		const docs = counters.docRefs = [];
+		await auth.acquire('t');
+		counters.docRefs = null;
+		let noted = 0;
+		docs[0].deref().on('afterTransaction', (transaction) => {
+			for (const events of transaction.changedParentTypes.values()) noted += events.length;
+		});
+		/** One item per client clock, each in the array `parentOf` names. @param {number} client @param {(i: number) => number} parentOf @param {number[]} content */
+		const frame = (client, parentOf, content) => {
+			const e = enc.createEncoder();
+			for (const n of [1, DEPTH, client, 0]) enc.writeVarUint(e, n);
+			for (let i = 0; i < DEPTH; i++) {
+				enc.writeUint8(e, content[0]);
+				if (parentOf(i) < 0) {
+					enc.writeVarUint(e, 1);
+					enc.writeVarString(e, 'list');
+				} else {
+					for (const n of [0, 1, parentOf(i)]) enc.writeVarUint(e, n);
+				}
+				enc.writeVarUint(e, content[1]);
+			}
+			enc.writeVarUint(e, 0);
+			return enc.toUint8Array(e);
+		};
+		try {
+			// Arrays (type 0) inside each other, then one deleted unit in every one of them.
+			expect(auth.admitUpdate('t', frame(1, (i) => i - 1, [7, 0])).applied).toBe(true);
+			expect(auth.admitUpdate('t', frame(2, (i) => i, [1, 1])).applied).toBe(true);
+			// Yjs would note half a million.
+			expect(noted).toBe(0);
+		} finally {
+			auth.destroy();
+		}
+	});
 });

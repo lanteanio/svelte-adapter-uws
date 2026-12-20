@@ -791,6 +791,29 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			base.destroy();
 		}
 	});
+
+	it('drops the mark in front of bold text that another editor deleted, as every viewer does', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editors = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		const viewer = new Y.Doc();
+		const text = (doc) => doc.getMap('m').get('text');
+		editors[0].getMap('m').set('text', new Y.Text('some bold words'));
+		const start = Y.encodeStateAsUpdate(editors[0]);
+		Y.applyUpdate(editors[1], start);
+		Y.applyUpdate(viewer, auth.admitUpdate('t', start).bytes);
+		for (const editor of editors) {
+			const before = Y.encodeStateVector(editor);
+			if (editor === editors[0]) text(editor).format(5, 4, { bold: true });
+			else text(editor).delete(5, 4);
+			Y.applyUpdate(viewer, auth.admitUpdate('t', Y.encodeStateAsUpdate(editor, before)).bytes);
+		}
+		const stored = new Y.Doc();
+		Y.applyUpdate(stored, auth.diff('t'));
+		for (const doc of [viewer, stored]) expect(rawType(text(doc)).list.filter((c) => c.fmt)).toEqual([{ fmt: ['bold', null] }]);
+		for (const doc of [...editors, viewer, stored]) doc.destroy();
+		auth.destroy();
+	});
 });
 
 /** @param {Uint8Array} update */

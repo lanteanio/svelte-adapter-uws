@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update costs time in proportion to the document's length.
 - Small crafted CRDT updates could keep a worker busy for seconds. The cost of
   an update now grows with its own size.
+- A 32 KB CRDT update for thousands of nested containers could take a server
+  process out of memory. The authority builds no change events for its own
+  copy of a document any more and recognizes typing without a second scan of
+  writer clocks.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
