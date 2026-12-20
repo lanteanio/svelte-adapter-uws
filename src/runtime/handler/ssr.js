@@ -25,7 +25,6 @@ import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
-import { clonePlatform } from '../utils/platform-clone.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
@@ -814,11 +813,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			}
 			: () => canonicalizeAddress(remoteAddress);
 
-		// Per-request platform: same surface as the shared platform (publish,
-		// pressure, connections, etc.) plus a unique requestId for structured
-		// logging. Cached constructor clones share one V8 hidden class while
-		// keeping live-getters intact via the prototype chain.
-		const requestPlatform = clonePlatform(platform, requestId);
+		// Inherit live getters while keeping the id local to this request.
+		const requestPlatform = Object.create(platform);
+		requestPlatform.requestId = requestId;
 
 		// Dedup: concurrent uncredentialed GETs for the same key may share one
 		// render. A request leads a render others may wait for only when a

@@ -30,7 +30,6 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
-import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
@@ -5324,7 +5323,8 @@ export default function uws(options = {}) {
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
 				// Its prototype is the accepting instance's platform, which is how
 				// subscription checks through it find their owner.
-				const authPlatform = clonePlatform(authHandlers.instance?.platform ?? platform, authRequestId);
+				const authPlatform = Object.create(authHandlers.instance?.platform ?? platform);
+				authPlatform.requestId = authRequestId;
 				const event = {
 					request,
 					headers,
@@ -5851,13 +5851,10 @@ export default function uws(options = {}) {
 					// so an accessor on the prototype chain cannot swallow the write.
 					declareConnectionSlots(userData);
 					userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-					// Promote the upgrade-time requestId into a monomorphic
-					// per-connection platform clone (parity with production).
 					// The accepting instance's platform as prototype names its owner.
-					const wsPlatform = clonePlatform(
-						accepting?.platform ?? platform,
-						typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID()
-					);
+					const wsPlatform = Object.create(accepting?.platform ?? platform);
+					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID();
+					Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 						if (ws.readyState !== 1) return null;
 						subscriptions.get(ws)?.delete(topic);

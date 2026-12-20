@@ -440,6 +440,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remains under server control, and fails the build on non-plain header
   containers such as `Map`, `Headers`, `Set` or arrays instead of silently
   omitting every configured header.
+- Opening a WebSocket or handling an HTTP request no longer adds a read-only
+  trace property to the shared platform. Each socket keeps its own trace context.
 - Reading a Smooth channel through `sample()`, `stats()`, `shoot()`, or
   short-timestamp cell decoding before the first paint no longer initializes
   or advances the server-clock estimator, so passive observers leave first

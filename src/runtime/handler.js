@@ -26,7 +26,6 @@ import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, d
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
-import { clonePlatform } from './utils/platform-clone.js';
 import { getWireCodec } from './handler/codec-registry.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './handler/ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame, GAME_FANOUT_CAP } from './handler/game-ingress.js';
@@ -1832,7 +1831,8 @@ if (WS_ENABLED) {
 			}
 
 			const authRequestId = resolveRequestId(authHeaders['x-request-id']) || randomUuid();
-			const authPlatform = clonePlatform(platform, authRequestId);
+			const authPlatform = Object.create(platform);
+			authPlatform.requestId = authRequestId;
 
 			const event = {
 				request,
@@ -2385,9 +2385,8 @@ if (WS_ENABLED) {
 
 			// Per-connection requestId stamped at upgrade time. Honours an
 			// X-Request-ID upgrade header if present, else generates a fresh
-			// UUID. Carried across the upgrade on CARRY_REQUEST_ID, which no
-			// other code can name; the `open` hook promotes it into the
-			// per-connection platform clone.
+			// UUID. The synchronous upgrade passes it to open without
+			// adding temporary fields to the application's user data.
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 			const wsTraceParent = tracingEnabled ? incomingTraceContext(headers, directPeerTrusted) : null;
 
@@ -2712,18 +2711,13 @@ if (WS_ENABLED) {
 			try {
 				const subscriptions = topicSubscribers.createRegistry();
 				userData[WS_SUBSCRIPTIONS] = subscriptions;
-				// Promote the upgrade-time requestId and trace context (carried out of
-				// band across synchronous res.upgrade -> open so carry symbols never
-				// touch userData and userData stays in V8 fast-property mode) into a
-				// monomorphic per-connection platform clone.
+				// Keep the upgrade trace on this connection alone.
 				const carriedTraceContext = carry !== null
 					? (carry.traceContext ?? null)
 					: (Object.hasOwn(userData, CARRY_TRACE_CONTEXT) ? (userData[CARRY_TRACE_CONTEXT] ?? null) : null);
-				const wsPlatform = clonePlatform(
-					platform,
-					typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid(),
-					carriedTraceContext
-				);
+				const wsPlatform = Object.create(platform);
+				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: carriedTraceContext });
 				userData[WS_PLATFORM] = wsPlatform;
 				const upgradeDebug = wsDebug
 					? (carry !== null ? carry.upgradeDebug : (Object.hasOwn(userData, CARRY_UPGRADE_DEBUG) ? userData[CARRY_UPGRADE_DEBUG] : undefined))

@@ -9,15 +9,7 @@ import { decodeGameFrame, GAME_INGRESS_SCHEMA_VERSION } from '../src/runtime/han
 import { readBinaryFrame } from '../src/client-connection.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
 import { createSubscriberIndex } from '../src/runtime/handler/subscriber-index.js';
-import { clonePlatform } from '../src/runtime/utils/platform-clone.js';
 import { createMessageAdmission } from '../src/runtime/utils/message-admission.js';
-import {
-	CARRY_REQUEST_ID,
-	CARRY_TRACE_CONTEXT,
-	observeSubscriptionRemovals,
-	accountClosedLogicalSubscriptions,
-	WS_SUBSCRIPTIONS
-} from '../src/runtime/utils/ws-symbols.js';
 import { createTestServer } from '../src/testing.js';
 
 describe('protocol, delivery authorization, V8 hidden classes, and packaging', () => {
@@ -259,62 +251,106 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 	});
 
 	describe('V8 hidden classes, fast userData, and monomorphic message admission', () => {
-		it('clonePlatform preserves prototype live getters, requestId, non-enumerable connectionTraceContext, and one shared V8 Map', () => {
-			let liveCount = 1;
-			const base = {
-				get connections() { return liveCount; },
-				publish() { return true; }
-			};
-			const c1 = clonePlatform(base, 'req-1');
-			const c2 = clonePlatform(base, 'req-2');
-			const c3 = clonePlatform(base, 'req-3', { traceparent: '00-aaa-bbb-01' });
+		it('keeps upgrade data fast and platforms local to each connection', () => {
+			const probe = `
+				import assert from 'node:assert/strict';
+				import { once } from 'node:events';
+				import WebSocket from 'ws';
+				import { createTestServer } from './src/testing.js';
+				import { CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT } from './src/runtime/utils/request-id.js';
 
-			expect(Object.getPrototypeOf(c1)).toBe(base);
-			expect(c1.constructor).toBe(c2.constructor);
-			expect(c1.requestId).toBe('req-1');
-			expect(c2.requestId).toBe('req-2');
-			liveCount = 5;
-			expect(c1.connections).toBe(5);
-			expect(c1.connectionTraceContext).toBeNull();
-			expect(c3.connectionTraceContext).toEqual({ traceparent: '00-aaa-bbb-01' });
-			expect(Object.keys(c1)).toEqual(['requestId']);
-			expect(Object.keys(c3)).toEqual(['requestId']);
+				for (const upgrade of [undefined, () => ({ id: 1 }), async () => ({ id: 1 })]) {
+					const opened = [];
+					const server = await createTestServer({
+						upgradeAdmission: { maxConnections: 2 },
+						handler: {
+							upgrade,
+							open(ws, { platform }) {
+								const data = ws.getUserData();
+								opened.push({ data, platform, fast: %HasFastProperties(data) });
+							}
+						}
+					});
+					const peers = [];
+					try {
+						for (const id of ['one', 'two']) {
+							const peer = new WebSocket(server.wsUrl, { headers: { 'x-request-id': id } });
+							peers.push(peer);
+							await once(peer, 'open');
+							const { data, platform, fast } = opened.at(-1);
+							assert.ok(fast, 'user data must still have fast properties in open');
+							assert.equal(Object.hasOwn(data, CARRY_REQUEST_ID), false);
+							assert.equal(Object.hasOwn(data, CARRY_TRACE_CONTEXT), false);
+							assert.equal(Object.getPrototypeOf(platform), server.platform);
+							assert.deepEqual(Object.keys(platform), ['requestId']);
+							assert.equal(platform.requestId, id);
+							assert.equal(platform.connectionTraceContext, null);
+						}
+						const [first, second] = opened;
+						assert.equal(first.platform.connections, 2);
+						assert.equal(first.platform.requestId, 'one');
+						assert.ok(%HasFastProperties(first.platform));
+						assert.ok(%HaveSameMap(first.platform, second.platform));
+						assert.ok(%HaveSameMap(first.data, second.data));
+						assert.equal(Object.hasOwn(server.platform, 'connectionTraceContext'), false);
+					} finally {
+						for (const peer of peers) peer.terminate();
+						await server.close();
+					}
+				}
+			`;
+			execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe], {
+				cwd: new URL('..', import.meta.url),
+				stdio: 'pipe'
+			});
 		});
 
-		it('keeps userData free of carry symbols on live upgrades and verifies V8 fast properties + monomorphic maps', async () => {
-			let openedUserData = null;
-			const srv = await createTestServer({
-				handler: {
-					open(ws) { openedUserData = ws.getUserData(); }
-				},
-				upgradeAdmission: { maxConnections: 10 },
-				authorizeWireSubscribe: false
-			});
-			try {
-				const ws = new WebSocket(srv.wsUrl);
-				await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-				await new Promise((r) => setTimeout(r, 30));
-				expect(openedUserData).not.toBeNull();
-				const syms = Object.getOwnPropertySymbols(openedUserData);
-				expect(syms).not.toContain(CARRY_REQUEST_ID);
-				expect(syms).not.toContain(CARRY_TRACE_CONTEXT);
-				ws.close();
-			} finally {
-				await srv.close();
-			}
-
-			// Verify with V8 native intrinsics that clonePlatform, AdmissionDecision, and
-			// LogicalSubscriptionSet after observer cleanup keep fast properties and shared Maps.
+		it.each([{ variant: 'waitingdefault' }, { variant: 'setupfailure' }])('keeps the built $variant platform local to the socket', ({ variant }) => {
 			const probe = `
-				import { clonePlatform } from './src/runtime/utils/platform-clone.js';
+				import assert from 'node:assert/strict';
+				import { variantOut } from './test/fixture/variants.js';
+				import { startRealRuntime, connectRealClient } from './test/helpers/real-runtime.js';
+
+				const variant = process.argv[1];
+				const runtime = await startRealRuntime({ variant: process.argv[1] });
+				const dir = './test/fixture/' + variantOut(variant);
+				const { platform } = await import(dir + '/handler/platform.js');
+				const { wsConnections } = await import(dir + '/handler/state.js');
+				const { WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT } = await import(dir + '/utils.js');
+				let client;
+				try {
+					const response = await fetch(runtime.httpUrl + '/client-address');
+					await response.text();
+					assert.equal(response.status, 200);
+					assert.equal(Object.hasOwn(platform, 'connectionTraceContext'), false);
+					client = await connectRealClient(runtime.wsUrl, { headers: { 'x-request-id': 'native' } });
+					assert.ok(await client.waitFor(f => f?.type === 'welcome', 5000));
+					const [socket] = wsConnections;
+					const data = socket.getUserData();
+					assert.ok(%HasFastProperties(data));
+					assert.equal(Object.hasOwn(data, CARRY_REQUEST_ID), false);
+					assert.equal(Object.hasOwn(data, CARRY_TRACE_CONTEXT), false);
+					const connection = data[WS_PLATFORM];
+					assert.equal(Object.getPrototypeOf(connection), platform);
+					assert.equal(connection.requestId, 'native');
+					assert.equal(Object.hasOwn(platform, 'connectionTraceContext'), false);
+					assert.equal(Object.getOwnPropertyDescriptor(connection, 'connectionTraceContext').enumerable, false);
+				} finally {
+					client?.close();
+					await runtime.stop();
+				}
+			`;
+			execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe, variant], {
+				cwd: new URL('..', import.meta.url),
+				stdio: 'pipe'
+			});
+		}, 60000);
+
+		it('keeps admission and subscription shapes stable through cleanup', () => {
+			const probe = `
 				import { createMessageAdmission } from './src/runtime/utils/message-admission.js';
 				import { observeSubscriptionRemovals, accountClosedLogicalSubscriptions, WS_SUBSCRIPTIONS } from './src/runtime/utils/ws-symbols.js';
 				import { LogicalSubscriptionSet } from './src/runtime/utils/subscription-topics.js';
-
-				const base = { a: 1 };
-				const p1 = clonePlatform(base, 'r1');
-				const p2 = clonePlatform(base, 'r2');
-				if (!%HaveSameMap(p1, p2) || !%HasFastProperties(p1)) process.exit(2);
 
 				const gate = createMessageAdmission({ perConnectionRate: 2, perConnectionConcurrent: 1, maxQueue: 2 }, () => 1000);
 				const sock = {};

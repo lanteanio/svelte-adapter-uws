@@ -20,7 +20,6 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
-import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
@@ -4448,12 +4447,9 @@ export async function createTestServer(input = {}) {
 			// neither app hook for it.
 			try {
 				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-				// Promote the upgrade-time requestId into a monomorphic per-connection
-				// platform clone without touching userData with carry symbols.
-				const wsPlatform = clonePlatform(
-					platform,
-					typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid()
-				);
+				const wsPlatform = Object.create(platform);
+				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 				userData[WS_PLATFORM] = wsPlatform;
 				if (carry === null && Object.hasOwn(userData, CARRY_REQUEST_ID)) {
 					delete userData[CARRY_REQUEST_ID];

@@ -292,7 +292,6 @@
 		"./src/runtime/utils/observability-privacy.js",
 		"./src/runtime/utils/operational-diagnostic.js",
 		"./src/runtime/utils/os-pressure.js",
-		"./src/runtime/utils/platform-clone.js",
 		"./src/runtime/utils/posture-export.js",
 		"./src/runtime/utils/pressure.js",
 		"./src/runtime/utils/recover-hook-diagnostic.js",

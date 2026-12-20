@@ -921,6 +921,10 @@ can supply a controlled clock and seeded random source for reproducible runs.
 
 A correlation id you can thread through structured logs to follow a single request across server hooks, load functions, and downstream services.
 
+Each request and connection gets its own platform object. Its id stays local
+while getters such as `platform.connections` reflect the current server state.
+Opening a WebSocket leaves the shared platform and other requests' traces alone.
+
 For HTTP requests, a fresh UUID is generated per request. For WebSocket connections the id is stamped once at upgrade and reused for every hook on that connection (`open`, `subscribe`, `message`, `drain`, `close`). In both cases an inbound `X-Request-ID` header overrides the generated value when present, so callers, gateways, and tracing collectors can supply their own id and have it follow the request through your code.
 
 ```js
