@@ -1049,11 +1049,10 @@ function compareSent(value, saved) {
 	for (let i = 0; i < keys.length; i++) {
 		const key = keys[i];
 		const item = value[key];
-		if (!isKeptValue(item) && !(typeof item === 'function' && 'toJSON' in item)) {
-			if (Object.hasOwn(saved, key)) return changedObject(value, saved, keys, i, item);
-			continue;
+		if (!Object.hasOwn(saved, key)) {
+			if (!isKeptValue(item) && !(typeof item === 'function' && 'toJSON' in item)) continue;
+			return changedObject(value, saved, keys, i, item);
 		}
-		if (!Object.hasOwn(saved, key)) return changedObject(value, saved, keys, i, item);
 		const before = saved[key];
 		if (item !== before) {
 			const after = compareSent(item, before);

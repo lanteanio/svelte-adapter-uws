@@ -198,11 +198,15 @@ describe.each(['update', 'update-batch'])('%s state', event => {
 		expect(send(next)).toEqual(next);
 	});
 
-	it.each(['field', 'nested field'])('uses the first toJSON result for a %s on JSON fallback', position => {
+	it.each(['field', 'nested field', 'serializer getter', 'field before an unpaired name'])('uses the first toJSON result for a %s on JSON fallback', position => {
 		let calls = 0;
 		const make = () => {
+			if (position === 'serializer getter') {
+				return { field: { get toJSON() { const n = ++calls; return key => key + '-' + n; } }, last: 'x\ud800' };
+			}
 			const field = { toJSON(key) { return key + '-' + ++calls; } };
-			return { ...(position === 'field' ? { field } : { nested: { field } }), last: '\ud800' };
+			if (position === 'field before an unpaired name') return { field, ['\ud800']: 1 };
+			return { ...(position === 'nested field' ? { nested: { field } } : { field }), last: 'x\ud800' };
 		};
 		const expected = jsonOnce(make);
 		calls = 0;
