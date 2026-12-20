@@ -115,6 +115,8 @@ export interface SimConfig {
 	gitCommit?: string;
 	allowSystemTopicSubscribe?: boolean;
 	allowNonAsciiTopics?: boolean;
+	/** Match the server's client subscription policy, including public topics behind upgrade. */
+	authorizeWireSubscribe?: boolean | 'strict';
 	/** Forwarded to createTestServer to make the upgrade-admission gate live. */
 	upgradeAdmission?: Record<string, any>;
 	protection?: 'normal' | 'auto' | 'elevated' | 'siege';
@@ -149,7 +151,7 @@ export interface SimResult {
 	seed: string;
 	gitCommit: string | null;
 	/** Multi-worker runs additionally carry `workers`, `clusterMode`, `relayFaults`. */
-	config: { clients: number; topics: string[]; steps: number; faults: SimFaults; tz: string | null; startEpoch: number; allowSystemTopicSubscribe: boolean; allowNonAsciiTopics: boolean; workers?: number; clusterMode?: 'reuseport' | 'acceptor'; relayFaults?: SimFaults };
+	config: { clients: number; topics: string[]; steps: number; faults: SimFaults; tz: string | null; startEpoch: number; authorizeWireSubscribe?: boolean | 'strict'; allowSystemTopicSubscribe: boolean; allowNonAsciiTopics: boolean; workers?: number; clusterMode?: 'reuseport' | 'acceptor'; relayFaults?: SimFaults };
 	steps: number;
 	virtualTimeMs: number;
 	/** Per-step invariant violations plus end-of-run steady-state hypotheses folded in

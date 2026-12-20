@@ -13,7 +13,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -33,7 +33,7 @@ import { canonicalizeAddress } from './runtime/utils/address.js';
 import { versionByte } from './runtime/utils/codec-version.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
@@ -51,7 +51,7 @@ import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, cl
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readTestServerOptions, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
+import { readTestServerOptions, staticSubscriptionHooks, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -415,7 +415,7 @@ export async function createTestServer(input = {}) {
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
-	/** @type {{ requestId: string, permit: boolean | string } | null} */
+	/** @type {{ requestId: string, requireGrants: boolean, permit: boolean | string } | null} */
 	let pendingUpgradeCarry = null;
 	const FAILED_OPEN_CLOSE_ATTEMPTS = 3;
 	const failedOpenCloseRetryMs = Math.min(closeDrainTimeoutMs, Math.floor(MAX_TIMER_INTERVAL_MS / (FAILED_OPEN_CLOSE_ATTEMPTS + 1)));
@@ -3483,7 +3483,7 @@ export async function createTestServer(input = {}) {
 				observerRequiresMembership = requiresObserverMembership(handler.subscribe, handler.subscribeBatch);
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
+				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}
 			}
@@ -3494,7 +3494,7 @@ export async function createTestServer(input = {}) {
 				// not produce an allow answer after it is gone.
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
+				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}
 			}
@@ -4264,7 +4264,8 @@ export async function createTestServer(input = {}) {
 
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 
-			if (!handler.upgrade) {
+			const upgrade = handler.upgrade;
+			if (!upgrade) {
 				let fastPathAborted = false;
 				if (ADMISSION_PER_TICK_BUDGET > 0) {
 					res.onAborted(() => { fastPathAborted = true; releaseInFlight(); });
@@ -4274,7 +4275,7 @@ export async function createTestServer(input = {}) {
 					if (refuseDrainingUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
-							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, permit: false });
+							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, requireGrants: false, permit: false });
 						});
 						mUpgradeAdmittedT?.inc();
 					} finally {
@@ -4299,7 +4300,7 @@ export async function createTestServer(input = {}) {
 			// slot (releaseInFlight would never run).
 			let upgradeHookResult;
 			try {
-				upgradeHookResult = handler.upgrade({ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId });
+				upgradeHookResult = Reflect.apply(upgrade, handler, [{ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId }]);
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
@@ -4373,7 +4374,11 @@ export async function createTestServer(input = {}) {
 										}
 									}
 								}
-								upgradeWithConnectionPermit(userData, { requestId: wsRequestId, permit: false });
+								upgradeWithConnectionPermit(userData, {
+									requestId: wsRequestId,
+									requireGrants: options.authorizeWireSubscribe === undefined,
+									permit: false
+								});
 							});
 							mUpgradeAdmittedT?.inc();
 						} finally {
@@ -4434,6 +4439,7 @@ export async function createTestServer(input = {}) {
 				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
+				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
 			} catch (err) {
 				failOpen(ws, err, undefined);
 				return;
@@ -4577,7 +4583,8 @@ export async function createTestServer(input = {}) {
 									sendDeniedT(ws, msg.topic, ref, 'INVALID_TOPIC');
 									return;
 								}
-								const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
+								const pendingUd = ws.getUserData();
+								const subs = pendingUd[WS_SUBSCRIPTIONS];
 								// Mirror production: a missing or wrong-shape subs Set is
 								// a framework invariant violation. Asserting here makes
 								// the test harness fail the same way the production
@@ -4600,7 +4607,7 @@ export async function createTestServer(input = {}) {
 								// documented group join worked or failed on microtask
 								// coalescing. Safe here for the same reason as production: the
 								// landing re-check below re-tests real membership.
-								if (deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(ws.getUserData(), msg.topic), topic: msg.topic })) {
+								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
 									sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 									return;
 								}
@@ -4612,7 +4619,6 @@ export async function createTestServer(input = {}) {
 								// grant. platform.unsubscribe already tombstones here, so
 								// without this the tombstone was a guaranteed no-op for every
 								// client-driven subscribe - the attacker-controlled path.
-								const pendingUd = ws.getUserData();
 								// In-flight authorization is bounded before it begins, the
 								// same bound production's wire lane applies: pending attempts
 								// are live hook work the landed cap cannot see.
@@ -4650,7 +4656,7 @@ export async function createTestServer(input = {}) {
 								// re-grant carries no HISTORY. Fall through to the recover
 								// lane, which acks through its own already-subscribed branch.
 								const _wantsRecoverT = wantsRecover({ hasResumeHook: handler.resume, recover: _recover });
-								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
 										runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -4694,7 +4700,7 @@ export async function createTestServer(input = {}) {
 								// one await window is still served.
 								const _recoverRevokedT = recoverIsRevoked({
 									held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-									wireAuthz: SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserSubscribeHookT()),
+									wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserSubscribeHookT()),
 									cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
 									topic: msg.topic
 								});
@@ -4716,7 +4722,7 @@ export async function createTestServer(input = {}) {
 											_covered = await handler.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
 										} catch (err) { reportRecoverHookError(err); }
 										if (stopClosedSubscribe()) return;
-										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 											if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 												unwindRevokedMembership(ws, msg.topic);
 												runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -4749,7 +4755,7 @@ export async function createTestServer(input = {}) {
 									// the platform.subscribe helper above, which is the trusted
 									// server-side path that MINTS grants - a grant check there would
 									// refuse every server-initiated subscribe.
-									if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
+									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
@@ -4943,9 +4949,9 @@ export async function createTestServer(input = {}) {
 								// handler object and may mutate it, which is exactly why the
 								// reading is taken once here rather than per topic.
 								const _hasUserHookT = hasUserSubscribeHookT();
-								const _wireAuthzT = SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT);
+								const _wireAuthzT = wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT);
 								const authzDeniedT = _wireAuthzT
-									? valid.map((t) => deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t }))
+									? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t }))
 									: null;
 								// Track every topic in this batch as in-flight, for the same reason
 								// the single path does: platform.unsubscribe cannot remove a
@@ -5051,7 +5057,7 @@ export async function createTestServer(input = {}) {
 										const _hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : _t;
 										const _denial = (authzDeniedT !== null && authzDeniedT[i] ? 'FORBIDDEN' : null)
 											?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-											?? (recoverIsRevoked({ held: _heldT && (!SUBSCRIBE_AUTHZ_T || (_hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])) && heldLandingWouldAck(batchUd, _t, batchTokens[i]), wireAuthz: SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT), cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]), topic: _t }) ? 'FORBIDDEN' : null)
+											?? (recoverIsRevoked({ held: _heldT && (!wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) || (_hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])) && heldLandingWouldAck(batchUd, _t, batchTokens[i]), wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT), cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]), topic: _t }) ? 'FORBIDDEN' : null)
 											?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 										if (_denial !== null) continue;
 										const _alreadyPlanned = !_heldT && _plannedNew !== null && _plannedNew.has(_t);
@@ -5104,7 +5110,7 @@ export async function createTestServer(input = {}) {
 											const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 											const denial = (authzDeniedT?.[i] ? 'FORBIDDEN' : null)
 												?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-												?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
+												?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 												?? (batchDenials !== null
 													? (batchDenials[hookTopic] ?? null)
 													: (perTopicDenials !== null ? perTopicDenials[i] : null))
@@ -5243,7 +5249,7 @@ export async function createTestServer(input = {}) {
 										epochs: lastSeenEpochs,
 										allowNonAscii: ALLOW_NON_ASCII_TOPICS_T,
 										allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_T,
-										authorizationInForce: SUBSCRIBE_AUTHZ_T || Boolean(handler.subscribe) || Boolean(handler.subscribeBatch)
+										authorizationInForce: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, resumeUdT) || Boolean(handler.subscribe) || Boolean(handler.subscribeBatch)
 									});
 									for (let i = 0; i < authorizedT.refused.length; i++) {
 										const abortsBefore = closedWsAbortsT;
@@ -5800,8 +5806,9 @@ export async function createTestServer(input = {}) {
 						: null;
 					await Reflect.apply(init, handler, [{ platform, workerData: testWorkerData }]);
 				}
-				noticeOpenSubscribe({
-					handlers: handler,
+				const hooks = staticSubscriptionHooks(handler);
+				if (hooks) noticeOpenSubscribe({
+					handlers: hooks,
 					armed: SUBSCRIBE_AUTHZ_T,
 					stated: options.authorizeWireSubscribe !== undefined
 				});

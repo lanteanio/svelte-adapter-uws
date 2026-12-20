@@ -29,12 +29,23 @@ function checkHook(warnings, name, hook) {
 
 // A connection can select its own handler through a getter or proxy. Reading
 // it during startup would consume the first connection's dispatch target.
-function staticHook(handler, name) {
+function staticHook(handler, name, dynamic = undefined) {
 	for (let source = handler; source !== null; source = Object.getPrototypeOf(source)) {
-		if (isProxy(source)) return;
+		if (isProxy(source)) return dynamic;
 		const descriptor = Object.getOwnPropertyDescriptor(source, name);
-		if (descriptor) return descriptor.value;
+		if (descriptor) return descriptor.get ? dynamic : descriptor.value;
 	}
+}
+
+// A startup notice can only describe a known policy. Do not consume a
+// connection's dispatch target to guess what a dynamic handler will do.
+export function staticSubscriptionHooks(handler) {
+	const dynamic = Symbol();
+	const upgrade = staticHook(handler, 'upgrade', dynamic);
+	const subscribe = staticHook(handler, 'subscribe', dynamic);
+	const subscribeBatch = staticHook(handler, 'subscribeBatch', dynamic);
+	if (upgrade === dynamic || subscribe === dynamic || subscribeBatch === dynamic) return null;
+	return { upgrade, subscribe, subscribeBatch };
 }
 
 /** Validate listener settings and handler exports before creating the native app. */

@@ -577,7 +577,9 @@ export function upgrade({ cookies }) {
 export const { subscribe, unsubscribe, message, close } = presence.hooks;
 ```
 
-The `hooks` object handles everything: `subscribe` calls `join()` for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
+With this `upgrade` hook, grant each regular topic with `platform.subscribe(ws, topic)` or use an application hook as below. The presence hook alone does not authorize ordinary client joins. See [wire-subscribe authorization](./hooks.md#wire-subscribe-authorization).
+
+For authorized joins, `subscribe` calls `join()` for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
 
 ```js
 export function subscribe(ws, topic, ctx) {

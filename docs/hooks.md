@@ -339,15 +339,12 @@ restriction for applications that deliberately use public `__` topics.
 
 ## Wire-subscribe authorization
 
-By default the adapter is a primitive: any connected client may subscribe to any valid, non-`__` topic, and per-topic authorization is entirely your [`subscribe` hook](./authentication.md#authentication) (with no hook, subscription is open).
+When your WebSocket handler exports `upgrade` and no application `subscribe` or `subscribeBatch` hook, clients can only subscribe to topics the server has granted to that connection. Use `platform.subscribe(ws, topic)` to grant a topic. For an ungranted topic, a client request with a `ref` receives `subscribe-denied` with reason `FORBIDDEN`. This applies to individual requests and each topic in a batch. The default follows each connection that passed the upgrade hook. Replacing the hook affects future connections.
 
-That includes topics the server joins a client to itself, such as `user:<id>` in the `open` hook. Checking who connects in `upgrade` does not limit what that client may read. When neither a `subscribe` hook nor wire-subscribe authorization is in place after `init` has run, the server [says so once at start](./errors.md#adapter-err-subscribe-open). If every topic is meant to be public, set `websocket.authorizeWireSubscribe: false` to state that, and nothing is printed.
+Without `upgrade` or an application subscription hook, clients can subscribe to any valid non-system topic by default. The server [says so once at startup](./errors.md#adapter-err-subscribe-open) if no policy has been set by the end of `init`.
 
-That is the right default for a building block, but it leaves a gap for a framework that authorizes subscriptions **server-side** - in an RPC handler that runs a guard and then calls `platform.subscribe(ws, topic)` - rather than in a wire hook.
-
-In that model a client could still send a raw `{ type: 'subscribe', topic }` frame for a topic it was never granted (a private room, another tenant's channel) and receive its fan-out, because the guard ran only on the server-initiated subscribe, not the client's wire frame.
-
-Set `websocket.authorizeWireSubscribe: true` (or call `platform.authorizeWireSubscribe()` once at startup) to close that gap. With the legacy policy on, a client-initiated `subscribe` / `subscribe-batch` is honored only for a topic the server already authorized for that connection via `platform.subscribe` - unless you export your own `subscribe` / `subscribeBatch` hook, which then decides every topic exactly as before.
+- Set `websocket.authorizeWireSubscribe: false` to allow public topics even behind `upgrade`. This silences the notice. Application hooks still run.
+- Set `websocket.authorizeWireSubscribe: true` or call `platform.authorizeWireSubscribe()` to require grants even without `upgrade`. If you export an application [subscription hook](./authentication.md#authentication), that hook decides which topics a client can join.
 
 Two things do _not_ stand the gate down, because neither is your app deciding: a plugin hook you re-export verbatim (presence's and groups' are marked as side effects, so following their READMEs no longer disables the gate for every other topic), and a plugin's own `__`-prefixed channel (a group is joined by subscribing to `__group:<name>`, which that plugin's hook authorizes - the gate defers to it there and nowhere else).
 
@@ -386,7 +383,7 @@ A denial never falls back to a wire subscribe. The topic stays managed
 even after the managed holder leaves, until the last holder releases
 the topic or it is explicitly unsubscribed.
 
-For `npm run dev`, repeat the exact policy on the Vite plugin: `uws({ authorizeWireSubscribe: true })` or `uws({ authorizeWireSubscribe: 'strict' })`. The adapter's `websocket` object is build configuration; it is not copied into the separate plugin instance created by `vite.config.js`. Omitting the flat plugin option therefore leaves the dev server at its documented open default even when the production build is armed.
+The Vite dev server applies the same default to its handler. Repeat any explicit choice in `vite.config.js`, for example `uws({ authorizeWireSubscribe: false })` for public topics behind `upgrade`. The plugin has its own options.
 
 ## Explicit handler path
 

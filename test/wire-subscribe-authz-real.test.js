@@ -9,18 +9,15 @@
 // branch - is exercised end to end, and the only one that fails if any hop of
 // it breaks.
 //
-// The fixture variant deliberately uses a handler with no `subscribe` export:
-// an app-supplied subscribe hook takes the decision back from the grant model,
-// so a variant built on the default fixture handler (which does export one)
-// would leave the gate inert and let this suite pass against a server that
-// never denies anything.
+// Both variants export upgrade and a plugin side-effect hook. Exercise the
+// implicit grant requirement alongside the explicit option.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
-describeUWS('wire-subscribe authorization (built runtime)', () => {
+describeUWS.each([{ variant: 'grant' }, { variant: 'upgradegrant' }])('wire-subscribe authorization (built runtime, $variant)', ({ variant }) => {
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
 	let server = null;
 	/** @type {Awaited<ReturnType<typeof connectRealClient>>[]} */
@@ -28,7 +25,7 @@ describeUWS('wire-subscribe authorization (built runtime)', () => {
 
 	beforeAll(async () => {
 		server = await startRealRuntime({
-			variant: 'grant',
+			variant,
 			env: { ORIGIN: undefined, TRUSTED_PROXIES: undefined, CLUSTER_WORKERS: undefined }
 		});
 	}, 400000);

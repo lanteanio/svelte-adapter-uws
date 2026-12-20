@@ -37,6 +37,7 @@ async function waitFor(predicate, label, ms = 5000) {
 		let next = 0;
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: { ...cursors.hooks, upgrade: () => ({ id: 'user-' + ++next }) }
 		});
 		setRuntimeEnv({ clock: { now: () => clock, monotonic: () => clock } });

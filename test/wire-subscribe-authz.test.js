@@ -57,6 +57,84 @@ describeUWS('wire-subscribe authorization', () => {
 		server = null;
 	});
 
+	it.each([
+		['upgrade alone', {}, {}, false],
+		['explicit public topics', {}, { authorizeWireSubscribe: false }, true],
+		['an application subscribe hook', { subscribe: () => null }, {}, true],
+		['an application batch hook', { subscribeBatch: () => ({}) }, {}, true]
+	])('checks ungranted private topics behind upgrade with %s', async (_name, hooks, options, allowed) => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({
+			handler: { upgrade: () => ({ id: 1 }), open(ws) { ws.subscribe('user:1'); }, ...hooks },
+			...options
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			const expected = allowed ? { type: 'subscribed' } : { type: 'subscribe-denied', reason: 'FORBIDDEN' };
+			expect(await subscribeAndAwait(ws, frames, 'user:2', 1)).toMatchObject(expected);
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['admin'], ref: 2 }));
+			expect(await waitForAck(frames, 2)).toMatchObject(expected);
+			expect(server.platform.subscribers('user:1')).toBe(1);
+			expect(server.platform.subscribers('user:2')).toBe(Number(allowed));
+			expect(server.platform.subscribers('admin')).toBe(Number(allowed));
+		} finally { ws.close(); }
+	});
+
+	it('keeps the default specific to each upgrade and preserves later platform arming', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const handler = {};
+		server = await createTestServer({ handler });
+		const clients = [];
+		async function connect() {
+			const client = await connectClient(server.wsUrl);
+			clients.push(client);
+			return (topic, ref) => subscribeAndAwait(client.ws, client.frames, topic, ref);
+		}
+		try {
+			const early = await connect();
+			expect(await early('news', 1)).toMatchObject({ type: 'subscribed' });
+			handler.upgrade = () => ({ id: 1 });
+			handler.subscribe = () => null;
+			const gated = await connect();
+			expect(await gated('allowed', 1)).toMatchObject({ type: 'subscribed' });
+			delete handler.subscribe;
+			expect(await gated('admin', 2)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			const authenticated = await connect();
+			delete handler.upgrade;
+			const publicClient = await connect();
+			expect(await publicClient('room', 1)).toMatchObject({ type: 'subscribed' });
+			expect(await authenticated('room', 1)).toMatchObject({ type: 'subscribe-denied' });
+			expect(await early('room', 2)).toMatchObject({ type: 'subscribed' });
+			server.platform.authorizeWireSubscribe();
+			expect(server.platform.subscribers('allowed')).toBe(0);
+			expect(server.platform.subscribers('news')).toBe(0);
+			expect(server.platform.subscribers('room')).toBe(0);
+			expect(await publicClient('news', 2)).toMatchObject({ type: 'subscribe-denied' });
+		} finally {
+			for (const { ws } of clients) ws.close();
+		}
+	});
+
+	it.each([false, true])('reads an upgrade getter once per request (installed by init: %s)', async duringInit => {
+		const { createTestServer } = await import('../src/testing.js');
+		let reads = 0;
+		function install() {
+			Object.defineProperty(this, 'upgrade', {
+				get() { reads++; return Object.assign(() => ({ id: 1 }), { call: null }); }
+			});
+		}
+		const handler = {};
+		if (duringInit) handler.init = install;
+		else install.call(handler);
+		server = await createTestServer({ handler });
+		expect(reads).toBe(0);
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(reads).toBe(1);
+			expect(await subscribeAndAwait(ws, frames, 'admin', 1)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
 	it('denies a raw client subscribe to a topic the server never authorized (no app hook)', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({ authorizeWireSubscribe: true, handler: {} });
@@ -182,6 +260,25 @@ describeUWS('wire-subscribe authorization', () => {
 		expect(server.platform.subscribers('granted')).toBe(1);
 		expect(server.platform.subscribers('approved')).toBe(1);
 		ws.close();
+	});
+
+	it('rechecks hook-approved memberships after upgrade on the first strict arm', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({
+			handler: { upgrade: () => ({}), open(ws) { socket = ws; }, subscribe() {} }
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(await subscribeAndAwait(ws, frames, 'single', 1)).toMatchObject({ type: 'subscribed' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['batch', 'confirmed'], ref: 2 }));
+			await expect.poll(() => frames.filter(f => f.ref === 2 && f.type === 'subscribed').length).toBe(2);
+			expect(await server.platform.subscribe(socket, 'confirmed')).toBeNull();
+			server.platform.authorizeWireSubscribe('strict');
+			expect(server.platform.subscribers('single')).toBe(0);
+			expect(server.platform.subscribers('batch')).toBe(0);
+			expect(server.platform.subscribers('confirmed')).toBe(1);
+		} finally { ws.close(); }
 	});
 
 	it('preserves a later explicit grant across strict arming', async () => {

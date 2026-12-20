@@ -1034,11 +1034,9 @@ Object.defineProperty(pressureSnapshot, 'publishRateFor', {
  * trusted authorization path); `platform.checkSubscribe` with
  * `{ requireGrant: true }` - the mode presence.sync / cursor.snapshot use -
  * additionally requires grant-set membership while this is enabled, so those
- * snapshot lanes enforce the same conjunction as the wire gate. Off by default, so
- * the adapter's standalone "any client may subscribe to any topic" contract is
- * unchanged; a framework (svelte-realtime) or an app opts in. A holder object,
- * not `export let`, so a runtime enable in one module is visible to the wire
- * handler in another. @type {{ enabled: boolean, strict: boolean }}
+ * snapshot lanes enforce the same conjunction as the wire gate. This shared flag records
+ * explicit options and platform calls. An implicit upgrade policy belongs
+ * to the connection that passed the hook. @type {{ enabled: boolean, strict: boolean }}
  */
 export const subscribeAuth = { enabled: false, strict: false };
 

@@ -265,6 +265,7 @@ describeUWS('platform.publishBatched O(1) single-topic fast path (createTestServ
 	it('preserves authorizeDelivery policy enforcement when delivery authorization is armed', async () => {
 		const seen = [];
 		server = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				upgrade(req) {
 					const role = new URL(req.url, 'http://localhost').searchParams.get('role') || 'guest';

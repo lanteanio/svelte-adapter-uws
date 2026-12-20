@@ -41,6 +41,7 @@ import { isValidWireTopic } from './topic.js';
 import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
+export const WS_UPGRADE_GRANTS = Symbol.for('adapter-uws.ws.upgradeGrants');
 
 /**
  * Per-connection `Map<topic, { epoch: number, inflight: number }>` tracking
@@ -833,7 +834,8 @@ export function observeSubscriptionRemovals(ws, listener) {
 }
 
 // Shared by the application and runtime copies. Keep the request ref only for
-// memberships installed by a wire request before the first arming. A server
+// memberships installed by a wire request before the first explicit arming.
+// An upgrade may still have let an application hook approve the topic. A server
 // grant for an already held topic takes ownership of that membership.
 // Up to two simultaneous topics live inline in a single per-socket record to
 // avoid Map traffic on single-topic and roaming churn; a third promotes to Map.
@@ -1910,6 +1912,7 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
  */
 export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
+	WS_UPGRADE_GRANTS,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
 	WS_PENDING_RESUMES,

@@ -26,7 +26,18 @@
  * defect this module exists to make impossible.
  */
 
-import { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+import { WS_UPGRADE_GRANTS, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+
+/**
+ * Only connections admitted by an upgrade hook inherit the grant default.
+ * Application hooks still decide in legacy mode. Read the worker setting
+ * at each check because the platform can arm it while a hook is pending.
+ * @param {boolean} enabled
+ * @param {any} ud
+ */
+export function wireSubscribeArmed(enabled, ud) {
+	return enabled || ud?.[WS_UPGRADE_GRANTS] === true;
+}
 
 /**
  * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`

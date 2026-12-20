@@ -126,12 +126,12 @@ export const FIXTURE_VARIANTS = {
 	receivedbatch: {
 		out: 'build-received-batch',
 		handler: null,
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, compression: true, egress: { windowMs: 60000, topic: { messages: 1 } } }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, compression: true, egress: { windowMs: 60000, topic: { messages: 1 } } }
 	},
 	plugintaps: {
 		out: 'build-plugin-taps',
 		handler: './src/hooks.ws.plugin-taps.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
 	},
 	setupfailure: {
 		out: 'build-setup-failure',
@@ -172,7 +172,7 @@ export const FIXTURE_VARIANTS = {
 	upgradelanes: {
 		out: 'build-upgrade-lanes',
 		handler: './src/hooks.ws.upgrade-lanes.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeTimeout: 1, upgradeAdmission: { perTickBudget: 1 } }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, upgradeTimeout: 1, upgradeAdmission: { perTickBudget: 1 } }
 	},
 	topicstats: {
 		out: 'build-topic-stats',
@@ -266,13 +266,13 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }
 	},
 
-	// The long-standing default. Several suites already boot `build/`, so this
-	// entry must keep both its output directory and its options unchanged.
+	// The general fixture uses upgrade for cookie tests and public topics.
 	default: {
 		out: 'build',
 		handler: null,
 		websocket: {
 			allowedOrigins: '*',
+			authorizeWireSubscribe: false,
 			upgradeRateLimit: 100
 		}
 	},
@@ -304,6 +304,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-presence',
 		handler: './src/hooks.ws.presence.js',
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			// Raised above the usual 100 because the delivery suite's load arm
 			// opens every connection from one loopback address, where the per-IP
@@ -350,7 +351,7 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.presence-grace.js',
 		// Every case connects from one loopback address, where the per-IP
 		// upgrade limit acts as a global cap.
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
 	// Presence with a short heartbeat and worker-thread probe, for the
@@ -384,8 +385,15 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
-	// The SAME handler as `grant`, with the wire-subscribe gate DISARMED - the
-	// default posture for most applications, and the only one in which the
+	// The upgrade hook and the re-exported plugin hook with no explicit option.
+	upgradegrant: {
+		out: 'build-upgrade-grant',
+		handler: './src/hooks.ws.grant.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// The SAME handler as `grant`, with the wire-subscribe gate DISARMED -
+	// the only configuration in which the
 	// client-facing subscription-cap sites are reachable at all.
 	//
 	// With the gate armed, a client frame naming an ungranted topic is refused by
@@ -528,6 +536,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-egress',
 		handler: './src/hooks.ws.egress.js',
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			egress: {
@@ -554,7 +563,7 @@ export const FIXTURE_VARIANTS = {
 	reusedata: {
 		out: 'build-reuse-data',
 		handler: './src/hooks.ws.reuse-data.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
 	// Handshake header injection: the handler echoes a client-supplied value
@@ -861,6 +870,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-metrics',
 		handler: null,
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			metrics: './src/metrics.js'
@@ -929,6 +939,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-seq-cap',
 		handler: null,
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			maxTopicSeqEntries: 4

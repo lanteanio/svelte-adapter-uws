@@ -713,8 +713,8 @@ searchable log prefix is:
 
 - **Code/event:** `runtime.subscription.open`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.`
-- **Cause:** WebSockets are on, the handler exports no subscribe or subscribeBatch hook of its own, and authorizeWireSubscribe is neither set nor armed by the time init has finished. A plugin hook that only keeps its own records does not count as a decision.
-- **Consequence:** Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user: checking who connects in the upgrade hook does not limit what that client may read.
+- **Cause:** WebSockets are on, the handler exports no upgrade, subscribe or subscribeBatch hook of its own, and authorizeWireSubscribe is neither set nor armed by the time init has finished. A plugin hook that only keeps its own records does not count as a decision.
+- **Consequence:** Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user.
 - **Automatic recovery:** None, and nothing is refused. The line is printed once per process after init; subscriptions are admitted as before.
 - **Next action:** Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-open`

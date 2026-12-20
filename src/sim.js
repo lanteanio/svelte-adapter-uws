@@ -231,6 +231,7 @@ function structuralSimSources(app) {
  *   gitCommit?: string,
  *   allowSystemTopicSubscribe?: boolean,
  *   allowNonAsciiTopics?: boolean,
+ *   authorizeWireSubscribe?: boolean | 'strict',
  *   upgradeAdmission?: object,
  *   protection?: string,
  *   leakProbe?: boolean
@@ -263,6 +264,7 @@ export async function runSim(config = {}) {
 		const uws = createInMemoryUwsHelpers(app);
 		const server = await createTestServer({
 			handler: config.handler || {},
+			authorizeWireSubscribe: config.authorizeWireSubscribe,
 			allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 			allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 			upgradeAdmission: config.upgradeAdmission,
@@ -385,6 +387,7 @@ export async function runSim(config = {}) {
 				faults: config.faults || {},
 				tz: config.tz ?? null,
 				startEpoch: config.startEpoch ?? FIXED_EPOCH,
+				...(config.authorizeWireSubscribe === undefined ? {} : { authorizeWireSubscribe: config.authorizeWireSubscribe }),
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 				allowNonAsciiTopics: config.allowNonAsciiTopics === true
 			},
@@ -555,6 +558,7 @@ async function runClusterSim(config) {
 			const relay = createClusterRelay({ workerId: id, bus });
 			const server = await createTestServer({
 				handler: config.handler || {},
+				authorizeWireSubscribe: config.authorizeWireSubscribe,
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 				allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 				upgradeAdmission: config.upgradeAdmission,
@@ -810,6 +814,7 @@ async function runClusterSim(config) {
 				steps: maxSteps,
 				faults: config.faults || {},
 				relayFaults: config.relayFaults || {},
+				...(config.authorizeWireSubscribe === undefined ? {} : { authorizeWireSubscribe: config.authorizeWireSubscribe }),
 				tz: config.tz ?? null,
 				startEpoch,
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,

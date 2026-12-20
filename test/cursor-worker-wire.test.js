@@ -97,6 +97,7 @@ function cursorServer(options = {}, userData = null) {
 	};
 	if (userData !== null) handler.upgrade = () => ({ ...userData });
 	return createTestServer({
+		authorizeWireSubscribe: false,
 		handler
 	}).then((s) => ({ server: s, cursors }));
 }

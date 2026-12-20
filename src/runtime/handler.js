@@ -22,7 +22,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -66,7 +66,7 @@ import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneShare
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
+import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
@@ -792,18 +792,6 @@ if (WS_ENABLED) {
 	// that legitimately use non-ASCII topic names can opt in.
 	const ALLOW_NON_ASCII_TOPICS = wsOptions.allowNonAsciiTopics === true;
 
-	// Wire-subscribe authorization. Off by default: standalone, any connected
-	// client may subscribe to any (non-`__`, shape-valid) topic - the adapter's
-	// documented primitive contract. When on, a CLIENT subscribe / subscribe-batch
-	// frame is honored only for a topic the server already authorized for that
-	// connection via `platform.subscribe` (recorded in `WS_SUBSCRIPTIONS`), unless
-	// the app exports its own `subscribe` / `subscribeBatch` hook (which then
-	// decides). This closes the bypass where a client names a topic it was never
-	// granted - a private room, another tenant's channel - and receives its
-	// fan-out, since server-side authorization (a guard / RPC) ran only on the
-	// server-initiated subscribe, not the client's wire frame. A framework whose
-	// subscriptions are all server-initiated (svelte-realtime) turns this on via
-	// `platform.authorizeWireSubscribe()`; a direct adapter app can set it here.
 	if (wsOptions.authorizeWireSubscribe === true || wsOptions.authorizeWireSubscribe === 'strict') {
 		subscribeAuth.enabled = true;
 		if (wsOptions.authorizeWireSubscribe === 'strict') subscribeAuth.strict = true;
@@ -887,7 +875,7 @@ if (WS_ENABLED) {
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
-	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, permit: boolean | string } | null} */
+	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, requireGrants: boolean, permit: boolean | string } | null} */
 	let pendingUpgradeCarry = null;
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
@@ -2441,6 +2429,7 @@ if (WS_ENABLED) {
 								requestId: wsRequestId,
 								traceContext: connectionTraceContext,
 								upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: fastPathDeferred } : undefined,
+								requireGrants: false,
 								permit: false
 							};
 							res.cork(() => {
@@ -2514,6 +2503,8 @@ if (WS_ENABLED) {
 			let connectionTraceContext = wsTraceParent;
 			const callUpgradeHook = () => {
 				connectionTraceContext = activeTraceContext() ?? wsTraceParent;
+				// Read live hooks here. An upgrade can arrive before init finishes,
+				// and init itself can install the hook.
 				return wsModule.upgrade({
 					headers,
 					cookies,
@@ -2651,6 +2642,7 @@ if (WS_ENABLED) {
 									requestId: wsRequestId,
 									traceContext: connectionTraceContext,
 									upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' } : undefined,
+									requireGrants: !wsOptions.wireSubscribeStated,
 									permit: false
 								};
 								upgradeWithConnectionPermit(ud, carry);
@@ -2718,6 +2710,7 @@ if (WS_ENABLED) {
 				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
+				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
 			} catch (err) {
 				failOpen(ws, err, undefined);
 				return;
@@ -2943,7 +2936,7 @@ if (WS_ENABLED) {
 						// granted is hard-denied here UNLESS the app ships its own subscribe
 						// hook, which then decides via `runUserSubscribeGate` below. `isNew`
 						// is exactly "not already server-authorized on this connection".
-						if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
+						if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							return;
 						}
@@ -3002,7 +2995,7 @@ if (WS_ENABLED) {
 						// the recover lane instead; it acks through its own
 						// already-subscribed branch once the gap is filled.
 						const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: _recover });
-						if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+						if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 								unwindRevokedMembership(ws, msg.topic);
 								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -3070,7 +3063,7 @@ if (WS_ENABLED) {
 							// rather than acked-and-silently-dropped.
 							_recoverRevoked = recoverIsRevoked({
 								held: subs instanceof Set && heldNow && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-								wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
+								wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !hasUserSubscribeHook()),
 								cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
 								topic: msg.topic
 							});
@@ -3097,7 +3090,7 @@ if (WS_ENABLED) {
 								// Re-check after the await: a concurrent subscribe may have added
 								// it, so the client is already live and the buffered frames would
 								// be duplicates - discard them.
-								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
 										runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -3131,7 +3124,7 @@ if (WS_ENABLED) {
 								abortPending();
 								return;
 							}
-							if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
+							if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
 								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
@@ -3309,9 +3302,9 @@ if (WS_ENABLED) {
 						// NOT hoisted: the ARM flag. `subscribeAuth.enabled` is
 						// runtime-mutable and is read fresh at each decision below.
 						const _hasUserHook = hasUserSubscribeHook();
-						const _wireAuthz = subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook);
+						const _wireAuthz = wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !_hasUserHook);
 						const authzDenied = _wireAuthz
-							? valid.map((t) => deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: userData[WS_SUBSCRIPTIONS].has(t) && !membershipUnconfirmed(userData, t), topic: t }))
+							? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: userData[WS_SUBSCRIPTIONS].has(t) && !membershipUnconfirmed(userData, t), topic: t }))
 							: null;
 
 						// In-flight authorization capacity: topics beyond the connection's
@@ -3458,16 +3451,12 @@ if (WS_ENABLED) {
 								// MEMBERSHIP FIRST, in every configuration. Reading the epoch
 								// only when the socket does NOT hold the topic is what makes a
 								// re-grant visible: a re-grant is exactly what puts the topic
-								// back in the registry. Restricting that correction to the
-								// grant model left the same defect in the two mainstream
-								// configurations, since `authorizeWireSubscribe` defaults to
-								// false and exporting a subscribe hook is the documented way to
-								// keep control. Under the grant model this still reduces to the
-								// grant-set test it replaces.
+								// back in the registry. Check the same membership in
+								// open, application-authorized and grant-based configurations.
 								const _batchSubs = userData[WS_SUBSCRIPTIONS];
 								const _batchHeld = _batchSubs instanceof Set && _batchSubs.has(_t);
 								const _revoked = recoverIsRevoked({
-									held: _batchHeld && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
+									held: _batchHeld && heldLandingWouldAck(batchUd, _t, batchTokens[i]) && (!wireSubscribeArmed(subscribeAuth.enabled, ud) || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])),
 									// Read FRESH, not from the pre-await `_wireAuthz` snapshot.
 									// `subscribeAuth.enabled` is runtime-mutable via
 									// platform.authorizeWireSubscribe() and latches false->true, so a
@@ -3482,7 +3471,7 @@ if (WS_ENABLED) {
 									// fresh at both; `hasUserHook` is the frame's single reading at
 									// both, because an app hook appearing or vanishing mid-await must
 									// not split one batch across two authorization models.
-									wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook),
+									wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !_hasUserHook),
 									cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]),
 									topic: _t
 								});
@@ -3564,7 +3553,7 @@ if (WS_ENABLED) {
 									const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 									const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
 										?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-										?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
+										?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null
 											? (batchDenials[hookTopic] ?? null)
 											: (perTopicDenials !== null ? perTopicDenials[i] : null))
@@ -3827,7 +3816,7 @@ if (WS_ENABLED) {
 								epochs: lastSeenEpochs,
 								allowNonAscii: ALLOW_NON_ASCII_TOPICS,
 								allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-								authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
+								authorizationInForce: wireSubscribeArmed(subscribeAuth.enabled, ud) || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
 							});
 							for (let i = 0; i < authorized.refused.length; i++) {
 								if (sendControl(ws, replayDeniedFrame(authorized.refused[i][0], authorized.refused[i][1])) === CONTROL_GONE) return;

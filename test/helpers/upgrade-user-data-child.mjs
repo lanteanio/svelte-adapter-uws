@@ -7,11 +7,11 @@ let server;
 if (surface === 'production') server = await startRealRuntime({ variant: 'reusedata' });
 else if (surface === 'testing') {
 	const { createTestServer } = await import('../../src/testing.js');
-	const harness = await createTestServer({ handler: createReuseHandler() });
+	const harness = await createTestServer({ authorizeWireSubscribe: false, handler: createReuseHandler() });
 	server = { wsUrl: harness.wsUrl, stop: () => harness.close() };
 } else {
 	const { bootViteDev } = await import('./vite-dev.js');
-	const dev = await bootViteDev({ handler: createReuseHandler() });
+	const dev = await bootViteDev({ pluginOptions: { authorizeWireSubscribe: false }, handler: createReuseHandler() });
 	server = { wsUrl: `ws://127.0.0.1:${dev.port}/ws`, stop: () => dev.close() };
 }
 let first, second, third;

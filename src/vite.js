@@ -27,7 +27,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
@@ -41,7 +41,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } f
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertOptionBoolean,
 	assertWireSubscribeAuthorization,
@@ -650,7 +650,8 @@ export default function uws(options = {}) {
 	// leaves dev wide open while the developer's own manual testing shows the
 	// app working, so the misconfiguration is discovered in production or not
 	// at all.
-	assertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');
+	const wirePolicy = options.authorizeWireSubscribe;
+	assertWireSubscribeAuthorization({ authorizeWireSubscribe: wirePolicy }, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');
 	assertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',
 		'This flag switches off the development Origin and Host checks.');
 	// The dev plugin's numeric options are guarded on the same terms as the
@@ -920,8 +921,8 @@ export default function uws(options = {}) {
 	// Mirror production wire-subscribe authorization (see handler.js). `let` so
 	// `platform.authorizeWireSubscribe()` can arm it at runtime the way the
 	// framework does; seeded from the config option for the static path.
-	let SUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';
-	let SUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';
+	let SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
+	let SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
 	// A plugin's side-effect hook does not count as the app taking over the topic
 	// decision, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
 	const hasUserSubscribeHookV = (handlers = userHandlers) =>
@@ -2390,7 +2391,7 @@ export default function uws(options = {}) {
 					observerRequiresMembership = requiresObserverMembership(handlers.subscribe, handlers.subscribeBatch);
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
+					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}
 				}
@@ -2401,7 +2402,7 @@ export default function uws(options = {}) {
 					// not produce an allow answer after it is gone.
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
+					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}
 				}
@@ -2715,8 +2716,8 @@ export default function uws(options = {}) {
 		const previous = platform;
 		epoch.handlers = retiredHandlers;
 		deliveryAuthorization.reset();
-		SUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';
-		SUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';
+		SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
+		SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
 		platformEpoch = epoch;
 		platform = epoch.platform;
 		if (globalThis.__uws_dev_platform === previous) globalThis.__uws_dev_platform = platform;
@@ -3711,7 +3712,7 @@ export default function uws(options = {}) {
 				noticeOpenSubscribe({
 					handlers,
 					armed: SUBSCRIBE_AUTHZ_V,
-					stated: options.authorizeWireSubscribe !== undefined
+					stated: wirePolicy !== undefined
 				});
 			});
 		})().catch(async (error) => {
@@ -5704,6 +5705,7 @@ export default function uws(options = {}) {
 
 					// If user has an upgrade handler, run it for auth
 					let userData = {};
+					let requireGrants = false;
 					// If the handler file exists but failed to load, reject the
 					// upgrade so a broken auth handler does not silently degrade
 					// to open access.
@@ -5775,6 +5777,7 @@ export default function uws(options = {}) {
 								userData = result || {};
 							}
 							userData = copyUpgradeUserData(userData);
+							requireGrants = wirePolicy === undefined;
 						} catch (err) {
 							emitOperationalEvent({
 								source: 'svelte-adapter-uws',
@@ -5808,7 +5811,7 @@ export default function uws(options = {}) {
 						const remoteAddress = /** @type {any} */ (userData).remoteAddress
 							|| req.socket?.remoteAddress
 							|| '';
-						const merged = { remoteAddress, .../** @type {any} */ (userData) };
+						const merged = { remoteAddress, .../** @type {any} */ (userData), [WS_UPGRADE_GRANTS]: requireGrants };
 						pendingUpgradeRequestIds.set(ws, wsRequestId);
 						/** @type {any} */ (ws).__userData = merged;
 						wss.emit('connection', ws, req, upgradeHandlers.instance);
@@ -6018,7 +6021,8 @@ export default function uws(options = {}) {
 										sendDenied(ws, msg.topic, ref, 'INVALID_TOPIC');
 										return;
 									}
-									const subs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
+									const pendingUdV = wrapped.getUserData();
+									const subs = pendingUdV[WS_SUBSCRIPTIONS];
 									// Mirror production: a missing or wrong-shape subs Set is
 									// a framework invariant violation, not an
 									// every-subscribe-bypasses-the-cap shrug. Asserting here
@@ -6045,7 +6049,7 @@ export default function uws(options = {}) {
 									// on microtask coalescing. Paired with the landing re-check
 									// below, which is what keeps the exemption from BEING the
 									// gate here.
-									if (deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(wrapped.getUserData(), msg.topic), topic: msg.topic })) {
+									if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic })) {
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
 									}
@@ -6056,7 +6060,6 @@ export default function uws(options = {}) {
 									// silent no-op and the parked subscribe re-installed the
 									// membership afterwards - the "dev looser than production"
 									// direction an app then develops against.
-									const pendingUdV = wrapped.getUserData();
 									// In-flight authorization is bounded before it begins, the
 									// same bound production's wire lane applies: pending
 									// attempts are live hook work the landed cap cannot see.
@@ -6095,7 +6098,7 @@ export default function uws(options = {}) {
 									// here leaves a client that asked to recover believing
 									// itself caught up. Mirrors production.
 									const _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: _recover });
-									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 										if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 											unwindRevokedMembership(wrapped, msg.topic);
 											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -6128,7 +6131,7 @@ export default function uws(options = {}) {
 									// socket, or the exemption is the entire gate. Scoped to a
 									// topic the socket does NOT already hold, so the recover
 									// fall-through above cannot be refused by it.
-									if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
@@ -6147,7 +6150,7 @@ export default function uws(options = {}) {
 									// afterwards - by which time the messages have gone out.
 									const _recoverRevokedV = recoverIsRevoked({
 										held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUdV, msg.topic, pendingTokenV),
-										wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers)),
+										wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers)),
 										cancelled: isPendingSubscribeCancelled(pendingUdV, msg.topic, pendingTokenV),
 										topic: msg.topic
 									});
@@ -6167,7 +6170,7 @@ export default function uws(options = {}) {
 												await userHandlers.resume(wrapped, { sessionId: pendingUdV[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
 											if (stopClosedSubscribe()) return;
-											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 												if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 													unwindRevokedMembership(wrapped, msg.topic);
 													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -6190,7 +6193,7 @@ export default function uws(options = {}) {
 										}
 										// The resume hook can await while strict authorization arms.
 										// Re-check a fresh landing after every user await, as production does.
-										if (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+										if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 											settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 											sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 											return;
@@ -6327,8 +6330,9 @@ export default function uws(options = {}) {
 									// against one reading of the app's hooks. `userHandlers` is
 									// REASSIGNED by the hook-reload path, so a per-topic read could
 									// split a single frame across two versions of the app's hooks.
+									const batchUdV = /** @type {any} */ (ws).__userData;
 									const _hasUserHookV = hasUserSubscribeHookV(userHandlers);
-									const _wireAuthzV = SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV);
+									const _wireAuthzV = wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV);
 									// Fails CLOSED when the grant set is missing. Requiring a
 									// truthy `_authzSubsV` made an absent or malformed slot
 									// skip the gate entirely, so dev admitted what production
@@ -6336,9 +6340,9 @@ export default function uws(options = {}) {
 									// the decision. An armed gate with no grants denies
 									// everything, which is the correct reading of "the server
 									// has authorized nothing on this connection".
-									const _authzSubsV = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
+									const _authzSubsV = batchUdV?.[WS_SUBSCRIPTIONS];
 									const authzDeniedV = _wireAuthzV
-										? valid.map((t) => deniesWireSubscribePreHook({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: _authzSubsV instanceof Set && _authzSubsV.has(t) && !membershipUnconfirmed(wrapped.getUserData(), t), topic: t }))
+										? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: _authzSubsV instanceof Set && _authzSubsV.has(t) && !membershipUnconfirmed(wrapped.getUserData(), t), topic: t }))
 										: null;
 									// In-flight authorization capacity, mirroring production's
 									// batch lane: topics beyond the pending-attempt budget take
@@ -6349,7 +6353,6 @@ export default function uws(options = {}) {
 									// FORBIDDEN verdict, because the client retries
 									// RATE_LIMITED and only RATE_LIMITED. Skipped when no
 									// userData exists - such a socket does not enrol below.
-									const batchUdV = /** @type {any} */ (ws).__userData;
 									if (batchUdV) {
 										const _headroomV = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(batchUdV);
 										if (_headroomV < valid.length) {
@@ -6448,7 +6451,7 @@ export default function uws(options = {}) {
 											const _hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : _t;
 											const _denial = (authzDeniedV !== null && authzDeniedV[i] ? 'FORBIDDEN' : null)
 												?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-												?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)
+												?? (recoverIsRevoked({ held: _heldV && (!wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV) || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)
 												?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 											if (_denial !== null) continue;
 											const _alreadyPlanned = !_heldV && _plannedNew !== null && _plannedNew.has(_t);
@@ -6515,7 +6518,7 @@ export default function uws(options = {}) {
 												const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 												const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
 													?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-													?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
+													?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
 													?? (batchDenials !== null
 														? (batchDenials[hookTopic] ?? null)
 														: (perTopicDenials !== null ? perTopicDenials[i] : null))
@@ -6625,7 +6628,7 @@ export default function uws(options = {}) {
 											epochs: lastSeenEpochs,
 											allowNonAscii: ALLOW_NON_ASCII_TOPICS_V,
 											allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,
-											authorizationInForce: SUBSCRIBE_AUTHZ_V || Boolean(userHandlers.subscribe) || Boolean(userHandlers.subscribeBatch)
+											authorizationInForce: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, resumeUdV) || Boolean(userHandlers.subscribe) || Boolean(userHandlers.subscribeBatch)
 										});
 										for (let i = 0; i < authorizedV.refused.length; i++) {
 											sendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));

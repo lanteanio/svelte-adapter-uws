@@ -78,6 +78,7 @@ for (const surface of ['production', 'testing']) {
 				const { createTestServer } = await import('../src/testing.js');
 				connections = new Set();
 				server = await createTestServer({
+					authorizeWireSubscribe: false,
 					handler: {
 						upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 						open: (ws) => { connections.add(ws); },

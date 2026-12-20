@@ -34,7 +34,7 @@ const surfaces = [
 		enabled: hasUWS,
 		async start() {
 			const { createTestServer } = await import('../src/testing.js');
-			const server = await createTestServer({ handler: fixtureHandler });
+			const server = await createTestServer({ authorizeWireSubscribe: false, handler: fixtureHandler });
 			return { wsUrl: server.wsUrl, stop: () => server.close() };
 		}
 	},
@@ -42,7 +42,7 @@ const surfaces = [
 		name: 'vite dev',
 		enabled: true,
 		async start() {
-			const dev = await bootViteDev({ handler: fixtureHandler, pluginOptions: { allowedOrigins: '*' } });
+			const dev = await bootViteDev({ handler: fixtureHandler, pluginOptions: { authorizeWireSubscribe: false, allowedOrigins: '*' } });
 			return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };
 		}
 	}

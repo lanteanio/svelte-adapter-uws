@@ -31,6 +31,7 @@ for (const surface of ['production', 'testing']) {
 				const { createTestServer } = await import('../src/testing.js');
 				connections = new Set();
 				server = await createTestServer({
+					authorizeWireSubscribe: false,
 					handler: {
 						upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 						open: (ws) => { connections.add(ws); },
@@ -634,6 +635,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 		let closeBatchThrew = false;
 		const socketsByToken = new Map();
 		const s = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 				open(ws) { socketsByToken.set(ws.getUserData().token, ws); },
@@ -857,6 +859,7 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 		const topic = 'resume-deny-shared';
 		const cellCodec = createCellWireCodec();
 		const s = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 				resume: async (ws, topicsToResume) => {

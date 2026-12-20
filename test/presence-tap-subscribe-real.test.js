@@ -40,7 +40,7 @@ const surfaces = [
 		enabled: hasUWS,
 		async start(handler) {
 			const { createTestServer } = await import('../src/testing.js');
-			const server = await createTestServer({ allowSystemTopicSubscribe: true, handler });
+			const server = await createTestServer({ authorizeWireSubscribe: false, allowSystemTopicSubscribe: true, handler });
 			return { wsUrl: server.wsUrl, stop: () => server.close() };
 		}
 	},
@@ -48,7 +48,7 @@ const surfaces = [
 		name: 'vite',
 		enabled: true,
 		async start(handler) {
-			const dev = await bootViteDev({ handler, pluginOptions: { allowSystemTopicSubscribe: true } });
+			const dev = await bootViteDev({ handler, pluginOptions: { authorizeWireSubscribe: false, allowSystemTopicSubscribe: true } });
 			const origin = 'http://127.0.0.1:' + dev.port;
 			return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin }, stop: () => dev.close() };
 		}

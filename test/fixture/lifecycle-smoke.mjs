@@ -60,6 +60,12 @@ async function run() {
 	const { WebSocket } = await import(pathToFileURL(resolve(fixture, 'node_modules/ws/wrapper.mjs')));
 	const originalHooks = readFileSync(hooks);
 	const originalConfig = readFileSync(config);
+	function configureAlternateHandler() {
+		const source = originalConfig.toString();
+		const plugin = /uws\((?:\{[^}]*\})?\)/;
+		assert.match(source, plugin);
+		writeFileSync(config, source.replace(plugin, "uws({ handler: './src/lifecycle-proof-alternate.js' })"));
+	}
 	const originalMetrics = existsSync(metricsFile) ? readFileSync(metricsFile) : null;
 	const originalKitConfig = existsSync(kitConfig) ? readFileSync(kitConfig) : null;
 	for (const file of [...created, routeDir]) assert.equal(existsSync(file), false, file + ' must not exist');
@@ -1069,8 +1075,7 @@ export function authenticate() { return Response.json(snapshot()); }
 			let file = hooks;
 			if (kit3 || kitNamesHandler) unlinkSync(hooks);
 			else {
-				assert.ok(originalConfig.toString().includes('uws()'));
-				writeFileSync(config, originalConfig.toString().replace('uws()', "uws({ handler: './src/lifecycle-proof-alternate.js' })"));
+				configureAlternateHandler();
 				file = alternate;
 			}
 			await start();
@@ -1210,8 +1215,7 @@ export function authenticate() { return Response.json(snapshot()); }
 				if (kitSource.includes("websocket: { handler: 'src/hooks.ws.js' }")) {
 					writeFileSync(kitConfig, kitSource.replace("websocket: { handler: 'src/hooks.ws.js' }", "websocket: { handler: 'src/lifecycle-proof-alternate.js' }"));
 				} else {
-					assert.ok(originalConfig.toString().includes('uws()'));
-					writeFileSync(config, originalConfig.toString().replace('uws()', "uws({ handler: './src/lifecycle-proof-alternate.js' })"));
+					configureAlternateHandler();
 				}
 			} else writeFileSync(hooks, handler('second'));
 			await restart();

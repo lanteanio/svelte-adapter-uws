@@ -52,8 +52,9 @@ A WebSocket flow crosses these boundaries in order:
 2. Identity returned by an application hook is stored as trusted server-side
    socket data. An anonymous connection carries only adapter-owned socket data.
 3. The adapter decodes transport frames and applies configured transport/topic
-   gates. Client-named subscriptions are open by default until the application
-   enables and supplies an authorization policy.
+   gates. Connections accepted by an `upgrade` hook require server grants
+   by default unless an application subscription hook decides. See
+   [wire-subscribe authorization](./hooks.md#wire-subscribe-authorization).
 4. If realtime is installed, it dispatches RPC or stream frames to the
    application's live module and applies the application's declared guards.
 5. A publish reaches local subscribers through the adapter. In a multi-worker

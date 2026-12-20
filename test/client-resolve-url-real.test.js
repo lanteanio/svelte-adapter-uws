@@ -233,6 +233,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		};
 
 		server = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				upgrade({ url }) {
 					const parsed = new URL(url, 'http://localhost');

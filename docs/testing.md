@@ -29,6 +29,7 @@ it("rejects unauthenticated upgrades", async () => {
 });
 
 it("publishes to subscribers", async () => {
+  // myHandler grants this session access to todos in its subscribe hook.
   server = await createTestServer({ handler: myHandler });
 
   const ws = new WebSocket(server.wsUrl, {
@@ -239,6 +240,8 @@ redis.__chaos(null);
 
 Composes across transports: `makeChaosClient(pgClient, 'query')`, `makeChaosClient(natsClient, 'publish')`, etc. Zero new adapter surface; downstream extensions that need cross-wire fault injection own their own wrappers.
 
+The test server uses the same [subscription defaults](./hooks.md#wire-subscribe-authorization) as production. When the handler uses getters or a proxy for these hooks, the test server skips the startup notice so it can resolve the actual hooks at dispatch.
+
 ## Deterministic simulation
 
 `createTestServer` runs your handler against a real server with real timing. When you need to reproduce a rare interleaving exactly - a drop that only matters when it races a subscribe, an ordering that only breaks under reorder - reach for `svelte-adapter-uws/sim`.
@@ -277,6 +280,7 @@ coalescers group calls as in production.
   `corrupt` to individual wire frames.
 - Provide `scenario(api, { clients, topics })` to script traffic or omit
   it for the default connect, subscribe and publish sequence.
+- With an `upgrade` hook and no application subscription hook, clients need a server grant by default. Pass `authorizeWireSubscribe: false` to `runSim` for public topics. The same option applies to each simulated worker.
 - Use `runSimMany({ seeds, base })` to sweep a range of seeds.
 
 For [delivery queue conformance](./protocol-conformance.md#recipient-delivery-queue-conformance),

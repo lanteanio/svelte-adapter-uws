@@ -27,11 +27,8 @@ export interface TestServerOptions<UserData = unknown> {
 	 * then only (re)subscribe to a topic the server already granted for that
 	 * connection, unless the app ships its own subscribe hook.
 	 *
-	 * Declared here because an app verifying its own tenancy boundary against
-	 * this server must be able to ARM the same posture production runs. Without
-	 * it a TypeScript caller writes `createTestServer({})`, the grant conjunct
-	 * never fires, and the double answers permissively where production denies -
-	 * the exact shape of green false negative this harness exists to avoid.
+	 * By default, an upgrade hook without an application subscription hook
+	 * requires server grants. Set false to allow public topics.
 	 * Use `'strict'` to require BOTH the server grant and an application-hook
 	 * allow. Any other non-boolean value throws, matching adapter and Vite.
 	 */

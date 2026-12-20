@@ -27,7 +27,7 @@ function claim(shared) {
  * @returns {boolean} whether this call reported it
  */
 export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
-	if (armed || stated || hasAnyPrefixSubscribeGate()) return false;
+	if (armed || stated || typeof handlers?.upgrade === 'function' || hasAnyPrefixSubscribeGate()) return false;
 	// A plugin hook that only keeps its own records decides nothing.
 	if (isAuthorizationHook(handlers?.subscribe) || isAuthorizationHook(handlers?.subscribeBatch)) return false;
 	if (!claim(shared)) return false;

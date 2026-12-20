@@ -349,6 +349,7 @@ describe('tenant attribution', () => {
 
 	it('the game lane charges the SENDER attribution tenant, not the topic resolver', async () => {
 		const server = await boot({
+			authorizeWireSubscribe: false,
 			egress: { windowMs: 60000, tenant: { messages: 1 } },
 			handler: {
 				// The topic resolver names a DIFFERENT tenant on purpose: if the

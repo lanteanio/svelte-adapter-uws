@@ -218,6 +218,33 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 }
 
 describe('shared SSR runner hot reload', () => {
+	it('recomputes the subscription default when upgrade is removed and restored', async () => {
+		const source = (version, guarded) => key => `
+			export let upgrade;
+			export function init() {
+				${guarded ? 'upgrade = () => ({ id: 1 });' : ''}
+				globalThis[${JSON.stringify(key)}].version = ${version};
+			}
+			export function open(ws) { ws.send(JSON.stringify({ version: ${version} })); }
+		`;
+		const fixture = await createFixture(true, source(1, true));
+		try {
+			for (const version of [1, 2, 3]) {
+				const guarded = version !== 2;
+				if (version > 1) await fixture.writeHandlerSource(source(version, guarded));
+				await waitFor(() => assert.equal(fixture.lifecycle.version, version));
+				const client = await fixture.connect();
+				assert.equal(client.initial.version, version);
+				for (const frame of [{ type: 'subscribe', topic: 'user:2' }, { type: 'subscribe-batch', topics: ['admin'] }]) {
+					client.socket.send(JSON.stringify({ ...frame, ref: version }));
+					const ack = await client.next();
+					assert.equal(ack.type, guarded ? 'subscribe-denied' : 'subscribed');
+					if (guarded) assert.equal(ack.reason, 'FORBIDDEN');
+				}
+			}
+		} finally { await fixture.close(); }
+	});
+
 	it('awaits old shutdown and fresh init for WebSocket and authentication requests', async () => {
 		const fixture = await createFixture(true, lifecycleHandler(1, { initDelay: 80, shutdownDelay: 80 }));
 		try {

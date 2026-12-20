@@ -47,5 +47,7 @@ const directConfig = variant.configStyle === 'consolidated'
 // keep that older path live while `consolidated` proves the current path.
 export default defineConfig({
 	server: { watch: { ignored: [generatedOutput] } },
-	plugins: [sveltekit(directConfig), ...(variant.vitePlugin === false ? [] : [uws()])]
+	plugins: [sveltekit(directConfig), ...(variant.vitePlugin === false ? [] : [
+		uws({ authorizeWireSubscribe: variant.websocket?.authorizeWireSubscribe })
+	])]
 });

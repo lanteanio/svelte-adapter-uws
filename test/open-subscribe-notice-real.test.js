@@ -43,14 +43,14 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		}
 	}
 
-	it('is printed once when only a plugin hook is exported, also with several workers', async () => {
-		const single = await run('default');
+	it('is printed once for public subscriptions, also with several workers', async () => {
+		const single = await run('resumeopen');
 		expect(single.open).toHaveLength(1);
 		expect(single.open[0]).toContain('Export a subscribe hook');
 		expect(single.open[0]).toContain('websocket.authorizeWireSubscribe');
 		expect(single.unbounded).toHaveLength(1);
 		expect(single.unbounded[0]).toContain('websocket.upgradeAdmission.maxConnections');
-		const cluster = await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });
+		const cluster = await run('resumeopen', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });
 		expect(cluster.open).toHaveLength(1);
 		expect(cluster.unbounded).toHaveLength(1);
 	}, 400000);
@@ -59,7 +59,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		expect((await run('addresscapacity')).unbounded).toEqual([]);
 	}, 400000);
 
-	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire']])(
+	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire'], ['an upgrade hook and only a plugin hook', 'upgradegrant']])(
 		'stays away with %s', async (_what, variant) => {
 			expect((await run(variant)).open).toEqual([]);
 		}, 400000);
@@ -68,7 +68,8 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 const GATE = '@notice/';
 const cases = [
 	['no hook at all', {}, {}, 1],
-	['an upgrade hook alone', { upgrade: () => ({ id: 1 }) }, {}, 1],
+	['an upgrade hook alone', { upgrade: () => ({ id: 1 }) }, {}, 0],
+	['an upgrade hook and a plugin hook', markSideEffectHooks({ upgrade: () => ({}), subscribe() {} }, ['subscribe']), {}, 0],
 	['a plugin hook alone', markSideEffectHooks({ subscribe() {} }, ['subscribe']), {}, 1],
 	['a subscribe hook that allows everything', { subscribe: () => null }, {}, 0],
 	['a subscribeBatch hook', { subscribeBatch: () => ({}) }, {}, 0],
@@ -93,7 +94,7 @@ for (const surface of ['test server', 'vite dev']) {
 				return server.port;
 			}
 			const { createTestServer } = await import('../src/testing.js');
-			const server = await createTestServer({ handler, init: handler.init, ...options });
+			const server = await createTestServer({ handler, ...options });
 			close = () => server.close();
 			return server.port;
 		}
@@ -112,6 +113,12 @@ for (const surface of ['test server', 'vite dev']) {
 			else await new Promise((resolve) => setTimeout(resolve, 400));
 			expect(events).toHaveLength(expected);
 			if (expected) expect(events[0]).toMatchObject({ severity: 'warn', component: 'runtime.subscription' });
+		});
+
+		if (surface === 'test server') it('does not guess at the policy of a dynamic handler', async () => {
+			const handler = new Proxy({ upgrade: () => ({}) }, {});
+			await start(handler, {});
+			expect(events).toHaveLength(0);
 		});
 
 		it('still admits the subscription', async () => {

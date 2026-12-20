@@ -26,7 +26,8 @@ for (const surface of ['production', 'testing']) {
 			} else {
 				const { createTestServer } = await import('../src/testing.js');
 				connections = new Set();
-				server = await createTestServer({ handler: {
+				server = await createTestServer({
+					authorizeWireSubscribe: false, handler: {
 					upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 					open: ws => { connections.add(ws); },
 					close: ws => { connections.delete(ws); }

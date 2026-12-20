@@ -1794,9 +1794,7 @@ export interface WebSocketOptions {
 	allowSystemTopicSubscribe?: boolean;
 
 	/**
-	 * Require wire-subscribe authorization. Default `false`: standalone, any
-	 * connected client may subscribe to any (non-`__`, shape-valid) topic - the
-	 * adapter's primitive contract. When `true`, a CLIENT-initiated `subscribe`
+	 * Require wire-subscribe authorization. When `true`, a client-initiated `subscribe`
 	 * / `subscribe-batch` frame is honored only for a topic the server already
 	 * authorized for that connection via `platform.subscribe` (recorded in its
 	 * subscription set), unless the app exports its own `subscribe` /
@@ -1823,11 +1821,11 @@ export interface WebSocketOptions {
 	 * `uws({ authorizeWireSubscribe: true })` in `vite.config.js`. Security flags
 	 * are not copied from `adapter()` into the already-created dev plugin.
 	 *
-	 * Without this and without a `subscribe` hook every topic is open to every
-	 * client, and the server says so once at start. An explicit `false` states
-	 * that every topic is public and keeps it quiet.
-	 *
-	 * @default false
+	 * By default an `upgrade` hook without an application `subscribe` or
+	 * `subscribeBatch` hook requires server grants. Plugin side effects do
+	 * not count as authorization. Set `false` to allow public topics.
+	 * Without any of these hooks or an explicit policy, topics are public
+	 * and the server warns once at startup.
 	 */
 	authorizeWireSubscribe?: boolean | 'strict';
 

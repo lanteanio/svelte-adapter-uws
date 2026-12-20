@@ -65,7 +65,7 @@ async function createInMemoryTestServer(handler, options = {}) {
 	};
 	const app = createInMemoryApp({ scheduler, faultEngine });
 	const uws = createInMemoryUwsHelpers(app);
-	const server = await createTestServer({ ...options, handler, __app: app, __uws: uws });
+	const server = await createTestServer({ authorizeWireSubscribe: false, ...options, handler, __app: app, __uws: uws });
 	return { server, app };
 }
 
@@ -728,6 +728,7 @@ describe('cursor.move:1 parity on Vite dev server (in-memory RFC6455 transport)'
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		let n = 0;
 		dev = await bootViteDev({
+			pluginOptions: { authorizeWireSubscribe: false },
 			handler: {
 				upgrade: () => ({ id: 'dev-' + ++n }),
 				message(ws, ctx) {

@@ -104,6 +104,20 @@ describe('runSimMany', () => {
 });
 
 describe('runSim - custom scenario + handler', () => {
+	it.each([1, 2])('uses the upgrade subscription default and public opt-out on %i workers', async workers => {
+		for (const authorizeWireSubscribe of [undefined, false]) {
+			const result = await runSim({
+				workers, clients: 1, topics: ['news'],
+				handler: { upgrade: () => ({}) }, authorizeWireSubscribe
+			});
+			expect(result.config.authorizeWireSubscribe).toBe(authorizeWireSubscribe);
+			const ack = result.clientFrames[0].find(f => f?.topic === 'news' && f.type);
+			expect(ack).toMatchObject(authorizeWireSubscribe === false
+				? { type: 'subscribed' }
+				: { type: 'subscribe-denied', reason: 'FORBIDDEN' });
+		}
+	});
+
 	it('honors a user subscribe hook denial without breaking bookkeeping', async () => {
 		const r = await runSim({
 			seed: 'hook',

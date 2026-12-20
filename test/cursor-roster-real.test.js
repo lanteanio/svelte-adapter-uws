@@ -78,7 +78,8 @@ async function waitFor(test, label) {
 			throttle: 0, topicThrottle: 0, select: user => ({ name: user.name }), ...options
 		});
 		const { createTestServer } = await import('../src/testing.js');
-		server = await createTestServer({ handler: {
+		server = await createTestServer({
+			authorizeWireSubscribe: false, handler: {
 			...tracker.hooks,
 			upgrade() { return { name: 'member-' + ++opens }; }
 		} });
