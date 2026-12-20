@@ -13,7 +13,7 @@ import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, 
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -482,16 +482,16 @@ export async function createTestServer(input = {}) {
 		}
 		releaseFailedOpenTeardown(ws, state);
 	}
-	// A native open with admission enabled already owns its upgrade permit.
-	// Early setup may fail before its private marker can be read or restored.
-	function failOpen(ws, err, requestId, releasePermit) {
+	function failOpen(ws, err, requestId, attributionFailed = false) {
 		failedOpenConnections.add(ws);
 		wsConnections.delete(ws);
+		const releasePermit = admission.takeConnectionPermit(ws);
 		if (releasePermit) {
 			admission.releaseConnection(releasePermit);
 			gConnectionHeadroomT?.set(admission.connectionHeadroom);
 		}
-		emitOperationalEvent({
+		if (attributionFailed) reportAttributionFailureT(requestId, err);
+		else emitOperationalEvent({
 			source: 'svelte-adapter-uws',
 			component: 'runtime.websocket-open',
 			event: 'runtime.websocket-open.failed',
@@ -505,7 +505,8 @@ export async function createTestServer(input = {}) {
 		// exists before dispatch because native end can report close and then throw.
 		const state = trackFailedOpenTeardown(ws);
 		try {
-			endWithCloseGuard(ws, 1011, 'Connection setup failed');
+			if (attributionFailed) endWithCloseGuard(ws, 1008, 'Attribution failed');
+			else endWithCloseGuard(ws, 1011, 'Connection setup failed');
 			if (failedOpenTeardown.get(ws) !== state) return;
 			if (isClosePending(ws)) state.deferred = true;
 			else releaseFailedOpenTeardown(ws, state);
@@ -4420,6 +4421,11 @@ export async function createTestServer(input = {}) {
 			const carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
+			if (needsConnectionPermit) {
+				const permitRestored = admission.attachConnectionPermit(ws, carry?.permit);
+				fatal(permitRestored, 'ws.connection-permit-carrier', null);
+				if (!permitRestored) return;
+			}
 			let userData;
 			let openContext;
 			try {
@@ -4428,14 +4434,8 @@ export async function createTestServer(input = {}) {
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
-				failOpen(ws, err, undefined, carry?.permit);
+				failOpen(ws, err, undefined);
 				return;
-			}
-			if (needsConnectionPermit) {
-				const permitRestored = !!carry?.permit;
-				if (permitRestored) userData[WS_CONNECTION_PERMIT] = carry.permit;
-				fatal(permitRestored, 'ws.connection-permit-carrier', null);
-				if (!permitRestored) return;
 			}
 			const carriedRequestId = carry !== null
 				? carry.requestId
@@ -4460,8 +4460,7 @@ export async function createTestServer(input = {}) {
 				try {
 					installAttribution(handler.attribution, userData);
 				} catch (err) {
-					reportAttributionFailureT(wsPlatform.requestId, err);
-					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
+					failOpen(ws, err, wsPlatform.requestId, true);
 					return;
 				}
 				const sessionId = randomUuid();
@@ -4480,9 +4479,7 @@ export async function createTestServer(input = {}) {
 				if (sendControlT(ws, welcome) === 2) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
 			} catch (err) {
-				const releasePermit = userData[WS_CONNECTION_PERMIT];
-				if (releasePermit) userData[WS_CONNECTION_PERMIT] = undefined;
-				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
+				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId);
 				return;
 			}
 			firstMessage?.schedule(ws, null);
@@ -5420,20 +5417,15 @@ export async function createTestServer(input = {}) {
 			// per-connection state would never be freed. The close hook's own
 			// throw is caught by its boundary before it gets here.
 			try {
-				// Mirror production: the app close hook stays silent for a
-				// connection refused at open (a failed attribution) - its open
-				// hook never ran, and a counter paired across open/close must
-				// not go negative. The session id's absence marks exactly
-				// those connections; the finally cleanup still runs.
+				// Only a connection that reached session setup can have run open.
 				if (ud[WS_SESSION_ID] !== undefined) runCloseHook(handler, ws, ctx);
 			} finally {
 				wsConnections.delete(ws);
 				gameFanoutSocketsT.delete(ws);
 				capCountsT.adjust(ud[WS_CAPS], null);
 				accountClosedLogicalSubscriptions(subs);
-				const permit = ud[WS_CONNECTION_PERMIT];
+				const permit = admission.takeConnectionPermit(ws);
 				if (permit) {
-					ud[WS_CONNECTION_PERMIT] = undefined;
 					admission.releaseConnection(permit);
 					gConnectionHeadroomT?.set(admission.connectionHeadroom);
 				}

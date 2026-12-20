@@ -51,7 +51,12 @@ export function upgrade({ headers }) {
 			return result;
 		};
 	}
-	return {};
+	return { failure };
+}
+export function attribution(data) {
+	if (data.failure === 'frozen-refusal' || data.failure === 'frozen-setup') Object.freeze(data);
+	if (data.failure === 'refusal' || data.failure === 'frozen-refusal') throw new Error('fixture attribution failed');
+	return null;
 }
 export function open(ws, { platform }) {
 	basePlatform = Object.getPrototypeOf(platform);

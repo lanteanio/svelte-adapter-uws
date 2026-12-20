@@ -22,7 +22,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CONNECTION_PERMIT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -867,17 +867,17 @@ if (WS_ENABLED) {
 	let pendingUpgradeCarry = null;
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
-	// A native open with admission enabled already owns its upgrade permit.
-	// Early setup may fail before its private marker can be read or restored.
-	function failOpen(ws, err, requestId, releasePermit) {
+	function failOpen(ws, err, requestId, attributionFailed = false) {
 		failedOpenConnections.add(ws);
 		wsConnections.delete(ws);
 		topicSubscribers.detach(ws);
+		const releasePermit = admission.takeConnectionPermit(ws);
 		if (releasePermit) {
 			admission.releaseConnection(releasePermit);
 			gConnectionHeadroom?.set(admission.connectionHeadroom);
 		}
-		emitOperationalEvent({
+		if (attributionFailed) reportAttributionFailure(requestId, err);
+		else emitOperationalEvent({
 			source: 'svelte-adapter-uws',
 			component: 'runtime.websocket-open',
 			event: 'runtime.websocket-open.failed',
@@ -889,7 +889,8 @@ if (WS_ENABLED) {
 		// The instance also carries application data. Dispatch through the trusted
 		// guard directly rather than invoking an application-shadowed ws.end.
 		try {
-			endWithCloseGuard(ws, 1011, 'Connection setup failed');
+			if (attributionFailed) endWithCloseGuard(ws, 1008, 'Attribution failed');
+			else endWithCloseGuard(ws, 1011, 'Connection setup failed');
 			// Keep this entry through the drain until close runs, even on a
 			// transport that reports the close after end() returns. Healthy
 			// sockets pay no membership lookup while this set is empty.
@@ -2679,6 +2680,11 @@ if (WS_ENABLED) {
 			const carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
 			if (failedOpenConnections.has(ws)) return;
+			if (needsConnectionPermit) {
+				const permitRestored = admission.attachConnectionPermit(ws, carry?.permit);
+				fatal(permitRestored, 'ws.connection-permit-carrier', null);
+				if (!permitRestored) return;
+			}
 			let userData;
 			let openContext;
 			try {
@@ -2688,14 +2694,8 @@ if (WS_ENABLED) {
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 			} catch (err) {
-				failOpen(ws, err, undefined, carry?.permit);
+				failOpen(ws, err, undefined);
 				return;
-			}
-			if (needsConnectionPermit) {
-				const permitRestored = !!carry?.permit;
-				if (permitRestored) userData[WS_CONNECTION_PERMIT] = carry.permit;
-				fatal(permitRestored, 'ws.connection-permit-carrier', null);
-				if (!permitRestored) return;
 			}
 			// A platform slot already set on a fresh open is unrecoverable structural
 			// corruption: a re-entrant or duplicate open on the same handle. Continuing
@@ -2730,16 +2730,15 @@ if (WS_ENABLED) {
 				assert(userData[CARRY_REQUEST_ID] === undefined, 'ws.request-id-leak', null);
 				// Server-trusted attribution, resolved exactly once per connection and
 				// BEFORE the app open hook, so open/message hooks and every bundled
-				// limiter read one settled answer. Placed after the platform install so
-				// the refusal's close path finds the slots it asserts on. Fail-closed
+				// limiter read one settled answer. The platform supplies the request
+				// id for a refusal before the session is established. Fail-closed
 				// and loud: an invalid id or a throwing resolver refuses the connection,
 				// because admitting it unattributed would silently stand down every
 				// tenant-scoped limit downstream.
 				try {
 					installAttribution(wsModule.attribution, userData);
 				} catch (err) {
-					reportAttributionFailure(wsPlatform.requestId, err);
-					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
+					failOpen(ws, err, wsPlatform.requestId, true);
 					return;
 				}
 				// Stamp a fresh session id and announce it. The client stores it
@@ -2772,9 +2771,7 @@ if (WS_ENABLED) {
 				// Setup has no application-owned memberships yet. Release admission
 				// before diagnostics or close, and keep the app close hook paired
 				// only with connections whose app open hook could run.
-				const releasePermit = userData[WS_CONNECTION_PERMIT];
-				if (releasePermit) userData[WS_CONNECTION_PERMIT] = undefined;
-				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId, releasePermit);
+				failOpen(ws, err, userData[WS_PLATFORM]?.requestId ?? carriedRequestId);
 				return;
 			}
 			firstMessage?.schedule(ws, null);
@@ -4022,13 +4019,7 @@ if (WS_ENABLED) {
 				: { code: closeCode, message: closeMessage, leave: closeCode === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
 			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
 			try {
-				// The app close hook mirrors the app open hook: a connection
-				// refused at open (a failed attribution) never ran open, so
-				// close stays silent for it too - a counter paired across
-				// open/close must not go negative on a refusal. The session id
-				// is stamped immediately after the refusal point, so its
-				// absence marks exactly the connections whose open hook never
-				// ran. Everything in the finally still runs for them.
+				// Only a connection that reached session setup can have run open.
 				if (userData[WS_SESSION_ID] !== undefined) runCloseHook(wsModule, ws, ctx);
 			} finally {
 				// Leave the live set FIRST, before any other release. Everything
@@ -4060,9 +4051,8 @@ if (WS_ENABLED) {
 				// live counts before headroom gauges or removal observers run
 				// so capCounts never overshoots wsConnections.size.
 				capCounts.adjust(userData[WS_CAPS], null);
-				const permit = userData[WS_CONNECTION_PERMIT];
+				const permit = admission.takeConnectionPermit(ws);
 				if (permit) {
-					userData[WS_CONNECTION_PERMIT] = undefined;
 					admission.releaseConnection(permit);
 					gConnectionHeadroom?.set(admission.connectionHeadroom);
 				}

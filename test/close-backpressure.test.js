@@ -787,6 +787,39 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		return { app, uws };
 	}
 
+	it('releases admission before a refused socket drains and leaves its replacement counted on late close', async () => {
+		const { app, uws } = createProtoTestApp();
+		const attribution = vi.fn().mockReturnValue(null).mockReturnValueOnce(null).mockImplementationOnce(data => {
+			Object.freeze(data);
+			throw new Error('refused');
+		});
+		const server = await createTestServer({
+			__app: app, __uws: uws, maxBackpressure: 4096,
+			upgradeAdmission: { maxConnections: 2 },
+			handler: { attribution }
+		});
+		try {
+			const holder = app.connectProto();
+			const failed = app.connectProto({ autoOpen: false });
+			failed.ws._buffered = 8192;
+			failed.open();
+			expect(isClosePending(failed.ws)).toBe(true);
+			const replacement = app.connectProto();
+			expect(replacement.ws.getUserData()).not.toBeNull();
+
+			failed.ws._buffered = 0;
+			failed.drain();
+			failed.finishClose(1008);
+			const full = createProtoUpgradeProbe();
+			app.driveUpgrade(full);
+			expect(full.response.status).toMatch(/^503/);
+			holder.finishClose();
+			replacement.finishClose();
+		} finally {
+			await server.close();
+		}
+	});
+
 	it('defers a shadowed setup-failure close until createTestServer drains', async () => {
 		const { app, uws } = createProtoTestApp();
 		const openHook = vi.fn();

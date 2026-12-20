@@ -153,6 +153,70 @@ describe('runSim - custom scenario + handler', () => {
 });
 
 describe('runSim - the socket double closes as uWS does', () => {
+	it('cancels the pending upgrade when a client closes before acceptance', async () => {
+		await runSim({
+			clients: 0,
+			upgradeAdmission: { maxConnections: 1 },
+			handler: { async upgrade() { return {}; } },
+			scenario: async (api) => {
+				const cancelled = api.connect();
+				cancelled.close();
+				await api.advance();
+				expect(cancelled.state).toBe('closed');
+				expect(cancelled.serverWs).toBeNull();
+				const next = api.connect();
+				await api.advance();
+				expect(next.state).toBe('open');
+			}
+		});
+	});
+
+	it('keeps synchronous setup closes final and returns each worker and address permit once', async () => {
+		let mode;
+		const result = await runSim({
+			clients: 0,
+			upgradeAdmission: { maxConnections: 3, maxConnectionsPerIp: 2 },
+			handler: {
+				attribution(data) {
+					if (mode === 'frozen-refusal' || mode === 'frozen-setup') Object.freeze(data);
+					if (mode === 'refusal' || mode === 'frozen-refusal') throw new Error('refused');
+					return null;
+				},
+				open(ws) { if (mode === 'open-close') ws.end(1000, 'done'); }
+			},
+			scenario: async (api) => {
+				const holder = api.connect();
+				await api.advance();
+				for (const [failure, code, reason] of [
+					['open-close', 1000, 'done'],
+					['refusal', 1008, 'Attribution failed'],
+					['frozen-refusal', 1008, 'Attribution failed'],
+					['frozen-setup', 1011, 'Connection setup failed']
+				]) {
+					mode = failure;
+					const failed = api.connect();
+					await api.advance();
+					expect(failed.state).toBe('closed');
+					expect(failed.closeInfo).toEqual({ code, reason });
+					expect(failed.send({ type: 'ping' })).toBe(false);
+				}
+				mode = undefined;
+				const replacement = api.connect();
+				const sameAddress = api.connect();
+				const otherAddress = api.connect({ headers: { 'x-forwarded-for': '192.0.2.1' } });
+				const full = api.connect({ headers: { 'x-forwarded-for': '192.0.2.2' } });
+				await api.advance();
+				expect(holder.state).toBe('open');
+				expect(replacement.state).toBe('open');
+				expect(sameAddress.rejection.status).toMatch(/^429/);
+				expect(otherAddress.state).toBe('open');
+				expect(full.rejection.status).toMatch(/^503/);
+			}
+		});
+		expect(result.schedulerUncaught).toEqual([]);
+		expect(result.finalState.openConnections).toBe(3);
+	});
+
 	it('reports a close with no code, a close() and an unsendable code the way uWS does', async () => {
 		/** @type {number[]} */
 		const serverCodes = [];

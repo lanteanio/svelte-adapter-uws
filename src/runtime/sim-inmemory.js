@@ -7,14 +7,18 @@
 // uses to bridge string <-> ArrayBuffer are the wire's own encoding, nothing
 // time- or randomness-dependent.
 
-import { closeFrameReason } from './utils/close-frame.js';
-import { noteRevocationReason } from './utils/revocation-reason.js';
+import { closeFrameReason, guardCloseFrames } from './utils/close-frame.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/** The simulated client's own close, beside the application's `end()`. */
-const PEER_CLOSE = Symbol('sim.peer-close');
+// The runtime closes through the native prototype even if a hook shadows end.
+const TRANSPORT_CLOSE = Symbol('sim.transport-close');
+const socketPrototype = {
+	end(code, reason) { this[TRANSPORT_CLOSE](code, reason); },
+	// uWS close(): no close frame, so both sides read 1006.
+	close() { this[TRANSPORT_CLOSE](1006); }
+};
 
 // A conforming RFC 6455 handshake. The key is the RFC's own sample nonce: fixed,
 // so a run stays a function of its seed.
@@ -102,6 +106,7 @@ export function createInMemoryApp(opts) {
 		let closed = false;
 		const id = connSeq++;
 		const ws = {
+			__proto__: socketPrototype,
 			_simId: id,
 			_topics: topics,
 			getUserData() { return userData; },
@@ -130,23 +135,10 @@ export function createInMemoryApp(opts) {
 					: new Uint8Array([127, 0, 0, 1]).buffer;
 			},
 			getRemoteAddressAsText() { return enc.encode(String((userData && userData.remoteAddress) || '127.0.0.1')).buffer; },
-			cork(fn) { return fn(); },
-			end(code, reason) {
-				// The close rule the real transport is guarded with, checked before
-				// the closed test as it is there, so a simulated app cannot close in
-				// a way production refuses, and the same revocation-reason advisory.
-				const sent = closeFrameReason(code, reason);
-				noteRevocationReason(code, sent);
-				closeWith(code, sent);
-			},
-			// uWS close(): no close frame, so both sides read 1006.
-			close() { if (!closed) finishClose(1006, 1006, ''); }
+			cork(fn) { return fn(); }
 		};
-		// A close the simulated client starts. The server application wrote
-		// nothing, so the advisory about what it closes with stays out of it.
-		Object.defineProperty(ws, PEER_CLOSE, {
-			value: (/** @type {unknown} */ code, /** @type {unknown} */ reason) => closeWith(code, closeFrameReason(code, reason))
-		});
+		Object.defineProperty(ws, TRANSPORT_CLOSE, { value: closeWith });
+		guardCloseFrames(ws);
 		/** @param {unknown} code @param {string | Uint8Array | undefined} sent */
 		function closeWith(code, sent) {
 			if (closed) return;
@@ -208,8 +200,9 @@ export function createInMemoryApp(opts) {
 				const userData = ud && typeof ud === 'object' ? ud : {};
 				const ws = makeServerWs(userData, clientSide);
 				connections.add(ws);
-				behavior.open?.(ws);
+				// Accept first so a synchronous close during setup stays final.
 				settle({ ok: true, ws });
+				behavior.open?.(ws);
 			},
 			markAborted: () => { aborted = true; if (typeof res._onAborted === 'function') res._onAborted(); }
 		};
@@ -300,7 +293,8 @@ export function createInMemoryApp(opts) {
 			},
 			/** Client-initiated close: fire the server close handler. */
 			close(code = 1000, reason = '') {
-				if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
+				if (openState === 'connecting') res.markAborted();
+				else if (serverWs && openState === 'open') serverWs[TRANSPORT_CLOSE](code, closeFrameReason(code, reason));
 				openState = 'closed';
 			},
 			get serverWs() { return serverWs; }

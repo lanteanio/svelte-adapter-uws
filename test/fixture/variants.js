@@ -136,7 +136,7 @@ export const FIXTURE_VARIANTS = {
 	setupfailure: {
 		out: 'build-setup-failure',
 		handler: './src/hooks.ws.setup-failure.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 2 } }
 	},
 	// Probes spelled with an escape and with router syntax inside a segment,
 	// for the catch-all's guard against other spellings of a mounted path.

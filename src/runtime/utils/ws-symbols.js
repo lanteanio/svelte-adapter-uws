@@ -1831,10 +1831,8 @@ export const WS_SHARED_COHORTS = Symbol.for('adapter-uws.ws.shared-cohorts');
 export const WS_ANNOUNCED_SHARED_IDS = Symbol.for('adapter-uws.ws.announced-shared-ids');
 
 /**
- * The original per-address admission key, or true for a worker permit alone.
- * The upgrade callback reserves it, `open` promotes the carrier the permit
- * crossed the upgrade on to this Symbol, and `close` releases it exactly once. Absent when
- * the whole-lifetime connection gate is disabled.
+ * Reserved for the legacy upgrade carrier. Live permits are private to the
+ * admission controller, independent of changes to the socket's user data.
  */
 export const WS_CONNECTION_PERMIT = Symbol.for('adapter-uws.ws.connection-permit');
 

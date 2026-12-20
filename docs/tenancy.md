@@ -32,6 +32,10 @@ inside a namespace (a shared allowance must belong to exactly one tenant).
   [`ADAPTER-ERR-ATTRIBUTION`](./errors.md#adapter-err-attribution)) on a
   resolver failure. Read it back with `attribution(ws)` from
   `svelte-adapter-uws/connection`. It is never derived from the wire.
+  Keep `user` writable so the runtime can finish setting up the session.
+  If the resolver freezes `user` and returns `null`, setup fails with close
+  1011. Both failures release the worker and per-address connection slots
+  without calling the application's `open` or `close` hooks.
 - **realtime's `ctx.tenantId`.** `svelte-realtime`'s `realtime({ tenant })`
   resolver applies the same id rule over the same `ws.getUserData()` identity
   and carries the result on every live-module `ctx`. `live.tenant(id, config)`

@@ -93,6 +93,10 @@ export function createUpgradeAdmission(opts) {
 		throw new TypeError('upgradeAdmission.firstMessageTimeoutMs must be an integer from 0 to 2147483647.');
 	}
 	const addresses = maxConnectionsPerIp > 0 ? new Map() : null;
+	// A hook can freeze userData during setup. Keep admission private and
+	// let setup failure and the eventual close consume the same permit once.
+	/** @type {WeakMap<object, boolean | string> | null} */
+	const socketPermits = maxConnections > 0 || addresses ? new WeakMap() : null;
 	const configuredPerTickBudget = opts && opts.perTickBudget;
 	if (
 		configuredPerTickBudget !== undefined &&
@@ -240,6 +244,19 @@ export function createUpgradeAdmission(opts) {
 			return key;
 		},
 		firstMessage: firstMessageTimeoutMs > 0 ? createFixedDelayQueue(firstMessageTimeoutMs, closeSilentConnection, { unref: true }) : null,
+		/** @param {object} ws @param {boolean | string | undefined} permit */
+		attachConnectionPermit(ws, permit) {
+			if (!permit || !socketPermits) return false;
+			socketPermits.set(ws, permit);
+			return true;
+		},
+		/** @param {object} ws */
+		takeConnectionPermit(ws) {
+			if (!socketPermits) return;
+			const permit = socketPermits.get(ws);
+			if (permit) socketPermits.delete(ws);
+			return permit;
+		},
 		/** @param {string | boolean} [permit] Address key, or true for a worker permit alone. */
 		releaseConnection(permit) {
 			if (addresses !== null && typeof permit === 'string') {
