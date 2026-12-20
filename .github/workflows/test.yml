@@ -384,7 +384,8 @@ jobs:
       fail-fast: false
       matrix:
         browser: ${{ fromJSON(github.event_name == 'schedule' && '["chromium","firefox","webkit","msedge"]' || '["chromium","firefox","webkit"]') }}
-    runs-on: ubuntu-latest
+    # Playwright 1.59.1 has no browser builds for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
