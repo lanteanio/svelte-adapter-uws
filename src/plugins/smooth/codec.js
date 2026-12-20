@@ -858,6 +858,7 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		// The acknowledged state is a stream with a single entry of its own.
 		this.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };
 		this.onEvict = (evictedKey) => {
+			knownRows.delete(this);
 			this.baseline.delete(evictedKey);
 			this.slots.delete(evictedKey);
 			this.lastNum.delete(evictedKey);
@@ -2137,6 +2138,10 @@ let spareUndo;
 // Known stream maps keep their last resolved field order. Key changes
 // and general groups invalidate it before a stream can be replaced.
 const numericOrders = /* @__PURE__ */ new WeakMap();
+// Only repeated deltas can reuse the same id and stream map by row.
+// Discard the array before parsing, so even a failed group cannot retain
+// partial heads. A single update or reassignment breaks the sequence.
+const knownRows = /* @__PURE__ */ new WeakMap();
 
 /**
  * For distinct known entities, stage only newly opened numeric streams.
@@ -2147,27 +2152,34 @@ const numericOrders = /* @__PURE__ */ new WeakMap();
  * @param {number} count
  */
 function readKnownBatch(r, dict, count) {
-	const rows = [];
-	const updates = [];
+	const prior = knownRows.get(dict);
+	knownRows.delete(dict);
+	const rows = prior?.length === count ? prior : new Array(count);
+	const updates = new Array(count);
 	const seen = {};
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
 		if (sub !== OP_STATE_DELTA && sub !== OP_STATE_DELTA_SAME) return;
 		const ref = r.varint();
 		if (ref < 2) return;
-		const key = dict.byId.get(ref - 2);
-		if (key === undefined) return;
-		const base = dict.baseline.get(key);
-		let streams = dict.slots.get(key);
-		if (base === undefined || streams === undefined) return;
-		let order = numericOrders.get(streams);
-		if (order === undefined) {
-			order = { seen, fields: null, list: [] };
-			numericOrders.set(streams, order);
-		} else {
-			if (order.seen === seen) return;
-			order.seen = seen;
+		let order = rows[i];
+		if (!order || order.ref !== ref) {
+			const key = dict.byId.get(ref - 2);
+			if (key === undefined) return;
+			const streams = dict.slots.get(key);
+			if (!streams) return;
+			order = numericOrders.get(streams);
+			if (!order) {
+				order = { key, ref, streams, seen: null, fields: null, list: [], head: undefined };
+				numericOrders.set(streams, order);
+			} else order.ref = ref;
 		}
+		if (order.seen === seen) return;
+		order.seen = seen;
+		const key = order.key;
+		let streams = order.streams;
+		const base = dict.baseline.get(key);
+		if (base === undefined) return;
 		let head;
 		if (sub === OP_STATE_DELTA) {
 			head = readDeltaHead(r, dict);
@@ -2193,19 +2205,22 @@ function readKnownBatch(r, dict, count) {
 			order.fields = fields;
 		}
 		const data = head ? buildDeltaBase(base, head.litPairs, head.remFields) : { ...base };
-		rows.push({ list: order.list, fields, data, head, streams });
-		updates.push({ key, data });
+		rows[i] = head ? { list: order.list, fields, head, streams } : order;
+		updates[i] = { key, data };
 	}
-	if (!readStreams(new BitReader(r._buf, r.pos), rows)) return null;
+	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
 		if (head) {
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
+			// Resolve a changed list again after the new streams take effect.
+			rows[i] = undefined;
 		}
 		dict.baseline.set(key, data);
 	}
+	knownRows.set(dict, rows);
 	return updates;
 }
 
@@ -2213,16 +2228,18 @@ function readKnownBatch(r, dict, count) {
  * Read every number of a frame with resolved streams, up to its
  * exact end. A frame that fails leaves all of the streams as they were.
  * @param {BitReader} br
- * @param {Array<{ list: Array<ReturnType<typeof createStreamSlot>>, fields: string[], data: Record<string, any> }>} rows
+ * @param {Array<{ list: Array<ReturnType<typeof createStreamSlot>>, fields: string[] }>} rows
+ * @param {Array<{ data: Record<string, any> }>} updates
  * @returns {boolean}
  */
-function readStreams(br, rows) {
+function readStreams(br, rows, updates) {
 	const undo = spareUndo ?? [];
 	spareUndo = undefined;
 	let used = 0;
 	try {
 		for (let i = 0; i < rows.length; i++) {
-			const { fields, list, data } = rows[i];
+			const { fields, list } = rows[i];
+			const data = updates[i].data;
 			for (let j = 0; j < fields.length; j++) {
 				const f = fields[j];
 				const stream = list[j];
@@ -2323,6 +2340,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					if (data === null) return null;
 				}
 				if (!r.done) return null;
+				knownRows.delete(dict);
 				if (staged) commitStagedKeys(dict, staged);
 				if (op === OP_REMOVE) {
 					clearKeyState(dict, key);
@@ -2398,6 +2416,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				commitStagedKeys(dict, stagedKeys);
 				if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 				if (staged) commitStage(staged);
+				knownRows.delete(dict);
 				return { event: 'update-batch', data: { updates }, t };
 			}
 			case OP_ACK: {

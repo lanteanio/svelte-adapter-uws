@@ -149,6 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still start at once.
 - Cursor and Smooth write short sequences of packed numbers without
   allocating a temporary byte view.
+- Smooth reuses numeric stream lookups for consecutive updates in the
+  same row of a group. Each update still returns its own state object.
 - Browser bundle tests check that all 13 entries have a download limit.
   Each limit adds the larger of 2% or 256 bytes to the recorded Brotli size.
   Smaller bundles pass. Smooth adds compact acknowledgements, numeric and
@@ -176,7 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | crdt/client | 6685 | 7177 |
   | crdt/channel | 36845 | 38817 |
   | cursor/client (eager) | 18962 | 21552 |
-  | smooth/client | 24761 | 30859 |
+  | smooth/client | 24761 | 30949 |
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.

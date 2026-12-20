@@ -1635,7 +1635,9 @@ shape definitions and references sent by a peer.
 Grouped updates can change labels and numeric fields together. For known
 entities the decoder reuses the active numeric streams and waits for the
 entire group before retiring a field. An incomplete group leaves the
-previous state intact.
+previous state intact. Between consecutive groups of the same size, a
+repeated numeric update can reuse the stream lookup for its row. Changing
+the entity or field list makes the decoder resolve it again.
 
 Cursor and Smooth append up to 16 bytes of packed numbers directly to
 the frame. The final byte still uses zeroes for any unused bits.
