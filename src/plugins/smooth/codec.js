@@ -1858,8 +1858,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 
 /**
  * Read one field-delta head (numeric field names, literal field/value pairs,
- * removed field names) off the byte-aligned section. Returns null on a keyref
- * desync. The caller commits field assignments once the numeric values in
+ * removed field names) off the byte-aligned section. Throws on an invalid
+ * reference. The caller commits field assignments once the numeric values in
  * the trailing bit block have also been read.
  * @param {import('../../runtime/wire.js').ByteReader} r
  * @param {SmoothDecodeDict} dict
@@ -1867,34 +1867,23 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
  */
 function readDeltaHead(r, dict, stagedFields) {
 	// References read directly until this frame assigns its first id.
-	const readFieldKey = () => {
-		if (!stagedFields && r._buf[r.pos] > 1) return dict.fields.byId.get(r.varint() - 2) ?? null;
-		return readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());
+	const fields = (pairs) => {
+		const count = r.varint();
+		if (count * (pairs ? 2 : 1) > r.remaining) throw new RangeError();
+		const names = [];
+		for (let i = 0; i < count; i++) {
+			const name = !stagedFields && r._buf[r.pos] > 1
+				? dict.fields.byId.get(r.varint() - 2) ?? null
+				: readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());
+			if (name === null) throw new RangeError();
+			names.push(name);
+			if (pairs) names.push(readValue(r));
+		}
+		return names;
 	};
-	const nNum = r.varint();
-	if (!Number.isSafeInteger(nNum) || nNum > r.remaining) return null;
-	const numFields = [];
-	for (let i = 0; i < nNum; i++) {
-		const fname = readFieldKey();
-		if (fname === null) return null;
-		numFields.push(fname);
-	}
-	const nLit = r.varint();
-	if (!Number.isSafeInteger(nLit) || nLit > r.remaining || nLit * 2 > r.remaining) return null;
-	const litPairs = [];
-	for (let i = 0; i < nLit; i++) {
-		const fname = readFieldKey();
-		if (fname === null) return null;
-		litPairs.push(fname, readValue(r));
-	}
-	const nRem = r.varint();
-	if (!Number.isSafeInteger(nRem) || nRem > r.remaining) return null;
-	const remFields = [];
-	for (let i = 0; i < nRem; i++) {
-		const fname = readFieldKey();
-		if (fname === null) return null;
-		remFields.push(fname);
-	}
+	const numFields = fields(false);
+	const litPairs = fields(true);
+	const remFields = fields(false);
 	return { numFields, litPairs, remFields, stagedFields };
 }
 
@@ -2038,7 +2027,7 @@ function hasRoom(map, limit, evicted) {
  * acknowledgement needs only the changed numeric streams until its exact end.
  * @param {SmoothDecodeDict} dict
  * @param {string} key
- * @param {ReturnType<typeof readDeltaHead>} head
+ * @param {ReturnType<typeof readDeltaHead> | null} head
  * @param {BitReader | null} br
  * @param {boolean} [exact]
  * @param {string} [evicted]
@@ -2090,21 +2079,25 @@ function applyDeltaEntry(dict, key, head, br, exact = false, evicted) {
 		if (undo && undo.length <= 1024) spareUndo = undo;
 	}
 	if (head) {
-		if (slots) {
-			if (!current) dict.slots.set(key, slots);
-			numericOrders.delete(slots);
-			for (let i = 0; i < head.litPairs.length; i += 2) slots.delete(head.litPairs[i]);
-			for (let i = 0; i < head.remFields.length; i++) slots.delete(head.remFields[i]);
-		}
-		dict.lastNum.set(key, fields);
+		if (slots && !current) dict.slots.set(key, slots);
+		commitHead(dict, key, slots, head);
 	}
 	dict.baseline.set(key, out);
 	return out;
 }
 
+function commitHead(dict, key, slots, head) {
+	if (slots) {
+		const size = slots.size;
+		for (let i = 0; i < head.litPairs.length; i += 2) slots.delete(head.litPairs[i]);
+		for (let i = 0; i < head.remFields.length; i++) slots.delete(head.remFields[i]);
+		if (size !== slots.size) numericOrders.delete(slots);
+	}
+	dict.lastNum.set(key, head.numFields);
+}
+
 function readSingleDelta(r, dict, key, same, evicted) {
 	const head = same ? null : readDeltaHead(r, dict);
-	if (!same && !head) return null;
 	const br = same || head.numFields.length ? new BitReader(r._buf, r.pos) : null;
 	if (!br && !r.done) return null;
 	const data = applyDeltaEntry(dict, key, head, br, !!br, evicted);
@@ -2122,15 +2115,14 @@ let spareUndo;
 const numericOrders = /* @__PURE__ */ new WeakMap();
 
 /**
- * The steady stream has known ids and only numeric changes. With no
- * dictionary assignments, removals or new fields we need to stage just
- * the affected streams and states. Return undefined for a general frame,
- * null for a malformed payload. Neither path commits provisional values.
+ * For distinct known entities, stage only newly opened numeric streams.
+ * Literals and removals retire streams once all trailing bits are valid.
+ * Return undefined for a general frame, null for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
  * @param {number} count
  */
-function readNumericBatch(r, dict, count) {
+function readKnownBatch(r, dict, count) {
 	const rows = [];
 	const updates = [];
 	const seen = {};
@@ -2142,7 +2134,7 @@ function readNumericBatch(r, dict, count) {
 		const key = dict.byId.get(ref - 2);
 		if (key === undefined) return;
 		const base = dict.baseline.get(key);
-		const streams = dict.slots.get(key);
+		let streams = dict.slots.get(key);
 		if (base === undefined || streams === undefined) return;
 		let order = numericOrders.get(streams);
 		if (order === undefined) {
@@ -2152,50 +2144,49 @@ function readNumericBatch(r, dict, count) {
 			if (order.seen === seen) return;
 			order.seen = seen;
 		}
-		let fields;
-		if (sub === OP_STATE_DELTA_SAME) {
-			fields = dict.lastNum.get(key);
-			if (!fields?.length) return null;
-		} else {
-			const n = r.varint();
-			if (n > r.remaining) return null;
-			fields = [];
-			for (let j = 0; j < n; j++) {
-				const id = r.varint();
-				if (id < 2) return;
-				const field = dict.fields.byId.get(id - 2);
-				if (field === undefined) return null;
-				fields.push(field);
-			}
-			if (r.varint() || r.varint()) return;
+		let head;
+		if (sub === OP_STATE_DELTA) {
+			head = readDeltaHead(r, dict);
+			if (head.stagedFields) return;
 		}
-		if (fields.length > streams.size) return;
+		const fields = head ? head.numFields : dict.lastNum.get(key);
+		if (!head && !fields?.length) return null;
 		if (order.fields !== fields) {
 			order.fields = null;
 			const list = order.list;
 			list.length = fields.length;
 			for (let j = 0; j < fields.length; j++) {
-				const stream = streams.get(fields[j]);
-				if (stream === undefined) return;
+				const field = fields[j];
+				let stream = streams.get(field);
+				if (!stream) {
+					if (!head || streams.size >= dict.fields.maxEntries) return null;
+					// Duplicate fields use the same provisional stream.
+					if (!(streams instanceof StagedMap)) streams = new StagedMap(streams);
+					streams.set(field, stream = createStreamSlot());
+				}
 				list[j] = stream;
 			}
 			order.fields = fields;
 		}
-		const data = { ...base };
-		rows.push({ list: order.list, fields, data, sub });
+		const data = head ? buildDeltaBase(base, head.litPairs, head.remFields) : { ...base };
+		rows.push({ list: order.list, fields, data, head, streams });
 		updates.push({ key, data });
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows)) return null;
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
+		const { head, streams } = rows[i];
+		if (head) {
+			commitHead(dict, key, streams, head);
+			if (streams instanceof StagedMap) streams.commit();
+		}
 		dict.baseline.set(key, data);
-		if (rows[i].sub === OP_STATE_DELTA) dict.lastNum.set(key, rows[i].fields);
 	}
 	return updates;
 }
 
 /**
- * Read every number of a frame that only moves known streams, up to its
+ * Read every number of a frame with resolved streams, up to its
  * exact end. A frame that fails leaves all of the streams as they were.
  * @param {BitReader} br
  * @param {Array<{ list: Array<ReturnType<typeof createStreamSlot>>, fields: string[], data: Record<string, any> }>} rows
@@ -2321,13 +2312,15 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				const count = r.varint();
 				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;
 				const start = r.pos;
-				const numeric = readNumericBatch(r, dict, count);
-				if (numeric === null) return null;
-				if (numeric !== undefined) {
+				const known = readKnownBatch(r, dict, count);
+				if (known === null) return null;
+				if (known !== undefined) {
 					dict.lastT = t;
-					return { event: 'update-batch', data: { updates: numeric }, t };
+					return { event: 'update-batch', data: { updates: known }, t };
 				}
+				// A general frame may follow already parsed literal values.
 				r.pos = start;
+				r.valueNodes = 0;
 				let staged;
 				const remove = key => clearKeyState(staged ??= stageDict(dict), key);
 				const stagedKeys = createStagedKeys(remove);
@@ -2354,7 +2347,6 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 						let head = null;
 						if (sub === OP_STATE_DELTA) {
 							head = readDeltaHead(r, dict, stagedFields ??= createStagedKeys());
-							if (head === null) return null;
 							if (head.numFields.length > 0) anyBits = true;
 						} else if (sub === OP_STATE_DELTA_SAME) {
 							anyBits = true;

@@ -1632,6 +1632,11 @@ Smooth sends command objects with their field names. The browser bundle
 omits the optional encoder for repeated object shapes. It can still read
 shape definitions and references sent by a peer.
 
+Grouped updates can change labels and numeric fields together. For known
+entities the decoder reuses the active numeric streams and waits for the
+entire group before retiring a field. An incomplete group leaves the
+previous state intact.
+
 ```js
 import { createCommandBundler } from "svelte-adapter-uws/plugins/smooth/client";
 

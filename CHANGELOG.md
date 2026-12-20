@@ -174,7 +174,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | crdt/client | 6685 | 7177 |
   | crdt/channel | 36845 | 38817 |
   | cursor/client (eager) | 18962 | 21559 |
-  | smooth/client | 24761 | 30820 |
+  | smooth/client | 24761 | 30819 |
+
+- Smooth reuses numeric streams in groups that also change literal fields.
+  A truncated group leaves the previous values and field types intact.
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
