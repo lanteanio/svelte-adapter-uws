@@ -101,6 +101,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Smooth decoder checks the minimum size of an update batch with integer
   arithmetic, even when the frame has an odd number of bytes left. General
   batches build dense result arrays as they decode.
+- For heavy WebSocket traffic, consider terminating TLS at a
+  [reverse proxy](./docs/proxies.md). Allow enough `websocket.maxBackpressure`
+  for a snapshot and the steady stream of updates sent alongside it.
+
 - Traced WebSocket messages start independent spans linked to the upgrade.
   Cluster relays preserve each publish's trace context. Policy-deferred
   operations keep their registration context, including explicit detachment.
