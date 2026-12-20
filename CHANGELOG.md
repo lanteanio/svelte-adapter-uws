@@ -435,9 +435,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A hook that reads `event.platform?.requestId` no longer fails
   `vite build` while prerendering, or `vite preview`, when the Vite plugin is
   missing. The dev server still explains how to add it.
-- Text such as `"false"` now fails validation for `precompress` and
-  `websocket` instead of turning them on. Every other value keeps its
-  meaning: `null`, `''` and `0` are off, `1` and `"true"` are on.
+- For `precompress` and `websocket`, `null`, `''` and `0` still turn the
+  feature off. The strings `"true"`, `"1"`, `"yes"` and `"on"` enable it.
+  Other nonempty strings such as `"false"` now fail the build with an
+  example of how to convert the environment setting to a boolean.
 - Byte ranges now work for hashed files under `/_app/immutable/`, so audio
   and video imported in a component seeks without downloading everything
   before it. Multiple, malformed and unsatisfiable ranges still get the full

@@ -1033,6 +1033,10 @@ export const FIXTURE_VARIANTS = {
 	},
 
 	noprecompress: { out: 'build-no-precompress', handler: null, precompress: false },
+	switchnull: { out: 'build-switch-null', websocket: null, precompress: ' TRUE ' },
+	switchempty: { out: 'build-switch-empty', websocket: '', precompress: null },
+	switchzero: { out: 'build-switch-zero', websocket: 0, precompress: '' },
+	switchon: { out: 'build-switch-on', websocket: ' On ', precompress: 0 },
 
 	// Exercise static env exports and template substitution in one real fallback build.
 	staticenvtemplate: {

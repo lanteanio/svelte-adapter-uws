@@ -66,11 +66,11 @@ it('reports the expected factory option without echoing its rejected contents', 
 describe('build switches', () => {
 	it.each(['websocket', 'precompress'])('rejects %s text that does not say on, without echoing it', (key) => {
 		const expected = key === 'websocket' ? 'a boolean or an options object' : 'a boolean';
-		for (const value of ['false', 'FALSE', '0', 'no', 'off', 'null', 'undefined', ' ', 'private-value']) {
+		for (const value of ['false', 'FALSE', ' FALSE ', '0', 'no', 'off', 'null', 'undefined', ' ', 'private-value']) {
 			let error;
 			try { adapter({ [key]: value }); } catch (caught) { error = caught; }
 			expect(error?.message).toContain(key + ' must be ' + expected + ' - got ');
-			expect(error.message).toMatch(/environment/);
+			expect(error.message).toMatch(new RegExp(String.raw`process\.env\.${key.toUpperCase()}\s*===\s*(['"])true\1`));
 			expect(error.message).not.toContain('private-value');
 		}
 	});

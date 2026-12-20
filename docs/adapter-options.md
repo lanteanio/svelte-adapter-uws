@@ -32,7 +32,9 @@ See [trace context](./observability.md#correlation-and-trace-context) for provid
 
 Choose a dedicated output directory such as `build` or `dist/server`. The adapter removes its previous contents before writing the build. A relative path resolves from the working directory where you run the build, even with a separate Vite root. Absolute paths and shared output folders such as `../../dist/web` work too. You can build through a linked parent directory. If the output itself is a link, the build replaces it with a directory. Empty paths, the project and working directories, and their parents are refused.
 
-Use booleans for `precompress` and `websocket`, or pass a WebSocket options object to enable a custom handler. For both options, `null`, `''` and `0` disable the feature, and `1` or `"true"` enables it. The adapter rejects text that does not say "on", such as `"false"`. For an environment switch, use an explicit comparison such as `websocket: process.env.WEBSOCKET === 'true'`.
+Use booleans for `precompress` and `websocket`, or pass a WebSocket options object to enable a custom handler. For both switches, `null`, `''` and `0` turn the feature off.
+
+In JavaScript, the number `1` and the strings `"true"`, `"1"`, `"yes"` and `"on"` also turn the feature on, ignoring case and surrounding whitespace. Any other nonempty string, including `"false"`, `"0"` or whitespace alone, fails the build. For an environment switch, use an explicit comparison such as `websocket: process.env.WEBSOCKET === 'true'` or `precompress: process.env.PRECOMPRESS === 'true'`.
 
 An unrecognized option key (top-level or under `websocket`) is warned about and ignored, with a closest-match suggestion - a config carrying a newer version's key still builds on an older adapter. A recognized key whose value the option cannot honor fails the build instead, with an error naming what the option accepts.
 

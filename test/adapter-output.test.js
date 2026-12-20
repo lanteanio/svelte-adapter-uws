@@ -3,10 +3,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import adapter from '../src/index.js';
-import { hasUWS } from './helpers/real-runtime.js';
+import { variantOut } from './fixture/variants.js';
+import { hasUWS, rawUpgrade, startRealRuntime } from './helpers/real-runtime.js';
+
+it.runIf(hasUWS).each([
+	{ variant: 'switchnull', upgrade: '404', compressed: true },
+	{ variant: 'switchempty', upgrade: '404', compressed: false },
+	{ variant: 'switchzero', upgrade: '404', compressed: false },
+	{ variant: 'switchon', upgrade: '101', compressed: false }
+])('builds and serves $variant with independent WebSocket and compression switches', async ({ variant, upgrade, compressed }) => {
+	const server = await startRealRuntime({ variant });
+	try {
+		const file = './fixture/' + variantOut(variant) + '/client/big-asset.txt';
+		expect(existsSync(new URL(file, import.meta.url))).toBe(true);
+		for (const suffix of ['.br', '.gz']) {
+			expect(existsSync(new URL(file + suffix, import.meta.url))).toBe(compressed);
+		}
+		expect((await rawUpgrade(server.port, { Origin: server.httpUrl })).status).toBe(upgrade);
+	} finally {
+		await server.stop();
+	}
+}, 400000);
 
 describe('build output directory', () => {
-	const switched = [null, '', 0, NaN, 0n, false].map(value => [value, false]).concat([true, 1, 2, 'true', 'True', '1', 'yes', 'on', [], () => {}].map(value => [value, true]));
+	const switched = [NaN, 0n, false].map(value => [value, false]).concat([true, 1, 2, 'true', 'True', '1', 'yes', 'on', [], () => {}].map(value => [value, true]));
 	it.runIf(hasUWS).each(switched)('reads the feature switches %o as on: %s', async (value, on) => {
 		const tmp = mkdtempSync(path.join(tmpdir(), 'uws-switch-'));
 		try {
