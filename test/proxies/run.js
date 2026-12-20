@@ -74,14 +74,16 @@ const PROXIES = {
 		image: 'traefik:3',
 		files: Object.fromEntries(blocks('Traefik', 'yaml').map((text, i) => [['/etc/traefik/traefik.yml', '/etc/traefik/dynamic.yml'][i], text])),
 		reload: (files) => {
-			// Rewrite the mounted file in place, keeping the inode Traefik watches.
 			const file = files['/etc/traefik/dynamic.yml'];
 			const config = parse(readFileSync(file, 'utf8'));
 			const { http } = config;
 			http.middlewares ??= {};
 			http.middlewares.revision = { headers: { customResponseHeaders: { 'X-Proxy-Revision': 'second' } } };
 			(http.routers.app.middlewares ??= []).push('revision');
-			writeFileSync(file, stringify(config));
+			// Docker Desktop can miss host-side edits. Write to the watched
+			// inode from Linux, keeping Traefik's own mount read-only.
+			docker(['run', '--rm', '-i', '--network', 'none', '-v', `${file}:/dynamic.yml`,
+				NODE_IMAGE, 'sh', '-c', 'cat > /dynamic.yml'], { input: stringify(config), stdio: 'pipe' });
 		}
 	}
 };
@@ -137,7 +139,10 @@ async function testProxy(name, certs) {
 
 	start('site', ['--network', id, '--network-alias', 'example.com', NODE_IMAGE, 'sleep', 'infinity']);
 	const site = ['--network', 'container:' + container('site')];
-	start('app', [...site, '--init', '-v', `${root}:/repo:ro`, '-w', '/repo/test/fixture', ...APP_ENV.flatMap((entry) => ['-e', entry]), NODE_IMAGE, 'node', 'build']);
+	// A Windows npm junction cannot resolve in the Linux container. Make the
+	// checkout visible to the built fixture under its actual package name.
+	const adapter = '/node_modules/svelte-adapter-uws';
+	start('app', [...site, '--init', '-v', `${root}:${adapter}:ro`, '-w', `${adapter}/test/fixture`, ...APP_ENV.flatMap((entry) => ['-e', entry]), NODE_IMAGE, 'node', 'build']);
 
 	const files = {};
 	const mounts = Object.entries(proxy.files).flatMap(([target, text], i) => {
@@ -183,7 +188,13 @@ async function testProxy(name, certs) {
 		let message;
 		try { message = JSON.parse(line); } catch { stderr += line + '\n'; continue; }
 		if (message.ask) {
-			try { actions[message.ask](); } catch (error) { results.push({ check: message.ask, ok: false, error: String(error.stderr || error.message).trim() }); }
+			try {
+				actions[message.ask]();
+			} catch (error) {
+				const detail = String(error.stderr || error.message).trim();
+				results.push({ check: message.ask, ok: false, error: detail });
+				console.log(`FAILED ${name}: ${message.ask} - ${detail}`);
+			}
 			visitor.stdin.write('done\n');
 			continue;
 		}

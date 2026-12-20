@@ -177,8 +177,11 @@ providers:
     filename: /etc/traefik/dynamic.yml
 ```
 
-The second file is `/etc/traefik/dynamic.yml`. Traefik picks up changes to it
-without a restart.
+The second file is `/etc/traefik/dynamic.yml`. Traefik reloads it when the
+file watcher sees a change. With Docker Desktop on Windows, editing a bind
+mount from the host can change the contents without notifying the watcher.
+The proxy test writes the update from a Linux container and checks for a
+new response header before it restarts the app.
 
 ```yaml
 http:
