@@ -190,7 +190,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | crdt/client | 6685 | 7172 |
   | crdt/channel | 36845 | 38830 |
   | cursor/client (eager) | 18962 | 21628 |
-  | smooth/client | 24761 | 31062 |
+  | smooth/client | 24761 | 31448 |
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.
