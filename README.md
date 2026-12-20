@@ -587,8 +587,8 @@ Two policy notes:
 
 #### Security headers on static assets (`staticHeaders`)
 
-**Important:** Headers set in SvelteKit's `handle` hook reach SSR responses only.
-Static assets and prerendered pages are served before `handle` runs. Configure
+**Important** Static assets and prerendered pages are served before SvelteKit's
+`handle` hook runs. Headers set in that hook never reach these files. Configure
 `staticHeaders` to attach application headers to those responses, including
 `304 Not Modified` replies:
 
@@ -597,7 +597,7 @@ adapter({
   staticHeaders: {
     'x-robots-tag': 'noindex, nofollow, noimageindex',
     'strict-transport-security': 'max-age=63072000; includeSubDomains',
-    'content-security-policy': "default-src 'self'",
+    'content-security-policy': "frame-ancestors 'none'",
     'x-frame-options': 'DENY',
     'referrer-policy': 'strict-origin-when-cross-origin',
     'permissions-policy': 'camera=(), microphone=()'
@@ -605,14 +605,15 @@ adapter({
 })
 ```
 
-Keys are case-insensitive and values must be strings. Invalid HTTP field names
-and values carrying control characters fail the build before output is written.
-Transfer, range and caching fields remain managed by the adapter: `content-type`,
-`content-encoding`, `content-range`, `content-length`, `date`, `etag`,
-`last-modified`, `cache-control`, `vary` and `accept-ranges` cannot be
-replaced; supplying one logs a build warning and ignores that override. Other
+Use an object with case-insensitive keys and string values. Invalid field names
+and values that could split a header fail the build before output is written.
+The adapter manages `content-type`, `content-encoding`, `content-range`,
+`content-length`, `transfer-encoding`, `date`, `etag`, `last-modified`,
+`cache-control`, `vary` and `accept-ranges`. Supplying one of these logs a
+build warning and ignores that override. Other
 headers, including the default `x-content-type-options`, may be replaced.
-Headers are merged once while indexing each file. Keep SSR response headers in
+Headers are merged once while indexing each file. A 304 omits the body metadata
+`content-encoding` and `content-disposition`. Keep SSR response headers in
 `handle` as well when the same policy must cover every application response.
 
 All static assets (from the `client/` and `prerendered/` output directories) are loaded once at startup and served directly from RAM. Each response automatically includes:

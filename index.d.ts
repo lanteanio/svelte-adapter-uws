@@ -78,17 +78,13 @@ export interface AdapterOptions {
 	 * them. Use this to put CSP, HSTS, X-Frame-Options, Referrer-Policy,
 	 * Permissions-Policy (and any custom `x-*` header) on static responses.
 	 *
-	 * Keys are case-insensitive, and are held to the RFC 9110 token grammar;
-	 * values may not carry a control character. A name or value that could end
-	 * a header field on the wire - and so inject headers, or a whole second
-	 * response - fails the BUILD rather than being quietly rewritten at request
-	 * time, so what you configure here is what is served or nothing is.
+	 * Keys are case-insensitive RFC 9110 tokens. Values must be strings.
+	 * Invalid names and values that could split a field fail the build.
 	 *
 	 * The handler's own transfer / caching / range
-	 * headers cannot be overridden (`content-type`, `content-encoding`, `etag`,
+	 * headers cannot be overridden (`content-type`, `transfer-encoding`, `etag`,
 	 * `last-modified`, `cache-control`, `vary`, `accept-ranges`, ...); supplying one logs a
-	 * build warning and is ignored. Merged once at build/index time, so there is zero
-	 * per-request cost.
+	 * build warning and is ignored. Headers are merged once per file at startup.
 	 *
 	 * @example
 	 * ```js

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import net from 'node:net';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
@@ -892,43 +892,57 @@ test.describe('browser client.js (production)', () => {
 	});
 });
 
-
 test.describe('configured static response headers', () => {
+	const fileBytes = readFileSync(new URL('../fixture/static/header-policy.txt', import.meta.url));
 	const expected = {
 		['__proto__']: 'kept',
+		'x-template-value': '*/',
 		'x-robots-tag': 'noindex, nofollow, noimageindex',
 		'strict-transport-security': 'max-age=63072000; includeSubDomains',
-		'content-security-policy': "default-src 'self'",
+		'content-security-policy': "frame-ancestors 'none'",
 		'x-frame-options': 'DENY',
 		'referrer-policy': 'strict-origin-when-cross-origin',
 		'permissions-policy': 'camera=(), microphone=()'
 	};
-	async function check(response) {
-		const headers = await response.headersArray();
+	function checkHeaders(headers) {
+		const values = name => headers.filter(header => header.name.toLowerCase() === name).map(header => header.value);
 		for (const [name, value] of Object.entries(expected)) {
-			expect(headers.filter(header => header.name.toLowerCase() === name).map(header => header.value), name).toEqual([value]);
+			expect(values(name), name).toEqual([value]);
 		}
+		expect(values('date')).toEqual([expect.stringMatching(/ GMT$/)]);
+		expect(values('transfer-encoding')).toEqual([]);
 	}
+	test('allows the prerendered page to hydrate', async ({ page }) => {
+		await page.goto('/header-policy');
+		const button = page.getByRole('button');
+		await button.click();
+		await expect(button).toHaveText('Clicks: 1');
+	});
 	for (const url of ['/header-policy.txt', '/header-policy']) {
 		test('keeps headers on GET, HEAD and revalidation for ' + url, async ({ request }) => {
 			const first = await request.get(url, { headers: { 'accept-encoding': 'identity' } });
 			expect(first.status()).toBe(200);
-			await check(first);
+			checkHeaders(await first.headersArray());
+			const size = (await first.body()).length;
+			expect(first.headers()['content-length']).toBe(String(size));
 			const etag = first.headers().etag;
 			expect(etag).toBeTruthy();
 			const head = await request.head(url, { headers: { 'accept-encoding': 'identity' } });
 			expect(head.status()).toBe(200);
-			await check(head);
+			checkHeaders(await head.headersArray());
+			expect(head.headers()['content-length']).toBe(String(size));
 			expect((await head.body()).length).toBe(0);
-			const cached = await request.get(url, { headers: { 'if-none-match': etag, 'accept-encoding': 'identity' } });
-			expect(cached.status()).toBe(304);
-			await check(cached);
-			expect(cached.headers().etag).toBe(etag);
-			expect(cached.headers().vary).toBe('Accept-Encoding');
-			expect(cached.headers()['cache-control']).toBe(first.headers()['cache-control']);
-			expect(cached.headers()['content-length']).toBeUndefined();
-			expect(cached.headers()['content-encoding']).toBeUndefined();
-			expect((await cached.body()).length).toBe(0);
+			for (const method of ['GET', 'HEAD']) {
+				const cached = await request.fetch(url, { method, headers: { 'if-none-match': etag, 'accept-encoding': 'br' } });
+				expect(cached.status()).toBe(304);
+				checkHeaders(await cached.headersArray());
+				expect(cached.headers().etag).toBe(etag);
+				expect(cached.headers().vary).toBe('Accept-Encoding');
+				expect(cached.headers()['cache-control']).toBe(first.headers()['cache-control']);
+				expect(cached.headers()['content-length']).toBeUndefined();
+				expect(cached.headers()['content-encoding']).toBeUndefined();
+				expect((await cached.body()).length).toBe(0);
+			}
 		});
 	}
 	for (const coding of ['br', 'gzip']) test('keeps headers on a ' + coding + ' response', async () => {
@@ -944,18 +958,17 @@ test.describe('configured static response headers', () => {
 		});
 		expect(response.status).toBe(200);
 		expect(response.headers['content-encoding']).toBe(coding);
-		for (const [name, value] of Object.entries(expected)) {
-			const values = [];
-			for (let i = 0; i < response.raw.length; i += 2) if (response.raw[i].toLowerCase() === name) values.push(response.raw[i + 1]);
-			expect(values, name).toEqual([value]);
-		}
+		const headers = [];
+		for (let i = 0; i < response.raw.length; i += 2) headers.push({ name: response.raw[i], value: response.raw[i + 1] });
+		checkHeaders(headers);
 		const body = coding === 'br' ? brotliDecompressSync(response.body) : gunzipSync(response.body);
-		expect(body.toString()).toBe('Static header policy fixture.\n'.repeat(256));
+		expect(body.equals(fileBytes)).toBe(true);
 	});
 	test('keeps headers on a byte range', async ({ request }) => {
 		const response = await request.get('/header-policy.txt', { headers: { range: 'bytes=0-5', 'accept-encoding': 'identity' } });
 		expect(response.status()).toBe(206);
-		await check(response);
+		checkHeaders(await response.headersArray());
+		expect(response.headers()['content-length']).toBe('6');
 		expect(await response.text()).toBe('Static');
 	});
 	test('keeps headers on an immutable generated asset', async ({ request }) => {
@@ -972,6 +985,6 @@ test.describe('configured static response headers', () => {
 		const response = await request.get('/' + path.relative(client, file).replaceAll(path.sep, '/'));
 		expect(response.status()).toBe(200);
 		expect(response.headers()['cache-control']).toContain('immutable');
-		await check(response);
+		checkHeaders(await response.headersArray());
 	});
 });

@@ -249,14 +249,10 @@ const prerenderedDirStyle = new Set();
 const textDecoder = new TextDecoder();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Both values update together so the rate limiter and static handler share
-// a single timer wakeup instead of two, and Date.now() is never called on
-// the hot path for static file serving or per-upgrade rate checks.
+// The rate limiter reads the clock once per second. uWS supplies HTTP Date.
 let cachedNow = Date.now();
-let cachedDateHeader = new Date(cachedNow).toUTCString();
 setInterval(() => {
 	cachedNow = Date.now();
-	cachedDateHeader = new Date(cachedNow).toUTCString();
 }, 1000).unref();
 
 /**
@@ -316,8 +312,8 @@ function cacheDir(dir, urlPrefix, immutable, staticHeaders = null) {
 			headers.push(['content-disposition', `attachment; filename="${safe}"`]);
 		}
 
-		/** @type {StaticEntry} */
 		const merged = mergeStaticHeaders(headers, staticHeaders);
+		/** @type {StaticEntry} */
 		const entry = { buffer, contentType, etag, headers: merged, revalidationHeaders: revalidationHeaders(merged) };
 
 		if (PRECOMPRESS) {
@@ -2039,7 +2035,6 @@ function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, 
 	if (entry.etag && ifNoneMatch === entry.etag) {
 		res.cork(() => {
 			res.writeStatus('304 Not Modified');
-			res.writeHeader('date', cachedDateHeader);
 			for (let i = 0; i < entry.revalidationHeaders.length; i++) {
 				res.writeHeader(entry.revalidationHeaders[i][0], entry.revalidationHeaders[i][1]);
 			}
@@ -2075,7 +2070,6 @@ function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, 
 						res.writeStatus('206 Partial Content');
 						res.writeHeader('content-type', entry.contentType);
 						res.writeHeader('content-range', `bytes ${range.start}-${range.end}/${entry.buffer.byteLength}`);
-						res.writeHeader('date', cachedDateHeader);
 						for (let i = 0; i < entry.headers.length; i++) {
 							res.writeHeader(entry.headers[i][0], entry.headers[i][1]);
 						}
@@ -2103,7 +2097,6 @@ function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, 
 
 		res.writeStatus('200 OK');
 		res.writeHeader('content-type', entry.contentType);
-		res.writeHeader('date', cachedDateHeader);
 		// Pre-computed [key, value] tuples - no Object.entries() allocation per request
 		for (let i = 0; i < entry.headers.length; i++) {
 			res.writeHeader(entry.headers[i][0], entry.headers[i][1]);

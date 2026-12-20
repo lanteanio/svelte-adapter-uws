@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- The SvelteKit 2 and SvelteKit 3 Vite 8 compatibility fixtures use Vite 8.3.5 and ws 8.22.0 with locked native addon tarball integrity.
+## [0.5.13] - 2026-12-20
 
 ### Added
 
-- `staticHeaders` attaches application headers to static assets and prerendered pages, including conditional 304 replies. Header names and values are validated before the build writes output; reserved transfer and caching fields remain managed by the adapter.
+- `staticHeaders` attaches application headers to static assets and prerendered pages, including conditional 304 replies. The build validates field names and values and warns about overrides of reserved fields.
+
+### Fixed
+
+- Static responses carry a single `Date` field. A 304 repeats the cache validators and omits the body length.
 
 ## [0.5.12] - 2026-10-23
 

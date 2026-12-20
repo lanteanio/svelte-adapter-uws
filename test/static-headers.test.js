@@ -4,9 +4,9 @@ import { parseAst } from 'rollup/parseAst';
 import adapter from '../index.js';
 import {
 	mergeStaticHeaders,
+	normalizeStaticHeaders,
 	RESERVED_STATIC_HEADER_KEYS
 } from '../files/static-headers.js';
-import { normalizeStaticHeaders } from '../files/static-headers.js';
 
 function baseHeaders() {
 	return /** @type {[string,string][]} */ ([
@@ -44,16 +44,17 @@ describe('mergeStaticHeaders (runtime)', () => {
 	});
 
 	it('replaces an existing non-reserved header in place (user intent wins, no duplicate)', () => {
-		const merged = mergeStaticHeaders(baseHeaders(), { 'x-content-type-options': 'nosniff' });
+		const merged = mergeStaticHeaders(baseHeaders(), { 'X-Content-Type-Options': 'custom' });
 		const hits = merged.filter((t) => t[0] === 'x-content-type-options');
 		expect(hits).toHaveLength(1);
-		expect(hits[0][1]).toBe('nosniff');
+		expect(hits[0][1]).toBe('custom');
 	});
 
 	it('never overrides reserved transfer/caching headers', () => {
 		const merged = mergeStaticHeaders(baseHeaders(), {
 			'content-type': 'text/evil',
 			'content-encoding': 'identity',
+			'Transfer-Encoding': 'chunked',
 			etag: 'W/"forged"',
 			'cache-control': 'no-store',
 			vary: 'Cookie',
@@ -66,6 +67,7 @@ describe('mergeStaticHeaders (runtime)', () => {
 		expect(map['etag']).toBe('W/"abc-123"');
 		expect(merged.some((t) => t[0] === 'content-type')).toBe(false);
 		expect(merged.some((t) => t[0] === 'content-encoding')).toBe(false);
+		expect(merged.some((t) => t[0] === 'transfer-encoding')).toBe(false);
 	});
 
 	it('does not mutate the input base array', () => {
@@ -110,9 +112,11 @@ describe('normalizeStaticHeaders (build)', () => {
 		expect(dropped).toEqual(['etag']);
 	});
 
-	it('throws on a non-object value', () => {
+	it('rejects inputs that are not header records', () => {
 		expect(() => normalizeStaticHeaders('x-frame-options: DENY')).toThrow(/must be an object/);
 		expect(() => normalizeStaticHeaders([['x', 'y']])).toThrow(/must be an object/);
+		expect(() => normalizeStaticHeaders(new Map([['x', 'y']]))).toThrow(/must be an object/);
+		expect(() => normalizeStaticHeaders(new Headers({ x: 'y' }))).toThrow(/must be an object/);
 	});
 
 	it('throws on a non-string header value', () => {
@@ -207,7 +211,9 @@ describe('the build serves the validated headers, not the raw option', () => {
 
 
 it('refuses invalid configured headers while constructing the actual adapter', () => {
+	expect(() => adapter({ staticHeaders: { 'bad name': 'value' } })).toThrow(/valid HTTP field name/);
 	expect(() => adapter({ staticHeaders: { 'x-invalid': 'bad\r\nvalue' } })).toThrow(/byte a header value may not carry/);
+	expect(() => adapter({ staticHeaders: { 'Transfer-Encoding': 'bad\nvalue' } })).toThrow(/byte a header value may not carry/);
 });
 
 function generatedStaticHeaderRuntime(source, template, headers, override) {

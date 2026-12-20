@@ -1,1 +1,5 @@
-<h1>Static header policy</h1>
+<script>
+	let count = $state(0);
+</script>
+
+<button onclick={() => count++}>Clicks: {count}</button>
