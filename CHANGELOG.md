@@ -99,7 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Traced WebSocket messages start independent spans linked to the upgrade.
-  Cluster relays preserve each publish's trace context. Set `trustTraceparent`
+  Cluster relays preserve each publish's trace context. Policy-deferred
+  operations keep their registration context, including explicit detachment.
+  Set `trustTraceparent`
   to `'proxy'` or `'never'` to restrict incoming trace parents. The default
   `'always'` continues to accept valid browser traces.
 

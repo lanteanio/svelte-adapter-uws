@@ -5,6 +5,7 @@ import { WS_PLATFORM } from './ws-symbols.js';
 import { isClosePending } from './close-frame.js';
 import { createBatchDelivery } from './received-batch.js';
 import { MIN_COMPRESS_TEXT_BYTES, MIN_COMPRESS_BINARY_BYTES } from './ws-compress.js';
+import { activeTraceContext, runWithTraceContext } from '../tracing.js';
 
 // Recipient delivery authorization: an opt-in, worker-wide policy that every
 // adapter-built application frame passes on its way to one socket.
@@ -769,8 +770,9 @@ export function createDeliveryAuthorization(surface = {}) {
 		/** Run a policy-issued operation after the enclosing adapter operation. */
 		deferOperation(operation) {
 			const owner = policySocket;
+			const context = activeTraceContext();
 			defer(() => {
-				try { operation(); }
+				try { runWithTraceContext(context, operation); }
 				catch (error) {
 					// An encode/serialization failure belongs to the policy that
 					// issued the operation, just as a synchronous policy throw does.

@@ -157,15 +157,18 @@ describeReal('real clustered relay frame ceiling', () => {
 			const first = { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', tracestate: 'app=west' };
 			const second = { traceparent: '00-78166b3993464b47b8e4b730bf619f4c-9a9be04ce5c8224a-00' };
 			a.send({ type: 'publish-traced', contexts: [first, second] });
-			for (const event of ['single', 'latest', 'detached', 'group']) {
+			for (const event of ['single', 'latest', 'detached', 'group', 'trigger', 'deferred-single', 'deferred-latest']) {
 				const delivered = await b.until(f => f.event === event && f.topic === 'traced', event);
 				expect(JSON.stringify(delivered)).not.toContain('traceparent');
 				if (event === 'single') expect(delivered.data).toHaveLength(930);
 			}
 			b.send({ type: 'observed' });
 			const observed = await b.until(f => f.event === 'observed', 'delivery contexts');
-			expect(observed.data).toHaveLength(4);
-			expect(Object.fromEntries(observed.data)).toEqual({ single: first, latest: second, detached: null, group: first });
+			expect(observed.data).toHaveLength(7);
+			expect(Object.fromEntries(observed.data)).toEqual({
+				single: first, latest: second, detached: null, group: first, trigger: first,
+				'deferred-single': second, 'deferred-latest': null
+			});
 		} finally {
 			a.close();
 			b.close();
