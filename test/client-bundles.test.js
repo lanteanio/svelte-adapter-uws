@@ -100,6 +100,7 @@ async function bundleForBrowser(contents, splitting = false, define) {
 			}
 		}
 		const files = result.outputFiles.filter((file) => eager.has(path.relative(root, file.path).replaceAll('\\', '/')));
+		expect(files).toHaveLength(eager.size);
 		const inputsOf = (files) => [...files].flatMap((file) => Object.keys(outputs[file].inputs));
 		return {
 			files,
@@ -132,6 +133,8 @@ const ENTRIES = {
 	full: "export * from 'svelte-adapter-uws/client';"
 };
 
+const eagerCursor = 'plugins/cursor/client (eager)';
+
 describe('cursor entry points', () => {
 	it('keeps canvas, worker and smoothing modules out of the store entry', async () => {
 		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/store';");
@@ -143,7 +146,7 @@ describe('cursor entry points', () => {
 
 	it('loads the canvas renderer and smoother only through the split fallback chunk', async () => {
 		const bundle = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/cursor/client';", true);
-		checkSize('plugins/cursor/client (eager)', bundle.files);
+		checkSize(eagerCursor, bundle.files);
 		for (const module of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
 			'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
 			expect(bundle.inputs).not.toContain(module);
@@ -180,6 +183,16 @@ describe('browser client bundles', () => {
 
 	const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
 		|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/cursor/store');
+
+	it('measures every entry with a download limit', () => {
+		const required = [...Object.keys(ENTRIES), eagerCursor, 'plugins/presence/client',
+			'plugins/replay/client', 'plugins/crdt/client', 'plugins/crdt/channel', 'plugins/smooth/client'];
+		for (const name of required) expect(BROTLI_BYTES[name], name).toBeGreaterThan(0);
+
+		const measured = new Set([...Object.keys(ENTRIES), eagerCursor, ...subpaths.map((path) => path.slice(2))]);
+		for (const name of Object.keys(BROTLI_BYTES)) expect(measured, name).toContain(name);
+	});
+
 	it.each(subpaths)('leaves server-only modules out of %s', async (subpath) => {
 		const contents = 'export * from ' + JSON.stringify(pkg.name + subpath.slice(1));
 		const { files, inputs, modules } = await bundleForBrowser(contents);

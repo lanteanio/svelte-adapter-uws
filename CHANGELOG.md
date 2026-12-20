@@ -147,9 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uncompressed after the second chunk for requests with credentials and for
   methods other than GET. Bodies that wait for a chunk and event streams
   still start at once.
-- Browser bundle tests cap 13 entries at their recorded Brotli size plus
-  the larger of 2% or 256 bytes. Smaller bundles pass. Smooth adds compact
-  acknowledgements, numeric and cell decoding, and atomic grouped updates.
+- Browser bundle tests check that all 13 entries have a download limit.
+  Each limit adds the larger of 2% or 256 bytes to the recorded Brotli size.
+  Smaller bundles pass. Smooth adds compact acknowledgements, numeric and
+  cell decoding, and atomic grouped updates.
   The client recovers subscriptions and queued sends after page suspension.
   Cursor validates a whole group before accepting its dictionary changes.
   A read-only CRDT channel can replace local drafts with the server snapshot.
