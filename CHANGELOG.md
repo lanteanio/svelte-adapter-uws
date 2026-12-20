@@ -367,6 +367,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
+  The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated
   identity headers. The uWS suite no longer starts a separate Bun server.
 - Shared SSR responses use the status and headers captured when the

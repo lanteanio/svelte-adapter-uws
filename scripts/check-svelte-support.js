@@ -4,7 +4,7 @@
  */
 import { isScriptEntry } from './script-entry.js';
 import { existsSync, readFileSync } from 'node:fs';
-import MarkdownIt from 'markdown-it';
+import { setupCommand, shellExamples } from './setup-commands.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -49,18 +49,17 @@ function normalizeManifestField(value) {
 // Presence alone is not the contract - a preflight that runs after the build
 // has already missed the boundary it exists to enforce. Position is checked by
 // first occurrence, so a repeated step is rejected rather than measured.
-function sequenceErrors(source, prefix, label) {
+function sequenceErrors(commands, label) {
 	const errors = [];
 	let previousAt = -1;
 	let previousStep = '';
 	for (const step of setupSequence) {
-		const needle = prefix + step;
-		const at = source.indexOf(needle);
+		const at = commands.indexOf(step);
 		if (at < 0) {
 			errors.push(label + ' is missing the step: ' + step);
 			continue;
 		}
-		if (source.indexOf(needle, at + 1) >= 0) {
+		if (commands.indexOf(step, at + 1) >= 0) {
 			errors.push(label + ' repeats the step ' + step + ', so its position cannot be checked');
 			continue;
 		}
@@ -139,10 +138,9 @@ export function validateSvelte4Profile(profile, guide, workflow) {
 		}
 	}
 	// Validate the runnable fixture instructions independently of surrounding prose.
-	const block = new MarkdownIt().parse(guide, {}).find(token =>
-		token.type === 'fence' && token.content.includes('cd test/fixtures/svelte4')
-	)?.content ?? '';
-	errors.push(...sequenceErrors(block, '', 'the published reproduce sequence'));
+	const enter = line => /^cd (?:\.\/)?test\/fixtures\/svelte4\/?$/.test(line);
+	const block = shellExamples(guide).find(lines => lines.some(enter)) ?? [];
+	errors.push(...sequenceErrors(block.slice(block.findIndex(enter) + 1), 'the published reproduce sequence'));
 	const floorSteps = parse(workflow)?.jobs?.floor?.steps;
 	const fixtureSteps = Array.isArray(floorSteps)
 		? floorSteps.filter(step => step['working-directory'] === 'test/fixtures/svelte4')
@@ -150,7 +148,7 @@ export function validateSvelte4Profile(profile, guide, workflow) {
 	if (fixtureSteps.length === 0) {
 		errors.push('test workflow never enters test/fixtures/svelte4');
 	}
-	errors.push(...sequenceErrors(fixtureSteps.map(step => 'run: ' + step.run).join('\n'), 'run: ', 'the Svelte 4 CI job'));
+	errors.push(...sequenceErrors(fixtureSteps.map(step => setupCommand(step.run ?? '')), 'the Svelte 4 CI job'));
 	return errors;
 }
 

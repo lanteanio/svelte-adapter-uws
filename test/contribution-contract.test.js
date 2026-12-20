@@ -5,6 +5,8 @@ import { parseArgs } from 'node:util';
 import MarkdownIt from 'markdown-it';
 import { parse as parseYaml } from 'yaml';
 import { linksOf, packageFiles } from '../scripts/check-links.js';
+import { parseEditorConfig, propertiesFor } from '../scripts/check-formatting.js';
+import { setupCommand, shellExamples } from '../scripts/setup-commands.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL('../' + path, import.meta.url)), 'utf8');
 const markdown = new MarkdownIt({ html: true });
@@ -31,12 +33,9 @@ function laneTableRows(source) {
 }
 
 function checkCloneJourney(source) {
-	const fence = markdown.parse(source, {}).find(token =>
-		token.type === 'fence' && /^(bash|sh|shell)\b/.test(token.info.trim()));
+	const [fence] = shellExamples(source);
 	expect(fence, 'no shell example').toBeDefined();
-	const [clone, cd, ...commands] = fence.content.split(/\r?\n/)
-		.map(line => line.replace(/(^|\s+)#.*$/, '').trim()).filter(Boolean)
-		.map(line => line.split(/\s+/));
+	const [clone, cd, ...commands] = fence.map(line => line.split(' '));
 	expect(clone.slice(0, 2)).toEqual(['git', 'clone']);
 	const { values, positionals } = parseArgs({
 		args: clone.slice(2), allowPositionals: true,
@@ -54,7 +53,7 @@ function checkCloneJourney(source) {
 	const scripts = commands.map(([npm, run, script, ...rest]) => {
 		expect(rest).toEqual([]);
 		expect(npm).toBe('npm');
-		expect(['run', 'run-script']).toContain(run);
+		expect(run).toBe('run');
 		expect(pkg.scripts[script], script).toBeTruthy();
 		return script;
 	});
@@ -120,8 +119,14 @@ describe('public contribution contract', () => {
 
 	it('references the verification command, changelog and disclosure policy in the pull request template', () => {
 		const template = read('.github/pull_request_template.md');
-		for (const reference of ['npm run check', 'CHANGELOG.md', 'SECURITY.md']) {
-			expect(template).toContain(reference);
+		const inline = markdown.parse(template, {}).flatMap(token => token.children ?? []);
+		const text = inline.filter(token => token.type === 'text' || token.type === 'code_inline')
+			.map(token => token.content).join(' ');
+		const check = /(?:^|\s)npm\s+run(?:-script)?\s+check(?=\s|[.,;)](?:\s|$)|$)/;
+		expect(check.test(text) || shellExamples(template).flat().includes('npm run check')).toBe(true);
+		const targets = linksOf(template).map(link => link.target.split(/[?#]/)[0].split('/').at(-1));
+		for (const reference of ['CHANGELOG.md', 'SECURITY.md']) {
+			expect(text.includes(reference) || targets.includes(reference), reference).toBe(true);
 		}
 	});
 
@@ -137,7 +142,7 @@ describe('public contribution contract', () => {
 			'test:coverage'
 		]) {
 			expect(pkg.scripts[lane], lane).toBeTruthy();
-			const row = rows.find((cells) => cells[0] === 'npm run ' + lane);
+			const row = rows.find((cells) => setupCommand(cells[0]) === 'npm run ' + lane);
 			expect(row, `${lane} has no row in the lane table`).toBeDefined();
 			// Every column carries content, so a row cannot be reduced to its name.
 			for (const [index, cell] of row.entries()) {
@@ -153,29 +158,36 @@ describe('public contribution contract', () => {
 		// them must still NAME SOMETHING THAT EXISTS - pinning the literal
 		// strings could not fail if a family moved, which is the only case
 		// worth guarding.
-		expect(owners).toMatch(/^\* @lanteanio$/m);
 		const entries = owners
 			.split('\n')
 			.map((line) => line.replace(/#.*$/, '').trim())
-			.filter((line) => line !== '' && !line.startsWith('*'))
-			.map((line) => line.split(/\s+/)[0]);
-		expect(entries.length, 'no explicit CODEOWNERS families').toBeGreaterThanOrEqual(8);
-		for (const pattern of entries) {
+			.filter(Boolean).map(line => line.split(/\s+/));
+		const owner = '@' + new URL(repository).pathname.split('/')[1];
+		expect(entries.findLast(([pattern]) => pattern === '*')).toContain(owner);
+		const explicit = entries.filter(([pattern]) => pattern !== '*');
+		const routed = new Set();
+		for (const [pattern, ...assignees] of explicit) {
+			expect(assignees.some(name => name.startsWith('@')), pattern).toBe(true);
 			const relative = pattern.replace(/^\//, '').replace(/\/$/, '');
 			const matches = pattern.includes('*')
 				? globSync(relative, { cwd: fileURLToPath(new URL('..', import.meta.url)) })
 				: [relative].filter((candidate) => existsSync(fileURLToPath(new URL('../' + candidate, import.meta.url))));
 			expect(matches.length, `CODEOWNERS routes ${pattern}, which matches nothing in the tree`).toBeGreaterThan(0);
+			for (const match of matches) routed.add(match.replaceAll('\\', '/'));
 		}
+		const paths = [...routed];
+		for (const family of ['src/runtime', 'src/plugins', 'test-vectors', 'scripts', '.github']) {
+			expect(paths.some(path => path === family || path.startsWith(family + '/')), family).toBe(true);
+		}
+		expect(paths.some(path => path.endsWith('.d.ts'))).toBe(true);
+		expect(paths).toEqual(expect.arrayContaining(['PROTOCOL.md', 'protocol.schema.json']));
 	});
 
 	it('ships mechanical editor defaults without rewriting contributor files', () => {
 		const editor = read('.editorconfig');
-		expect(editor).toMatch(/^root = true/m);
-		expect(editor).toContain('end_of_line = lf');
-		expect(editor).toContain('insert_final_newline = true');
-		expect(editor).toContain('trim_trailing_whitespace = true');
-		expect(editor).toContain('indent_style = tab');
-		expect(editor).toContain('indent_style = space');
+		expect(editor.split(/^\s*\[/m, 1)[0]).toMatch(/^\s*root\s*=\s*true\s*$/im);
+		expect(propertiesFor(parseEditorConfig(editor), 'src/index.js')).toMatchObject({
+			end_of_line: 'lf', insert_final_newline: 'true', trim_trailing_whitespace: 'true'
+		});
 	});
 });

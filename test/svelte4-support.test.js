@@ -1,6 +1,7 @@
 import { parse, stringify } from 'yaml';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { setupCommand } from '../scripts/setup-commands.js';
 import {
 	loadSvelte4Profile,
 	validateSvelte4Profile
@@ -20,8 +21,6 @@ describe('locked Svelte 4 support profile', () => {
 
 	it('rejects a floating Svelte dependency', () => {
 		const profile = loadSvelte4Profile();
-		const rendered = read('docs/svelte-4.md');
-		expect(rendered).toContain('npm ci --install-links');
 		const floating = {
 			...profile,
 			pkg: {
@@ -80,46 +79,53 @@ describe('locked Svelte 4 support profile', () => {
 		)).toBe(true);
 	});
 
-	// CI and the published reproduce sequence are two spellings of first success.
-	// The preflight is what stops an unmet native prerequisite at the boundary, so
-	// presence is not enough - a preflight after the build has already missed it.
-	it('publishes the preflight between install and the first check', () => {
-		const rendered = read('docs/svelte-4.md');
-		const install = rendered.indexOf('npm ci --install-links');
-		const preflight = rendered.indexOf('npm exec -- svelte-adapter-uws-preflight');
-		const check = rendered.indexOf('npm run check');
-		expect(preflight).toBeGreaterThan(install);
-		expect(check).toBeGreaterThan(preflight);
+	const workflow = read('.github/workflows/test.yml');
+	const guide = (...steps) => [
+		'Run npm run check after installing the fixture.',
+		'~~~sh', 'cd ./test/fixtures/svelte4/', 'npm ci --install-links',
+		...steps, 'npm run build', 'npm run smoke', '~~~'
+	].join('\n');
+	const preflight = 'npm exec -- svelte-adapter-uws-preflight';
+
+	it('reads only the setup commands and accepts equivalent npm syntax', () => {
+		const check = '  npm   run-script check   # type check';
+		const parsed = parse(workflow);
+		parsed.jobs.floor.steps.find(runs('npm run check')).run = check + '\n';
+		expect(validateSvelte4Profile(loadSvelte4Profile(), guide(preflight, check), stringify(parsed))).toEqual([]);
 	});
 
-	it('checks the actual commands without tying them to generated prose', () => {
-		const profile = loadSvelte4Profile();
-		const workflow = read('.github/workflows/test.yml');
-		const text = read('docs/svelte-4.md').replace('| Locked Svelte 4 |', '| Compatibility fixture |');
-		expect(validateSvelte4Profile(profile, text, workflow)).toEqual([]);
-		expect(validateSvelte4Profile(profile, text.replaceAll('npm run smoke', ''), workflow))
-			.toContain('the published reproduce sequence is missing the step: npm run smoke');
+	it.each([
+		[['npm run check', preflight], 'runs npm run check before ' + preflight],
+		[[preflight, 'npm run check:other'], 'is missing the step: npm run check'],
+		[[preflight, '# npm run check'], 'is missing the step: npm run check'],
+		[[preflight, 'npm run check', 'npm run-script check'], 'repeats the step npm run check, so its position cannot be checked']
+	])('rejects invalid setup steps %j', (steps, reason) => {
+		expect(validateSvelte4Profile(loadSvelte4Profile(), guide(...steps), workflow))
+			.toContain('the published reproduce sequence ' + reason);
 	});
+
+	const runs = command => step => step['working-directory'] === 'test/fixtures/svelte4'
+		&& setupCommand(step.run ?? '') === command;
 
 	it('rejects a CI job that drops the newcomer preflight', () => {
-		const workflow = read('.github/workflows/test.yml')
-			.replace('run: npm exec -- svelte-adapter-uws-preflight', 'run: echo nothing');
-		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), workflow))
+		const parsed = parse(workflow);
+		parsed.jobs.floor.steps.find(runs(preflight)).run = 'echo nothing';
+		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), stringify(parsed)))
 			.toContain('the Svelte 4 CI job is missing the step: npm exec -- svelte-adapter-uws-preflight');
 	});
 
 	it('rejects a CI job that runs the preflight after the checks it guards', () => {
-		const parsed = parse(read('.github/workflows/test.yml'));
+		const parsed = parse(workflow);
 		const steps = parsed.jobs.floor.steps;
-		const [preflight] = steps.splice(steps.findIndex(step => step.run === 'npm exec -- svelte-adapter-uws-preflight'), 1);
-		steps.splice(steps.findIndex(step => step.run === 'npm run check') + 1, 0, preflight);
+		const [movedStep] = steps.splice(steps.findIndex(runs(preflight)), 1);
+		steps.splice(steps.findIndex(runs('npm run check')) + 1, 0, movedStep);
 		const moved = stringify(parsed);
 		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), moved))
 			.toContain('the Svelte 4 CI job runs npm run check before npm exec -- svelte-adapter-uws-preflight');
 	});
 
 	it('refuses to measure the position of a step that appears twice', () => {
-		const parsed = parse(read('.github/workflows/test.yml'));
+		const parsed = parse(workflow);
 		parsed.jobs.floor.steps.push({ 'working-directory': 'test/fixtures/svelte4', run: 'npm run smoke' });
 		const duplicated = stringify(parsed);
 		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), duplicated))

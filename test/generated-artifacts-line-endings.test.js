@@ -9,6 +9,7 @@ import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
 import { scanEmittedEvents, validateErrorReference } from '../scripts/generate-error-reference.js';
 import { anchorsOf, linksOf } from '../scripts/check-links.js';
 import { loadSvelte4Profile, validateSvelte4Profile } from '../scripts/check-svelte-support.js';
+import { setupCommand } from '../scripts/setup-commands.js';
 import { validateRelatedProjects } from '../scripts/check-related-projects.js';
 
 const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
@@ -57,7 +58,9 @@ describe('generated artifacts survive a CRLF checkout', () => {
 		const guide = readFileSync(new URL('../docs/svelte-4.md', import.meta.url), 'utf8');
 		for (const source of [asLf(guide), asCrlf(guide)]) {
 			expect(validateSvelte4Profile(profile, source, workflow)).toEqual([]);
-			expect(validateSvelte4Profile(profile, source.replaceAll('npm run smoke', 'npm run missing'), workflow))
+			const missing = source.replace(/[^\r\n]+/g, line =>
+				setupCommand(line) === 'npm run smoke' ? 'npm run missing' : line);
+			expect(validateSvelte4Profile(profile, missing, workflow))
 				.toContain('the published reproduce sequence is missing the step: npm run smoke');
 		}
 	});
