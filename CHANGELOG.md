@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Seeded tests compare WebSocket delivery across client capabilities and
+  check Smooth, cell and cursor frames against their decoded values.
 - Set `wakeJitterMs` on browser connections to spread wake reconnects over
   up to 500 ms. The default still reconnects immediately.
 - Client and server now compare their wire revision when they connect, so

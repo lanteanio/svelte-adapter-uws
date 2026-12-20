@@ -497,6 +497,16 @@ Use these commands to set up and check the checkout.
 
 Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
 
+Two seeded tests print the number of frames they exercised. Run
+`npx vitest run test/event-equivalence.test.js test/codec-equivalence.test.js`
+to repeat them. The delivery test uses real WebSockets and compares each
+client's ordered events and sequence numbers to a JSON reader. The codec
+test compares Smooth, cell and cursor data with JSON, allowing float32
+rounding for a state that contains only `x` and `y`. Declines and the
+successful frames that follow them share the same dictionaries. When a
+comparison fails, rerun the file from the start to reproduce the seed and
+its preceding connection state.
+
 E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs three projects.
 
 - **dev** - `vite dev` with the Vite plugin. Tests SSR, static files, WebSocket pub/sub (via `ws` clients), and the real [client entry](../src/client.js) running in a browser.
