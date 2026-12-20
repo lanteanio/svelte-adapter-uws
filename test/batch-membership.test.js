@@ -162,6 +162,22 @@ describe.runIf(hasUWS).each(['production', 'createTestServer'])('%s topic delive
 			expect(await deliveries(plain)).toMatchObject([events[0]]);
 		});
 
+		it('keeps a shared frame for live members when the walk includes a closed socket', async () => {
+			const stale = await connect(topics, caps);
+			stale.close();
+			await expect.poll(() => sockets.has(stale.socket)).toBe(false);
+			expect(() => stale.socket.isSubscribed(topics[0])).toThrow();
+			const healthy = await connect(['control'], caps);
+			for (const topic of topics) healthy.socket.subscribe(topic);
+			sockets.add(stale.socket);
+			try {
+				publish(events);
+			} finally {
+				sockets.delete(stale.socket);
+			}
+			expect(await deliveries(healthy)).toMatchObject([{ type: 'batch', events }]);
+		});
+
 		it('uses one frame when the same clients hold every topic', async () => {
 			const direct = await connect(['control'], caps);
 			const tracked = await connect(topics, caps);

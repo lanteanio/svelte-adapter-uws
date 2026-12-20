@@ -150,7 +150,11 @@ function layoutForPeers(peers, first, topics, count) {
 			const encoding = !topics && caps.has(BATCH_HOIST_CAP) ? 'hoist' : 'regular';
 			layout = layout && layout !== encoding ? 'mixed' : encoding;
 			matched++;
-		} catch { return null; }
+		} catch {
+			// A closed socket can still be in the walk. Only the complete
+			// native count below can authorize sharing the frame.
+			continue;
+		}
 	}
 	return matched === count ? layout : undefined;
 }

@@ -9,9 +9,8 @@
 //      `closeEnrolment` (handler.js, ws-symbols.js) must settle pending tokens
 //      and exit cleanly without calling `wsModule.resume`, `ws.subscribe`,
 //      `unwindRevokedMembership`, or `runUnsubscribeHook` on closed handles.
-//   4. Throwing `ws.getUserData()` on a stale/closed socket inside relay loops
-//      (`relayPublishBatched` and `signalRelayGaps` in lifecycle.js) must not
-//      abort delivery or gap signalling for healthy sibling sockets.
+//   4. A closed socket must not abort gap signalling for healthy sockets.
+//      Live relay delivery with a closed peer is in batch-membership.test.js.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { cpSync, rmSync, writeFileSync } from 'node:fs';
@@ -962,48 +961,6 @@ describeUWS('built production runtime crash-safety invariants', () => {
 	});
 
 	describe('4. throwing ws.getUserData() in lifecycle.js relay loops does not abort healthy sockets', () => {
-		it('relayPublishBatched skips a stale socket whose getUserData() throws and delivers to a healthy socket', () => {
-			const staleWs = {
-				getUserData() { throw new Error('Invalid access of closed uWS.WebSocket'); },
-				isSubscribed() { throw new Error('Invalid access of closed uWS.WebSocket'); }
-			};
-			const healthySubs = new Set(['relay:room']);
-			const healthyUd = {
-				[WS_SUBSCRIPTIONS]: healthySubs,
-				[WS_CAPS]: new Set(['batch'])
-			};
-			const healthyWs = {
-				getUserData: () => healthyUd,
-				isSubscribed: (t) => healthySubs.has(t),
-				send: vi.fn(() => 1)
-			};
-
-			stateMod.wsConnections.add(staleWs);
-			stateMod.wsConnections.add(healthyWs);
-
-			const published = [];
-			const origPublish = appRef.publish.bind(appRef);
-			appRef.publish = (topic, msg, isBinary, compress) => {
-				published.push({ topic, msg, isBinary, compress });
-				return true;
-			};
-
-			try {
-				expect(() => lifecycle.relayPublishBatched([
-					{ topic: 'relay:room', env: '{"topic":"relay:room","event":"msg","data":1}', seq: 1 },
-					{ topic: 'relay:room', env: '{"topic":"relay:room","event":"msg","data":2}', seq: 2 }
-				], false)).not.toThrow();
-
-				expect(published).toHaveLength(1);
-				expect(published[0].topic).toBe('relay:room');
-				expect(published[0].msg).toContain('"event":"msg"');
-			} finally {
-				stateMod.wsConnections.delete(staleWs);
-				stateMod.wsConnections.delete(healthyWs);
-				appRef.publish = origPublish;
-			}
-		});
-
 		it('signalRelayGaps skips a stale socket whose getUserData() throws and signals a healthy socket', () => {
 			const staleWs = {
 				getUserData() { throw new Error('Invalid access of closed uWS.WebSocket'); }
