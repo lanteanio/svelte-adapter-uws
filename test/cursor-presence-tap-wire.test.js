@@ -55,7 +55,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		server = null;
 	});
 
-	async function startServer(snapshotRateLimit) {
+	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false } = {}) {
 		const { createTestServer } = await import('../src/testing.js');
 		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
 		const presence = createPresence(options);
@@ -64,6 +64,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		clients = [];
 
 		server = await createTestServer({
+			allowNonAsciiTopics,
 			handler: {
 				// Identity per connection from the ?id= query.
 				upgrade({ url }) {
@@ -206,6 +207,30 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 	});
 
 	describe('presence', () => {
+		it.each([
+			['ASCII', 'a'.repeat(256), false],
+			['Unicode', '\u{1f30e}'.repeat(128), true]
+		])('keeps the snapshot burst for a valid 256-unit %s topic', async (_, topic, allowNonAsciiTopics) => {
+			// One token, with the next refill well outside the test window.
+			const { presence, sockets } = await startServer({ burst: 1, refillPerSec: 0.01 }, { allowNonAsciiTopics });
+			const c = await client('viewer');
+			await subscribeBase(c, topic);
+			// Cover lengths 257 through 512 on the same socket, independently
+			// of the server's separate limit on incoming message frequency.
+			for (let length = 257; length <= 512; length++) {
+				const msg = { type: 'presence-snapshot', topic: topic.padEnd(length, 'x') };
+				presence.hooks.message(sockets[0], { msg, platform: server.platform });
+			}
+			for (const invalid of [null, '', '__presence:room', 'a"b', 'a\\b', 'a\nb', '\ud800', topic + 'x']) {
+				c.send({ type: 'presence-snapshot', topic: invalid });
+			}
+			c.send({ type: 'presence-snapshot', topic });
+			await vi.waitFor(() => {
+				expect(snapshots(c, 'state').map(row => row.topic)).toEqual(['__presence:' + topic]);
+			});
+			expect(sockets[0].isSubscribed('__presence:' + topic)).toBe(true);
+		});
+
 		it('a co-resident sync-observer keeps receiving roster diffs after the participant role leaves', async () => {
 			await startServer();
 			const alice = await client('alice'); // dual-role: participant + observer of 'board'

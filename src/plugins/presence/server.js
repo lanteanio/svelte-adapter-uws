@@ -41,7 +41,7 @@ import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
@@ -1269,11 +1269,10 @@ export function createPresence(options = {}) {
 	 * @returns {Promise<string | null>}
 	 */
 	async function observe(ws, topic, platform, limited = false) {
-		// Client snapshot topics are application topics. Never let an
-		// internal tap minted by this plugin self-authorize a second,
-		// doubly-prefixed tap.
-		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith('__')) return 'INVALID_TOPIC';
-		try { assertSafeTopic(topic); } catch { return 'INVALID_TOPIC'; }
+		// Bound the base topic before the limiter can spend a token or queue it.
+		// Leave the configured Unicode policy to checkSubscribe. An internal
+		// tap must never self-authorize a second, doubly-prefixed tap.
+		if (!isValidWireTopic(topic, true) || topic.startsWith('__')) return 'INVALID_TOPIC';
 		capturePlatform(platform);
 		// Authorize against the REAL topic before granting tap-channel
 		// membership: the presence-snapshot message is otherwise an
