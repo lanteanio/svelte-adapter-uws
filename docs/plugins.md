@@ -1637,6 +1637,9 @@ entities the decoder reuses the active numeric streams and waits for the
 entire group before retiring a field. An incomplete group leaves the
 previous state intact.
 
+Cursor and Smooth append up to 16 bytes of packed numbers directly to
+the frame. The final byte still uses zeroes for any unused bits.
+
 An owner acknowledgement with one changed text field writes that field
 directly into the outgoing frame. The encoder remembers a detached value,
 so a short label sliced from a larger string can outlive its source.

@@ -147,6 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uncompressed after the second chunk for requests with credentials and for
   methods other than GET. Bodies that wait for a chunk and event streams
   still start at once.
+- Cursor and Smooth write short sequences of packed numbers without
+  allocating a temporary byte view.
 - Browser bundle tests check that all 13 entries have a download limit.
   Each limit adds the larger of 2% or 256 bytes to the recorded Brotli size.
   Smaller bundles pass. Smooth adds compact acknowledgements, numeric and
@@ -173,7 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | replay/client | 11831 | 12960 |
   | crdt/client | 6685 | 7177 |
   | crdt/channel | 36845 | 38817 |
-  | cursor/client (eager) | 18962 | 21559 |
+  | cursor/client (eager) | 18962 | 21552 |
   | smooth/client | 24761 | 30859 |
 
 - Smooth reuses numeric streams in groups that also change literal fields.

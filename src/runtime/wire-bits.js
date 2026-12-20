@@ -153,7 +153,13 @@ export class BitWriter {
 	 * @param {import('./wire.js').ByteWriter} writer */
 	appendTo(writer) {
 		this._flush();
-		writer.bytes(this.bytes.subarray(0, this.len));
+		// A short position delta costs less to copy than to wrap in a view.
+		if (this.len <= 16 && this.bytes.buffer !== writer._ab) {
+			writer._ensure(this.len);
+			for (let i = 0; i < this.len; i++) writer._buf[writer.len++] = this.bytes[i];
+		} else {
+			writer.bytes(this.bytes.subarray(0, this.len));
+		}
 	}
 
 	/** @returns {Uint8Array} An owned stream with the final byte zero-padded. */

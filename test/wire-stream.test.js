@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { ByteWriter } from '../src/runtime/wire.js';
 import { BitWriter, BitReader, f64ToWords, wordsToF64, clz64, ctz64 } from '../src/runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -30,6 +31,44 @@ function roundTrip(values) {
 }
 
 describe('wire-bits', () => {
+	it('copies overlapping packed bytes before overwriting their source', () => {
+		const frame = new ByteWriter();
+		const bits = new BitWriter();
+		bits.bytes = frame._buf.subarray(0, 4);
+		bits.writeBits(0x01020304, 32);
+		frame.len = 1;
+		bits.appendTo(frame);
+		expect([...frame.take()]).toEqual([1, 1, 2, 3, 4]);
+	});
+
+	it('appends short tails without creating a view and pads only the final byte', () => {
+		class MeasuredBytes extends Uint8Array {
+			views = 0;
+			subarray(start, end) {
+				this.views++;
+				return super.subarray(start, end);
+			}
+		}
+		const bits = new BitWriter();
+		const bytes = new MeasuredBytes(bits.bytes.length);
+		bits.bytes = bytes;
+		for (const count of [0, 1, 7, 8, 9, 127, 128, 129, 255]) {
+			bits.reset();
+			bytes.views = 0;
+			const expected = new Uint8Array(Math.ceil(count / 8));
+			for (let i = 0; i < count; i++) {
+				const value = i % 3 === 0 ? 1 : 0;
+				bits.writeBit(value);
+				expected[i >> 3] |= value << (7 - (i & 7));
+			}
+			const frame = new ByteWriter(1);
+			frame.u8(9);
+			bits.appendTo(frame);
+			expect([...frame.take()]).toEqual([9, ...expected]);
+			if (count <= 128) expect(bytes.views).toBe(0);
+		}
+	});
+
 	it('round-trips arbitrary bit fields MSB-first', () => {
 		const bw = new BitWriter();
 		bw.writeBit(1);
