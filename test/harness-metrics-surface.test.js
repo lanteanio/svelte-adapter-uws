@@ -158,7 +158,7 @@ describe('the dev plugin exposes the same metrics members', () => {
 		// The platform is reached the way an application reaches it: handed to
 		// the handler's `init` hook. There is no back door, and asserting
 		// through one would test a surface no app has.
-		const captured = { platform: /** @type {any} */ (null) };
+		const captured = { platform: /** @type {any} */ (null), held: globalThis.__uws_dev_platform.metrics };
 		const handlerModule = { init({ platform }) { captured.platform = platform; }, message() {} };
 		const viteServer = {
 			httpServer,
@@ -185,9 +185,10 @@ describe('the dev plugin exposes the same metrics members', () => {
 
 	it('hands back the registry named on the adapter', async () => {
 		const registry = recordingRegistry();
-		const { platform } = await bootDevWithMetrics({ default: registry });
+		const { platform, held } = await bootDevWithMetrics({ default: registry });
 		expect(platform, 'the init hook must have been handed a platform').toBeTruthy();
 		expect(platform.metrics, 'a route reading platform.metrics in dev must find the registry').toBe(registry);
+		expect(() => held.counter('late_total')).toThrow(/read platform\.metrics again/i);
 		// Identity is the acceptance case: `.toBe` proves the LIVE registry the
 		// build will bundle, not a copy or a wrapper - so an instrument the app
 		// creates through platform.metrics lands on its own registry, where the
@@ -197,6 +198,13 @@ describe('the dev plugin exposes the same metrics members', () => {
 			registry.created.some((c) => c.name === 'app_requests_total'),
 			'an instrument created through platform.metrics must land on the app registry'
 		).toBe(true);
+	});
+
+	it('keeps early metrics active when the named module has no registry', async () => {
+		const { platform, held } = await bootDevWithMetrics({});
+		expect(platform.metrics).toBe(held);
+		held.counter('early_total').inc();
+		expect(await platform.metricsSnapshot()).toContain('early_total 1');
 	});
 
 	it('answers the adapter-only snapshot document, with the app series kept out', async () => {

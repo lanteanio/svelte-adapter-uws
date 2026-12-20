@@ -185,7 +185,7 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 		cleanups.push(() => server.close());
 
 		// Activate the built-in registry without registering custom metrics.
-		void server.platform.metrics;
+		const held = server.platform.metrics;
 		const first = new WebSocket(server.wsUrl);
 		cleanups.push(() => first.terminate());
 		await expect.poll(() => releaseUpgrade !== null).toBe(true);
@@ -207,9 +207,81 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 
 		const userReg = createMetricRegistry();
 		server.platform.setMetrics(userReg);
+		expect(() => held.counter('late_total')).toThrow(/read platform\.metrics again/i);
+		server.platform.metrics.counter('current_total').inc();
+		expect(userReg.serialize()).toContain('current_total 1');
 
 		expect(userReg.serialize()).toContain('upgrade_admission_recoveries_total 1');
 		expect(await server.platform.metricsSnapshot()).toContain('upgrade_admission_recoveries_total 1');
+	});
+
+	it('contains an increment getter that tries to register on the old registry during replay', async () => {
+		const server = await createTestServer({});
+		cleanups.push(() => server.close());
+		const held = server.platform.metrics;
+		const ws = new WebSocket(server.wsUrl);
+		cleanups.push(() => ws.terminate());
+		await new Promise((resolve, reject) => {
+			ws.once('open', resolve);
+			ws.once('error', reject);
+		});
+		const target = createMetricRegistry();
+		let replayed = false;
+		const replacement = {
+			...target,
+			counter(name, ...args) {
+				const counter = target.counter(name, ...args);
+				if (name !== 'upgrade_admitted_total') return counter;
+				return {
+					get inc() {
+						replayed = true;
+						held.counter('during_replay_total').inc();
+						return counter.inc;
+					}
+				};
+			}
+		};
+		server.platform.setMetrics(replacement);
+		expect(replayed).toBe(true);
+		expect(server.platform.metrics).toBe(replacement);
+		expect(held.serialize()).not.toContain('during_replay_total');
+		expect(await server.platform.metricsSnapshot()).toContain('upgrade_admitted_total 1');
+	});
+
+	it('keeps a held built-in usable after a failed bind or a same-registry call', async () => {
+		const server = await createTestServer({});
+		cleanups.push(() => server.close());
+		const target = createMetricRegistry();
+		expect(() => server.platform.setMetrics({
+			...target,
+			gauge(...args) {
+				server.platform.metrics.counter('during_first_bind').inc();
+				return target.gauge(...args);
+			}
+		})).toThrow(/read platform\.metrics again/i);
+		const held = server.platform.metrics;
+		server.platform.setMetrics(held);
+		const conflicting = createMetricRegistry();
+		conflicting.gauge('upgrade_admitted_total');
+		expect(() => server.platform.setMetrics(conflicting)).toThrow(/already registered/);
+		expect(server.platform.metrics).toBe(held);
+		held.counter('still_active_total').inc();
+		expect(await server.platform.metricsSnapshot()).toContain('still_active_total 1');
+	});
+
+	it('rejects a registration if reading its options replaced the built-in registry', async () => {
+		const server = await createTestServer({});
+		cleanups.push(() => server.close());
+		const held = server.platform.metrics;
+		const target = createMetricRegistry();
+		expect(() => held.histogram('latency_seconds', 'Duration', {
+			get buckets() {
+				server.platform.setMetrics(target);
+				return [1, 2];
+			}
+		})).toThrow(/read platform\.metrics again/i);
+		expect(server.platform.metrics).toBe(target);
+		expect(held.serialize()).not.toContain('latency_seconds');
 	});
 
 	it('keeps custom label values with commas or equals distinct and rejects incompatible retired histogram buckets', () => {
@@ -247,6 +319,17 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 		expect(byKey.get('custom_events_total{"a":"x,b=y"}').value).toBe(2);
 		expect(byKey.get('custom_events_total{"a":"x","b":"y"}').value).toBe(5);
 		expect(byKey.get('custom_hist{}').histogram).toEqual({ buckets: [1, 2], counts: [1, 2], count: 2, sum: 3 });
+	});
+
+	it.each(['bucket', 'count', 'sum'])('reserves the adapter histogram _%s sample names', suffix => {
+		const builtIn = createMetricRegistry({ builtIn: true });
+		const name = 'http_request_duration_seconds_' + suffix;
+		for (const method of ['counter', 'gauge', 'histogram']) {
+			expect(() => builtIn[method](name)).toThrow(/reserved/);
+		}
+		expect(hasBuiltInUserMetrics(builtIn)).toBe(false);
+		expect(() => builtIn.counter('ws_connections_' + suffix)).not.toThrow();
+		expect(() => createMetricRegistry().counter(name)).not.toThrow();
 	});
 
 	it('rejects reserved adapter manifest names on the built-in registry and prevents NUL label-key collisions', () => {

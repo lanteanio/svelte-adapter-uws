@@ -1,4 +1,4 @@
-import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics } from './runtime/utils/metrics.js';
+import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
 import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -814,6 +814,7 @@ export async function createTestServer(input = {}) {
 
 	function ensureBuiltInMetricsT() {
 		if (activeMetricsT != null) return activeMetricsT;
+		assertMetricsReady(metricMirrorT);
 		if (lifecycleT === 'closed') {
 			return builtInMetricsT ?? (builtInMetricsT = createMetricRegistry({ builtIn: true }));
 		}
@@ -3847,7 +3848,7 @@ export async function createTestServer(input = {}) {
 					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or pass { metrics } to createTestServer().'
 				);
 			}
-			bindMetricsT(registry);
+			replaceBuiltInMetrics(metricMirrorT, activeMetricsT, () => bindMetricsT(registry));
 		},
 		/**
 		 * The merged metrics document, as production's single-process path

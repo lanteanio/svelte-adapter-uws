@@ -390,6 +390,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update deltas remember the literals actually sent even when another
   getter changes or deletes a field.
 
+- After a registry replacement, the old built-in registry refuses new
+  counters, gauges and histograms. Read `platform.metrics` again to register
+  them on the active registry. The built-in registry also reserves the
+  `_bucket`, `_count` and `_sum` sample names of adapter histograms.
 - SSR compression recognizes mixed-case media types and preserves the
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes

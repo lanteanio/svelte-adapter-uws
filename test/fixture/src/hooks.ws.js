@@ -16,6 +16,7 @@ const cursors = createCursor({
 // marker so the acceptor-init integration test can prove that a clustered acceptor
 // worker runs its init BEFORE the primary starts serving (a no-op otherwise).
 export async function init({ platform }) {
+	if (process.env.BUILTIN_METRICS_INIT === '1') platform.metrics.counter('app_init_total', 'Application boots').inc();
 	if (process.env.GAME_ROOM_FALLBACK_PROBE === '1') installGameFallbackPolicy(platform);
 	// Test-only: hold the boot window open. `start()` binds the listen socket and
 	// logs "Listening on" BEFORE it awaits this hook, so a held init is the one

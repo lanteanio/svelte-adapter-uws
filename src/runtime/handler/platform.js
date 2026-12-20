@@ -6,7 +6,7 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
-import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics } from '../utils/metrics.js';
+import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, assertMetricsReady, replaceBuiltInMetrics } from '../utils/metrics.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
@@ -3539,6 +3539,7 @@ export const platform = {
 	get metrics() {
 		const active = counters.activeMetricsRegistry ?? metricsRegistry;
 		if (active != null) return active;
+		assertMetricsReady(counters);
 		if (counters.ensureBuiltInMetrics !== null) return counters.ensureBuiltInMetrics();
 		const builtIn = createMetricRegistry({ builtIn: true });
 		counters.activeMetricsRegistry = builtIn;
@@ -3574,10 +3575,10 @@ export const platform = {
 				);
 			}
 		}
-		if (counters.setMetricsHandler !== null) {
-			counters.setMetricsHandler(registry);
-		}
-		counters.activeMetricsRegistry = registry;
+		replaceBuiltInMetrics(counters, current, () => {
+			counters.setMetricsHandler?.(registry);
+			counters.activeMetricsRegistry = registry;
+		});
 	},
 
 	/**
@@ -3600,6 +3601,7 @@ export const platform = {
 	 * @returns {Promise<string>}
 	 */
 	metricsSnapshot(options) {
+		if (counters.activeMetricsRegistry == null) assertMetricsReady(counters);
 		return metricsSnapshot(options);
 	},
 

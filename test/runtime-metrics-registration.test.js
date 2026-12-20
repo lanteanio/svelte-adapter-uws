@@ -12,7 +12,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateMetricsRegistry, createPreAttachCounter, readMetricMirror, resetMetricMirror, pluginMetricRegistry } from '../src/runtime/utils/metrics.js';
+import { validateMetricsRegistry, createMetricRegistry, createPreAttachCounter, readMetricMirror, resetMetricMirror, pluginMetricRegistry } from '../src/runtime/utils/metrics.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers, createScheduler, createFaultEngine, createSeededRng } from '../src/sim.js';
 import uws from '../src/vite.js';
@@ -22,6 +22,24 @@ import { hasUWS } from './helpers/real-runtime.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const describeUWS = hasUWS ? describe : describe.skip;
+
+function expectReplacedRegistry(held) {
+	for (const method of ['counter', 'gauge', 'histogram']) {
+		expect(() => held[method]('late_' + method)).toThrow(/read platform\.metrics again/i);
+	}
+}
+
+function expectReentrantBindRefused(platform, duringBind) {
+	const target = createMetricRegistry();
+	const registry = {
+		...target,
+		counter(...args) {
+			duringBind();
+			return target.counter(...args);
+		}
+	};
+	expect(() => platform.setMetrics(registry)).toThrow(/read platform\.metrics again/i);
+}
 
 function makeLabelRegistry() {
 	const series = new Map();
@@ -174,7 +192,7 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		});
 		// Reading platform.metrics or metricsSnapshot() lazily activates the built-in registry,
 		// and an untouched built-in registry can still be replaced by setMetrics().
-		expect(server.platform.metrics).toBeTruthy();
+		const held = server.platform.metrics;
 		expect(typeof await server.platform.metricsSnapshot()).toBe('string');
 
 		// Trigger a refusal before setMetrics() attaches the custom registry.
@@ -183,8 +201,11 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		expect(preRefused.rejection?.status).toContain('503');
 
 		// Attach at runtime: replaces the untouched built-in registry and replays the count.
+		expectReentrantBindRefused(server.platform, () => held.counter('during_bind_total').inc());
+		expect(server.platform.metrics).toBe(held);
 		server.platform.setMetrics(registry);
 		expect(server.platform.metrics).toBe(registry);
+		expectReplacedRegistry(held);
 		expect(registry.get('upgrade_rejected_total', { reason: 'siege' })).toBe(1);
 
 		// Idempotent for the exact same registry reference (no double-replay).
@@ -367,9 +388,10 @@ describe('Vite dev platform.setMetrics(registry)', () => {
 		const registry = makeLabelRegistry();
 		const other = makeLabelRegistry();
 
-		expect(dev.metrics).toBeTruthy();
+		const held = dev.metrics;
 		dev.setMetrics(registry);
 		expect(dev.metrics).toBe(registry);
+		expectReplacedRegistry(held);
 		expect(() => dev.setMetrics(registry)).not.toThrow();
 		expect(() => dev.setMetrics(other)).toThrow(/already configured/);
 		expect(() => dev.setMetrics(/** @type {any} */ (null))).toThrow(TypeError);
@@ -402,6 +424,9 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		const metricsUtil = await import(pathToFileURL(path.join(builtDir, 'utils/metrics.js')).href);
 		// Before init() or any metrics read, activation is lazy so the mirror stays empty.
 		expect(metricsUtil.readMetricMirror()).toEqual([]);
+		expectReentrantBindRefused(platform, () => platform.metrics.counter('first_bind_total').inc());
+		expectReentrantBindRefused(platform, () => platform.setMetrics(createMetricRegistry()));
+		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		// 1. Pre-attach boot-window 403 bad_origin refusal: buffered and replayed on setMetrics().
 		const preOrigin = makeFakeUpgradeReqRes({ origin: 'http://pre-attach.evil', ip: '198.51.100.1' });
@@ -426,7 +451,11 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		// 2. Run handler init({ platform }) (mirroring production boot).
+		const heldRegistry = platform.metrics;
+		expectReentrantBindRefused(platform, () => heldRegistry.counter('during_bind_total').inc());
+		expect(platform.metrics).toBe(heldRegistry);
 		await wsModule.init({ platform, workerData: null });
+		expectReplacedRegistry(heldRegistry);
 
 		// Verify setOsPressureSources is exported and safely updates the OS sampler on runtime attach.
 		const pressureMetricsMod = await import(pathToFileURL(path.join(builtDir, 'handler/pressure-metrics.js')).href);

@@ -349,11 +349,15 @@ export const GET = async ({ platform }) =>
   });
 ```
 
+The built-in registry reserves adapter metric names, including the `_bucket`, `_count` and `_sum` samples of each adapter histogram. For example, an application counter named `http_request_duration_seconds_count` would collide with the adapter's request count.
+
 Any custom registry implementing the four-method contract below can replace the built-in registry via `websocket.metrics` or `platform.setMetrics(registry)` - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
 
 When using `websocket.metrics`, pass a module path (like `handler`), not a live object: adapter options are serialized into the build, so a registry passed inline to `adapter()` never reaches the production runtime. Put the registry in its own module; the adapter populates it and exposes it on `platform.metrics`. With the Vite plugin (the standard setup) the module is bundled into the app's own server graph, so `platform.metrics` and a direct import read the **same instance**; without the plugin the build falls back to a standalone bundle, warns, and only `platform.metrics` reaches the populated copy.
 
 Alternatively, leave `websocket.metrics` unset and attach your app's single runtime registry inside `init({ platform })` with `platform.setMetrics(registry)`. That keeps your metrics module strictly inside the app's own server graph (zero duplicate bundling or double boot side effects), replaces an untouched built-in registry cleanly, binds every adapter instrument - including pre-hook upgrade refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503` `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`), transport RED metrics, and `platform.metricsSnapshot()` - and replays any pre-attach boot-window upgrade counts onto the registry. Calling `platform.setMetrics(registry)` again with the same reference is idempotent; passing a different registry after another user registry is configured, or after custom instruments have already been registered on the built-in `platform.metrics` registry, throws.
+
+Register application instruments after `setMetrics()` returns. Read `platform.metrics` again to get the active registry. During replacement and after it succeeds, calling `counter()`, `gauge()` or `histogram()` on the old built-in registry throws. If binding fails, the original registry accepts registrations again.
 
 ```js
 // src/hooks.ws.js (runtime attachment without websocket.metrics)
