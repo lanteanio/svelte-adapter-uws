@@ -46,7 +46,7 @@ const BROTLI_BYTES = {
 	'plugins/crdt/client': 7177,
 	'plugins/crdt/channel': 38810,
 	'plugins/cursor/client (eager)': 21598,
-	'plugins/smooth/client': 31022
+	'plugins/smooth/client': 30820
 };
 
 const checkedSizes = new Set();
@@ -165,6 +165,14 @@ describe('cursor entry points', () => {
 const RPC_IMPORTS = "import { connectCore, status, failure, overloads, revoked, onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore, status, failure, overloads, revoked, onRequest];";
 
 describe('browser client bundles', () => {
+	it('keeps shape decoding without the optional shape encoder in Smooth', async () => {
+		const { text } = await bundleForBrowser("export * from 'svelte-adapter-uws/plugins/smooth/client';", false, {});
+		expect(text).toContain('readShapeDef');
+		expect(text).toContain('readShapeRef');
+		expect(text).not.toContain('shapeIntern');
+		expect(text).not.toContain('ShapeTable');
+	});
+
 	it('drops plugin spelling suggestions only from production browser builds', async () => {
 		const contents = "export * from 'svelte-adapter-uws/plugins/smooth/client';";
 		for (const [name, define, hasSuggestion] of [

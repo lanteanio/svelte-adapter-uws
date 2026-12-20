@@ -231,7 +231,12 @@ export function stringifyState(key, value, capture, keys) {
  * @param {WriteValueOptions} [options]
  */
 export function writeValue(w, v, options) {
-	writeRoot(w, v, undefined, undefined, undefined, options?.shapeIntern ? new Map() : null);
+	writeRoot(w, v, undefined, undefined, undefined, options?.shapeIntern ? new ShapeTable() : null);
+}
+
+/** @param {ByteWriter} w @param {any} v */
+export function writePlainValue(w, v) {
+	writeRoot(w, v);
 }
 
 /** A valid state needs its enclosing JSON key or escaping rules. */
@@ -279,7 +284,7 @@ export function writeStateValue(w, v, capture, fields) {
  * @param {typeof statePolicy} [policy]
  * @param {StateReads} [capture]
  * @param {{keys: string[], values: any[]}} [fields]
- * @param {Map<string, number> | null} [shapes]
+ * @param {ShapeTable | null} [shapes]
  */
 function writeRoot(w, v, policy, capture, fields, shapes = null) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
@@ -420,7 +425,7 @@ function writeStringValue(w, s) {
 	}
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] @param {Map<string, number> | null} [shapes] */
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] @param {ShapeTable | null} [shapes] */
 function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
@@ -481,63 +486,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		reserveChildren(w, 0, depth);
 		const keys = fields ? fields.keys : Object.keys(v);
 		const values = fields ? undefined : policy?.container(v, keys, capture);
-		if (shapes !== null && shapes !== undefined) {
-			/** @type {string[]} */
-			const keptKeys = [];
-			/** @type {any[]} */
-			const keptVals = [];
-			for (let i = 0; i < keys.length; i++) {
-				const key = keys[i];
-				const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture, values, i) : v[key];
-				const vt = typeof val;
-				if (val === undefined || vt === 'symbol') continue;
-				if (vt === 'function') {
-					if (policy) policy.check(val, vt, capture);
-					continue;
-				}
-				if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
-					throw new CompactValueLimitError('wire-value: node limit exceeded');
-				}
-				keptKeys.push(key);
-				keptVals.push(val);
-			}
-			const n = keptKeys.length;
-			reserveChildren(w, n, depth);
-			if (n === 0) {
-				w.u8(TAG_OBJECT);
-				w.u8(0);
-				return;
-			}
-			let sig = '';
-			for (let i = 0; i < n; i++) {
-				const k = keptKeys[i];
-				sig += k.length + ':' + k + ',';
-			}
-			const existing = shapes.get(sig);
-			if (existing !== undefined) {
-				w.u8(TAG_SHAPE_REF);
-				w.varint(existing);
-				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-			} else if (shapes.size < MAX_SHAPES) {
-				shapes.set(sig, shapes.size);
-				w.u8(TAG_SHAPE_DEF);
-				w.varint(n);
-				for (let i = 0; i < n; i++) {
-					if (policy) policy.name(w, keptKeys[i]);
-					else w.str(keptKeys[i]);
-				}
-				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-			} else {
-				w.u8(TAG_OBJECT);
-				w.varint(n);
-				for (let i = 0; i < n; i++) {
-					if (policy) policy.name(w, keptKeys[i]);
-					else w.str(keptKeys[i]);
-					writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-				}
-			}
-			return;
-		}
+		if (shapes) return shapes.write(w, v, depth, keys);
 		w.u8(TAG_OBJECT);
 		const countAt = w.len;
 		w.varint(keys.length);
@@ -575,6 +524,63 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
 	w.u8(TAG_NULL);
+}
+
+/**
+ * Only writeValue with shapeIntern enabled needs an encoder table.
+ * Plain command writers can omit this code and still decode every shape.
+ * @extends {Map<string, number>}
+ */
+class ShapeTable extends Map {
+	/** @param {ByteWriter} w @param {any} v @param {number} depth @param {string[]} keys */
+	write(w, v, depth, keys) {
+		/** @type {string[]} */
+		const keptKeys = [];
+		/** @type {any[]} */
+		const keptVals = [];
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const val = v[key];
+			const vt = typeof val;
+			if (val === undefined || vt === 'symbol' || vt === 'function') continue;
+			if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
+				throw new CompactValueLimitError('wire-value: node limit exceeded');
+			}
+			keptKeys.push(key);
+			keptVals.push(val);
+		}
+		const n = keptKeys.length;
+		reserveChildren(w, n, depth);
+		if (n === 0) {
+			w.u8(TAG_OBJECT);
+			w.u8(0);
+			return;
+		}
+		let sig = '';
+		for (let i = 0; i < n; i++) {
+			const k = keptKeys[i];
+			sig += k.length + ':' + k + ',';
+		}
+		const existing = this.get(sig);
+		if (existing !== undefined) {
+			w.u8(TAG_SHAPE_REF);
+			w.varint(existing);
+		} else if (this.size < MAX_SHAPES) {
+			this.set(sig, this.size);
+			w.u8(TAG_SHAPE_DEF);
+			w.varint(n);
+			for (let i = 0; i < n; i++) w.str(keptKeys[i]);
+		} else {
+			w.u8(TAG_OBJECT);
+			w.varint(n);
+			for (let i = 0; i < n; i++) {
+				w.str(keptKeys[i]);
+				writeNode(w, keptVals[i], depth + 1, undefined, undefined, undefined, this);
+			}
+			return;
+		}
+		for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, undefined, undefined, undefined, this);
+	}
 }
 
 /** @param {ByteWriter} w @param {number} count @param {number} depth */

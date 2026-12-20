@@ -1628,6 +1628,10 @@ Use one `createCommandBundler` per ordered `smooth.command:2` binding. The
 server entry exports `features.commandV2`, `smoothCommandV2IngressCodec`,
 `registerIngress`, the sub-op constants and the low-level codec helpers.
 
+Smooth sends command objects with their field names. The browser bundle
+omits the optional encoder for repeated object shapes. It can still read
+shape definitions and references sent by a peer.
+
 ```js
 import { createCommandBundler } from "svelte-adapter-uws/plugins/smooth/client";
 

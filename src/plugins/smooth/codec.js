@@ -76,7 +76,7 @@
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { StateReader } from './state-reader.js';
-import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writePlainValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -222,7 +222,7 @@ export function encodeSmoothCommandBatch(batch) {
 			const c = kept[i];
 			w.varint(c.id - prev);
 			prev = c.id;
-			writeValue(w, c.cmd);
+			writePlainValue(w, c.cmd);
 		}
 		return w.take();
 	} finally {
@@ -381,7 +381,7 @@ function buildCommandBatchV2(entries, state, options) {
 			const id = entry.id;
 			w.varint(i === 0 && useAbsolute ? id : id - prev);
 			prev = id;
-			writeValue(w, 'input' in entry ? entry.input : entry.cmd);
+			writePlainValue(w, 'input' in entry ? entry.input : entry.cmd);
 		}
 		return { bytes: w.take(), hasEntries: count > 0, lastId: prev };
 	} finally {
@@ -486,7 +486,7 @@ export function encodeSmoothActionV2(opts = {}) {
 			w.f32(/** @type {number} */ (opts.y));
 		}
 		if (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
-		if (flags & CMD_ACTION_FLAG_DATA) writeValue(w, opts.data);
+		if (flags & CMD_ACTION_FLAG_DATA) writePlainValue(w, opts.data);
 		return w.take();
 	} finally {
 		releaseScratchWriter(w);

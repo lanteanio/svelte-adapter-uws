@@ -154,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The client recovers subscriptions and queued sends after page suspension.
   Cursor validates a whole group before accepting its dictionary changes.
   A read-only CRDT channel can replace local drafts with the server snapshot.
-  Server state serialization checks stay out of browser commands.
+  Smooth commands omit server state checks and the optional object shape
+  encoder. Clients can still read both forms of object.
   Status-only imports omit unused clock helpers. Implicit connections omit
   five debug notices about overload, revocation, binary ingress, permanent
   closure and dropped sends. Explicit connections retain them in debug mode.
@@ -162,18 +163,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
   | status | 5800 | 6341 |
-  | connect | 12415 | 13806 |
+  | connect | 12415 | 13815 |
   | connectCore | 7187 | 8047 |
-  | on | 11045 | 12186 |
-  | crud | 11700 | 12795 |
-  | namespace connect + status | 12617 | 13986 |
+  | on | 11045 | 12165 |
+  | crud | 11700 | 12778 |
+  | namespace connect + status | 12617 | 13981 |
   | full client | 14806 | 16202 |
-  | presence/client | 12009 | 13137 |
+  | presence/client | 12009 | 13150 |
   | replay/client | 11831 | 12960 |
   | crdt/client | 6685 | 7177 |
-  | crdt/channel | 36845 | 38810 |
-  | cursor/client (eager) | 18962 | 21598 |
-  | smooth/client | 24761 | 31022 |
+  | crdt/channel | 36845 | 38817 |
+  | cursor/client (eager) | 18962 | 21559 |
+  | smooth/client | 24761 | 30820 |
 
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
