@@ -646,9 +646,15 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 				const update = captureUpdate(editor, () => editor.getText('t').insert(i - 1, 'a'));
 				expect(auth.admitUpdate('t', update).applied).toBe(true);
 			}
+			// Install suppression with a nested edit before the visible root edit.
+			const nested = captureUpdate(editor, () => editor.getMap('m').set('nested', new Y.Map()));
+			expect(auth.admitUpdate('t', nested).applied).toBe(true);
+			const nestedEdit = captureUpdate(editor, () => editor.getMap('m').get('nested').set('x', 1));
+			expect(auth.admitUpdate('t', nestedEdit).applied).toBe(true);
 			let reads = 0;
 			let transactions = 0;
 			expect(docs).toHaveLength(1);
+			expect(docs[0].deref()._observers.get('beforeObserverCalls')?.size).toBe(1);
 			docs[0].deref().on('afterTransactionCleanup', ({ afterState }) => {
 				transactions++;
 				afterState[Symbol.iterator] = function* () {
