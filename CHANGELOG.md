@@ -23,10 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent as the answer with its status, headers and body. It used to open the
   connection without any user data. A returned `Error` answers 500 as a thrown
   one does. Production, `vite dev` and `createTestServer` agree.
-- Arming client subscription authorization during startup now rechecks
-  subscriptions accepted while initialization was pending. Clients receive
-  the usual denial for a refused request with a reference. Server grants stay
-  in place.
+- The first time a worker enables client subscription authorization, it
+  [rechecks subscriptions](./docs/hooks.md#wire-subscribe-authorization)
+  accepted while `init` was pending. A client can receive `subscribe-denied`
+  with its original reference after `subscribed`. Server grants stay in place.
 - The CRDT replica authority now refuses crafted Yjs updates that park
   already-covered clocks, place an item between anchors that are out of
   order or skip one of their own anchors, equivocate against pending structs,

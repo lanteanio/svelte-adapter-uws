@@ -274,7 +274,7 @@ Old clients that send `subscribe` without a `ref` get no ack frame (silent allow
 
 The bundled client stamps a `ref` on every path, so only hand-rolled clients ever see it - and a hand-rolled client replaying an offset with no way to hear the answer is a bug worth failing loudly. Old servers that ignore `ref` don't break new clients - they just don't emit acks; the client sees no entry in `denials` and treats the subscription as active.
 
-`subscribe-batch` works the same way: one ack frame per topic in the batch, all sharing the batch's single `ref`.
+`subscribe-batch` sends one initial acknowledgment per topic, all sharing the same `ref`. A [startup authorization check](#wire-subscribe-authorization) can later withdraw a subscription.
 
 For batch subscribes (typically the resubscribe-on-reconnect path) you can opt into a single-call `subscribeBatch` hook instead of paying N `subscribe` calls. The framework calls it once with all pre-validated topics and applies the returned per-topic decisions:
 
@@ -356,6 +356,10 @@ Wrap a plugin hook in your own function and it counts as yours again.
 Use `websocket.authorizeWireSubscribe: 'strict'` (or require `platform.authorizeWireSubscribe('strict') === 'strict'` at startup) when server grants and an application hook coexist. Strict mode is conjunctive: the topic must already be in that connection's server grant set **and** the hook must allow it.
 
 A permissive hybrid hook therefore cannot replace a framework's tenant or room grant, while a restrictive hook can still narrow a grant. Strict arming is latched for the worker lifetime; a later legacy/no-argument call cannot downgrade it.
+
+Clients can subscribe directly to a listening worker while `init` is awaiting other work, even while [readiness](./environment.md#graceful-shutdown) returns `503`. The first call that turns on authorization in a worker rechecks subscriptions clients already made there. Server grants stay in place, including a grant made after the client joined. In legacy mode, a subscription allowed by your application hook can also stay. Switching from legacy to strict later does not repeat this check.
+
+The server removes a subscription that fails this check. If the request that joined the topic had a number or string `ref`, the client receives `subscribe-denied` with that reference, the topic and `FORBIDDEN`, even if it already received `subscribed`. This cannot recall messages already delivered. To require grants from the first connection, set `websocket.authorizeWireSubscribe: 'strict'` in the adapter configuration.
 
 ### Check presence and cursor access
 

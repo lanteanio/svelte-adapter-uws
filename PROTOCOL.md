@@ -315,7 +315,12 @@ advertising a token the server does not know is harmless.
   trades away hearing the outcome; it cannot trade away history the client asked
   to be sent, because a client that never learns the gap-fill did not happen
   resumes over a hole in its own stream.
-- `subscribe-batch` caps at **256 topics per frame** and emits one `subscribed`
+- A worker that first enables subscription authorization during startup can
+  withdraw a subscription it accepted earlier. For a request with a number
+  or string `ref`, it sends `subscribe-denied` with reason `FORBIDDEN` and the
+  `ref` that installed the subscription, even after `subscribed`. A withdrawal
+  without a reference stays silent.
+- `subscribe-batch` caps at **256 topics per frame** and emits one initial `subscribed`
   / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a
   topic named twice is acked twice. The second entry is a duplicate if the first
   installed the subscription, and is judged on its own otherwise. Topics past
@@ -401,7 +406,7 @@ mints exactly these:
 | `INVALID_TOPIC` | The topic failed section 3.2.1, or a default-reserved `__` topic. |
 | `RATE_LIMITED` | The connection's subscription cap was reached. |
 | `BATCH_OVERFLOW` | The topic sat past the 256-topic `subscribe-batch` cap (section 3.2) and was never subscribed. |
-| `FORBIDDEN` | An application authorization gate returned `false`. |
+| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including on the startup recheck. |
 | `INTERNAL_ERROR` | An application authorization gate threw or rejected (fail-closed). |
 
 `UNAUTHENTICATED` is a recognized convention for an application gate to return,
