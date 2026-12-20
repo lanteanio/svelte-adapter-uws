@@ -10,20 +10,57 @@ import { parseBinaryFrame } from '../src/runtime/wire.js';
 import {
 	encodeCell,
 	decodeCell,
+	OP_CELL_VALUE,
+	OP_CELL_BATCH,
 	createCellWireCodec,
 	CELL_CAPABILITY,
 	CELL_SCHEMA_VERSION
 } from '../src/plugins/smooth/cell-codec.js';
 
 describe('cell-snapshot codec encode/decode', () => {
+	it.each(['update', 'cell-batch'])('validates every key of a repeated wide %s state', event => {
+		const state = Object.create(null);
+		const limits = [2 ** 31 - 1, -(2 ** 31), 2 ** 31, -(2 ** 31) - 1, 2 ** 52 - 1, -(2 ** 52)];
+		for (let i = 0; i < 40; i++) state['field' + i] = limits[i] ?? i;
+		state.__proto__ = { tag: 'own' };
+		const encode = data => {
+			const row = { key: 'p', data, t: 1 };
+			return encodeCell(event, event === 'update' ? row : { entries: [row], t: 1 });
+		};
+		const read = bytes => {
+			const payload = decodeCell(bytes).data;
+			return event === 'update' ? payload.data : payload.entries[0].data;
+		};
+		const frame = encode(state);
+		expect(frame[0]).toBe(event === 'update' ? OP_CELL_VALUE : OP_CELL_BATCH);
+		for (let i = 0; i < 4; i++) {
+			const copy = read(frame);
+			expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+			expect(Object.hasOwn(copy, '__proto__')).toBe(true);
+			expect(copy).toEqual(state);
+			copy.__proto__.tag = 'changed';
+		}
+		const entries = Object.entries(state);
+		entries[22] = ['other22', -(2 ** 41)];
+		entries[37] = ['\u2603', 2 ** 32];
+		const changed = Object.fromEntries(entries);
+		const next = encode(changed);
+		for (let end = 0; end < next.length; end++) expect(decodeCell(next.subarray(0, end))).toBeNull();
+		const decoded = read(next);
+		expect(Object.keys(decoded)).toEqual(Object.keys(changed));
+		expect(decoded).toEqual(changed);
+		expect(read(frame)).toEqual(state);
+	});
+
 	it('round-trips an exactly-{x,y} update through the compact XY op', () => {
 		const payload = encodeCell('update', { key: 'e1', data: { x: 1.5, y: -2.5 }, t: 1234 });
 		expect(payload).toBeInstanceOf(Uint8Array);
 		expect(decodeCell(payload)).toEqual({ event: 'update', data: { key: 'e1', data: { x: 1.5, y: -2.5 } }, t: 1234 });
 	});
 
-	it('round-trips an arbitrary-state update through the JSON op', () => {
+	it('round-trips an arbitrary-state update through the compact value op', () => {
 		const payload = encodeCell('update', { key: 'player:42', data: { hp: 10, name: 'a', pos: { x: 3, y: 4 } }, t: 7 });
+		expect(payload[0]).toBe(OP_CELL_VALUE);
 		expect(decodeCell(payload)).toEqual({
 			event: 'update',
 			data: { key: 'player:42', data: { hp: 10, name: 'a', pos: { x: 3, y: 4 } } },

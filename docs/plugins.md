@@ -1584,6 +1584,12 @@ Smooth applies a binary update only after reading the complete frame. A
 truncated value, a nonfinite coordinate, extra bytes or nonzero padding
 leave the previous state and field dictionaries unchanged.
 
+CellSnap decodes each record independently. For repeated layouts with
+16 to 96 fields, the decoder can reuse a blank object template. It checks
+every field name against the incoming bytes and returns a fresh object.
+Only short ASCII names and empty slots are cached. Changing layouts can
+fall back to ordinary decoding without a reset or another snapshot.
+
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
   for an application-specific state layout. Return a nonempty `Uint8Array`

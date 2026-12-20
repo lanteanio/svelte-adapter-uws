@@ -104,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For heavy WebSocket traffic, consider terminating TLS at a
   [reverse proxy](./docs/proxies.md). Allow enough `websocket.maxBackpressure`
   for a snapshot and the steady stream of updates sent alongside it.
+- CellSnap decodes wide records faster by reusing blank templates for
+  repeated field names in single and grouped updates. The wire format
+  is unchanged. This adds 424 Brotli bytes to the Smooth client.
 
 - Traced WebSocket messages start independent spans linked to the upgrade.
   Cluster relays preserve each publish's trace context. Policy-deferred

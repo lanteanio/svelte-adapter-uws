@@ -1,5 +1,5 @@
 import { StateReader } from './state-reader.js';
-import { readValue } from '../../runtime/wire-value.js';
+import { readCellValue } from '../../runtime/wire-value.js';
 
 /**
  * Negotiated capability for the stateless cell-snapshot wire. A client advertises
@@ -123,7 +123,7 @@ function readEntry(r, row, kind, isNumeric, options) {
 		if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 		row.data = { x, y };
 	} else if (kind === CELL_ENTRY_VALUE) {
-		row.data = readValue(r);
+		row.data = readCellValue(r);
 	} else if (kind === CELL_ENTRY_JSON) {
 		row.data = JSON.parse(r.str());
 	} else if (kind === CELL_ENTRY_BINARY) {

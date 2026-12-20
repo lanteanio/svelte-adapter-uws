@@ -30,6 +30,30 @@ import {
 } from '../src/plugins/cursor/codec.js';
 
 describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
+	it('keeps fast properties on repeated wide cell states, including grouped entries', () => {
+		const probe = `
+			import { encodeCell, decodeCell } from './src/plugins/smooth/cell-codec.js';
+			for (const grouped of [false, true]) {
+				// Avoid seeding ordinary object transitions on the sending side.
+				const data = Object.create(null);
+				for (let i = 0; i < 60; i++) data[(grouped ? 'group' : 'single') + i] = i;
+				const row = { key: 'p', data, t: 1 };
+				const frame = grouped ? encodeCell('cell-batch', { entries: [row], t: 1 }) : encodeCell('update', row);
+				const read = () => {
+					const payload = decodeCell(frame).data;
+					return grouped ? payload.entries[0].data : payload.data;
+				};
+				read();
+				read();
+				const a = read(), b = read();
+				if (a === b || !%HasFastProperties(b) || !%HaveSameMap(a, b)) throw new Error('unstable cell shape');
+			}
+		`;
+		execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe], {
+			cwd: new URL('..', import.meta.url)
+		});
+	});
+
 	it('maintains monomorphic V8 maps and fast properties across ByteWriter, StreamSlot, SampleRing, and delta objects', () => {
 		const probe = `
 			import {
