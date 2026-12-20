@@ -371,8 +371,10 @@ The nine jobs in the test workflow cover these checks:
   initialization, the handler lifecycle across development reloads, and the
   SvelteKit 2 builder-capability and worker-instrumentation smoke
   (`test/fixture/kit2-capabilities/smoke.mjs`).
-- **browsers** runs `npm run test:e2e` on Ubuntu under the `.nvmrc` baseline in
-  Chromium, Firefox and WebKit, and in Edge as well in the nightly run.
+- **browsers** runs `npm run test:e2e` on Ubuntu 24.04 under the `.nvmrc` baseline in
+  Chromium, Firefox and WebKit. Scheduled runs also use Microsoft Edge
+  through the `msedge` channel. GitHub only starts scheduled workflows
+  from the default branch.
 - **proxies** runs `npm run test:proxies`. It takes the configurations from
   `docs/proxies.md`, starts each proxy in Docker with them and checks HTTPS,
   forms, WebSockets, the visitor's address, streaming, uploads and reconnects

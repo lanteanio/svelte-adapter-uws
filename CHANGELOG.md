@@ -394,6 +394,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counters, gauges and histograms. Read `platform.metrics` again to register
   them on the active registry. The built-in registry also reserves the
   `_bucket`, `_count` and `_sum` sample names of adapter histograms.
+- The hosted browser tests use Ubuntu 24.04 so Playwright can install
+  Chromium, Firefox and WebKit. The scheduled run also selects Edge.
 - SSR compression recognizes mixed-case media types and preserves the
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes

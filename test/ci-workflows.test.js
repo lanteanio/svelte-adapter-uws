@@ -251,6 +251,70 @@ describe('the Node baseline is one pinned version', () => {
 	});
 });
 
+it('installs and runs the same browser on pushes and each night', () => {
+	const workflow = parse(testWorkflow);
+	expect(workflow.on.push.branches).toEqual(expect.arrayContaining(['main', 'dev']));
+	expect(workflow.on.schedule).toContainEqual({ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) });
+	const { steps } = workflow.jobs.browsers;
+	for (const run of ['npx playwright install --with-deps "$E2E_BROWSER"', 'npm run test:e2e']) {
+		expect(steps.find(step => step.run === run)?.env?.E2E_BROWSER).toBe('${{ matrix.browser }}');
+	}
+});
+
+it('selects the requested browser in Playwright and rejects unknown channels', () => {
+	// Load the real config in a fresh process so port allocation and
+	// browser-specific environment settings stay local to the check.
+	const config = new URL('./e2e/playwright.config.js', import.meta.url);
+	const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+		const choices = {};
+		for (const name of ['', 'chromium', 'firefox', 'webkit', 'msedge', 'toString']) {
+			process.env.E2E_BROWSER = name;
+			try {
+				choices[name] = (await import(process.argv[1] + '?' + name)).default.use;
+			} catch (error) {
+				if (name !== 'toString') throw error;
+				choices[name] = error.message;
+			}
+		}
+		console.log(JSON.stringify(choices));
+	`, config.href], { encoding: 'utf8' });
+	const choices = JSON.parse(output);
+	expect(choices['']).toEqual(choices.chromium);
+	expect(choices.chromium.browserName).toBe('chromium');
+	expect(choices.chromium.channel).toBeUndefined();
+	expect(choices.firefox.browserName).toBe('firefox');
+	expect(choices.firefox.launchOptions.firefoxUserPrefs['media.volume_scale']).toBe('0.0');
+	expect(choices.webkit.browserName).toBe('webkit');
+	expect(choices.msedge).toMatchObject({ browserName: 'chromium', channel: 'msedge' });
+	expect(choices.toString).toMatch(/E2E_BROWSER.*toString/);
+});
+
+it('the installed Playwright has downloads for the Ubuntu image used by browser tests', () => {
+	const job = parse(testWorkflow).jobs.browsers;
+	const runner = job['runs-on'];
+	expect(runner).toMatch(/^ubuntu-\d{2}\.\d{2}$/);
+	const matrix = job.strategy.matrix.browser;
+	expect(matrix).toContain("github.event_name == 'schedule' &&");
+	const [nightly, regular] = [...matrix.matchAll(/'(\[[^']+\])'/g)].map(([, list]) => JSON.parse(list));
+	expect(regular.toSorted()).toEqual(['chromium', 'firefox', 'webkit']);
+	expect(nightly.toSorted()).toEqual([...regular, 'msedge'].toSorted());
+
+	// A dry run exits successfully even when a browser has no build for
+	// this platform. Check each download separately. Edge is a system channel.
+	const cli = fileURLToPath(new URL('../node_modules/playwright/cli.js', import.meta.url));
+	const output = execFileSync(process.execPath, [cli, 'install', '--with-deps', '--dry-run', ...nightly], {
+		env: { ...process.env, PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: runner.replace('ubuntu-', 'ubuntu') + '-x64' },
+		encoding: 'utf8',
+		stdio: 'pipe'
+	});
+	if (process.platform === 'linux') expect(output).toContain('apt-get install');
+	const builds = output.split(/\r?\n\r?\n/);
+	for (const browser of [...regular, 'chromium-headless-shell', 'ffmpeg']) {
+		const build = builds.find(section => section.includes(`(playwright ${browser} `));
+		expect(build, `${browser} on ${runner}`).toContain('Download url:');
+	}
+});
+
 describe('the suite runs on every supported Node major', () => {
 	// Each supported major gets a leg: a failure only one major shows is
 	// otherwise seen only by someone developing on it, and a major nobody

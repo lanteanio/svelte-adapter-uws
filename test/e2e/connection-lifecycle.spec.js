@@ -88,13 +88,14 @@ function publish(event) {
 
 /** The page is live when it says so and shows an event published just now. */
 async function expectLive(page, event, timeout = 20000) {
+	const deadline = performance.now() + timeout;
 	await expect(page.locator('#status')).toHaveText('open', { timeout });
 	// The status turns open before the server has taken the subscriptions back,
-	// so publish again until one arrives.
+	// so publish again until one arrives. Both checks share one deadline.
 	await expect(async () => {
 		publish(event);
 		await expect(page.locator('#event')).toContainText(`"${event}"`, { timeout: 500 });
-	}).toPass({ timeout: 10000 });
+	}).toPass({ timeout: Math.max(1, Math.min(10000, deadline - performance.now())) });
 }
 
 /** Set the tab's visibility. Playwright pages always count as visible, so the
@@ -196,8 +197,7 @@ test('clicking a plain download link keeps the page live without a 3-second reco
 	// Firefox drops the WebSocket with code 1001 on beforeunload even when the
 	// navigation turns into a download; fast reconnect must bring the page back
 	// to open well under the 2.25s minimum of the normal 3s backoff.
-	await expect(page.locator('#status')).toHaveText('open', { timeout: 1500 });
-	await expectLive(page, 'after-download');
+	await expectLive(page, 'after-download', 1500);
 	expect(await page.evaluate(() => window.__samePage)).toBe(true);
 });
 

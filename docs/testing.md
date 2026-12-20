@@ -510,7 +510,8 @@ Firefox and WebKit run the same tests without the browser profiler.
 
 Local runs use Chromium by default. Set `E2E_BROWSER` to `firefox`, `webkit`
 or `msedge` to use another browser. The hosted `browsers` job runs Chromium,
-Firefox and WebKit and adds Edge nightly. Playwright's WebKit uses the same
+Firefox and WebKit. The nightly schedule adds Edge when the workflow is on
+the default branch. Playwright's WebKit uses the same
 engine as Safari. To verify Safari itself, run the app in Safari.
 
 Install the browsers before your first run. On Linux the second command also
