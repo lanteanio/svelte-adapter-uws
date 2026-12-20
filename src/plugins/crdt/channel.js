@@ -18,11 +18,12 @@
  *     pending state) and emits one opaque update on the wire per transaction.
  *   - A remote update applies with a remote origin, so it is never echoed
  *     back out.
- *   - On every connection 'open' (first connect and every reconnect) the
- *     channel syncs: it sends its state vector, applies the server's diff,
- *     and uploads `encodeStateAsUpdate(localDoc, serverStateVector)` - so the
- *     local replica IS the offline queue and a two-hour offline session
- *     reconnects with one bounded blob, no frame bookkeeping.
+ *   - On initial open and every reconnect the channel syncs: it sends its state
+ *     vector, applies the server's diff, and uploads
+ *     `encodeStateAsUpdate(localDoc, serverStateVector)` - so the local replica
+ *     IS the offline queue and a two-hour offline session reconnects with one
+ *     bounded blob, no frame bookkeeping. A healthy suspended -> open refocus
+ *     skips that exchange; degraded or causally pending state still heals there.
  *   - Frames that arrive while the FIRST sync is in flight (before the wire
  *     topic is known) are buffered and replayed after the reply names the
  *     topic; replaying overlap is a no-op because the merge is idempotent.
@@ -807,7 +808,7 @@ export function createCrdtChannel(options) {
 			notifyState();
 		},
 
-		/** Re-run the sync exchange now (also runs on every 'open'). */
+		/** Re-run now. Initial open, reconnect and recovery-driven refocus also sync. */
 		resync,
 
 		/** The current access record, or null before the first sync reply. */

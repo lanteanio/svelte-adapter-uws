@@ -208,6 +208,80 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	});
 
+	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
+		const listeners = new Map();
+		let hidden = false;
+		const previousDocument = globalThis.document;
+		globalThis.document = /** @type {any} */ ({
+			get hidden() { return hidden; },
+			addEventListener(type, fn) {
+				if (!listeners.has(type)) listeners.set(type, new Set());
+				listeners.get(type).add(fn);
+			},
+			removeEventListener(type, fn) { listeners.get(type)?.delete(fn); }
+		});
+		const emit = next => {
+			hidden = next;
+			for (const fn of [...(listeners.get('visibilitychange') || [])]) fn();
+		};
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		const s = makeServer();
+		let failNext = false;
+		const sync = s.transport.sync;
+		s.transport.sync = sv => {
+			if (failNext) {
+				s.syncs.push(sv);
+				failNext = false;
+				return Promise.reject(new Error('transient'));
+			}
+			return sync(sv);
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			await flush();
+			expect(s.syncs).toHaveLength(1);
+			emit(true);
+			expect(ch.synced).toBe(true);
+			emit(false);
+			await flush();
+			expect(s.syncs).toHaveLength(1);
+
+			emit(true);
+			const peer = new Y.Doc();
+			Y.applyUpdate(peer, Y.encodeStateAsUpdate(s.doc));
+			const u1 = captureUpdate(peer, () => peer.getMap('root').set('pending-refocus', 1));
+			const u2 = captureUpdate(peer, () => peer.getMap('root').set('pending-refocus', 2));
+			Y.applyUpdate(s.doc, u1);
+			Y.applyUpdate(s.doc, u2);
+			MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(u2) } });
+			await flush(2);
+			expect(ch.map().get('pending-refocus')).toBeUndefined();
+			expect(s.syncs).toHaveLength(1);
+			emit(false);
+			await flush();
+			expect(s.syncs).toHaveLength(2);
+			expect(ch.map().get('pending-refocus')).toBe(2);
+
+			failNext = true;
+			ch.resync();
+			await flush();
+			expect(ch.degraded).toBe(true);
+			expect(s.syncs).toHaveLength(3);
+			emit(true);
+			emit(false);
+			await flush();
+			expect(ch.degraded).toBe(false);
+			expect(ch.synced).toBe(true);
+			expect(s.syncs).toHaveLength(4);
+		} finally {
+			ch.destroy();
+			if (previousDocument === undefined) delete globalThis.document;
+			else globalThis.document = previousDocument;
+		}
+	});
+
 	it('dedupes a second resync while one is in flight, and re-fires after it settles', async () => {
 		let hang = false;
 		let resolveHang;

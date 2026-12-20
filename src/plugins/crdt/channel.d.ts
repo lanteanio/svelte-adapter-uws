@@ -109,7 +109,8 @@ export interface CrdtTextFacet {
 /**
  * The client-side channel for one CRDT document topic: a local replica every
  * read hits, kept converged with the server through an idempotent two-way
- * state-vector exchange on every connection open.
+ * state-vector exchange on initial open, reconnect and when recovery is needed.
+ * A healthy suspended -> open refocus does not repeat the exchange.
  */
 export interface CrdtChannel {
 	/** A keyed container facet (default name `'root'`). */
@@ -122,7 +123,7 @@ export interface CrdtChannel {
 	transact(fn: () => void): void;
 	/** Observe channel state transitions (one consumer; the reactive wrapper owns fan-out). */
 	onState(cb: (state: { synced: boolean; degraded: boolean; access: CrdtAccess | null }) => void): void;
-	/** Re-run the sync exchange now (also runs on every connection open). */
+	/** Re-run now. Initial open, reconnect and recovery-driven refocus also sync. */
 	resync(): void;
 	/** The current access record, or null before the first sync reply. */
 	readonly access: CrdtAccess | null;
