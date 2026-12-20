@@ -2367,7 +2367,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				const remove = key => clearKeyState(staged ??= stageDict(dict), key);
 				const stagedKeys = createStagedKeys(remove);
 				let stagedFields;
-				const updates = new Array(count);
+				const updates = [];
 				// Plain updates can fill their result immediately. Defer only
 				// the entries that touch a baseline or use the trailing bits.
 				let pending;

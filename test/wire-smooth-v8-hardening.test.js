@@ -87,6 +87,12 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 			const d2 = decodeSmooth(f2, dec);
 			if (!d1 || !d2 || !%HasFastProperties(d2.data.data)) process.exit(8);
 			if ('extra' in d2.data.data || d2.data.data.x !== 2 || d2.data.data.tag !== 'b') process.exit(9);
+
+			const batchDict = new SmoothDecodeDict();
+			batchDict.byId.set(0, 'a');
+			batchDict.byId.set(1, 'b');
+			const batch = decodeSmooth(Uint8Array.of(7, 9, 2, 4, 2, 4, 3), batchDict);
+			if (!batch || %HasHoleyElements(batch.data.updates)) process.exit(10);
 		`;
 		execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', probe], {
 			cwd: new URL('..', import.meta.url),
