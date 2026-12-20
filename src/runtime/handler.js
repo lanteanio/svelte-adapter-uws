@@ -649,14 +649,9 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 // - SSR request deduplication -----------------------------------------------
 // When multiple concurrent uncredentialed GET requests arrive for the same URL
 // of a page that answers publicly, only one is dispatched to SvelteKit. The rest
-// await the result and reconstruct their own Response from the shared buffer
+// await the result and write their response from the shared bytes and headers
 // (see handler/ssr.js). This eliminates redundant SSR work during traffic spikes
 // on public (non-personalized) pages.
-
-/**
- * @typedef {{ response: Response, body: Uint8Array, headerTuples?: any, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array>, zstd?: Uint8Array | Promise<Uint8Array> }} SharedResponse
- */
-
 
 // - Body reading ------------------------------------------------------------
 

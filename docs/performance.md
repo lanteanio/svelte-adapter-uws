@@ -124,7 +124,9 @@ export function GET() {
 
 ## SSR request deduplication
 
-When concurrent uncredentialed GETs arrive for the same page and its response declares itself public, one of them is dispatched to SvelteKit and the others reconstruct their own response from its buffered result. A response body is shared only once its source reaches EOF: a declared Content-Length does not by itself prove that a body has ended.
+When concurrent uncredentialed GETs arrive for the same page and its response declares itself public, one of them is dispatched to SvelteKit and the others reconstruct their own response from its buffered result. Sharing waits for the end of the body even when the response declares a `Content-Length`.
+
+The adapter checks the headers again when the body ends. A `Set-Cookie` added while the body is being read keeps that response with its caller. For a shared render, the adapter captures the status and headers at that point. Each request negotiates compression independently using those headers. Later changes to the application's `Response` have no effect on any of the shared replies.
 
 This prevents redundant rendering work during traffic spikes, a common pattern when a post goes viral or a cron job hits a popular page at the same time as real users.
 

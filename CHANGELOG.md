@@ -367,6 +367,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Shared SSR responses use the status and headers captured when the
+  body ends. Each caller still negotiates compression independently.
 - Writing one map key of a shared document again and again, as dragging a card
   does, no longer copies the document on the server from the tenth write on.
 - SSR compression recognizes mixed-case media types and preserves the

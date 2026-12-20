@@ -278,6 +278,35 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect(r.peak, 'a body that streams is no public answer').toBe(2);
 	});
 
+	it('keeps the headers at body completion for every caller while compression runs', async () => {
+		const path = fresh('cc=public&full=1');
+		await warm(path);
+		const before = await stats();
+		const codings = ['gzip', 'br', 'gzip'];
+		const leader = get(path, { ...A, 'x-after': '1', 'accept-encoding': codings[0] }, undefined, true);
+		await rendering(before.renders + 1);
+		const waiters = codings.slice(1).map(coding => get(path, { ...B, 'accept-encoding': coding }, undefined, true));
+		const results = await Promise.all([leader, ...waiters]);
+		const after = await stats();
+		expect(after.renders - before.renders).toBe(1);
+		expect(after.changes - before.changes).toBe(1);
+		const expected = Buffer.from('context=a accept=-'.padEnd(512 * 1024, '.'));
+		for (const [i, { status, headers, body }] of results.entries()) {
+			expect(status).toBe(200);
+			expect(headers['set-cookie']).toBeUndefined();
+			expect(headers['x-added']).toBeUndefined();
+			expect(headers['x-kept']).toBe('from-body');
+			expect(headers['cache-control']).toBe('public');
+			expect(headers['content-type']).toBe('text/plain');
+			expect(headers.etag).toBe('W/"original"');
+			expect(headers.vary).toBe('Accept, Accept-Encoding');
+			expect(headers['content-encoding']).toBe(codings[i]);
+			expect(headers['content-length']).toBe(String(body.length));
+			const plain = codings[i] === 'gzip' ? gunzipSync(body) : brotliDecompressSync(body);
+			expect(plain.equals(expected)).toBe(true);
+		}
+	});
+
 	it('reads the headers of a shared answer after its body, so a cookie set meanwhile stays with its caller', async () => {
 		const path = fresh('cc=public');
 		await warm(path);

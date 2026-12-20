@@ -365,6 +365,43 @@ describe('single-pass WebSocket upgrade header capture', () => {
 });
 
 describe('Vary: Accept-Encoding deduplication helper', () => {
+	it('negotiates from the same headers even when the first writer finishes before the waiter starts', async () => {
+		const text = 'shared response '.repeat(256);
+		let response;
+		let renders = 0;
+		serverMock.respond = async () => {
+			renders++;
+			response = new Response(text, {
+				headers: { 'cache-control': 'public', 'content-type': 'text/plain', etag: '"shared"', vary: 'Accept' }
+			});
+			return response;
+		};
+		const send = (res, encoding) => handleSSR(res, 'GET', '/shared-headers',
+			{ 'accept-encoding': encoding, host: 'localhost' }, '127.0.0.1', { aborted: false });
+		await send(createMockStaticRes(), 'identity');
+		const first = createMockStaticRes();
+		const waiter = createMockStaticRes();
+		const end = first.end;
+		first.end = (...args) => {
+			const result = end(...args);
+			// Even a cached set of output headers would be insufficient if
+			// the next writer still negotiated against the original response.
+			response.headers.set('cache-control', 'private, no-transform');
+			response.headers.set('content-type', 'application/octet-stream');
+			response.headers.set('content-length', '1');
+			return result;
+		};
+		await Promise.all([send(first, 'identity'), send(waiter, 'gzip')]);
+		expect(renders).toBe(2);
+		expect(first.body.toString()).toBe(text);
+		expect(first.headers).toContainEqual(['etag', '"shared"']);
+		expect(first.headers).toContainEqual(['vary', 'Accept']);
+		expect(waiter.headers).toContainEqual(['content-encoding', 'gzip']);
+		expect(waiter.headers).toContainEqual(['etag', 'W/"shared"']);
+		expect(waiter.headers).toContainEqual(['vary', 'Accept, Accept-Encoding']);
+		expect(zlib.gunzipSync(waiter.body).toString()).toBe(text);
+	});
+
 	it('detects existing Accept-Encoding or wildcard tokens case-insensitively', () => {
 		expect(varyIncludesAcceptEncoding('')).toBe(false);
 		expect(varyIncludesAcceptEncoding('Accept')).toBe(false);

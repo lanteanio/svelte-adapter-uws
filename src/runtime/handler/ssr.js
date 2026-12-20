@@ -44,6 +44,18 @@ const MAX_SSR_DEDUP_ACCEPTS = 4;
 const MAX_SSR_DEDUP_BODY = 512 * 1024;
 
 /**
+ * @typedef {Pick<Response, 'status' | 'headers' | 'body'>} WritableResponse
+ * @typedef {{
+ *   response: WritableResponse,
+ *   body: Uint8Array,
+ *   headerTuples: ReturnType<typeof extractResponseHeaders> | null,
+ *   br?: Uint8Array | Promise<Uint8Array>,
+ *   gzip?: Uint8Array | Promise<Uint8Array>,
+ *   zstd?: Uint8Array | Promise<Uint8Array>
+ * }} SharedResponse
+ */
+
+/**
  * @typedef {{
  *   accept: string | undefined,
  *   departed: boolean,
@@ -988,13 +1000,18 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					note(shareable);
 					// A server that is stopping aborts every request signal without
 					// a disconnect: such an answer is not handed on either.
-					// Pass pre-read bytes directly to writeResponse without wrapping
-					// in a second ReadableStream or new Response.
+					// The application can still edit its Response while compression
+					// runs. Give every writer the same private headers from EOF,
+					// including the fields used for negotiation and framing.
 					const shared = shareable && !isSignalAborted(state)
-						? { response, body: read.bytes, headerTuples: null } : null;
+						? {
+							response: { status: response.status, headers: new Headers(response.headers), body: null },
+							body: read.bytes,
+							headerTuples: null
+						} : null;
 					settle(shared);
 					release();
-					await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId, shared, shared === null ? read.bytes : null);
+					await writeResponse(res, shared?.response ?? response, state, respAcceptEncoding, headOnly, url, requestId, shared, shared === null ? read.bytes : null);
 				} else {
 					const init = { status: response.status, statusText: response.statusText, headers: response.headers };
 					let own;
@@ -1143,7 +1160,7 @@ export function varyIncludesAcceptEncoding(value) {
  * Pre-extract normalized response headers once for a shared SSR render so
  * every waiter replays tuples without re-iterating `Response.headers` or
  * re-encoding header bytes.
- * @param {Response} response
+ * @param {WritableResponse} response
  */
 function extractResponseHeaders(response) {
 	const status = String(response.status);
@@ -1220,7 +1237,7 @@ function extractResponseHeaders(response) {
  * case-insensitive matches) rather than emitting a duplicate header line.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
- * @param {Response} response
+ * @param {WritableResponse} response
  * @param {boolean} [weakenEtag] - weaken strong ETags when dynamic
  *   content-coding is applied (RFC 9110 8.8.3.3)
  * @param {boolean} [addVaryAcceptEncoding] - ensure `Vary` covers `Accept-Encoding`
@@ -1301,7 +1318,7 @@ const SSR_BACKPRESSURE_THRESHOLD = 64 * 1024;
  * Write the head and as much of a large complete body as the socket takes.
  *
  * @param {import('uWebSockets.js').HttpResponse} res
- * @param {Response} response
+ * @param {WritableResponse} response
  * @param {Uint8Array} body
  * @param {string} encoding
  * @param {SharedResponse | null} [shared]
@@ -1388,7 +1405,7 @@ function endBoundedBody(res, body, state) {
  * Whether the response declares a length other than the body it has in hand,
  * read off its headers for the paths that do not write them first.
  *
- * @param {Response} response
+ * @param {WritableResponse} response
  * @param {Uint8Array} body
  */
 function declaresOtherLength(response, body) {
@@ -1419,7 +1436,7 @@ const EMPTY = new Uint8Array(0);
  * there. An event stream never does, and one that declares more than the
  * limit cannot.
  *
- * @param {Response} response
+ * @param {WritableResponse} response
  */
 function readsAhead(response) {
 	const { headers } = response;
@@ -1656,7 +1673,7 @@ function closeAtCheckPhase(res, state) {
 
 /**
  * @param {import('uWebSockets.js').HttpResponse} res
- * @param {Response} response
+ * @param {WritableResponse} response
  * @param {{ aborted: boolean, responseStarted?: boolean, closedByServer?: boolean, cancelResponse?: (() => void) | null }} state -
  *   Shared with the request handler; `responseStarted` flips once any byte
  *   reaches the wire, which is what tells the failure path an error response

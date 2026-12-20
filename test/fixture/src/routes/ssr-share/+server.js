@@ -15,6 +15,7 @@
 //   hold      sends the whole body only after this many ms, so a reader of
 //             the response waits for its first chunk
 //   late      any value adds a Set-Cookie while the body is being read
+//   after     change headers once the body has been read
 //   forge     a status the response reports after it was built (204 and
 //             the like, which the Response constructor refuses with a body)
 //   ?guard=1  answers 401 unless the request carries `x-scrape-token: open`,
@@ -32,11 +33,12 @@ let renders = 0;
 let active = 0;
 let peak = 0;
 let guards = 0;
+let changes = 0;
 
 export async function GET({ url, request }) {
 	if (url.searchParams.has('stats')) {
 		if (url.searchParams.has('reset')) peak = active;
-		return Response.json({ renders, active, peak, guards }, { headers: { 'cache-control': 'no-store' } });
+		return Response.json({ renders, active, peak, guards, changes }, { headers: { 'cache-control': 'no-store' } });
 	}
 	const choice = (name) => request.headers.get('x-' + name) ?? url.searchParams.get(name);
 	renders++;
@@ -90,6 +92,28 @@ export async function GET({ url, request }) {
 				}
 			}
 		}), { status, headers });
+	}
+	if (choice('after') !== null) {
+		const response = new Response(new ReadableStream({
+			pull(controller) {
+				response.headers.set('x-kept', 'from-body');
+				controller.enqueue(encoder.encode(body));
+				controller.close();
+				// Let the ready reads finish, then change the application's
+				// headers before asynchronous compression can complete.
+				process.nextTick(() => {
+					response.headers.set('x-added', 'after');
+					response.headers.delete('x-kept');
+					response.headers.set('etag', '"after"');
+					response.headers.set('cache-control', 'private, no-transform');
+					response.headers.set('content-type', 'application/octet-stream');
+					response.headers.delete('vary');
+					response.headers.append('set-cookie', 'after=1; Path=/');
+					changes++;
+				});
+			}
+		}, { highWaterMark: 0 }), { status, headers: { ...headers, etag: '"original"', vary: 'Accept' } });
+		return response;
 	}
 	if (choice('late') !== null) {
 		// A high-water mark of 0 holds the first pull back until the body is
