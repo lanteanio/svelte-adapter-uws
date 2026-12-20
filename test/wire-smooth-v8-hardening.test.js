@@ -54,6 +54,38 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 		});
 	});
 
+	it('backs off after a malformed changed layout', () => {
+		const probe = `
+			import inspector from 'node:inspector';
+			import { encodeCell, decodeCell } from './src/plugins/smooth/cell-codec.js';
+			const data = Object.create(null);
+			for (let i = 0; i < 96; i++) data['field' + i] = i;
+			const warm = encodeCell('update', { key: 'p', data, t: 1 });
+			for (let i = 0; i < 3; i++) decodeCell(warm);
+			const renamed = Object.fromEntries(Object.entries(data).map(([key, value], i) => [i === 95 ? 'renamed' : key, value]));
+			const changed = encodeCell('update', { key: 'p', data: renamed, t: 2 });
+			const truncated = changed.subarray(0, -1);
+			const session = new inspector.Session();
+			session.connect();
+			const post = (method, params) => new Promise((resolve, reject) => session.post(method, params,
+				(error, result) => error ? reject(error) : resolve(result)));
+			await post('Profiler.enable');
+			await post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+			for (let i = 0; i < 32; i++) if (decodeCell(truncated) !== null) throw new Error('truncated frame decoded');
+			const { result } = await post('Profiler.takePreciseCoverage');
+			await post('Profiler.stopPreciseCoverage');
+			let clones = 0;
+			for (const script of result) for (const fn of script.functions) {
+				if (script.url.includes('wire-value') && fn.functionName === 'cloneTemplate') clones += fn.ranges[0].count;
+			}
+			session.disconnect();
+			if (clones !== 1) throw new Error('changed malformed layout cloned ' + clones + ' times');
+		`;
+		execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+			cwd: new URL('..', import.meta.url)
+		});
+	});
+
 	it('maintains monomorphic V8 maps and fast properties across ByteWriter, StreamSlot, SampleRing, and delta objects', () => {
 		const probe = `
 			import {

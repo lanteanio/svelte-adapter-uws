@@ -668,6 +668,7 @@ function readCellRoot(r) {
 	for (let i = 0; i < n; i++) {
 		const key = hint ? expectedName(r, hint.keys[i]) : r.str();
 		if (hint && key !== hint.keys[i]) {
+			prior.skip = 32;
 			// Template keys are unique. Preserve the decoded prefix and
 			// resume normal insertion order from the first mismatch.
 			if (hint.template) for (let j = i; j < n; j++) delete out[hint.keys[j]];

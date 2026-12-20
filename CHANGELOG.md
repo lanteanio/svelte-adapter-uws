@@ -105,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [reverse proxy](./docs/proxies.md). Allow enough `websocket.maxBackpressure`
   for a snapshot and the steady stream of updates sent alongside it.
 - CellSnap decodes wide records faster by reusing blank templates for
-  repeated field names in single and grouped updates. The wire format
+  repeated field names in single and grouped updates. Changed malformed
+  layouts enter the ordinary-decoder backoff immediately. The wire format
   is unchanged. This adds 424 Brotli bytes to the Smooth client.
 
 - Traced WebSocket messages start independent spans linked to the upgrade.
