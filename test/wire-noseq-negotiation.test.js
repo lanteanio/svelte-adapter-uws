@@ -8,7 +8,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createTestServer } from '../src/testing.js';
-import { parseBinaryFrame, WIRE_REVISION } from '../src/runtime/wire.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import { withIngress } from '../src/client-ingress.js';
 import { customWire } from './fixture/src/custom-wire.js';
 import { bootViteDev } from './helpers/vite-dev.js';

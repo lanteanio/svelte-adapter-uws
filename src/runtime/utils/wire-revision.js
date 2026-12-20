@@ -9,7 +9,7 @@ export function parseWireWelcome(data) {
 	if (data.length * 3 > 1048576 && new TextEncoder().encode(data).length > 1048576) return;
 	try {
 		const value = JSON.parse(data);
-		if (value?.type === 'welcome' && !value.topic && typeof value.sessionId === 'string') return value;
+		if (value?.type === 'welcome' && !(value.topic && value.event !== undefined) && typeof value.sessionId === 'string') return value;
 	} catch { /* A malformed first frame cannot establish compatibility. */ }
 }
 

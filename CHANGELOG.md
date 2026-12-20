@@ -381,6 +381,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `npm run test:proxies` now resolves the built app's adapter on Docker
   Desktop for Windows and updates Traefik's watched file from Linux so
   the live reload reaches the running proxy.
+- Late incompatible welcomes preserve backoff on both sockets and count
+  toward the main connection's retry limit. A matching cursor welcome
+  restores the tab's reload guard. An extra `topic` on a welcome no longer
+  causes the client to treat it as a data event.
 - SSR compression recognizes mixed-case media types and preserves the
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes

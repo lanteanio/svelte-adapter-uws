@@ -107,6 +107,7 @@ export function attachCursorWorker(scope) {
 	/** @type {'idle' | 'running' | 'paused' | 'destroyed'} */
 	let phase = 'idle';
 	let topic = '';
+	let mountId = 0;
 	let cursorTopic = '';
 	let url = '';
 	let subscribeBase = false;
@@ -356,8 +357,11 @@ export function attachCursorWorker(scope) {
 			closeSocket();
 			scheduleReconnect();
 		}, HANDSHAKE_TIMEOUT_MS);
+		const priorAttempt = attempt;
 		function refuseWelcome(revision) {
 			if (ws !== sock) return;
+			// Undo a grace admission if the first frame eventually rejects this socket.
+			if (negotiated) attempt = priorAttempt;
 			const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 			closeSocket();
 			scheduleReconnect();
@@ -366,7 +370,7 @@ export function attachCursorWorker(scope) {
 			if (feedRate > 0) postFeed();
 			markDirty();
 			reportedMismatch = true;
-			scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision } });
+			scope.postMessage({ type: 'wire-mismatch', topic, mountId, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision } });
 		}
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
@@ -381,17 +385,20 @@ export function attachCursorWorker(scope) {
 			const welcome = parseWireWelcome(ev.data);
 			if (welcome && welcome.wireRevision !== WIRE_REVISION) return refuseWelcome(welcome.wireRevision);
 			sock.onmessage = (event) => { if (ws === sock) handleWireMessage(event.data); };
-			admit();
+			admit(Boolean(welcome));
 			if (!welcome && ws === sock) handleWireMessage(ev.data);
 		};
-		function admit() {
-			if (phase !== 'running' || ws !== sock || negotiated) return;
+		function admit(matched = false) {
+			if (phase !== 'running' || ws !== sock) return;
+			// Only a matching welcome can rearm the page's reload guard, even after grace.
+			if (reportedMismatch || matched) {
+				reportedMismatch = false;
+				const serverRevision = matched ? WIRE_REVISION : null;
+				scope.postMessage({ type: 'wire-mismatch', topic, mountId, wireMismatch: null, serverRevision });
+			}
+			if (negotiated) return;
 			negotiated = true;
 			clearIdle();
-			if (reportedMismatch) {
-				reportedMismatch = false;
-				scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: null });
-			}
 			attempt = 0;
 			lastServerMessage = monotonicNow();
 			idleTimer = setTimer(checkIdle, idleMs);
@@ -638,6 +645,7 @@ export function attachCursorWorker(scope) {
 
 		if (msg.type === 'init') {
 			const nextTopic = String(msg.topic);
+			mountId = msg.mountId;
 			if (phase === 'running') stopRuntime();
 			reportedMismatch = false;
 			if (msg.canvas) canvas = msg.canvas;

@@ -1454,6 +1454,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		opening.onclose = (event) => sock.onclose?.(event);
 		ws = opening;
 		const receive = sock.onmessage;
+		// A silent peer can still send an incompatible first frame after admission.
+		const priorAttempt = attempt;
+		const priorBackoff = backoffAttempt;
 		function admit() {
 			if (ws !== opening) return;
 			ws = sock;
@@ -1477,6 +1480,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 			const revision = welcome.wireRevision;
 			if (revision !== WIRE_REVISION) {
+				if (ws === sock) {
+					attempt = priorAttempt;
+					backoffAttempt = priorBackoff;
+				}
 				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
 				abandonSocket('Incompatible wire revision');

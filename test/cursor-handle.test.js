@@ -118,12 +118,13 @@ describe('handle shape and caching', () => {
 		const storage = new Map();
 		vi.stubGlobal('location', { reload });
 		vi.stubGlobal('sessionStorage', { getItem: (k) => storage.get(k), setItem: (k, v) => storage.set(k, v) });
-		const stop = handle.mount();
+		let stop = handle.mount();
 		try {
 			await flush();
 			expect(get(handle.wireMismatch)).toBeNull();
 			const worker = MockWorker.instances[0];
-			const notice = { type: 'wire-mismatch', topic, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: null } };
+			const mountId = initsOf(worker)[0].msg.mountId;
+			const notice = { type: 'wire-mismatch', topic, mountId, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: null } };
 			worker.emit(notice);
 			expect(get(handle.wireMismatch)).toEqual(notice.wireMismatch);
 			expect(reload).not.toHaveBeenCalled();
@@ -134,9 +135,21 @@ describe('handle shape and caching', () => {
 			worker.emit(newer);
 			expect(reload).toHaveBeenCalledTimes(1);
 			expect(get(handle.wireMismatch)).toEqual(newer.wireMismatch);
-			worker.emit({ ...notice, wireMismatch: null });
+			worker.emit({ ...notice, wireMismatch: null, serverRevision: null });
+			expect([...storage.values()][0].endsWith('+')).toBe(false);
+			stop();
+			stop = handle.mount();
+			await flush();
+			const currentId = initsOf(worker).at(-1).msg.mountId;
+			expect(currentId).not.toBe(mountId);
+			worker.emit({ ...newer, mountId: currentId });
+			worker.emit({ ...notice, wireMismatch: null, serverRevision: WIRE_REVISION });
+			expect(get(handle.wireMismatch)).toEqual(newer.wireMismatch);
+			expect([...storage.values()][0].endsWith('+')).toBe(false);
+			worker.emit({ ...notice, mountId: currentId, wireMismatch: null, serverRevision: WIRE_REVISION });
+			expect([...storage.values()][0].endsWith('+')).toBe(true);
 			expect(get(handle.wireMismatch)).toBeNull();
-			worker.emit(notice);
+			worker.emit({ ...notice, mountId: currentId });
 			stop();
 			expect(get(handle.wireMismatch)).toBeNull();
 		} finally {

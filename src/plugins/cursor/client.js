@@ -197,7 +197,7 @@ function cursorOnCanvas(topic, options) {
 
 	let host = canvasHosts.get(canvas);
 	if (!host) {
-		host = { worker: null, off: null, canvasSent: false, activeTopic: null, activeSink: null, handles: new Map() };
+		host = { worker: null, off: null, canvasSent: false, mountId: 0, activeTopic: null, activeSink: null, handles: new Map() };
 		canvasHosts.set(canvas, host);
 	}
 	const cached = host.handles.get(topic);
@@ -355,10 +355,10 @@ function cursorOnCanvas(topic, options) {
 
 	function workerSink(msg) {
 		if (msg === null || typeof msg !== 'object') return;
-		if (msg.type === 'wire-mismatch' && msg.topic === topic) {
-			const revision = msg.wireMismatch?.serverRevision ?? null;
+		if (msg.type === 'wire-mismatch' && msg.topic === topic && msg.mountId === host.mountId) {
+			const revision = msg.wireMismatch?.serverRevision ?? msg.serverRevision ?? null;
 			wireMismatch.set(msg.wireMismatch);
-			if (host.activeSink === workerSink) followWireRevision(revision);
+			if (host.activeSink === workerSink && msg.mountId === host.mountId) followWireRevision(revision);
 			return;
 		}
 		if (msg.type === 'roster' && Array.isArray(msg.users)) {
@@ -395,6 +395,7 @@ function cursorOnCanvas(topic, options) {
 		host.activeSink = workerSink;
 		const init = {
 			type: 'init',
+			mountId: host.mountId,
 			topic,
 			url,
 			subscribeBase: connection._hasWireTopic?.(topic) === true && !managedTopics.has(topic),
@@ -471,6 +472,8 @@ function cursorOnCanvas(topic, options) {
 	}
 
 	function mountWorker() {
+		// A reused worker may still have queued notices for this same topic.
+		host.mountId++;
 		host.activeTopic = topic;
 		host.activeSink = workerSink;
 		pageHidden = false;

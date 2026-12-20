@@ -36,7 +36,7 @@ const describeUWS = uWS ? describe : describe.skip;
 const { createTestServer } = uWS ? await import('../src/testing.js') : {};
 
 let server;
-let controllers;
+let controllers = [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -71,7 +71,7 @@ function bootWorker(url, topic = 'board') {
 	const scope = { posted: [], postMessage(msg, transfer) { this.posted.push({ msg, transfer }); }, onmessage: null };
 	const ctrl = attachCursorWorker(scope);
 	controllers.push(ctrl);
-	ctrl.handleMessage({ type: 'init', topic, url, canvas: mockCanvas(), gpu: 'canvas2d', devicePixelRatio: 1 });
+	ctrl.handleMessage({ type: 'init', mountId: 3, topic, url, canvas: mockCanvas(), gpu: 'canvas2d', devicePixelRatio: 1 });
 	return { scope, ctrl };
 }
 
@@ -101,15 +101,47 @@ function cursorServer(options = {}, userData = null) {
 	}).then((s) => ({ server: s, cursors }));
 }
 
-describeUWS('cursor render worker against a real server', () => {
-	afterEach(async () => {
-		for (const ctrl of controllers) ctrl.handleMessage({ type: 'destroy' });
-		controllers = [];
-		await server?.close();
-		server = null;
-	});
+afterEach(async () => {
+	for (const ctrl of controllers) ctrl.handleMessage({ type: 'destroy' });
 	controllers = [];
+	await server?.close();
+	server = null;
+});
 
+it.each([false, true])('handles a late cursor welcome after a mismatch (compatible: %s)', async compatible => {
+	const { WebSocketServer } = await import('ws');
+	const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+	let attempts = 0;
+	peer.on('connection', socket => {
+		const welcome = () => socket.send(JSON.stringify({
+			type: 'welcome', sessionId: 's', topic: 'extra',
+			wireRevision: compatible && attempts === 2 ? WIRE_REVISION : undefined
+		}));
+		if (++attempts === 1) welcome();
+		else socket.once('message', welcome);
+	});
+	try {
+		await new Promise((resolve, reject) => { peer.once('listening', resolve); peer.once('error', reject); });
+		const { scope } = bootWorker('ws://127.0.0.1:' + peer.address().port);
+		const notices = () => scope.posted.filter(({ msg }) => msg.type === 'wire-mismatch');
+		await until(() => notices().length >= 3, 10000);
+		const last = notices().at(-1).msg;
+		expect(last.mountId).toBe(3);
+		if (compatible) {
+			expect(last).toMatchObject({ wireMismatch: null, serverRevision: WIRE_REVISION });
+			expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(0);
+		} else {
+			expect(last.wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
+			expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(2);
+		}
+		expect(attempts).toBe(2);
+	} finally {
+		for (const socket of peer.clients) socket.terminate();
+		await new Promise(resolve => peer.close(resolve));
+	}
+}, 15000);
+
+describeUWS('cursor render worker against a real server', () => {
 	// This suite needs the REAL global WebSocket: the cursor controller runs
 	// in-process here and constructs `new WebSocket(url, [subprotocol])` itself, so
 	// a mock left installed by a client suite makes every test below hang on a

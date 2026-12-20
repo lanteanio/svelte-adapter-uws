@@ -13,6 +13,12 @@ format need no reload.
 | The server speaks an older revision or sends a welcome without one | Retries with backoff, without a reload. |
 | A custom server starts with another frame, or sends nothing for a second | Opens and speaks the base JSON protocol. |
 
+A silent server can still send a late first frame. If that frame is an
+incompatible welcome, the client closes the connection and counts the
+attempt toward its retry limit. A welcome with an extra `topic` field
+still undergoes the check. A frame with both `topic` and `event` is a
+data event.
+
 The browser records the reload in session storage before navigating, so a
 reload that brings back the same client is not repeated. During a rolling
 deployment a reload can land on an old replica. The tab works there, and may
@@ -28,7 +34,8 @@ client and server together.
 
 Subscribe to `failure` from `svelte-adapter-uws/client`. A wire mismatch
 appears as `kind === 'ws-close'` with `class === 'RETRY'` and a
-`wireMismatch` object. It carries the positive integer `clientRevision`
+`wireMismatch` object. It remains available with `class === 'EXHAUSTED'` when the retry limit
+is reached. It carries the positive integer `clientRevision`
 and a `serverRevision` that is null if the server did not supply a valid
 revision. Use those fields to choose your own message. The adapter renders
 no UI.
@@ -45,8 +52,8 @@ const unsubscribe = failure.subscribe((cause) => {
 ```
 
 A dedicated cursor socket exposes the same revision pair through the
-`wireMismatch` store on the cursor handle. It clears on a matching welcome
-or when the handle is destroyed.
+`wireMismatch` store on the cursor handle. It clears when the socket opens on a
+matching welcome or as a plain connection, or when the handle is destroyed.
 
 ## Upgrading from 0.6.0-next.99
 

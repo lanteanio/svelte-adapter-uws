@@ -102,7 +102,7 @@ function boot(opts = {}) {
 	const canvas = mockCanvas();
 	const ctrl = attachCursorWorker(scope);
 	ctrl.handleMessage({
-		type: 'init',
+		type: 'init', mountId: 42,
 		topic: 't',
 		url: 'ws://test/ws',
 		canvas,
@@ -156,7 +156,7 @@ describe('handshake', () => {
 			expect(ctrl._state.userMap.size).toBe(0);
 			expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(i + 1);
 			expect(scope.posted.at(-1).msg).toEqual({
-				type: 'wire-mismatch', topic: 't', wireMismatch: { clientRevision: WIRE_REVISION, serverRevision }
+				type: 'wire-mismatch', topic: 't', mountId: 42, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision }
 			});
 			vi.advanceTimersByTime(15000);
 			expect(sockets).toHaveLength(i + 2);
@@ -164,7 +164,7 @@ describe('handshake', () => {
 		sock().open();
 		expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(0);
 		expect(sentJson(sock()).map((msg) => msg.type)).toEqual(['hello', 'subscribe']);
-		expect(scope.posted.at(-1).msg).toEqual({ type: 'wire-mismatch', topic: 't', wireMismatch: null });
+		expect(scope.posted.at(-1).msg).toEqual({ type: 'wire-mismatch', topic: 't', mountId: 42, wireMismatch: null, serverRevision: WIRE_REVISION });
 	});
 
 	it('serves a custom server that never sends a welcome', () => {

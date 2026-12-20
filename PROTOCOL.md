@@ -1854,8 +1854,8 @@ author can ignore all of it:
   token), never by reinterpreting an existing field. A new control `type` or a
   new binary leading byte is safe to introduce because existing peers pass it
   through or ignore it (section 1.4).
-- There is no wire version number, by design: the capability tokens ARE the
-  versioning (appendix D). A client and server negotiate feature by feature.
+- The wire revision detects incompatible builds at connection setup (section 3.1).
+  Capability tokens negotiate optional features within that revision.
 - A zero-`hello`, JSON-only client is a fully supported first-class client.
 - This document is revision 1, which freezes for the 0.6.x line with the 0.6.0
   release (see Meta). From then on the shapes above are stable and only additive
@@ -3122,10 +3122,9 @@ that does not know one treats it as any other close of that code.
 
 These non-choices are deliberate and are recorded so they are not relitigated:
 
-- **No wire version number.** Capability tokens ARE the versioning. A monolithic
-  protocol version forces a version matrix; independent per-feature tokens let a
-  client and server negotiate one feature at a time and never desync on an
-  unrelated change. The absence of a version field is a feature.
+- **Independent feature negotiation.** A change that preserves compatibility
+  needs no new wire revision. Each peer advertises its optional features with
+  capability tokens. Reserve a revision change for incompatible formats.
 - **JSON default, binary opt-in.** A JSON-only client is complete and debuggable
   with no tooling. Binary is a per-capability optimization for hot paths, never a
   precondition for correctness.

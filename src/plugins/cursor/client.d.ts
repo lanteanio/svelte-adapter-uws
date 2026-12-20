@@ -94,9 +94,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 */
 	readonly self: string | null;
 	/**
-	 * Incompatible wire on the dedicated cursor socket. A missing or
-	 * malformed welcome reports a null server revision. Clears on a
-	 * compatible welcome or unmount. Main-thread rendering uses the main
+	 * Incompatible wire on the dedicated cursor socket. A welcome with a
+	 * missing or invalid revision reports a null server revision. Clears
+	 * on admission or unmount. Main-thread rendering uses the main
 	 * connection's failure store and leaves this readable at null.
 	 */
 	readonly wireMismatch: Readable<{ clientRevision: number; serverRevision: number | null } | null>;

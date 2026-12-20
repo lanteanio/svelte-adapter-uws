@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { WebSocketServer } from 'ws';
 import { connect } from '../src/client.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
@@ -42,6 +44,51 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
+
+it.each(['delayed', 'extra field', 'data event'])('checks the first frame from a real socket (%s)', async kind => {
+	const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+	const received = [], sent = [], failures = [];
+	let connections = 0;
+	server.on('connection', socket => {
+		connections++;
+		socket.on('message', data => sent.push(JSON.parse(data.toString())));
+		const send = () => {
+			socket.send(JSON.stringify({
+				type: 'welcome', sessionId: 'old',
+				...(kind === 'delayed' ? {} : { topic: 'news' }),
+				...(kind === 'data event' ? { event: 'add', data: 1 } : {})
+			}));
+			socket.send(JSON.stringify({ topic: 'news', event: 'add', data: 2 }));
+		};
+		// An adapter client talks first only after the silent-peer grace period.
+		if (kind === 'delayed') socket.once('message', send);
+		else send();
+	});
+	try {
+		await once(server, 'listening');
+		connection = connect({
+			url: 'ws://127.0.0.1:' + server.address().port,
+			reconnectInterval: 25, maxReconnectAttempts: 1
+		});
+		connection.failure.subscribe(failure => failures.push(failure));
+		connection.on('news').subscribe(event => { if (event) received.push(event.data); });
+		connection.sendQueued({ type: 'queued' });
+		if (kind === 'data event') {
+			await expect.poll(() => received).toEqual([1, 2]);
+			await expect.poll(() => sent.some(frame => frame.type === 'queued')).toBe(true);
+			return;
+		}
+		await expect.poll(() => failures.at(-1)?.class, { timeout: 6000 }).toBe('EXHAUSTED');
+		expect(failures.at(-1).wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
+		expect(received).toEqual([]);
+		expect(connections).toBe(2);
+		if (kind === 'extra field') expect(sent).toEqual([]);
+	} finally {
+		connection?.close();
+		for (const socket of server.clients) socket.terminate();
+		await new Promise(resolve => server.close(resolve));
+	}
+}, 10000);
 
 it('keeps subscriptions and sends off an old replica and retries with backoff', async () => {
 	const { statuses, failures, received } = start();
