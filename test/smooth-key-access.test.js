@@ -173,6 +173,34 @@ describe.each(['update', 'update-batch'])('%s state', event => {
 		expect(send('a', { item: 2 })).toEqual({ item: 2 });
 	});
 
+	it('keeps the outer serializer answer after a same-entity nested send', () => {
+		const enc = new SmoothEncodeDict(() => 1);
+		const dec = new SmoothDecodeDict();
+		function send(data) {
+			const row = { key: 'a', data };
+			const frame = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, enc);
+			const received = decodeSmooth(frame, dec, 1).data;
+			return event === 'update' ? received.data : received.updates[0].data;
+		}
+		let calls = 0;
+		let nested;
+		const item = { toJSON() {
+			const answer = ++calls;
+			if (answer === 1) nested = send({ item });
+			return answer;
+		} };
+		expect(send({ item })).toEqual({ item: 1 });
+		expect(nested).toEqual({ item: 2 });
+		expect(calls).toBe(2);
+		expect(send({ item: 3 })).toEqual({ item: 3 });
+	});
+
+	it('does not promote inherited fields through a proxy prototype', () => {
+		const proto = new Proxy({ inherited: 1 }, { has: () => false });
+		const state = Object.assign(Object.create(proto), { own: 2 });
+		expect(roundTrip(event, state)).toEqual({ own: 2 });
+	});
+
 	it.each([
 		['a getter adds a key', addingKey, { hp: 1, extra: 2 }],
 		['a getter replaces an earlier literal', () => ({

@@ -932,9 +932,8 @@ function stateKeys(state, ack = false) {
 	// Reserve the scratch before enumeration. Even ownKeys can send a frame.
 	const keys = spareKeys ?? [];
 	spareKeys = undefined;
-	const proto = Object.getPrototypeOf(state);
 	for (const key in state) {
-		if (!proto || !(key in proto) || Object.hasOwn(state, key)) keys.push(key);
+		if (Object.hasOwn(state, key)) keys.push(key);
 	}
 	return keys;
 }
@@ -1093,6 +1092,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	// A serializer can send a nested frame and return a number. The second
 	// pass writes its recorded answer but still compares the original field.
 	const source = slot.original ?? values;
+	const restored = source !== values;
 	let free = dict.fields.maxEntries - (streams?.size ?? 0);
 	let lw;
 	let litOffsets;
@@ -1114,7 +1114,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 			} else if (sent?.has(k)) {
 				unmatched--;
 				const saved = sent.get(k);
-				if (source[i] === saved) continue;
+				if (source[i] === saved && (!restored || values[i] === source[i])) continue;
 				if (ack && v !== null && typeof v === 'object') {
 					v = values[i] = compareSent(v, saved);
 					if (v === saved) continue;
