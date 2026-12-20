@@ -450,14 +450,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A hook that reads `event.platform?.requestId` no longer fails
   `vite build` while prerendering, or `vite preview`, when the Vite plugin is
   missing. The dev server still explains how to add it.
-- For `precompress` and `websocket`, `null`, `''` and `0` still turn the
-  feature off. The strings `"true"`, `"1"`, `"yes"` and `"on"` enable it.
-  Other nonempty strings such as `"false"` now fail the build with an
-  example of how to convert the environment setting to a boolean.
-- Byte ranges now work for hashed files under `/_app/immutable/`, so audio
-  and video imported in a component seeks without downloading everything
-  before it. Multiple, malformed and unsatisfiable ranges still get the full
-  file there.
+- Text such as `"false"` now fails validation for `precompress` and
+  `websocket` instead of turning them on. Every other value keeps its
+  meaning: `null`, `''` and `0` are off, `1` and `"true"` are on.
+- Byte ranges now work for hashed files under `/_app/immutable/`, so players
+  can seek through imported audio and video. Static files accept any case
+  for the `bytes` unit and clamp large end offsets and suffix lengths to the
+  file. The parser distinguishes a reversed range from a start past the end
+  even for very large offsets. Multiple, malformed and unsatisfiable ranges
+  still return the full file for immutable assets.
 - A download of a static file resumes with the `ETag` it was served with. The
   uncompressed file now has a strong `ETag` instead of a weak one. Browsers
   that cached the earlier tag still revalidate with `304`.

@@ -85,15 +85,19 @@ test.describe('SSR and static files (production)', () => {
 		const get = (range) => request.get(url, { headers: { range, 'accept-encoding': 'identity' } });
 		for (const [range, start, end] of [
 			['bytes=0-1', 0, 1],
+			['ByTeS=10-19', 10, 19],
+			['BYTES=-32', clip.length - 32, clip.length - 1],
 			['bytes=0-', 0, clip.length - 1],
-			['bytes=25000-', 25000, clip.length - 1]
+			['bytes=25000-', 25000, clip.length - 1],
+			['bytes=25000-' + '9'.repeat(310), 25000, clip.length - 1],
+			['bytes=-' + '9'.repeat(310), 0, clip.length - 1]
 		]) {
 			const res = await get(range);
 			expect(res.status(), range).toBe(206);
 			expect(res.headers()['content-range']).toBe(`bytes ${start}-${end}/${clip.length}`);
 			expect((await res.body()).equals(clip.subarray(start, end + 1)), range).toBe(true);
 		}
-		for (const range of ['bytes=bad', 'bytes=0-1,4-5', `bytes=${clip.length}-`]) {
+		for (const range of ['bytes=bad', 'Bytes=1-0', 'BYTES=-0', 'bytes=0-1,4-5', `bytes=${clip.length}-`]) {
 			const res = await get(range);
 			expect(res.status(), range).toBe(200);
 			expect(res.headers()['content-range']).toBeUndefined();

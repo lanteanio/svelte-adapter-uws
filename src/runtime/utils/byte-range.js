@@ -22,7 +22,7 @@
  * @returns {{ start: number, end: number } | null | false}
  */
 export function parseRange(header, fileSize) {
-	if (!header.startsWith('bytes=')) return false;
+	if (!header.startsWith('bytes=') && !/^bytes=/i.test(header)) return false;
 	const spec = header.slice(6);
 	// Multi-range (comma-separated) is not supported; the caller serves the full
 	// representation instead, which RFC 9110 14.2 allows.
@@ -37,24 +37,32 @@ export function parseRange(header, fileSize) {
 	if (rawStart !== '' && /\D/.test(rawStart)) return false;
 	if (rawEnd !== '' && /\D/.test(rawEnd)) return false;
 
+	// A digit-only end or suffix can overflow to Infinity. Clamping it to the
+	// representation below still gives the exact last or first byte.
 	let start, end;
 	if (rawStart === '') {
 		// Suffix range: bytes=-N (the last N bytes)
 		if (rawEnd === '') return false;
 		const suffix = parseInt(rawEnd, 10);
-		if (!Number.isFinite(suffix)) return false;
 		if (suffix === 0) return null;
 		start = Math.max(0, fileSize - suffix);
 		end = fileSize - 1;
 	} else {
 		start = parseInt(rawStart, 10);
-		if (!Number.isFinite(start) || start < 0) return false;
 		if (rawEnd === '') {
 			// Open-ended: bytes=N- (from N to the end)
 			end = fileSize - 1;
 		} else {
 			end = parseInt(rawEnd, 10);
-			if (!Number.isFinite(end) || end < start) return false;
+			if (end < start) return false;
+			// Different offsets can round to the same number, including
+			// Infinity. Compare the digits to distinguish a reversed range
+			// from a valid range beyond the end of the file.
+			if (start === end && start > Number.MAX_SAFE_INTEGER) {
+				const a = rawStart.replace(/^0+/, '');
+				const b = rawEnd.replace(/^0+/, '');
+				if (a.length > b.length || (a.length === b.length && a > b)) return false;
+			}
 		}
 	}
 

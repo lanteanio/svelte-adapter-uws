@@ -163,6 +163,15 @@ describeUWS('static entity tags on the wire', () => {
 				expect(range.headers['content-range']).toBe(coding === 'identity' ? `bytes 0-9/${CONTENT.length}` : undefined);
 			});
 		}
+		it(method + ' distinguishes reversed offsets from a range past the last byte', async () => {
+			const past = await request(server.port, method, 'identity', { Range: 'BYTES=' + '9'.repeat(310) + '-' });
+			expect(past.status).toBe(416);
+			expect(past.headers['content-range']).toBe('bytes */' + CONTENT.length);
+			const reversed = await request(server.port, method, 'identity', { Range: 'bytes=9007199254740993-9007199254740992' });
+			expect(reversed.status).toBe(200);
+			expect(reversed.headers['content-range']).toBeUndefined();
+			expect(reversed.body).toEqual(method === 'HEAD' ? Buffer.alloc(0) : CONTENT);
+		});
 		it(method + ' serves immutable byte ranges and falls back to full content with If-Range', async () => {
 			const part = await request(server.port, method, 'identity', { Range: 'bytes=0-9' }, immutable);
 			expect(part.status).toBe(206);
