@@ -49,8 +49,15 @@ const BROTLI_BYTES = {
 	'plugins/smooth/client': 31022
 };
 
+const checkedSizes = new Set();
+
+afterAll(() => {
+	for (const name of Object.keys(BROTLI_BYTES)) expect(checkedSizes, name).toContain(name);
+});
+
 /** @param {string} name @param {{ contents: Uint8Array }[]} files */
 function checkSize(name, files) {
+	checkedSizes.add(name);
 	const recorded = BROTLI_BYTES[name];
 	const report = process.env.CLIENT_BUNDLE_REPORT === '1';
 	if (!report && recorded === undefined) return;
