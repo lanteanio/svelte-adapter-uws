@@ -30,7 +30,7 @@
  */
 
 import { ByteWriter, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
-import { writeStateValue, writeStateName, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writeStateValue, writeStateName, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
@@ -242,7 +242,7 @@ function cellJSON(state, captured, reads) {
 	const fields = Object.create(null);
 	const { keys, values } = captured;
 	for (let i = 0; i < keys.length; i++) fields[keys[i]] = values[i];
-	return stringifyState('data', fields, reads);
+	return stringifyState('data', fields, reads, keys);
 }
 
 /**
@@ -309,7 +309,8 @@ function encodeCellInternal(event, data, options, w) {
 				writeCellIdentity(w, ident);
 				writeStateValue(w, s, reads, captured);
 				return w.take();
-			} catch {
+			} catch (error) {
+				if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) throw error;
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
 				w.len = 0;
 				w.valueNodes = 0;
@@ -414,7 +415,8 @@ function encodeCellInternal(event, data, options, w) {
 					writeCellIdentity(w, ident);
 					writeStateValue(w, s, reads, captured);
 					return true;
-				} catch {
+				} catch (error) {
+					if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) throw error;
 					// Discard this partial entry and its node charges only.
 					w.len = start;
 					w.valueNodes = nodes;

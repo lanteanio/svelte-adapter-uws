@@ -29,6 +29,13 @@ nested data, return a new object for each changed level. For example, use
 the existing array can hide the change from other viewers. The owner's
 acknowledgement always carries the current values.
 
+Prefer plain data for state. Smooth and CellSnap read the top-level fields
+before visiting nested values. For each occurrence of a value, the encoder
+keeps the keys or array length it first sees. If a later field needs JSON,
+it reuses the values already read, including the result of a custom
+`toJSON`. A shared object under two names has two occurrences. Avoid
+getters that depend on the order in which other getters run.
+
 **Required action:** Deliver the committed result once, including a partial
 result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use

@@ -157,21 +157,39 @@ export function stateNeedsJSON(value) {
 	return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]' || tag === '[object BigInt]';
 }
 
+// JSON must not call a second toJSON on the object a serializer returned.
+class Serialized {
+	/** @param {any} value */
+	constructor(value) { this.value = value; }
+	toJSON() { return this.value; }
+}
+
 /**
  * Read a value the way JSON.stringify does before it writes it: call its
  * serializer with the enclosing key, then unbox a wrapped primitive. A byte
  * slice stays one, including a Buffer.
  * @param {any} value
  * @param {string} key
+ * @param {any[]} values
+ * @param {number} index
+ * @param {{original?: any[]}} [row] Keep the application references for later deltas.
  */
-export function readStateItem(value, key) {
+export function readStateItem(value, key, values, index, row) {
 	if (value === null || (typeof value !== 'object' && typeof value !== 'function') || isBytes(value) || !stateNeedsJSON(value)) return value;
 	const toJSON = value.toJSON;
 	if (typeof toJSON === 'function') value = toJSON.call(value, key);
-	if (value === null || typeof value !== 'object' || !stateNeedsJSON(value)) return value;
-	const tag = Object.prototype.toString.call(value);
-	return tag === '[object Number]' ? Number(value) : tag === '[object String]' ? String(value)
-		: tag === '[object Boolean]' || tag === '[object BigInt]' ? value.valueOf() : value;
+	if (value !== null && typeof value === 'object' && stateNeedsJSON(value)) {
+		const tag = Object.prototype.toString.call(value);
+		if (tag === '[object Number]') value = Number(value);
+		else if (tag === '[object String]') value = String(value);
+		else if (tag === '[object Boolean]' || tag === '[object BigInt]') value = value.valueOf();
+	}
+	// A serializer's answer is final. In particular JSON omits a returned
+	// function even if that function has its own serializer.
+	if (row) row.original ??= values.slice();
+	values[index] = value !== null && typeof value === 'object' ? new Serialized(value)
+		: typeof value === 'function' ? undefined : value;
+	return value;
 }
 
 /** @param {any} v */
@@ -182,7 +200,7 @@ function isBytes(v) {
 /**
  * An entity update sets `lenient`. It sends BigInt as null and a Uint8Array
  * as bytes. Without it a state has exactly the value JSON would deliver.
- * @typedef {{ lenient?: boolean, log?: any[], replay?: Map<object, Map<string, { index: number, items: any[] }>> }} StateReads `log` holds an object, key and value for every field that was read. */
+ * @typedef {{ lenient?: boolean, log?: any[] }} StateReads Container, shape and values per occurrence. */
 
 /**
  * Keep the envelope property name visible to an application's toJSON.
@@ -191,12 +209,14 @@ function isBytes(v) {
  * @param {'state' | 'data'} key
  * @param {any} value
  * @param {StateReads} [capture]
+ * @param {string[]} [keys] Original enumeration order, including proxy keys.
  */
-export function stringifyState(key, value, capture) {
-	const reads = capture?.log && replayAccessors(capture.log);
-	const lenient = capture?.lenient;
-	const wrapped = JSON.stringify({ [key]: value }, (reads || lenient) && ((_, item) =>
-		lenient && typeof item === 'bigint' ? null : reads?.get(item)?.view ?? item));
+export function stringifyState(key, value, capture, keys) {
+	if (capture?.log) value = replayContainers(value, capture.log, keys);
+	else if (keys) value = new Proxy(value, { ownKeys: () => keys });
+	const wrapped = JSON.stringify({ [key]: value }, capture?.lenient
+		? (_, item) => typeof item === 'bigint' ? null : item
+		: undefined);
 	return wrapped === '{}' ? undefined : wrapped.slice(key.length + 4, -1);
 }
 
@@ -221,8 +241,19 @@ export class StateRequiresJSON extends TypeError {}
 // getters for fallback. Command writers can omit this whole policy.
 const statePolicy = {
 	field: stateField,
+	container: recordContainer,
+	length: array => Math.max(0, Math.trunc(+array.length) || 0),
 	text: (w, text) => writeAscii(w, text, INLINE_STR_BASE, INLINE_STR_MAX),
-	name: writeStateName,
+	// Write short labels and counters with their names, without another recursive call.
+	name(w, key, val = undefined) {
+		writeStateName(w, key);
+		if (typeof val === 'string') return writeAscii(w, val, INLINE_STR_BASE, INLINE_STR_MAX);
+		if (Number.isInteger(val) && val >= INLINE_INT_MIN && val <= INLINE_INT_MAX) {
+			w.u8(INLINE_INT_BIAS + val);
+			return true;
+		}
+		return false;
+	},
 	check(value, type, capture) {
 		if (type === 'string') {
 			if (!value.isWellFormed()) throw new StateRequiresJSON('wire-value: string requires JSON');
@@ -256,98 +287,74 @@ function writeRoot(w, v, policy, capture, fields, shapes = null) {
 	writeNode(w, fields ?? v, 0, policy, capture, fields, shapes);
 }
 
-// Remember what was read. A later sibling may still need JSON, and an
-// accessor can answer differently when the serializer asks it again.
-/** @param {any} obj @param {string | number} key @param {StateReads} [capture] */
-function stateField(obj, key, capture) {
-	if (capture?.replay) {
-		const entry = capture.replay.get(obj);
-		if (entry !== undefined) {
-			const name = String(key);
-			const saved = entry.get(name);
-			if (saved !== undefined && saved.index < saved.items.length) {
-				const item = saved.items[saved.index++];
-				return capture.lenient ? readStateItem(item, name) : item;
-			}
-		}
-	}
-	const item = obj[key];
-	if (!capture) return item;
-	(capture.log ??= []).push(obj, key, item);
-	return capture.lenient ? readStateItem(item, String(key)) : item;
-}
-
-/**
- * Index previously captured `(obj, key, value)` triples for single-pass replay
- * inside `writeStateValue` so nested getters read during comparison are not
- * evaluated a second time during encoding.
- *
- * @param {any[]} log
- * @returns {Map<object, Map<string, { index: number, items: any[] }>>}
- */
-export function buildReadReplay(log) {
-	/** @type {Map<object, Map<string, { index: number, items: any[] }>>} */
-	const reads = new Map();
-	for (let i = 0; i < log.length; i += 3) {
-		const obj = log[i];
-		const name = String(log[i + 1]);
-		let entry = reads.get(obj);
-		if (entry === undefined) {
-			entry = new Map();
-			reads.set(obj, entry);
-		}
-		const saved = entry.get(name);
-		if (saved !== undefined) saved.items.push(log[i + 2]);
-		else entry.set(name, { index: 0, items: [log[i + 2]] });
-	}
-	return reads;
-}
-
-/**
- * Check whether `key` is defined by a getter on `obj` or its prototype chain.
+/** Keep the shape and the prefix already read. A later field may require JSON.
  * @param {any} obj
- * @param {string | number} key
+ * @param {number | string[]} shape
+ * @param {StateReads} [capture]
  */
-function hasGetter(obj, key) {
-	let cur = obj;
-	while (cur !== null && cur !== undefined && cur !== Object.prototype) {
-		const desc = Object.getOwnPropertyDescriptor(cur, key);
-		if (desc !== undefined) return typeof desc.get === 'function';
-		cur = Object.getPrototypeOf(cur);
-	}
-	return false;
+function recordContainer(obj, shape, capture) {
+	if (!capture) return;
+	/** @type {any[]} */
+	// A proxy can report a length larger than the compact value limit.
+	const values = new Array(typeof shape === 'number' ? Math.min(shape, 256) : shape.length);
+	(capture.log ??= []).push(obj, shape, values);
+	return values;
+}
+
+/** @param {any} obj @param {string | number} key @param {StateReads | undefined} capture @param {any[] | undefined} values @param {number} index */
+function stateField(obj, key, capture, values, index) {
+	const item = obj[key];
+	if (!values) return item;
+	values[index] = item;
+	return capture?.lenient ? readStateItem(item, String(key), values, index) : item;
 }
 
 /**
- * Give the serializer the recorded answer of every accessor. JSON.stringify
- * visits proxies in the original property order. Leave unread fields live,
- * including any later getters that depend on this.
+ * Replay the recorded prefix in depth-first order. Reading through a fresh
+ * view keeps late additions (even a new toJSON) out of JSON.stringify.
+ * Unread siblings still run with their original receiver. Repeated references
+ * consume separate entries, in the same order as the compact writer.
+ * @param {any} root
  * @param {any[]} log
+ * @param {string[]} [keys]
  */
-function replayAccessors(log) {
-	/** @type {WeakMap<object, { view: any, values: Map<string, { index: number, items: any[] }> }>} */
-	const reads = new WeakMap();
-	for (let i = 0; i < log.length; i += 3) {
-		const obj = log[i];
-		if (!hasGetter(obj, log[i + 1])) continue;
-		let entry = reads.get(obj);
-		if (!entry) {
-			const values = new Map();
-			const view = new Proxy(obj, {
-				get(target, name) {
-					const saved = values.get(name);
-					return saved && saved.index < saved.items.length ? saved.items[saved.index++] : target[name];
+function replayContainers(root, log, keys) {
+	let at = 0;
+	/** @param {any} item */
+	function restore(item) {
+		if (item instanceof Serialized) return new Serialized(restore(item.value));
+		if (at === log.length || item !== log[at]) return item;
+		const shape = log[at + 1];
+		const values = log[at + 2];
+		at += 3;
+		if (typeof shape === 'number') {
+			return new Proxy([], {
+				get(_, key) {
+					if (key === 'length') return shape;
+					if (typeof key !== 'string' || key === 'toJSON') return undefined;
+					const i = Number(key);
+					return Object.hasOwn(values, i) ? restore(values[i]) : item[key];
 				}
 			});
-			reads.set(obj, entry = { view, values });
 		}
-		// A repeated reference is a separate occurrence in a JSON document.
-		const name = String(log[i + 1]);
-		const saved = entry.values.get(name);
-		if (saved) saved.items.push(log[i + 2]);
-		else entry.values.set(name, { index: 0, items: [log[i + 2]] });
+		return objectView(item, shape, values);
 	}
-	return reads;
+	/** @param {any} obj @param {string[]} keys @param {any[]} [values] */
+	function objectView(obj, keys, values) {
+		const view = Object.create(null);
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			Object.defineProperty(view, key, {
+				enumerable: true,
+				get: () => !values ? restore(obj[key]) : Object.hasOwn(values, i) ? restore(values[i]) : obj[key]
+			});
+		}
+		// Plain objects sort integer keys. Proxies may have supplied them in
+		// a different order, which must also be the order of the saved reads.
+		return new Proxy(view, { ownKeys: () => keys });
+	}
+	// The outer object may already have been captured by the field encoder.
+	return keys ? objectView(root, keys) : restore(root);
 }
 
 /**
@@ -455,7 +462,8 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		return;
 	}
 	if (Array.isArray(v)) {
-		const length = v.length;
+		const length = policy ? policy.length(v) : v.length;
+		const values = policy?.container(v, length, capture);
 		reserveChildren(w, length, depth);
 		if (length <= INLINE_ARR_MAX) {
 			w.u8(INLINE_ARR_BASE | length);
@@ -463,7 +471,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 			w.u8(TAG_ARRAY);
 			w.varint(length);
 		}
-		for (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture) : v[i], depth + 1, policy, capture, undefined, shapes);
+		for (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture, values, i) : v[i], depth + 1, policy, capture, undefined, shapes);
 		return;
 	}
 	if (t === 'object') {
@@ -472,6 +480,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		// only if some fields were omitted, as in JSON.stringify.
 		reserveChildren(w, 0, depth);
 		const keys = fields ? fields.keys : Object.keys(v);
+		const values = fields ? undefined : policy?.container(v, keys, capture);
 		if (shapes !== null && shapes !== undefined) {
 			/** @type {string[]} */
 			const keptKeys = [];
@@ -479,7 +488,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 			const keptVals = [];
 			for (let i = 0; i < keys.length; i++) {
 				const key = keys[i];
-				const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];
+				const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture, values, i) : v[key];
 				const vt = typeof val;
 				if (val === undefined || vt === 'symbol') continue;
 				if (vt === 'function') {
@@ -536,7 +545,10 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		let kept = 0;
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
-			const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];
+			let val;
+			if (fields) val = fields.values[i];
+			else if (values && !capture?.lenient) val = values[i] = v[key];
+			else val = policy ? policy.field(v, key, capture, values, i) : v[key];
 			const vt = typeof val;
 			if (val === undefined || vt === 'symbol') continue;
 			if (vt === 'function') {
@@ -545,8 +557,9 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 			}
 			kept++;
 			reserveChildren(w, 1, depth);
-			if (policy) policy.name(w, key);
-			else w.str(key);
+			if (policy) {
+				if (policy.name(w, key, val)) continue;
+			} else w.str(key);
 			writeNode(w, val, depth + 1, policy, capture, undefined, shapes);
 		}
 		if (kept !== keys.length) {

@@ -34,6 +34,220 @@ it.each(['ack', 'cell', 'cell-batch'])('reads nested fields once during a %s JSO
 	expect(reads).toBe(6);
 });
 
+// Use a fresh input for the reference. Encoding can change the object itself.
+const jsonOnce = make => JSON.parse(JSON.stringify(make()));
+
+function changingLength(items = [1, 2, 3], first = 3, later = 2) {
+	let reads = 0;
+	return new Proxy(items, {
+		get(target, key, receiver) {
+			if (key === 'length') return ++reads === 1 ? first : later;
+			return Reflect.get(target, key, receiver);
+		}
+	});
+}
+
+function truncatingArray() {
+	const items = [0, 1, 2];
+	return Object.defineProperty(items, 0, { get() { items.length = 2; return 9; } });
+}
+
+const addingKey = () => ({ get hp() { this.extra = 2; return 1; } });
+
+describe.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('%s JSON fallback', event => {
+	it('uses the first set of enumerable keys even when testing for coordinates', () => {
+		let reads = 0;
+		const value = new Proxy({ hp: 1, name: 'one' }, {
+			ownKeys() { return ++reads === 1 ? ['hp', 'name'] : ['hp']; }
+		});
+		expect(roundTrip(event, value)).toEqual({ hp: 1, name: 'one' });
+		expect(reads).toBe(1);
+	});
+
+	it.each(['2', 2.5])('coerces a proxy length of %j once for compact and JSON state', length => {
+		for (const last of [1, '\ud800']) {
+			const make = () => ({ value: changingLength([1, 2, 3], length, 3), last });
+			expect(roundTrip(event, make())).toEqual(jsonOnce(make));
+		}
+	});
+
+	it.each([
+		['a proxy changes length', () => changingLength()],
+		['an index getter truncates the array', truncatingArray],
+		['a getter adds a key', addingKey],
+		['a getter adds toJSON', () => ({ get hp() { this.toJSON = () => 9; return 1; } })],
+		['toJSON returns a second serializer', () => ({
+			toJSON(key) {
+				let reads = 0;
+				return { key, get hp() { return ++reads; }, toJSON() { return 'again'; } };
+			}
+		})],
+		['toJSON returns a function with its own toJSON', () => ({ toJSON: () => Object.assign(() => {}, { toJSON: () => 9 }) })],
+		['valueOf unboxes a number', () => {
+			let calls = 0;
+			return Object.assign(Object(7), { valueOf: () => ++calls });
+		}],
+		['toJSON is initially non-callable', () => {
+			let reads = 0;
+			return Object.defineProperty({ hp: 1 }, 'toJSON', { get: () => ++reads === 1 ? 0 : () => 9 });
+		}]
+	])('keeps the original value when %s', (_, makeValue) => {
+		// A later field forces JSON after the first field has been read.
+		const make = () => ({ value: makeValue(), last: event.startsWith('update') ? '\ud800' : new Date(0) });
+		expect(roundTrip(event, make())).toStrictEqual(jsonOnce(make));
+	});
+});
+
+it('keeps the first length of a top-level ACK array containing a Date', () => {
+	const make = () => changingLength([1, 2, new Date(0)]);
+	expect(roundTrip('ack', make())).toEqual(jsonOnce(make));
+});
+
+it.each([
+	['a changed last element', [1, 2, 0], () => changingLength()],
+	['a different length', [1, 2], () => changingLength()],
+	['a matching shorter array', [1, 2], () => changingLength([1, 2, 3], 2, 3)],
+	['a matching getter that adds a key', { hp: 1 }, addingKey],
+	['a changed getter that adds a key', { hp: 0 }, addingKey]
+])('keeps the first shape when comparing %s with the previous ACK', (_, previous, makeValue) => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const send = (id, value) => decodeSmooth(encodeSmooth('ack', { id, t: id, state: { value } }, enc), dec, 1).data.state;
+	expect(send(1, previous)).toEqual({ value: previous });
+	expect(send(2, makeValue())).toEqual({ value: jsonOnce(makeValue) });
+	expect(send(3, previous)).toEqual({ value: previous });
+});
+
+it('keeps proxy key order after the first changed ACK field', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const send = (id, value) => decodeSmooth(encodeSmooth('ack', { id, t: id, state: { value } }, enc), dec, 1).data.state;
+	expect(send(1, { tag: false })).toEqual({ value: { tag: false } });
+	let reads = 0;
+	const child = { get count() { return ++reads; } };
+	const value = new Proxy({ tag: true, 1: child, 2: child, end: new Date(0) }, {
+		ownKeys: () => ['tag', '2', '1', 'end']
+	});
+	expect(send(2, value)).toEqual({ value: { tag: true, 2: { count: 1 }, 1: { count: 2 }, end: new Date(0).toJSON() } });
+	expect(reads).toBe(2);
+});
+
+it('declines an ACK when a later getter throws once after a match and recovers on the next ACK', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const send = (id, info) => encodeSmooth('ack', { id, t: id, state: { info } }, enc);
+	expect(decodeSmooth(send(1, { hp: 1, mp: 2 }), dec, 1).data.state.info).toEqual({ hp: 1, mp: 2 });
+	let matches = 0;
+	let reads = 0;
+	const info = {
+		get hp() { matches++; return 1; },
+		get mp() {
+			if (++reads === 1) throw new Error('unavailable');
+			return 3;
+		}
+	};
+	expect(send(2, info)).toBeNull();
+	expect([matches, reads]).toEqual([1, 1]);
+	expect(decodeSmooth(send(3, info), dec, 1).data).toEqual({ id: 3, t: 3, state: { info: { hp: 1, mp: 3 } } });
+	expect([matches, reads]).toEqual([2, 2]);
+});
+
+describe.each(['update', 'update-batch'])('%s state', event => {
+	it('keeps the original field reference after a serializer sends another frame', () => {
+		const enc = new SmoothEncodeDict(() => 1);
+		const dec = new SmoothDecodeDict();
+		const send = (key, data) => {
+			const row = { key, data };
+			const frame = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, enc);
+			const received = decodeSmooth(frame, dec, 1).data;
+			return event === 'update' ? received.data : received.updates[0].data;
+		};
+		let calls = 0;
+		const item = { toJSON() {
+			if (++calls === 1) expect(send('b', { note: 'inner' })).toEqual({ note: 'inner' });
+			return calls;
+		} };
+		expect(send('a', { item })).toEqual({ item: 1 });
+		expect(send('a', { item })).toEqual({ item: 1 });
+		expect(calls).toBe(1);
+		expect(send('a', { item: 2 })).toEqual({ item: 2 });
+	});
+
+	it.each([
+		['a getter adds a key', addingKey, { hp: 1, extra: 2 }],
+		['a getter replaces an earlier literal', () => ({
+			name: 'first', get hp() { this.name = 'second'; return 1; }
+		}), { name: 'second', hp: 2 }],
+		['a getter deletes a key with an inherited value', () => ({
+			__proto__: { name: 'base' }, name: 'own', get hp() { delete this.name; return 1; }
+		}), { hp: 2 }],
+		['a proxy hides a removed key', () => {
+			let reads = 0;
+			return new Proxy({ hp: 1, extra: 2 }, { ownKeys: () => ++reads === 1 ? ['hp', 'extra'] : ['hp'] });
+		}, { hp: 1 }]
+	])('computes the next delta from the keys actually sent when %s', (_, make, next) => {
+		const enc = new SmoothEncodeDict(() => 1);
+		const dec = new SmoothDecodeDict();
+		function send(data) {
+			const row = { key: 'a', data };
+			const frame = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, enc);
+			const received = decodeSmooth(frame, dec, 1).data;
+			return event === 'update' ? received.data : received.updates[0].data;
+		}
+		expect(send(make())).toEqual(jsonOnce(make));
+		expect(send(next)).toEqual(next);
+	});
+
+	it.each(['field', 'nested field'])('uses the first toJSON result for a %s on JSON fallback', position => {
+		let calls = 0;
+		const make = () => {
+			const field = { toJSON(key) { return key + '-' + ++calls; } };
+			return { ...(position === 'field' ? { field } : { nested: { field } }), last: '\ud800' };
+		};
+		const expected = jsonOnce(make);
+		calls = 0;
+		expect(roundTrip(event, make())).toEqual(expected);
+		expect(calls).toBe(1);
+	});
+});
+
+it('shares unchanged literals across separate joins without mixing different getter results', () => {
+	const connect = () => {
+		const enc = new SmoothEncodeDict(() => 1);
+		const dec = new SmoothDecodeDict();
+		function send(data) {
+			return decodeSmooth(encodeSmooth('update', { key: 'a', data }, enc), dec, 1).data.data;
+		}
+		expect(send({ name: 'one' })).toEqual({ name: 'one' });
+		return { send, current: () => enc.baseline.get('a') };
+	};
+	const a = connect();
+	const b = connect();
+	const shared = { name: 'one' };
+	for (const c of [a, b]) {
+		expect(c.send(shared)).toEqual(shared);
+		expect(c.current().state).toBe(shared);
+	}
+	expect(a.current().literals).toEqual(new Map([['name', 'one']]));
+	expect(a.current().literals).toBe(b.current().literals);
+	let reads = 0;
+	const different = { get name() { return ++reads === 1 ? 'one' : 'two'; } };
+	expect(a.send(different)).toEqual({ name: 'one' });
+	expect(b.send(different)).toEqual({ name: 'two' });
+	expect(a.send(shared)).toEqual(shared);
+	expect(b.send(shared)).toEqual(shared);
+	expect(reads).toBe(2);
+	const invalid = { name: 'one', score: NaN };
+	for (const c of [a, b]) expect(c.send(invalid)).toEqual({ name: 'one', score: null });
+	expect(a.current().literals).toBe(b.current().literals);
+	let calls = 0;
+	const item = { toJSON() { calls++; return { hp: 4 }; } };
+	const data = { item };
+	for (const c of [a, b, a, b]) expect(c.send(data)).toEqual({ item: { hp: 4 } });
+	expect(a.current().literals).toBe(b.current().literals);
+	expect(calls).toBe(2);
+});
+
 it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('keeps byte values beside a nested getter on %s', event => {
 	let reads = 0;
 	const bytes = Uint8Array.of(1, 2, 3);

@@ -76,7 +76,7 @@
 import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
 import { StateReader } from './state-reader.js';
-import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState, buildReadReplay } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -779,7 +779,7 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		// the field delta encodes against. `slots` holds the temporal stream state
 		// per (key, field) for the numeric value streams.
 		this.fields = new KeyEncodeDict(cap);
-		/** @type {Map<string, { state: any, count: number }>} */
+		/** @type {Map<string, { state: any, literals?: Map<string, any> }>} */
 		this.baseline = new Map();
 		/** @type {Map<string, Map<string, ReturnType<typeof createStreamSlot>>>} */
 		this.slots = new Map();
@@ -882,11 +882,12 @@ function createPlanSlot() {
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
 		log: undefined,
-		replay: undefined,
+		original: /** @type {any[] | undefined} */ (undefined),
 		lenient: false,
 		x: 0,
 		y: 0,
 		fieldCount: 0,
+		sameLiterals: false,
 		same: false,
 		numStart: 0,
 		numEnd: 0,
@@ -915,34 +916,55 @@ function sameFieldSlice(buf, start, len, b) {
 	return true;
 }
 
+/** @type {string[] | undefined} */
+let spareKeys;
+
+/** @param {string[]} keys */
+function releaseKeys(keys) {
+	keys.length = 0;
+	spareKeys = keys;
+}
+
+/** @param {any} state */
+function stateKeys(state, ack = false) {
+	if (state === null || typeof state !== 'object' || Array.isArray(state) || stateNeedsJSON(state)) return null;
+	if (ack) return Object.keys(state);
+	// Reserve the scratch before enumeration. Even ownKeys can send a frame.
+	const keys = spareKeys ?? [];
+	spareKeys = undefined;
+	const proto = Object.getPrototypeOf(state);
+	for (const key in state) {
+		if (!proto || !(key in proto) || Object.hasOwn(state, key)) keys.push(key);
+	}
+	return keys;
+}
+
 /**
  * Capture all fields before looking up the baseline. Getters can send
  * another frame synchronously, including one for this same entity.
  * @param {ReturnType<typeof createPlanSlot>} slot
  * @param {Record<string, any>} state
+ * @param {string[]} keys
  */
-function captureFields(slot, state) {
-	const buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0 };
+function captureFields(slot, state, keys) {
+	const buf = buffers.pop() ?? { keys, values: [], numbers: [], size: 0 };
 	slot.buffer = buf;
-	for (const name in state) {
-		if (!Object.hasOwn(state, name)) continue;
-		const value = state[name];
-		buf.keys[buf.size] = name;
-		buf.values[buf.size++] = value;
-	}
+	buf.keys = keys;
+	for (let i = 0; i < keys.length; i++) buf.values[buf.size++] = state[keys[i]];
 }
 
 // A small pool shared by all connections keeps the scratch proportional
 // to one group in flight. No connection keeps a copy of each entity.
-/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number }>} */
+/** @type {Array<{ keys: string[] | null, values: any[], numbers: number[], size: number }>} */
 const buffers = [];
 
 function clearFields(slot) {
 	const buf = slot.buffer;
 	if (buf) {
-		if (buf.size <= 256 && buffers.length < 128) {
+		if (buf.keys && buf.keys.length <= 256 && buffers.length < 128) {
+			releaseKeys(buf.keys);
+			buf.keys = null;
 			for (let i = 0; i < buf.size; i++) {
-				buf.keys[i] = '';
 				buf.values[i] = undefined;
 				buf.numbers[i] = 0;
 			}
@@ -952,6 +974,7 @@ function clearFields(slot) {
 		slot.buffer = null;
 	}
 	slot.log = undefined;
+	slot.original = undefined;
 	slot.litBytes = null;
 	slot.litOffsets = null;
 }
@@ -960,61 +983,90 @@ function capturedJSON(slot, key = 'state') {
 	const fields = Object.create(null);
 	const { size, keys, values } = slot.buffer;
 	for (let i = 0; i < size; i++) fields[keys[i]] = values[i];
-	return stringifyState(key, fields, slot);
+	return stringifyState(key, fields, slot, keys);
+}
+
+// Make a view only for the path to the first difference. Its matched
+// children come from the decoder's plain baseline. An unread sibling is
+// fetched in wire order with its original receiver.
+/** @param {any[]} value @param {any[]} saved @param {number} length @param {number} at @param {any} [changed] */
+function changedArray(value, saved, length, at, changed = undefined) {
+	const view = at > 0 ? saved.slice(0, at) : [];
+	if (at >= 0) view[at] = changed;
+	if (at + 1 >= length) return view;
+	return new Proxy(view, {
+		get(target, key) {
+			if (key === 'length') return length;
+			if (typeof key === 'symbol' || key === 'toJSON' || Object.hasOwn(target, key)) return target[key];
+			return value[key];
+		}
+	});
+}
+
+/** @param {any} value @param {any} saved @param {string[]} keys @param {number} at @param {any} [changed] */
+function changedObject(value, saved, keys, at, changed = undefined) {
+	const view = Object.create(null);
+	for (let i = 0; i < at; i++) {
+		const k = keys[i];
+		if (Object.hasOwn(saved, k)) view[k] = saved[k];
+	}
+	if (at < keys.length) view[keys[at]] = changed;
+	for (let i = at + 1; i < keys.length; i++) {
+		const key = keys[i];
+		Object.defineProperty(view, key, { enumerable: true, get: () => value[key] });
+	}
+	// A proxy can put integer keys after other fields. Preserve that order
+	// when the writer visits the unread suffix.
+	for (let i = at + 2; i < keys.length; i++) {
+		if (/^\d/.test(keys[i])) return new Proxy(view, { ownKeys: () => keys });
+	}
+	return view;
 }
 
 /**
- * Compare an application value with the copy the owner received. Anything
- * this cannot prove equal is sent again, including values that serialize
- * themselves. The copy comes from the decoder and only holds plain data.
- * Every nested property or element read is appended to `log` so a later binary
- * encode or JSON fallback replays the exact value without invoking getters twice.
- * @param {any} value
- * @param {any} saved
- * @param {any[]} log
- * @returns {boolean}
+ * Return the saved value on equality, otherwise the value to write.
+ * @param {any} value @param {any} saved @returns {any}
  */
-function matchesSent(value, saved, log) {
-	if (value === saved) return true;
-	if (value === null || saved === null || typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return false;
+function compareSent(value, saved) {
+	if (value === saved || value === null || saved === null ||
+			typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return value;
 	if (Array.isArray(value)) {
-		if (!Array.isArray(saved) || value.length !== saved.length) return false;
-		for (let i = 0; i < value.length; i++) {
+		if (!Array.isArray(saved)) return value;
+		const length = Math.max(0, Math.trunc(+value.length) || 0);
+		if (length !== saved.length) return changedArray(value, saved, length, -1);
+		for (let i = 0; i < length; i++) {
+			const before = saved[i];
 			const item = value[i];
-			log.push(value, i, item);
-			if (!matchesSent(item, saved[i], log)) return false;
+			if (item === before) continue;
+			const after = compareSent(item, before);
+			if (after !== before) return changedArray(value, saved, length, i, after);
 		}
-		return true;
+		return saved;
 	}
-	if (Array.isArray(saved)) return false;
-	let count = 0;
-	for (const k in saved) {
-		if (!Object.prototype.propertyIsEnumerable.call(value, k)) return false;
-		const item = value[k];
-		log.push(value, k, item);
-		if (!matchesSent(item, saved[k], log)) return false;
-		count++;
-	}
+	if (Array.isArray(saved)) return value;
 	const keys = Object.keys(value);
-	const proto = Object.getPrototypeOf(value);
-	if (keys.length === count && (proto === Object.prototype || proto === null)) return true;
-	// Any further field must be one that JSON leaves out.
+	let count = 0;
 	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
-		if (Object.hasOwn(saved, k)) {
-			count--;
+		const key = keys[i];
+		const item = value[key];
+		if (!isKeptValue(item) && !(typeof item === 'function' && 'toJSON' in item)) {
+			if (Object.hasOwn(saved, key)) return changedObject(value, saved, keys, i, item);
 			continue;
 		}
-		const item = value[k];
-		log.push(value, k, item);
-		if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
+		if (!Object.hasOwn(saved, key)) return changedObject(value, saved, keys, i, item);
+		const before = saved[key];
+		if (item !== before) {
+			const after = compareSent(item, before);
+			if (after !== before) return changedObject(value, saved, keys, i, after);
+		}
+		count++;
 	}
-	return count === 0;
+	return count === Object.keys(saved).length ? saved : changedObject(value, saved, keys, keys.length);
 }
 
 /**
  * Classify a captured row against the current baseline. An entity stream
- * keeps only the state object the caller passed. An acknowledgement always
+ * keeps the state object the caller passed. An acknowledgement always
  * delivers the current state, so it compares against copies of sent values.
  * @param {SmoothEncodeDict} dict
  * @param {string | null} key Null selects the acknowledgement stream.
@@ -1032,14 +1084,16 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	const baseline = ack ? undefined : dict.baseline.get(key);
 	const lastNum = ack ? dict.ackLastNum : dict.lastNum.get(key);
 	const streams = ack ? dict.ackSlots : dict.slots.get(key);
-	const sent = ack ? dict.ackValues : undefined;
-	const prev = baseline?.state;
-	let unmatched = ack ? streams.size + sent.size : baseline?.count ?? 0;
+	const sent = ack ? dict.ackValues : baseline?.literals;
+	let unmatched = (streams?.size ?? 0) + (sent?.size ?? 0);
 	let fields = 0;
 	const numStart = numBuf.length;
 	const litStart = litBuf.length;
 	const remStart = remBuf.length;
 	const { size, keys, values, numbers } = slot.buffer;
+	// A serializer can send a nested frame and return a number. The second
+	// pass writes its recorded answer but still compares the original field.
+	const source = slot.original ?? values;
 	let free = dict.fields.maxEntries - (streams?.size ?? 0);
 	let lw;
 	let litOffsets;
@@ -1048,52 +1102,29 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	try {
 		for (let i = 0; i < size; i++) {
 			const k = keys[i];
-			const v = values[i];
+			let v = values[i];
 			if (!isKeptValue(v)) {
 				if (typeof v === 'function' && 'toJSON' in v) throw new StateRequiresJSON('smooth: state requires JSON');
 				continue;
 			}
 			fields++;
 			const stream = streams?.get(k);
-			/** @type {any[] | null} */
-			let matchLog = null;
 			if (stream !== undefined) {
 				unmatched--;
-				if (v === stream.prev) continue;
-			} else if (ack) {
-				if (sent.has(k)) {
-					unmatched--;
-					matchLog = [];
-					const baselineVal = sent.get(k);
-					let matched = false;
-					try {
-						matched = matchesSent(v, baselineVal, matchLog);
-					} finally {
-						if (matchLog.length > 0) {
-							const log = (slot.log ??= []);
-							for (let m = 0; m < matchLog.length; m++) log.push(matchLog[m]);
-						}
-					}
-					if (matched) {
-						// Replace live object with plain baseline data so a re-entrant
-						// second pass does not re-evaluate already-matched nested getters.
-						if (matchLog.length > 0) values[i] = baselineVal;
-						continue;
-					}
-				}
-			} else if (prev !== undefined) {
-				// A getter on an old row may no longer be readable. Send its
-				// current value rather than calling it to compare two frames.
-				const old = Object.getOwnPropertyDescriptor(prev, k);
-				if (old?.enumerable && isKeptValue(old.value)) {
-					unmatched--;
-					if (v === old.value) continue;
+				if (source[i] === stream.prev) continue;
+			} else if (sent?.has(k)) {
+				unmatched--;
+				const saved = sent.get(k);
+				if (source[i] === saved) continue;
+				if (ack && v !== null && typeof v === 'object') {
+					v = values[i] = compareSent(v, saved);
+					if (v === saved) continue;
 				}
 			}
 			if (!k.isWellFormed()) throw new StateRequiresJSON('smooth: field name requires JSON');
 			// The decoder opens streams before it removes retired fields. A new
 			// name at capacity travels as a literal, even during a rename.
-			if (typeof v === 'number' && Number.isFinite(v) && (stream !== undefined || free > 0)) {
+			if (typeof source[i] === 'number' && Number.isFinite(v) && (stream !== undefined || free > 0)) {
 				if (stream === undefined) free--;
 				numbers[numBuf.length - numStart] = v;
 				numBuf.push(k);
@@ -1104,14 +1135,9 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 					litOffsets = [0];
 				}
 				litBuf.push(k);
-				const item = ack ? v : readStateItem(v, k);
+				const item = ack ? v : readStateItem(v, k, values, i, slot);
 				if (!isKeptValue(item)) throw new StateRequiresJSON('smooth: field requires JSON');
-				if (matchLog !== null && matchLog.length > 0) slot.replay = buildReadReplay(matchLog);
-				try {
-					writeStateValue(lw, item, slot);
-				} finally {
-					slot.replay = undefined;
-				}
+				writeStateValue(lw, item, slot);
 				litOffsets.push(lw.len);
 			}
 		}
@@ -1123,18 +1149,12 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 		if (lw !== undefined) releaseScratchWriter(lw);
 	}
 	slot.fieldCount = fields;
+	slot.sameLiterals = !unmatched && litBuf.length === litStart;
 	if (unmatched > 0) {
 		const present = new Set();
 		for (let i = 0; i < size; i++) if (isKeptValue(values[i])) present.add(keys[i]);
-		if (ack) {
-			for (const k of streams.keys()) if (!present.has(k)) remBuf.push(k);
-			for (const k of sent.keys()) if (!present.has(k)) remBuf.push(k);
-		}
-		for (const k in prev) {
-			if (present.has(k)) continue;
-			const old = Object.getOwnPropertyDescriptor(prev, k);
-			if (old?.enumerable && (old.get || isKeptValue(old.value))) remBuf.push(k);
-		}
+		if (streams) for (const k of streams.keys()) if (!present.has(k)) remBuf.push(k);
+		if (sent) for (const k of sent.keys()) if (!present.has(k)) remBuf.push(k);
 	}
 	const numEnd = numBuf.length;
 	const numCount = numEnd - numStart;
@@ -1181,6 +1201,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
  */
 function restoreLiterals(slot, litBuf) {
 	if (slot.litBytes) {
+		if (slot.lenient) slot.original ??= slot.buffer.values.slice();
 		const reader = new ByteReader(slot.litBytes);
 		for (let i = slot.litStart; i < slot.litEnd; i++) {
 			slot.buffer.values[slot.buffer.keys.indexOf(litBuf[i])] = readValue(reader);
@@ -1275,16 +1296,51 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	const lastNum = dict.lastNum.get(key);
 	const numeric = writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, remBuf);
 	if (lastNum === undefined) dict.lastNum.set(key, numeric);
-	// Advance the baseline only after the whole body is built - the freeze
-	// discipline the stamp and key dicts keep. Store the state reference
-	// itself: the next frame's reference-inequality reads it.
+	// Advance the baseline only after the whole body is built. Keep the
+	// original state reference across recipients.
 	const baseline = dict.baseline.get(key);
-	if (baseline === undefined) dict.baseline.set(key, { state: s, count: plan.fieldCount });
+	const literals = plan.fieldCount === (streams?.size ?? 0) ? undefined
+		: sentLiterals(s, plan, streams, baseline?.literals);
+	if (baseline === undefined) dict.baseline.set(key, { state: s, literals });
 	else {
 		baseline.state = s;
-		baseline.count = plan.fieldCount;
+		baseline.literals = literals;
 	}
 	return numeric.length > 0;
+}
+
+// Numeric values already live in the streams. A getter can replace a
+// sibling while it is being read, so the object alone cannot tell us which
+// literals went out. Share these references across recipients of one state.
+/** @type {WeakMap<object, Map<string, any>>} */
+const sharedLiterals = /* @__PURE__ */ new WeakMap();
+
+/**
+ * @param {object} state
+ * @param {ReturnType<typeof createPlanSlot>} slot
+ * @param {Map<string, any> | undefined} streams
+ * @param {Map<string, any> | undefined} previous
+ */
+function sentLiterals(state, slot, streams, previous) {
+	const { keys, size } = slot.buffer;
+	const values = slot.original ?? slot.buffer.values;
+	const prior = sharedLiterals.get(state);
+	const count = slot.fieldCount - (streams?.size ?? 0);
+	if (slot.sameLiterals && previous?.size === count && (!prior || prior === previous)) {
+		if (!prior) sharedLiterals.set(state, previous);
+		return previous;
+	}
+	if (prior?.size === count) {
+		let i = 0;
+		while (i < size && (!isKeptValue(values[i]) || streams?.has(keys[i]) || Object.is(prior.get(keys[i]), values[i]))) i++;
+		if (i === size) return prior;
+	}
+	const literals = new Map();
+	for (let i = 0; i < size; i++) {
+		if (isKeptValue(values[i]) && !streams?.has(keys[i])) literals.set(keys[i], values[i]);
+	}
+	sharedLiterals.set(state, literals);
+	return literals;
 }
 
 /**
@@ -1411,8 +1467,10 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						}
 					}
 				}
-				const xy = readXY(s);
+				const keys = stateKeys(s);
+				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
+					releaseKeys(keys);
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
@@ -1421,7 +1479,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					w.f32(xy.y);
 					return w.take();
 				}
-				if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
+				if (keys) {
 					// Field delta. Split the changed fields into NUMERIC (a temporal
 					// value stream, bit-packed in a trailing block) and LITERAL (the
 					// JSON-faithful value codec, inline), plus the fields that dropped
@@ -1440,7 +1498,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					if (reuse) dict._planning = true;
 					try {
 						try {
-							captureFields(plan, xy ? xy.fallback : s);
+							captureFields(plan, xy ? xy.fallback : s, keys);
 							planObjectDelta(dict, key, 0, plan, numBuf, litBuf, remBuf);
 						} catch (error) {
 							if (!(error instanceof StateRequiresJSON)) return null;
@@ -1537,13 +1595,15 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 							}
 						}
 						slot.state = s;
-						const xy = readXY(s, slot);
+						const keys = stateKeys(s);
+						const xy = keys && readXY(s, slot, keys);
 						if (xy && !('fallback' in xy)) {
+							releaseKeys(keys);
 							slot.sub = OP_XY;
 							continue;
 						}
-						if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
-							captureFields(slot, xy ? xy.fallback : s);
+						if (keys) {
+							captureFields(slot, xy ? xy.fallback : s, keys);
 							try {
 								planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf);
 							} catch (error) {
@@ -1673,7 +1733,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						}
 					}
 				}
-				const xy = readXY(s);
+				const keys = stateKeys(s, true);
+				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
 					const w = scratch ?? new ByteWriter(20);
 					writeAckHeader(w, ACK_SUB_XY, id, t, dict);
@@ -1683,7 +1744,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					dict.lastAckT = t;
 					return w.take();
 				}
-				if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
+				if (keys) {
 					const reuse = !dict._planning && dict._numBuf !== undefined;
 					const numBuf = reuse ? dict._numBuf : [];
 					const litBuf = reuse ? dict._litBuf : [];
@@ -1692,7 +1753,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					if (reuse) dict._planning = true;
 					let planned = false;
 					try {
-						captureFields(plan, xy ? xy.fallback : s);
+						captureFields(plan, xy ? xy.fallback : s, keys);
 						try {
 							planObjectDelta(dict, null, 0, plan, numBuf, litBuf, remBuf);
 							if (dict.clock !== frameClock) {
@@ -1703,7 +1764,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 								if (dict.clock !== clock) return null;
 							}
 							planned = true;
-						} catch {
+						} catch (error) {
+							if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) return null;
 							json = capturedJSON(plan);
 						}
 						if (planned) {
@@ -1755,7 +1817,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						dict.lastAckId = id;
 						dict.lastAckT = t;
 						return w.take();
-					} catch {
+					} catch (error) {
+						if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) return null;
 						// Rewind before writing the JSON form into the same borrowed buffer.
 						w.len = start;
 						w.valueNodes = nodes;

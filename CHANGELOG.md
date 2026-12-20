@@ -385,6 +385,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   toward the main connection's retry limit. A matching cursor welcome
   restores the tab's reload guard. An extra `topic` on a welcome no longer
   bypasses the wire-revision check.
+- Smooth updates, acknowledgements and CellSnap frames keep the original
+  keys, array lengths and getter results when a later field requires JSON.
+  Update deltas remember the literals actually sent even when another
+  getter changes or deletes a field.
+
 - SSR compression recognizes mixed-case media types and preserves the
   original Content-Type header.
 - With the WebSocket endpoint at `/`, an unparseable request path passes
