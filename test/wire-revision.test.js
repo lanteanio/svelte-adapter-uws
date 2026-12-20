@@ -220,6 +220,24 @@ it('drops a connection whose incompatible welcome arrives late, before reading i
 	expect(received).toEqual([]);
 });
 
+it('keeps backoff when consecutive incompatible welcomes arrive after grace', async () => {
+	const { failures, received } = start();
+	sockets[0].onopen();
+	await vi.advanceTimersByTimeAsync(1000);
+	sockets[0].welcome(undefined);
+	await vi.advanceTimersByTimeAsync(100);
+	expect(sockets).toHaveLength(2);
+	sockets[1].onopen();
+	await vi.advanceTimersByTimeAsync(1000);
+	sockets[1].welcome(undefined);
+	await vi.advanceTimersByTimeAsync(219);
+	expect(sockets).toHaveLength(2);
+	await vi.advanceTimersByTimeAsync(2);
+	expect(sockets).toHaveLength(3);
+	expect(failures.at(-1).wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
+	expect(received).toEqual([]);
+});
+
 it.runIf(hasUWS).each([
 	{ type: 'hello', caps: ['batch', 'seq.epoch:1'] },
 	{ type: 'hello', caps: ['batch', 'lease', 'presence.protocol:1', 'presence.protocol:2'] },

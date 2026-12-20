@@ -131,6 +131,7 @@ it.each([false, true])('handles a late cursor welcome after a mismatch (compatib
 			expect(last).toMatchObject({ wireMismatch: null, serverRevision: WIRE_REVISION });
 			expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(0);
 		} else {
+			expect(notices()[1].msg).toMatchObject({ wireMismatch: null, serverRevision: null });
 			expect(last.wireMismatch).toEqual({ clientRevision: WIRE_REVISION, serverRevision: null });
 			expect(scope.__cursorWorkerDebug.reconnectAttempts).toBe(2);
 		}
