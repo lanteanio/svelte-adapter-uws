@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Grouped WebSocket deliveries now honor each recipient's subscriptions
+  and negotiated frame formats on every worker.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any

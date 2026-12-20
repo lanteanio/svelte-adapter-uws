@@ -210,6 +210,34 @@ describe('the dev plugin admits a batch whole or not at all', () => {
 		egressTenantOf() { return 'acme'; }
 	};
 
+	it('checks the complete audience before a payload serializer can change it', async () => {
+		const peers = [];
+		let platform;
+		const dev = await bootDev({ egress: { windowMs: 60000, topic: { deliveries: 1 } } }, {
+			open(ws, context) {
+				peers.push(ws);
+				platform = context.platform;
+			}
+		});
+		const other = await dev.openClient(['feed']);
+		for (const subscriber of [dev, other]) {
+			subscriber.send({ type: 'subscribe', topic: 'second', ref: 1 });
+			expect(await subscriber.waitFor(f => f.type === 'subscribed' && f.ref === 1)).not.toBeNull();
+		}
+		let serialized = false;
+		const commits = [];
+		platform.publishBatched([
+			{ topic: 'feed', event: 'first', data: { toJSON() {
+				serialized = true;
+				peers[1].unsubscribe('feed');
+				return 0;
+			} } },
+			{ topic: 'second', event: 'second', data: 1 }
+		], { onCommit(entry) { commits.push(entry); } });
+		expect(serialized).toBe(false);
+		expect(commits).toEqual([]);
+	});
+
 	it('pools one tenant share across the topics a batch spans', async () => {
 		const dev = await bootDev({ egress: { windowMs: 60000, tenant: { messages: 6 } } }, batchHandler);
 		// Subscribe the one client to BOTH batch topics, so every subscriber

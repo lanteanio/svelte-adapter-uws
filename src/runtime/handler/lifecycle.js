@@ -7,12 +7,12 @@ import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch, wrapBatchEnvelopes } from '../utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch } from '../utils.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
-import { platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { batchDelivery, platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
@@ -944,79 +944,18 @@ export function relayPublishBatched(events, compress) {
 		}
 	}
 
-	const firstTopic = events[0].topic;
-	let allSameTopic = true;
-	for (let i = 1; i < events.length; i++) {
-		if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
-	}
-
-	let allSeeAll = true;
-	let everyoneCapable = true;
-	let batchTopics = null;
-	if (!allSameTopic) {
-		batchTopics = new Set();
-		for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
-	}
-	for (const ws of batchTopics ? topicSubscribers.any(batchTopics) : topicSubscribers.members(firstTopic)) {
-		if (isClosePending(ws)) continue;
-		let ud;
-		try { ud = ws.getUserData(); } catch { continue; }
-		if (!ud) continue;
-		const subs = ud[WS_SUBSCRIPTIONS];
-		if (!subs || subs.size === 0) continue;
-		let touchesAny = false;
-		if (allSameTopic) {
-			touchesAny = subs.has(firstTopic);
-		} else {
-			let touchesAll = true;
-			for (const t of /** @type {Set<string>} */ (batchTopics)) {
-				if (subs.has(t)) touchesAny = true;
-				else touchesAll = false;
-			}
-			if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-		}
-		if (!touchesAny) continue;
-		const caps = ud[WS_CAPS];
-		if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-	}
-
-	const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
-
-	if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-		const fanout = deliveryAuthorization.begin();
-		try {
-			for (let i = 0; i < events.length; i++) {
-				const ep = epochAt(i);
-				if (resumeBuffers.size > 0) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true, ep);
-				const result = publishJsonFanout(events[i].topic, events[i].env, WS_COMPRESSION_ON && compress === true);
-				counters.publishOutcomeHook?.(result);
-			}
-		} finally {
-			deliveryAuthorization.finish(fanout);
-		}
-		return;
-	}
-
-	if (resumeBuffers.size > 0) {
-		for (let i = 0; i < events.length; i++) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compress === true, epochAt(i));
-	}
-	const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
-	const compressBatch = WS_COMPRESSION_ON && compress === true;
-	const slice = new Array(events.length);
-	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-	const frames = wrapBatchEnvelopes(slice);
-	const fanout = deliveryAuthorization.begin();
+	const operation = deliveryAuthorization.begin();
 	try {
-		let delivered = false;
-		const targets = deliveryAuthorization.armed
-			? topicSubscribers.candidates(app, fanoutTopic)
-			: wsConnections;
-		for (const frame of frames) {
-			if (deliveryAuthorization.publish(app, targets, fanoutTopic, frame, false, compressBatch, fanoutTopic, null)) delivered = true;
-		}
-		counters.publishOutcomeHook?.(delivered);
+		const local = events.map(({ topic, env, seq, epoch }) => {
+			if (resumeBuffers.size > 0) {
+				const ep = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
+				captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress === true, ep);
+			}
+			return { topic, env, compress: compress === true };
+		});
+		batchDelivery.publish(local);
 	} finally {
-		deliveryAuthorization.finish(fanout);
+		deliveryAuthorization.finish(operation);
 	}
 }
 

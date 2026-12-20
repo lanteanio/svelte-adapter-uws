@@ -56,6 +56,15 @@ describe('delivery authorization fan-out scopes', () => {
 			.toEqual(['src/fixture.js:nested -> deferOperation:callback']);
 	});
 
+	it('checks the bound publication method across sends and aliases', () => {
+		expect(one(`
+			const batchDelivery = deliveryAuthorization.batchDelivery({});
+			function unsafe(events) { batchDelivery.publish(events); }
+			function renamed() { const other = deliveryAuthorization.batchDelivery({}); }
+			function detached() { return batchDelivery.publish; }
+		`)).toEqual(['src/fixture.js:detached:alias', 'src/fixture.js:renamed:alias', 'src/fixture.js:unsafe:sequence']);
+	});
+
 	it('reports a loop, a callback and a sequence of deciding calls outside a scope', () => {
 		const file = 'src/fixture.js';
 		expect(one(`

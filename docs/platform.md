@@ -717,7 +717,9 @@ platform.publishBatched([
 ```
 
 Each subscriber receives only events for topics it holds, in surviving call
-order; a subscriber with no overlap receives nothing. The fast path is used
+order. A subscriber with no overlap receives nothing. This applies to both
+direct and platform subscriptions, including in `createTestServer`.
+The fast path is used
 when every interested local subscriber advertised the `batch` capability
 and every interested subscriber sees the same event slice (a single topic
 always has one slice). Otherwise that worker safely falls back to individual

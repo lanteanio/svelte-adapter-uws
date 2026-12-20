@@ -695,6 +695,60 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		}
 	});
 
+	it('checks dev memberships after serialization and each individual commit', async () => {
+		const app = application();
+		const dev = await bootDev({ current: app.handler });
+		const reader = await client(dev.url, { 'x-id': 'reader' });
+		opened.push(reader);
+		const other = await client(dev.url, { 'x-id': 'other' });
+		opened.push(other);
+		for (const peer of [reader, other]) {
+			peer.send({ type: 'hello', caps: ['batch'] });
+			await subscribed(peer, 'scan', 1);
+			await subscribed(peer, 'other', 2);
+		}
+		app.platform.publishBatched([
+			{ topic: 'scan', event: 'first', data: { toJSON() {
+				app.sockets.get('reader').unsubscribe('scan');
+				return 1;
+			} } },
+			{ topic: 'other', event: 'second', data: 2 }
+		], { onCommit({ index }) {
+			if (index === 0) app.sockets.get('other').unsubscribe('other');
+		} });
+		for (const id of ['reader', 'other']) app.platform.send(app.sockets.get(id), 'rpc', 'end', null);
+		await until(() => [reader, other].every(peer => peer.frames.some(f => f.event === 'end')));
+		expect(reader.frames.filter(f => f.event === 'first' || f.event === 'second' || f.type === 'batch'))
+			.toMatchObject([{ topic: 'other', event: 'second', data: 2 }]);
+		expect(other.frames.filter(f => f.event === 'first' || f.event === 'second' || f.type === 'batch'))
+			.toMatchObject([{ topic: 'scan', event: 'first', data: 1 }]);
+	});
+
+	it.each([true, false])('stops dev delivery when a policy closes its own socket with batch=%s', async batch => {
+		const app = application();
+		const decisions = [];
+		app.handler.init = ({ platform }) => {
+			app.platform = platform;
+			platform.authorizeDelivery((ws, delivery) => {
+				decisions.push(delivery.event);
+				if (delivery.event === 'first') ws.end(1000);
+				return true;
+			});
+		};
+		const dev = await bootDev({ current: app.handler });
+		const peer = await client(dev.url);
+		opened.push(peer);
+		if (batch) peer.send({ type: 'hello', caps: ['batch'] });
+		await subscribed(peer, 'scan', 1);
+		const aborts = app.platform.closedWsAborts;
+		app.platform.publishBatched(['first', 'second', 'third'].map(event => ({ topic: 'scan', event, data: 1 })));
+		await until(() => peer.closeCode !== null);
+		expect(peer.closeCode).toBe(1000);
+		expect(decisions).toEqual(['first']);
+		expect(app.platform.closedWsAborts).toBe(aborts + 1);
+		expect(peer.frames.some(f => f.event || f.type === 'batch')).toBe(false);
+	});
+
 	it('delivers what a dev policy issues during a mixed-topic publishBatched after the whole call', async () => {
 		const app = nestingApplication();
 		const dev = await bootDev({ current: app.handler });

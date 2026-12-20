@@ -1,3 +1,4 @@
+import { isProxy } from 'node:util/types';
 import { hoistedBatchParts } from '../wire.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
 
@@ -1027,6 +1028,25 @@ const deferredPublicationBodies = new WeakMap();
 
 export function captureDeferredBodies(entries, serialize) {
 	deferredPublicationBodies.set(entries, entries.map(serialize));
+}
+
+export function snapshotPublicationEntries(messages) {
+	// Fix the destinations and ordinary payload slots before any serializer
+	// runs. A getter may reuse the same object for successive payloads. Read
+	// it only at serialization, then keep the value for the commit callback.
+	const entries = messages.map(message => {
+		const { topic, event } = message;
+		const slot = isProxy(message) ? undefined : Object.getOwnPropertyDescriptor(message, 'data');
+		if (slot && Object.hasOwn(slot, 'value')) return { topic, event, data: slot.value };
+		return { topic, event, get data() {
+			const data = message.data;
+			Object.defineProperty(this, 'data', { value: data });
+			return data;
+		} };
+	});
+	const bodies = deferredPublicationBodies.get(messages);
+	if (bodies) deferredPublicationBodies.set(entries, bodies);
+	return entries;
 }
 
 export function deferredBodies(entries) {

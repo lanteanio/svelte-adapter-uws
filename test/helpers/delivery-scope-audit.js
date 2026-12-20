@@ -23,7 +23,7 @@
 //   its methods read without being called.
 //
 // A deciding gate call is deliveryAuthorization.send, .publish or
-// .sendReplaceable, or a call to a function of the audited files that reaches
+// .sendReplaceable, batchDelivery.publish, or a call in the audited files that reaches
 // one, followed through local functions, imports between audited files, the
 // platform object's methods, and .call, .apply and .bind. control() and end()
 // never ask the policy, so a sequence of them is not something a policy
@@ -68,7 +68,8 @@ function isLoop(node) {
 
 function isGateCall(node, methods) {
 	return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
-		node.callee.object.type === 'Identifier' && node.callee.object.name === GATE_NAME &&
+		node.callee.object.type === 'Identifier' && (node.callee.object.name === GATE_NAME ||
+			(node.callee.object.name === 'batchDelivery' && node.callee.property.name === 'publish')) &&
 		methods.has(node.callee.property.name);
 }
 
@@ -505,15 +506,23 @@ export function auditDeliveryScopes(modules) {
 			const here = [...ancestors, node];
 			const report = (kind, at = node) => unscoped.push({ file, fn: enclosingName(here), kind, line: lineOf(source, at.start) });
 			// The gate is used only under its own name, and its methods only called.
-			if (node.type === 'Identifier' && node.name === GATE_NAME) {
+			if (node.type === 'Identifier' && (node.name === GATE_NAME || node.name === 'batchDelivery')) {
 				const parent = ancestors.at(-1);
 				const grand = ancestors.at(-2);
 				const declared = (parent?.type === 'ImportSpecifier') ||
+					(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed && node.name === 'batchDelivery') ||
+					(node.name === 'batchDelivery' && parent?.type === 'VariableDeclarator' && parent.id === node &&
+						isGateCall(parent.init, new Set(['batchDelivery']))) ||
 					(parent?.type === 'VariableDeclarator' && parent.id === node && parent.init?.type === 'CallExpression' &&
 						parent.init.callee.type === 'Identifier' && parent.init.callee.name === 'createDeliveryAuthorization');
 				const member = parent?.type === 'MemberExpression' && parent.object === node && !parent.computed;
 				const called = member && grand?.type === 'CallExpression' && grand.callee === parent;
 				if (!declared && !(member && (called || !GATE_METHODS.has(parent.property.name)))) report('alias');
+			}
+			if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+				if (isGateCall(node, DECIDING_GATE_METHODS) && node.callee.object.name === 'batchDelivery' &&
+					!insideScope(here)) report('sequence');
+				if (isGateCall(node, new Set(['batchDelivery'])) && ancestors.at(-1)?.id?.name !== 'batchDelivery') report('alias');
 			}
 			if (isLoop(node) && !insideScope(here)) {
 				let reaches = false;

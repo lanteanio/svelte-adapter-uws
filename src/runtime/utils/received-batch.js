@@ -106,6 +106,89 @@ function broadcast(events, hoist, surface) {
 		if (surface.publish(events[0].topic, frame, compress)) delivered = true;
 	}
 	surface.outcome?.(delivered);
+	return delivered;
+}
+
+// A native publish on the first topic reaches exactly the intended audience
+// if every topic has the same size and every first-topic member holds the
+// rest. A subscription made on the socket itself need not be in the index.
+function publishedLayout(surface, first, topics) {
+	const { connections, capCounts } = surface;
+	const total = connections.size;
+	if (!total) return 'empty';
+	if (!topics && !surface.authorization.armed && capCounts.count('batch') === total) {
+		const hoist = capCounts.count(BATCH_HOIST_CAP);
+		if (!hoist || hoist === total) return hoist ? 'hoist' : 'regular';
+	}
+	const count = surface.subscribers(first);
+	if (topics) {
+		for (const topic of topics) {
+			if (topic !== first && surface.subscribers(topic) !== count) return null;
+		}
+	}
+	if (!count) return 'empty';
+	const peers = surface.members?.(first) ?? connections;
+	const layout = layoutForPeers(peers, first, topics, count);
+	// A direct join can leave the index short, even with equal logical and
+	// native counts. Check the actual sockets before sharing an encoding.
+	if (layout !== undefined) return layout;
+	if (peers === connections) return null;
+	return layoutForPeers(connections, first, topics, count) ?? null;
+}
+
+function layoutForPeers(peers, first, topics, count) {
+	let layout;
+	let matched = 0;
+	for (const ws of peers) {
+		try {
+			if (!ws.isSubscribed(first)) continue;
+			if (topics) {
+				for (const topic of topics) if (topic !== first && !ws.isSubscribed(topic)) return null;
+			}
+			const caps = ws.getUserData()[WS_CAPS];
+			if (!caps?.has('batch')) return null;
+			const encoding = !topics && caps.has(BATCH_HOIST_CAP) ? 'hoist' : 'regular';
+			layout = layout && layout !== encoding ? 'mixed' : encoding;
+			matched++;
+		} catch { return null; }
+	}
+	return matched === count ? layout : undefined;
+}
+
+function otherTopics(events, first) {
+	let topics = null;
+	for (const item of events) if (item.topic !== first) (topics ??= new Set([first])).add(item.topic);
+	return topics;
+}
+
+function canShareBatch(messages, surface) {
+	const first = messages[0].topic;
+	return publishedLayout(surface, first, otherTopics(messages, first)) !== null;
+}
+
+// These entries have already been stamped, charged and recorded for replay.
+// Check memberships here, after serializers and publication hooks have run.
+function publishBatchFrames(events, surface) {
+	const first = events[0].topic;
+	const topics = otherTopics(events, first);
+	const layout = surface.publish ? publishedLayout(surface, first, topics) : 'mixed';
+	if (layout === 'empty') {
+		surface.outcome?.(false);
+		return false;
+	}
+	if (layout === null) {
+		let delivered = false;
+		for (const item of events) {
+			const result = surface.publish(item.topic, item.env, item.compress);
+			surface.outcome?.(result);
+			if (result) delivered = true;
+		}
+		return delivered;
+	}
+	if (layout !== 'mixed' && !surface.authorization.armed && !surface.individual?.()) {
+		return broadcast(events, layout === 'hoist', surface);
+	}
+	return sendToPeers(events, surface, surface.candidates(first, topics), first, topics, true);
 }
 
 function fanout(events, surface) {
@@ -140,6 +223,10 @@ function fanout(events, surface) {
 		if (hoist !== null) return broadcast(events, hoist, surface);
 	}
 
+	return sendToPeers(events, surface, peers, first, topics);
+}
+
+function sendToPeers(events, surface, peers, first, topics, published = false) {
 	// Reuse both encodings of the complete batch. A partial subscriber gets
 	// only its own ordered slice. Never retain all possible topic subsets.
 	let regular;
@@ -150,19 +237,27 @@ function fanout(events, surface) {
 		let userData;
 		try { userData = ws.getUserData(); } catch { continue; }
 		const caps = userData[WS_CAPS];
-		if (!caps?.has('batch')) {
+		let partial = false;
+		if (published && topics) {
+			try {
+				for (const topic of topics) {
+					if (!ws.isSubscribed(topic)) { partial = true; break; }
+				}
+			} catch { continue; }
+		}
+		if (!caps?.has('batch') || partial) {
 			// A policy deciding one individual frame can unsubscribe the
 			// recipient before the next one.
 			for (const item of events) {
 				try { if (!ws.isSubscribed(item.topic)) continue; } catch { break; }
 				if (surface.authorization.armed) item.cache ??= surface.authorization.cache();
-				if (surface.send(ws, userData, item.env, item.compress, item.cache) !== 2) delivered = true;
+				if (surface.send(ws, userData, item.env, item.compress, item.cache, !published) !== 2 || published) delivered = true;
 			}
 			continue;
 		}
 		let visible = events;
 		try {
-			if (topics) {
+			if (topics && !published) {
 				const subset = events.filter(item => ws.isSubscribed(item.topic));
 				if (!subset.length) continue;
 				if (subset.length < events.length) visible = subset;
@@ -197,10 +292,11 @@ function fanout(events, surface) {
 					cache = filtered.caches?.[0];
 				}
 			}
-			if (surface.send(ws, userData, frame, compress, cache) !== 2) delivered = true;
+			if (surface.send(ws, userData, frame, compress, cache, !published) !== 2 || published) delivered = true;
 		}
 	}
 	surface.outcome?.(delivered);
+	return delivered;
 }
 
 /**
@@ -208,10 +304,10 @@ function fanout(events, surface) {
  * transport and resume buffer. Even a nested call from a delivery policy
  * queues just the completed envelopes, never the caller's mutable messages.
  */
-export function createReceivedBatchDelivery(receiver, authorization) {
+export function createBatchDelivery(receiver, authorization) {
 	const surface = { ...receiver, authorization };
 	const { envelopePrefix = prefix } = surface;
-	return function deliverReceivedBatch(messages, options) {
+	function deliverReceivedBatch(messages, options) {
 		if (!Array.isArray(messages) || messages.length === 0) return;
 		const operation = authorization.begin();
 		try {
@@ -221,5 +317,10 @@ export function createReceivedBatchDelivery(receiver, authorization) {
 		} finally {
 			authorization.finish(operation);
 		}
+	}
+	return {
+		receive: deliverReceivedBatch,
+		canShare: messages => canShareBatch(messages, surface),
+		publish: events => publishBatchFrames(events, surface)
 	};
 }

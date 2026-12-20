@@ -8,16 +8,16 @@ import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
-import { captureDeferredBodies, deferredBodies, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
+import { captureDeferredBodies, deferredBodies, snapshotPublicationEntries, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc } from './runtime/utils/epoch.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
+import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, helloOkFrame, evictUnsubscribedTopicWireIds } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
@@ -640,14 +640,12 @@ export async function createTestServer(input = {}) {
 	 * The whole-batch egress decision, mirroring the production helper of the
 	 * same shape: every topic admits its own share, every tenant admits ONCE
 	 * against the pooled weight of the topics it owns here, and one refusal
-	 * refuses the whole batch. `sharedRecipients` is the count every entry
-	 * shares on the all-see-all path; null reads each topic's own count.
+	 * refuses the whole batch.
 	 *
 	 * @param {Array<{ topic: string }>} messages
-	 * @param {number | null} sharedRecipients
 	 * @returns {boolean}
 	 */
-	const admitBatchEgressT = (messages, sharedRecipients) => {
+	const admitBatchEgressT = (messages) => {
 		/** @type {Map<string, number>} */
 		const perTopic = new Map();
 		for (let i = 0; i < messages.length; i++) {
@@ -656,7 +654,7 @@ export async function createTestServer(input = {}) {
 		/** @type {Map<string, { m: number, d: number, topic: string }> | null} */
 		const perTenant = egressAccountT.tenantEnabled ? new Map() : null;
 		for (const [t, c] of perTopic) {
-			const recipients = sharedRecipients === null ? app.numSubscribers(t) : sharedRecipients;
+			const recipients = app.numSubscribers(t);
 			const deliveries = c * recipients;
 			if (!egressAccountT.admitTopic(t, c, deliveries)) return false;
 			if (perTenant === null) continue;
@@ -2143,6 +2141,22 @@ export async function createTestServer(input = {}) {
 		});
 	}
 
+	const batchDelivery = deliveryAuthorization.batchDelivery({
+		connections: wsConnections,
+		capCounts: capCountsT,
+		envelopePrefix: envelopePrefixT,
+		capture({ topic, seq, env, epoch }) {
+			if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
+		},
+		candidates() { return wsConnections; },
+		publish(topic, frame) { return publishJsonFanoutT(topic, frame); },
+		send(ws, _userData, frame, _compress, cache) {
+			return sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+		},
+		subscribers(topic) { return app.numSubscribers(topic); },
+		individual() { return chaos.scenario !== null; }
+	});
+
 	const platform = {
 		now,
 		monotonic: monotonicNow,
@@ -2284,19 +2298,7 @@ export async function createTestServer(input = {}) {
 				deliveryAuthorization.finish(operation);
 			}
 		},
-		deliverReceivedBatch: deliveryAuthorization.receivedBatch({
-			connections: wsConnections,
-			capCounts: capCountsT,
-			envelopePrefix: envelopePrefixT,
-			capture({ topic, seq, env, epoch }) {
-				if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
-			},
-			candidates() { return wsConnections; },
-			publish(topic, frame) { return publishJsonFanoutT(topic, frame); },
-			send(ws, _userData, frame, _compress, cache) {
-				return sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
-			}
-		}),
+		deliverReceivedBatch: batchDelivery.receive,
 		send(ws, topic, event, data, options) {
 			if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
@@ -3639,13 +3641,14 @@ export async function createTestServer(input = {}) {
 			messages = collapseByCoalesceKey(messages);
 			if (messages.length === 0) return;
 			const snapshots = snapshotBatchOptions(messages, 'publishBatched');
+			messages = snapshotPublicationEntries(messages);
 			if (deliveryAuthorization.deciding) {
 				const captured = messages.map((message, i) => {
 					let snap = snapshots[i];
 					if ((snap == null || (snap.seq !== false && snap.seq !== null)) && snap?.epoch == null) {
 						snap = { ...(snap || {}), epoch: readPublishEpoch(this, message.topic, topicEpochValue) };
 					}
-					return { topic: message.topic, event: message.event, data: message.data, options: snap };
+					return { topic: message.topic, event: message.event, get data() { return message.data; }, options: snap };
 				});
 				captureDeferredBodies(captured, ({ topic, event, data }) => envelopeBody(topic, event, data));
 				const deferredOpts = onCommit === undefined ? { compress: compressOptIn } : { compress: compressOptIn, onCommit };
@@ -3655,67 +3658,36 @@ export async function createTestServer(input = {}) {
 			const operation = deliveryAuthorization.begin();
 			try {
 				const firstTopic = messages[0].topic;
-				const firstEvent = messages[0].event;
 				let allSameTopic = true;
-				let allSameEvent = typeof firstEvent === 'string';
 				for (let i = 1; i < messages.length; i++) {
-					if (messages[i].topic !== firstTopic) { allSameTopic = false; allSameEvent = false; break; }
-					if (allSameEvent && messages[i].event !== firstEvent) allSameEvent = false;
+					if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
 				}
-				let allSeeAll = true;
-				let everyoneCapable = true;
-				let anyHoistPeer = false;
-				let allHoistPeers = allSameTopic;
-				let batchTopics = null;
-				if (!allSameTopic) {
-					batchTopics = new Set();
-					for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				const recipients = allSameTopic ? app.numSubscribers(firstTopic) : 0;
+				const gateArmed = egressAccountT.enabled;
+				let egressTenant = null;
+				if (gateArmed) {
+					if (allSameTopic) {
+						egressTenant = egressTenantForT(firstTopic);
+						if (!egressAccountT.admit(firstTopic, egressTenant, messages.length, messages.length * recipients)) return;
+					} else if (!admitBatchEgressT(messages)) return;
 				}
-				const connCount = wsConnections.size;
-				const hoistPeers = allSameTopic ? capCountsT.count(BATCH_HOIST_CAP) : 0;
-				const singleTopicO1 = allSameTopic
-					&& !deliveryAuthorization.armed
-					&& (connCount === 0
-						|| (capCountsT.count('batch') >= connCount
-							&& (hoistPeers === 0 || hoistPeers >= connCount)));
-				if (singleTopicO1) {
-					anyHoistPeer = connCount > 0 && hoistPeers >= connCount;
-					allHoistPeers = true;
-				} else {
-					for (const ws of wsConnections) {
-						const ud = ws.getUserData();
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || subs.size === 0) continue;
-						let touchesAny = false;
-						if (allSameTopic) {
-							touchesAny = subs.has(firstTopic);
-						} else {
-							let touchesAll = true;
-							for (const t of batchTopics) {
-								if (subs.has(t)) touchesAny = true;
-								else touchesAll = false;
-							}
-							if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-						}
-						if (!touchesAny) continue;
-						const caps = ud[WS_CAPS];
-						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-						if (allSameTopic) {
-							if (caps.has(BATCH_HOIST_CAP)) anyHoistPeer = true;
-							else allHoistPeers = false;
-						}
-					}
+				const batchBodies = deferredBodies(messages);
+				const events = new Array(messages.length);
+				for (let i = 0; i < messages.length; i++) {
+					const m = messages[i];
+					const topic = m.topic;
+					events[i] = { topic, event: m.event, compress: false, env: batchBodies ? batchBodies[i] : envelopeBody(topic, m.event, m.data), seq: null, epoch: null };
 				}
-				if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-					if (egressAccountT.enabled && !admitBatchEgressT(messages, null)) return;
-					const prepared = prepareBatchPublications(messages, envelopeBody);
+				// A mixed audience relays and commits each entry separately. Recheck
+				// local memberships after any epoch or relay callbacks.
+				if ((onPublishT || onCommit || snapshots.some(snap => snap?.onCommit)) && !batchDelivery.canShare(events)) {
 					/** @type {unknown[] | null} */
 					let commitErrors = null;
-					for (let i = 0; i < prepared.length; i++) {
-						const m = prepared[i];
+					for (let i = 0; i < messages.length; i++) {
+						const m = messages[i];
 						const snap = snapshots[i];
 						const perCommit = snap?.onCommit;
-						const per = markAdmitted(snap ? { ...snap } : {}, m.body);
+						const per = markAdmitted(snap ? { ...snap } : {}, events[i].env);
 						if (onCommit !== undefined || perCommit !== undefined) {
 							if (commitErrors === null) commitErrors = [];
 							const errs = commitErrors;
@@ -3734,22 +3706,6 @@ export async function createTestServer(input = {}) {
 					throwCommitErrors(commitErrors);
 					return;
 				}
-				const recipients = app.numSubscribers(messages[0].topic);
-				const gateArmed = egressAccountT.enabled;
-				let egressTenant = null;
-				if (gateArmed) {
-					if (allSameTopic) {
-						egressTenant = egressTenantForT(firstTopic);
-						if (!egressAccountT.admit(firstTopic, egressTenant, messages.length, messages.length * recipients)) return;
-					} else if (!admitBatchEgressT(messages, recipients)) return;
-				}
-				const batchBodies = deferredBodies(messages);
-				const events = new Array(messages.length);
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
-					const topic = m.topic;
-					events[i] = { topic, env: batchBodies ? batchBodies[i] : envelopeBody(topic, m.event, m.data), seq: null, epoch: null };
-				}
 				for (let i = 0; i < events.length; i++) {
 					const entry = events[i];
 					const seq = stampSeq(snapshots[i], topicSeqs, entry.topic);
@@ -3759,9 +3715,10 @@ export async function createTestServer(input = {}) {
 					entry.env = env;
 					entry.seq = seq;
 					entry.epoch = epoch;
+					const deliveries = allSameTopic ? recipients : app.numSubscribers(entry.topic);
 					chargeEgressT(entry.topic,
 						gateArmed ? (allSameTopic ? egressTenant : egressTenantForT(entry.topic)) : null,
-						1, recipients, chargeableBytes(env, recipients));
+						1, deliveries, chargeableBytes(env, deliveries));
 					if (resumeBuffersT.size > 0) captureResumeFrameT(entry.topic, seq, env, epoch);
 				}
 				let relayedBatch = false;
@@ -3776,61 +3733,8 @@ export async function createTestServer(input = {}) {
 						relayedBatch = true;
 					}
 				}
-				const mixedHoist = allSameTopic && anyHoistPeer && !allHoistPeers;
-				const targetSlice = events.map((entry) => entry.env);
-				const hoistedEvent = allSameEvent ? firstEvent : null;
-				if (chaos.scenario !== null || mixedHoist) {
-					let batchEnv = null;
-					let hoistedEnv = null;
-					let batchCache = null;
-					let hoistedCache = null;
-					for (const ws of wsConnections) {
-						if (isClosePending(ws)) continue;
-						let ud;
-						try { ud = ws.getUserData(); } catch { continue; }
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || subs.size === 0) continue;
-						let receives = false;
-						if (allSameTopic) {
-							receives = subs.has(firstTopic);
-						} else {
-							for (const t of batchTopics) {
-								if (subs.has(t)) { receives = true; break; }
-							}
-						}
-						if (!receives) continue;
-						const caps = ud[WS_CAPS];
-						const wantsHoist = allSameTopic && Boolean(caps && caps.has(BATCH_HOIST_CAP));
-						let frame;
-						let cache;
-						if (wantsHoist) {
-							if (hoistedEnv === null) {
-								hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent);
-								hoistedCache = hoistedEnv.map(() => deliveryAuthorization.cache());
-							}
-							frame = hoistedEnv;
-							cache = hoistedCache;
-						} else {
-							if (batchEnv === null) {
-								batchEnv = wrapBatchEnvelopes(targetSlice);
-								batchCache = batchEnv.map(() => deliveryAuthorization.cache());
-							}
-							frame = batchEnv;
-							cache = batchCache;
-						}
-						for (let i = 0; i < frame.length; i++) {
-							sendOutboundT(ws, frame[i], false, OUTBOUND_APPLICATION, cache[i]);
-						}
-					}
-				} else {
-					const fanoutTopic = firstTopic;
-					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
-						? wrapBatchEnvelopes(targetSlice, firstTopic, hoistedEvent)
-						: wrapBatchEnvelopes(targetSlice);
-					for (const payload of sharedBatchEnv) {
-						deliveryAuthorization.publish(app, wsConnections, fanoutTopic, payload, false, false);
-					}
-				}
+				batchDelivery.publish(events);
+
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
 				for (let i = 0; i < events.length; i++) {
@@ -4112,97 +4016,12 @@ export async function createTestServer(input = {}) {
 					const events = frame.events;
 					if (!Array.isArray(events) || events.length === 0) return;
 					if (typeof events[0].topic !== 'string' || typeof events[0].env !== 'string') return;
-					const firstTopic = events[0].topic;
-					let allSameTopic = true;
-					for (let i = 1; i < events.length; i++) {
-						if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
-					}
-					let allSeeAll = true;
-					let everyoneCapable = true;
-					let anyHoistPeer = false;
-					let allHoistPeers = allSameTopic;
-					let batchTopics = null;
-					if (!allSameTopic) {
-						batchTopics = new Set();
-						for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
-					}
-					for (const ws of wsConnections) {
-						let ud;
-						try { ud = ws.getUserData(); } catch { continue; }
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || subs.size === 0) continue;
-						let touchesAny = false;
-						if (allSameTopic) {
-							touchesAny = subs.has(firstTopic);
-						} else {
-							let touchesAll = true;
-							for (const t of batchTopics) {
-								if (subs.has(t)) touchesAny = true;
-								else touchesAll = false;
-							}
-							if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-						}
-						if (!touchesAny) continue;
-						const caps = ud[WS_CAPS];
-						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-						if (allSameTopic) {
-							if (caps.has(BATCH_HOIST_CAP)) anyHoistPeer = true;
-							else allHoistPeers = false;
+					if (resumeBuffersT.size > 0) {
+						for (const { topic, seq, env, epoch } of events) {
+							captureResumeFrameT(topic, seq, env, typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null);
 						}
 					}
-					const epochAt = (i) => (typeof events[i].seq === 'number' && isReplayGenerationEpoch(events[i].epoch) ? events[i].epoch : null);
-					if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-						if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env, epochAt(i));
-						for (let i = 0; i < events.length; i++) publishJsonFanoutT(events[i].topic, events[i].env);
-						return;
-					}
-					if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env, epochAt(i));
-					const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
-					const mixedHoistR = allSameTopic && anyHoistPeer && !allHoistPeers;
-					if (mixedHoistR) {
-						const targetSlice = events.map((entry) => entry.env);
-						let batchEnv = null;
-						let hoistedEnv = null;
-						let batchCache = null;
-						let hoistedCache = null;
-						for (const ws of wsConnections) {
-							if (isClosePending(ws)) continue;
-							let ud;
-							try { ud = ws.getUserData(); } catch { continue; }
-							const subs = ud[WS_SUBSCRIPTIONS];
-							if (!subs || !subs.has(fanoutTopic)) continue;
-							const caps = ud[WS_CAPS];
-							const wantsHoist = allSameTopic && Boolean(caps && caps.has(BATCH_HOIST_CAP));
-							let frame;
-							let cache;
-							if (wantsHoist) {
-								if (hoistedEnv === null) {
-									hoistedEnv = wrapBatchEnvelopes(targetSlice, firstTopic, null);
-									hoistedCache = hoistedEnv.map(() => deliveryAuthorization.cache());
-								}
-								frame = hoistedEnv;
-								cache = hoistedCache;
-							} else {
-								if (batchEnv === null) {
-									batchEnv = wrapBatchEnvelopes(targetSlice);
-									batchCache = batchEnv.map(() => deliveryAuthorization.cache());
-								}
-								frame = batchEnv;
-								cache = batchCache;
-							}
-							for (let i = 0; i < frame.length; i++) {
-								sendOutboundT(ws, frame[i], false, OUTBOUND_APPLICATION, cache[i]);
-							}
-						}
-						return;
-					}
-					const relaySlice = events.map((entry) => entry.env);
-					const sharedBatchEnv = (allSameTopic && anyHoistPeer)
-						? wrapBatchEnvelopes(relaySlice, firstTopic, null)
-						: wrapBatchEnvelopes(relaySlice);
-					for (const payload of sharedBatchEnv) {
-						deliveryAuthorization.publish(app, wsConnections, fanoutTopic, payload, false, false);
-					}
+					batchDelivery.publish(events);
 					return;
 				}
 				if (frame.kind === 'coalesced') {
