@@ -7,7 +7,7 @@ before HTTP, authentication, admin or WebSocket dispatch. Their raw header lists
 preserve the evidence needed to enforce that rule.
 
 A transport exposing only normalized Fetch `Headers` declares identity-header
-provenance as `normalized-values`. For Bun 1.3.14, this applies to `Origin`,
+provenance as `normalized-values`. For Bun, this applies to `Origin`,
 `Content-Type`, `Authorization` and `Proxy-Authorization`. Repeated lines become
 a comma-joined value, and `Headers.count` counts the merged fields. A single
 Digest credential with quoted parameters can have exactly the same public
@@ -30,8 +30,9 @@ requires rejection of every repeated identity line needs an ingress that can
 inspect and reject raw repetitions, or a runtime API that preserves them.
 Transports with raw header evidence continue to reject repetitions.
 
-The raw TCP cases in `test/bun-header-provenance.test.js` pin the distinction,
-including legal single-line Digest controls. Bun's public
+The `svelte-adapter-bunserve` suite checks this distinction on its built server
+in `test/live/identity-headers-check.mjs`, including single-line Digest controls
+and repeated lines on HTTP, authentication, admin and upgrade routes. Bun's public
 [Headers reference](https://bun.sh/reference/globals/Headers) and
 [BunRequest reference](https://bun.sh/reference/bun/BunRequest) describe the
 normalized interface; `getAll` is restricted to Set-Cookie and cannot supply
