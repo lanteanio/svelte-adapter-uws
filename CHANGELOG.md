@@ -166,19 +166,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 6341 |
-  | connect | 12415 | 13815 |
-  | connectCore | 7187 | 8047 |
-  | on | 11045 | 12192 |
-  | crud | 11700 | 12788 |
-  | namespace connect + status | 12617 | 13981 |
-  | full client | 14806 | 16202 |
-  | presence/client | 12009 | 13150 |
-  | replay/client | 11831 | 12960 |
-  | crdt/client | 6685 | 7177 |
-  | crdt/channel | 36845 | 38817 |
-  | cursor/client (eager) | 18962 | 21552 |
-  | smooth/client | 24761 | 30949 |
+  | status | 5800 | 6358 |
+  | connect | 12415 | 13846 |
+  | connectCore | 7187 | 8063 |
+  | on | 11045 | 12178 |
+  | crud | 11700 | 12824 |
+  | namespace connect + status | 12617 | 14017 |
+  | full client | 14806 | 16278 |
+  | presence/client | 12009 | 13205 |
+  | replay/client | 11831 | 12987 |
+  | crdt/client | 6685 | 7172 |
+  | crdt/channel | 36845 | 38830 |
+  | cursor/client (eager) | 18962 | 21628 |
+  | smooth/client | 24761 | 31062 |
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.
