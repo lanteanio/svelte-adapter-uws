@@ -1538,7 +1538,7 @@ channel.onEvent((e) => {
 channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on ack
 ```
 
-The default `mode: "push"` schedules frames for `onFrame`. With that consumer attached, `sample()` reads the latest state and the last rendered coordinates, for example for a minimap or a hit test. Before the first paint it uses the current state coordinates. Sampling ignores `monoNow` and reports changes since the previous sample without flushing commands or advancing playback. Treat the map and its values as read-only.
+The default `mode: "push"` schedules frames for `onFrame`. With that consumer attached, `sample()` reads the latest state and the last rendered coordinates, for example for a minimap or a hit test. Before the first paint it uses the current state coordinates. Sampling ignores `monoNow` and reports changes since the previous sample without flushing commands or advancing playback. `sample()`, `stats()` and `shoot()` only read the server clock estimate, so calling them before or between paints leaves the drawn motion unchanged. Treat the map and its values as read-only.
 
 For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
 
@@ -1556,7 +1556,7 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
 
-**Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place.
+**Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
 
 **Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application can supply a safe absolute movement ceiling. Use a numeric world-units-per-second ceiling to add that limit, or `0` for pure interpolation.
 

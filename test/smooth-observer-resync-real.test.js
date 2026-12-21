@@ -557,36 +557,30 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 	});
 
 	describe('interrupted fresh resync roster clearing', () => {
-		it('keeps resync fresh across hide/show before reply, clears removed entities, and restores soft resume afterward', async () => {
+		/** A pull-mode channel whose sync replies the test sends by hand. */
+		async function openRosterChannel(topicName) {
 			const heldSyncs = [];
-			setupEchoServer((socket, msg) => {
-				heldSyncs.push({ socket, msg });
-			});
-
+			setupEchoServer((socket, msg) => heldSyncs.push({ socket, msg }));
 			connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, reconnectInterval: 10 });
 			await client.ready();
-
-			const transport = makeSocketTransport('resync-vis');
-			const ch = createSmoothChannel({
-				apply: applyMove,
-				initial: { x: 0, y: 0 },
-				transport,
-				mode: 'pull'
-			});
+			const transport = makeSocketTransport(topicName);
+			const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport, mode: 'pull' });
 			channels.push(ch);
-
-			const replyStates = (entry, states) => sendSyncReply(entry, {
-				topic: entry.msg.topic,
-				t: 50_000 + (mono - 10_000),
-				you: 'me',
-				ack: 0,
-				states
-			});
-			const remoteKeys = () => {
-				const keys = [];
-				ch.sample((key) => keys.push(key));
-				return keys;
+			return {
+				heldSyncs, transport, ch,
+				replyStates: (entry, states) => sendSyncReply(entry, {
+					topic: entry.msg.topic, t: 50_000 + (mono - 10_000), you: 'me', ack: 0, states
+				}),
+				remoteKeys: () => {
+					const keys = [];
+					ch.sample((key) => keys.push(key));
+					return keys;
+				}
 			};
+		}
+
+		it('keeps resync fresh across hide/show before reply, clears removed entities, and restores soft resume afterward', async () => {
+			const { heldSyncs, transport, ch, replyStates, remoteKeys } = await openRosterChannel('resync-vis');
 
 			// Initial fresh sync establishes 'removed' and 'kept'.
 			await waitFor(() => heldSyncs.length === 1);
@@ -638,35 +632,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 		});
 
 		it('stays fresh across double hide/show before the fresh reply arrives', async () => {
-			const heldSyncs = [];
-			setupEchoServer((socket, msg) => {
-				heldSyncs.push({ socket, msg });
-			});
-
-			connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, reconnectInterval: 10 });
-			await client.ready();
-
-			const transport = makeSocketTransport('resync-double');
-			const ch = createSmoothChannel({
-				apply: applyMove,
-				initial: { x: 0, y: 0 },
-				transport,
-				mode: 'pull'
-			});
-			channels.push(ch);
-
-			const replyStates = (entry, states) => sendSyncReply(entry, {
-				topic: entry.msg.topic,
-				t: 50_000,
-				you: 'me',
-				ack: 0,
-				states
-			});
-			const remoteKeys = () => {
-				const keys = [];
-				ch.sample((key) => keys.push(key));
-				return keys;
-			};
+			const { heldSyncs, transport, ch, replyStates, remoteKeys } = await openRosterChannel('resync-double');
 
 			await waitFor(() => heldSyncs.length === 1);
 			replyStates(heldSyncs[0], [
@@ -691,35 +657,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 		});
 
 		it('stays fresh across a socket reconnect or failed fresh reply followed by hide/show', async () => {
-			const heldSyncs = [];
-			setupEchoServer((socket, msg) => {
-				heldSyncs.push({ socket, msg });
-			});
-
-			connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, reconnectInterval: 10 });
-			await client.ready();
-
-			const transport = makeSocketTransport('resync-reconn');
-			const ch = createSmoothChannel({
-				apply: applyMove,
-				initial: { x: 0, y: 0 },
-				transport,
-				mode: 'pull'
-			});
-			channels.push(ch);
-
-			const replyStates = (entry, states) => sendSyncReply(entry, {
-				topic: entry.msg.topic,
-				t: 50_000,
-				you: 'me',
-				ack: 0,
-				states
-			});
-			const remoteKeys = () => {
-				const keys = [];
-				ch.sample((key) => keys.push(key));
-				return keys;
-			};
+			const { heldSyncs, transport, ch, replyStates, remoteKeys } = await openRosterChannel('resync-reconn');
 
 			await waitFor(() => heldSyncs.length === 1);
 			replyStates(heldSyncs[0], [
@@ -757,35 +695,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 		});
 
 		it('ignores a stale soft reply when explicit fresh resync is requested while soft is in flight or while hidden', async () => {
-			const heldSyncs = [];
-			setupEchoServer((socket, msg) => {
-				heldSyncs.push({ socket, msg });
-			});
-
-			connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, reconnectInterval: 10 });
-			await client.ready();
-
-			const transport = makeSocketTransport('resync-stale-soft');
-			const ch = createSmoothChannel({
-				apply: applyMove,
-				initial: { x: 0, y: 0 },
-				transport,
-				mode: 'pull'
-			});
-			channels.push(ch);
-
-			const replyStates = (entry, states) => sendSyncReply(entry, {
-				topic: entry.msg.topic,
-				t: 50_000,
-				you: 'me',
-				ack: 0,
-				states
-			});
-			const remoteKeys = () => {
-				const keys = [];
-				ch.sample((key) => keys.push(key));
-				return keys;
-			};
+			const { heldSyncs, transport, ch, replyStates, remoteKeys } = await openRosterChannel('resync-stale-soft');
 
 			// Establish initial roster with 'ghost'.
 			await waitFor(() => heldSyncs.length === 1);
