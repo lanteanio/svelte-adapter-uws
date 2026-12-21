@@ -635,6 +635,9 @@ describe('client-connection + smooth/client demand-driven clock sync wiring', ()
 
 		// Smooth channel's clock is now seeded from the 0x05 pong.
 		expect(ch.stats().clockSynced).toBe(true);
+		// stats() applies nothing. The first now() or painted frame does.
+		expect(ch.clockOffset).toBeNull();
+		expect(Math.abs(ch.now() - serverStamp)).toBeLessThan(2500);
 		expect(ch.clockOffset).not.toBeNull();
 
 		ch.destroy();

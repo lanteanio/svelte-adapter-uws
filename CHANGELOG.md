@@ -444,6 +444,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short-timestamp cell decoding before the first paint no longer initializes
   or advances the server-clock estimator, so passive observers leave first
   paint and subsequent interpolation identical to an unobserved channel.
+  `clockOffset` stays `null` until a painted frame or `now()` applies one.
 - An explicit Smooth `resync()` interrupted by page hide/show or requested
   while a soft refocus sync is in flight now stays on the fresh rebuild path
   and drops removed entities once the fresh catalog arrives, instead of

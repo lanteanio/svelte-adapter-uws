@@ -355,7 +355,8 @@ export interface SmoothChannel<State = any, Command = any> {
 	readonly stalled: boolean;
 	/** The applied interpolation delay (ms) - diagnostics. */
 	readonly delay: number;
-	/** The applied clock offset (ms), or null - diagnostics. */
+	/** The applied clock offset (ms), or null until a painted frame or `now()`
+	 * applies one - diagnostics. */
 	readonly clockOffset: number | null;
 	/** The resolved wire topic, or null before the first sync reply. */
 	readonly topic: string | null;
