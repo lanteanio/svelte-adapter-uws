@@ -88,7 +88,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 	it('names the choices once when several workers refuse a client', async () => {
 		const { refused } = await run('upgradegrant', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' }, Array(6).fill(BATCH));
 		expect(refused).toHaveLength(1);
-		for (const choice of ['platform.subscribe(ws, topic)', 'in subscribe', 'websocket.authorizeWireSubscribe to false']) {
+		for (const choice of ['platform.subscribe(ws, topic)', 'in subscribe', 'authorizeWireSubscribe to false', 'uws()']) {
 			expect(refused[0]).toContain(choice);
 		}
 		expect(refused[0]).not.toContain('user:2');
