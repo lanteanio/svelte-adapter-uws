@@ -77,3 +77,20 @@ A plain WebSocket client needs no handshake and no revision. A custom server
 for the bundled client either sends no `welcome` or names its `wireRevision`
 there. That includes hand-written servers in tests. See
 [connection setup](../PROTOCOL.md#2-connection-lifecycle).
+
+If your own client or server sends binary game frames (`game:1` to the server,
+`game.fanout:1` to the client), both ends check them strictly:
+
+- The schema version is `1`. Bit 7 of that byte may be set only on a `0x03`
+  frame that omits its sequence number after negotiation, never on `0x04`.
+- The payload is one value, `[event, data]` or `[event, data, id]`, with no
+  bytes after it.
+- A fan-out frame with a sequence number uses `0x04` and carries `seq` and
+  `epoch`. `0x03` is only for fan-out without one.
+
+A frame that breaks one of these rules is dropped without an answer. The
+exception is a payload sent to the server that decodes to something other than
+such a tuple. The server answers it with `game-denied`: `INVALID` if the client
+may publish, `FORBIDDEN` if it may not. See
+[game frames to the server](../PROTOCOL.md#66-client-driven-relay-binary-twin-the-game-lane)
+and [game fan-out](../PROTOCOL.md#67-server-driven-relay-binary-twin-the-game-lane-fan-out).

@@ -111,6 +111,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names that reach the parser stay distinct from unpadded names even on
   SvelteKit 2 apps using `cookie` 0.6.x (override `cookie` to `^0.7.2` for the
   same behavior on SvelteKit 2 HTTP routes).
+- Binary game frames are checked strictly. `game:1` and `game.fanout:1` accept
+  only schema version 1 and a single `[event, data]` or `[event, data, id]`
+  value with nothing after it, and a fan-out frame with a sequence number must
+  use `0x04`. Other frames from custom peers written for an earlier 0.6
+  prerelease are dropped, or answered with `game-denied` when the payload
+  sent to the server decodes to something else. See
+  [wire compatibility](./docs/wire-compatibility.md#custom-clients-and-servers).
 - The Smooth decoder checks the minimum size of an update batch with integer
   arithmetic, even when the frame has an odd number of bytes left. General
   batches build dense result arrays as they decode.
