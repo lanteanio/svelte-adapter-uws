@@ -145,7 +145,11 @@ it('round trips seeded Smooth, cell and cursor sequences with JSON semantics', (
 					smooth(event, { updates }, fits ? { event, data: { updates: rows }, t } : null);
 					const entries = rows.map(row => row.remove
 						? { event: 'remove', key: row.key } : { event: 'update', ...row });
-					cell(event, { updates, t }, { event: 'cell-batch', data: { entries }, t });
+					const expected = { event: 'cell-batch', data: { entries }, t };
+					cell(event, { updates, t }, expected);
+					const inputEntries = updates.map(row => row.remove
+						? { key: row.key, remove: true } : { key: row.key, data: row.data });
+					cell(event, { entries: inputEntries, t }, expected);
 					cursor('bulk', points, fits ? { event: 'bulk', data: positions, t } : null);
 					// Retry a group that cannot fit in the dictionary one entry at a time.
 					if (!fits) {
