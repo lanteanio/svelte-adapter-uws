@@ -54,6 +54,7 @@ import { captureTransportSend, deliveryAuthorization } from './handler/delivery-
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { guardSocketTopics } from './utils/subscription-topics.js';
+import { guardSocketReceiver } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
@@ -2688,6 +2689,7 @@ if (WS_ENABLED) {
 			let userData;
 			let openContext;
 			try {
+				guardSocketReceiver(ws);
 				captureTransportSend(ws);
 				guardCloseFrames(ws, closeGuardConfig);
 				guardSocketTopics(ws);

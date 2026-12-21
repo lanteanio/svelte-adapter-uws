@@ -228,6 +228,14 @@ export function message(ws, ctx) {
 		}
 		return;
 	}
+	if (msg.type === 'detached-probe') {
+		// Methods that do not refuse a call without their socket.
+		const accepted = msg.names.filter((name) => typeof ws[name] === 'function' && [undefined, 1, {}, Object.create(ws), new Proxy(ws, {})].some((receiver) => {
+			try { ws[name].call(receiver); return true; } catch (err) { return !(err instanceof TypeError); }
+		}));
+		platform.send(ws, 'probe', 'detached', { accepted });
+		return;
+	}
 	if (msg.type === 'drop-probe') {
 		ws.close();
 		return;

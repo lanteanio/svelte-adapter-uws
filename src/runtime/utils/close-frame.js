@@ -1,4 +1,5 @@
 import { isUtf8 } from 'node:buffer';
+import { withoutSocket } from './socket-receiver.js';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
 import { createFixedDelayQueue } from './timing-wheel.js';
@@ -322,6 +323,7 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
  * @param {unknown} [reason]
  */
 function guardedEnd(code, reason) {
+	if (this == null || !Object.hasOwn(this, 'end')) throw withoutSocket('end');
 	const proto = Object.getPrototypeOf(this);
 	const nativeEnd = proto !== null ? proto.end : undefined;
 	if (typeof nativeEnd !== 'function') {

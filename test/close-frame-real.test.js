@@ -25,7 +25,7 @@ afterEach(async () => {
 
 /**
  * The same probe the built fixture's message hook carries
- * (test/fixture/src/hooks.ws.js, `end-probe` / `drop-probe`).
+ * (test/fixture/src/hooks.ws.js, `end-probe` / `detached-probe` / `drop-probe`).
  */
 const probeHandler = {
 	message(ws, { data, platform }) {
@@ -37,6 +37,14 @@ const probeHandler = {
 			} catch (err) {
 				platform.send(ws, 'probe', 'end-refused', { name: err?.name, message: err?.message });
 			}
+			return;
+		}
+		if (msg.type === 'detached-probe') {
+			// Methods that do not refuse a call without their socket.
+			const accepted = msg.names.filter((name) => typeof ws[name] === 'function' && [undefined, 1, {}, Object.create(ws), new Proxy(ws, {})].some((receiver) => {
+				try { ws[name].call(receiver); return true; } catch (err) { return !(err instanceof TypeError); }
+			}));
+			platform.send(ws, 'probe', 'detached', { accepted });
 			return;
 		}
 		if (msg.type === 'drop-probe') ws.close();
@@ -141,6 +149,16 @@ const SURFACES = [
 describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 	let url;
 	beforeEach(async () => { url = await boot(); }, REAL_BOOT_BUDGET_MS);
+
+	// uWS aborts the process on such a call.
+	it('refuses every socket method that is called without its socket', async () => {
+		const c = await client(url);
+		const names = ['send', 'close', 'end', 'cork', 'publish', 'subscribe', 'unsubscribe', 'isSubscribed', 'getTopics',
+			'getUserData', 'getBufferedAmount', 'getRemoteAddress', 'getRemoteAddressAsText', 'ping'];
+		c.ws.send(JSON.stringify({ type: 'detached-probe', names }));
+		await expect.poll(() => c.state.frames.filter((frame) => frame.includes('"detached"')).map((frame) => JSON.parse(frame).data))
+			.toEqual([{ accepted: [] }]);
+	});
 
 	it('sends a short reason with its code unchanged', async () => {
 		const { closed, error } = await closeWith(url, { code: 4401, reason: 'Unauthorized' });

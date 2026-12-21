@@ -5,6 +5,7 @@ import { responseConnectionHeaders, responseContentLength, isResponseHopHeader }
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
+import { guardDevSocketReceiver } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
@@ -1046,7 +1047,7 @@ export default function uws(options = {}) {
 	 */
 	function wrapWebSocket(rawWs, userData) {
 		const topics = subscriptions.get(rawWs) || new Set();
-		return {
+		return guardDevSocketReceiver({
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
 				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
@@ -1126,7 +1127,7 @@ export default function uws(options = {}) {
 				return new TextEncoder().encode(rawWs._socket?.remoteAddress || '127.0.0.1').buffer;
 			},
 			cork(fn) { fn(); }
-		};
+		});
 	}
 
 	/**

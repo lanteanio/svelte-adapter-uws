@@ -74,6 +74,7 @@ const MODULE_GRAPH = [
 	'runtime/utils/close-frame.js',
 	'runtime/utils/timing-wheel.js',
 	'runtime/utils/revocation-reason.js',
+	'runtime/utils/socket-receiver.js',
 	'runtime/utils/subscribe-policy.js',
 	'runtime/utils/subscription-topics.js',
 	'runtime/utils/topic.js'

@@ -454,6 +454,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while a soft refocus sync is in flight now stays on the fresh rebuild path
   and drops removed entities once the fresh catalog arrives, instead of
   downgrading to an in-place soft sync.
+- Calling a socket method without its socket, such as
+  `const { send } = ws; send('x')`, throws a `TypeError` on every server. In
+  production it used to abort the whole process, and `vite dev` accepted it.
 - `ratelimit.ban()` on a key the limiter has not seen, or has forgotten, no
   longer blocks it beyond the ban until a full `interval` has passed. A window
   that is still running keeps its points and refill time.
