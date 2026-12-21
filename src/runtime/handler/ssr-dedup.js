@@ -25,7 +25,7 @@ const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACC
  * `delta-seconds` value on every `s-maxage` directive and decline sharing when
  * any `s-maxage` occurrence is zero, missing, quoted, or invalid.
  */
-export const SSR_SHARING_CONTRACT = Object.freeze({
+export const SSR_SHARING_CONTRACT = /* @__PURE__ */ Object.freeze({
 	version: 2,
 	sMaxAgeZeroDeclines: true
 });
