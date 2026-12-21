@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import { hasUWS } from './helpers/real-runtime.js';
 import { parseCookies, serializeCookie, createCookies, joinCookieLines } from '../src/runtime/cookies.js';
 import { contentDispositionValue } from '../src/runtime/utils/static-headers.js';
@@ -1577,7 +1578,7 @@ describe('createCookies', () => {
 /**
  * Build a fake uWS HttpResponse that records every method call in order.
  * Tracks whether a call happens inside a cork callback so tests can assert
- * that every write and onWritable registration is corked.
+ * that every write is corked.
  */
 function makeFakeRes({ writeReturns = [true], onWritableAction = 'never' } = {}) {
 	const calls = [];
@@ -1663,15 +1664,13 @@ describe('writeChunkWithBackpressure', () => {
 		expect(calls.some((c) => c.name === 'onWritable')).toBe(false);
 	});
 
-	it('registers onWritable inside cork when backpressure builds', () => {
+	it('registers onWritable when backpressure builds', () => {
 		const { res, calls } = makeFakeRes({ writeReturns: [false] });
 		const result = writeChunkWithBackpressure(res, 'chunk');
 		expect(result).not.toBe(true);
 		expect(result).toBeInstanceOf(Promise);
 		const names = calls.map((c) => c.name);
-		expect(names).toEqual(['cork:enter', 'write', 'onWritable', 'cork:exit']);
-		const writable = calls.find((c) => c.name === 'onWritable');
-		expect(writable.corked).toBe(true);
+		expect(names).toEqual(['cork:enter', 'write', 'cork:exit', 'onWritable']);
 		res.trigger();
 	});
 
@@ -1739,6 +1738,49 @@ describe('writeChunkWithBackpressure', () => {
 		};
 		writeChunkWithBackpressure(res, 'chunk', 1000);
 		expect(cbReturn).toBe(true);
+	});
+
+	it.each([
+		[200000, 5000], [200000, 7000], [200000, 100000],
+		// Full after the large part, after its line end and in the middle of it, then after the first byte held back.
+		[295904, 5000], [295905, 5000], [295906, 5000], [200000, 95906], [200000, 95908]
+	])('has sent all of a large chunk when it resolves, with a socket that takes %i bytes, then %i per event', async (first, room) => {
+		const chunk = randomBytes(300000);
+		const written = [];
+		let free = first;
+		let left = 0; // in the buffer of uWS
+		let event;
+		const flush = () => {
+			const bytes = Math.min(left, free);
+			left -= bytes;
+			free -= bytes;
+			return left === 0;
+		};
+		const res = {
+			cork(fn) { fn(); flush(); },
+			write(bytes) {
+				const empty = flush();
+				written.push(Buffer.from(bytes));
+				left += bytes.length;
+				// A small write behind an empty buffer waits for the end of the cork.
+				const ok = empty && (bytes.length < 16384 || flush());
+				left += 2; // the line end of a chunk, which does not count for the result
+				return ok;
+			},
+			onWritable(fn) { event = fn; }
+		};
+		const bytes = Buffer.from(chunk);
+		let drained = null;
+		writeChunkWithBackpressure(res, bytes).then((value) => { drained = value; });
+		bytes.fill(0);
+		for (let i = 0; i < 1000 && drained === null; i++) {
+			free = room;
+			event(0);
+			await Promise.resolve();
+		}
+		expect(drained).toBe(true);
+		expect(left).toBe(0);
+		expect(Buffer.concat(written).equals(chunk)).toBe(true);
 	});
 });
 

@@ -1918,10 +1918,9 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		}
 
 		// Streaming response. Headers and the first two chunks in hand share one
-		// cork so a pending chunk cannot hold them. Later chunks are each
-		// written inside their own cork via writeChunkWithBackpressure, which
-		// also captures the drain signal from res.write() without tripping the
-		// uWS "writes must be made from within a corked callback" warning.
+		// cork so a pending chunk cannot hold them. Each later write has its own, which
+		// also avoids the uWS "writes must be made from within a corked callback"
+		// warning.
 		if (state.aborted) return;
 		streaming = true;
 		state.body?.streamStarts();
@@ -1935,46 +1934,26 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			ready[sent++] = null;
 			return bytes;
 		};
+		const write = (/** @type {Uint8Array} */ bytes, corked = false) => framed !== null
+			? framed.push(bytes, corked)
+			: writeChunkWithBackpressure(res, bytes, WRITABLE_LIMIT_MS, state);
 
 		// A declared length frames the stream instead of chunked coding, so a
 		// download reports its size and progress (see FramedBody). The first
 		// chunk goes out in the head's cork either way.
 		/** @type {true | false | Promise<boolean>} */
-		let opened = true;
+		let result = true;
 		res.cork(() => {
 			const declared = framedLength(response.status, writeHeaders(res, response));
-			if (declared !== null) {
-				framed = new FramedBody(res, declared, state, target, requestId);
-				opened = framed.push(firstBytes, true);
-				if (opened === true && !state.aborted && sent < ready.length) {
-					opened = framed.push(/** @type {Uint8Array} */ (inHand()), true);
-				}
-				return;
-			}
-			res.write(firstBytes);
-			if (!state.aborted && sent < ready.length) res.write(/** @type {Uint8Array} */ (inHand()));
+			if (declared !== null) framed = new FramedBody(res, declared, state, target, requestId);
+			result = write(firstBytes, true);
+			const next = result === true && !state.aborted ? inHand() : null;
+			if (next !== null) result = write(next, true);
 		});
 		if (state.aborted) return;
-		if (framed !== null) {
-			let result = opened;
-			for (;;) {
-				if (result === false) break;
-				if (result !== true && (!(await result) || state.aborted)) break;
-				let bytes = inHand();
-				if (bytes === null) {
-					const next = pending || reader.read();
-					pending = null;
-					const { done, value } = await next;
-					if (done) { streamDone = true; break; }
-					if (state.aborted) break;
-					bytes = responseChunkBytes(value);
-				}
-				result = framed.push(bytes);
-			}
-			return;
-		}
-
 		for (;;) {
+			if (result === false) break;
+			if (result !== true && (!(await result) || state.aborted)) break;
 			let bytes = inHand();
 			if (bytes === null) {
 				const next = pending || reader.read();
@@ -1984,13 +1963,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				if (state.aborted) break;
 				bytes = responseChunkBytes(value);
 			}
-
-			const result = writeChunkWithBackpressure(res, bytes, WRITABLE_LIMIT_MS, state);
-			if (result !== true) {
-				const drained = await result;
-				if (!drained) break;
-				if (state.aborted) break;
-			}
+			result = write(bytes);
 		}
 	} finally {
 		/** @type {unknown} */

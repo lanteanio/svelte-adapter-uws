@@ -2,56 +2,88 @@ import { setTimer, clearTimer } from '../runtime.js';
 import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
 import { WRITABLE_LIMIT_MS, onWritable, stopWaiting } from './writable-wait.js';
 
+// uWS keeps what the socket does not take of a chunk in a buffer of its own. It
+// closes the connection when that rests for 10 seconds after end() or while the
+// source pauses, and it does not say when the buffer is empty. But a write
+// succeeds only once everything before it is out. So the last bytes of a large
+// chunk are held back: each writable event writes one of them until that
+// succeeds, and the very last one goes alone, to tell about the others. An event
+// stands for a third of the socket's buffer, so they last for a chunk of 40 MB
+// on the smallest one.
+const LARGE_CHUNK = 64 * 1024;
+const HELD_BACK = 4096;
+
 /**
  * Write a chunk to a uWS HttpResponse inside a cork and, if backpressure
  * builds, return a Promise that resolves when the socket drains or the
- * timeout elapses. Returns `true` synchronously when no drain is needed.
- *
- * All uWS response mutations (write + onWritable registration) happen
- * inside the cork callback, which uWS invokes synchronously, so the
- * boolean return value of `res.write()` is captured correctly.
+ * timeout elapses. Returns `true` synchronously when no drain is needed. The
+ * chunk is not read again after the call.
  *
  * @param {{ cork: (fn: () => void) => void, write: (value: any) => boolean, onWritable: (fn: () => boolean) => void }} res
  * @param {any} value
- * @param {number} [timeoutMs]
+ * @param {number} [timeoutMs] without a writable event
  * @param {{ aborted?: boolean, cancelResponse?: (() => void) | null }} [state]
  * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout or cancellation.
  */
 export function writeChunkWithBackpressure(res, value, timeoutMs = WRITABLE_LIMIT_MS, state) {
+	/** @type {Uint8Array | null} */
+	let held = null;
+	if (value.byteLength > LARGE_CHUNK) {
+		held = value.subarray(-HELD_BACK);
+		value = value.subarray(0, -HELD_BACK);
+	}
+	const write = (/** @type {any} */ bytes) => {
+		let ok = false;
+		if (!state?.aborted) res.cork(() => { ok = res.write(bytes); });
+		return ok;
+	};
+	const writeHeld = () => {
+		const bytes = /** @type {Uint8Array} */ (held);
+		held = bytes.subarray(-1);
+		if (!write(bytes.subarray(0, -1))) return false;
+		held = null;
+		return write(bytes.subarray(-1));
+	};
+	if (write(value) && (held === null || writeHeld())) return true;
 	if (state?.aborted) return Promise.resolve(false);
-	let ok = false;
-	/** @type {Promise<boolean> | null} */
-	let drainPromise = null;
-	res.cork(() => {
-		if (state?.aborted) return;
-		ok = res.write(value);
-		if (!ok) {
-			if (state?.aborted) return;
-			drainPromise = new Promise((resolve) => {
-				const previousCancel = state?.cancelResponse;
-				let settled = false;
-				const finish = (drained) => {
-					if (settled) return;
-					settled = true;
-					clearTimer(timer);
-					stopWaiting(res);
-					if (state?.cancelResponse === cancel) state.cancelResponse = previousCancel;
-					resolve(drained);
-				};
-				const cancel = () => {
-					try { previousCancel?.(); } finally { finish(false); }
-				};
-				const timer = setTimer(() => finish(false), timeoutMs);
-				if (state) state.cancelResponse = cancel;
-				onWritable(res, () => {
-					finish(true);
-					return true;
-				});
-			});
-		}
+	// The producer may reuse its buffer from here on.
+	if (held !== null) held = new Uint8Array(held);
+	return new Promise((resolve) => {
+		const previousCancel = state?.cancelResponse;
+		let settled = false;
+		const finish = (drained) => {
+			if (settled) return;
+			settled = true;
+			clearTimer(timer);
+			stopWaiting(res);
+			if (state?.cancelResponse === cancel) state.cancelResponse = previousCancel;
+			resolve(drained);
+		};
+		const cancel = () => {
+			try { previousCancel?.(); } finally { finish(false); }
+		};
+		const expire = () => finish(false);
+		let timer = setTimer(expire, timeoutMs);
+		if (state) state.cancelResponse = cancel;
+		onWritable(res, () => {
+			let drained = true;
+			if (held !== null) {
+				drained = write(held.subarray(0, 1));
+				held = held.byteLength > 1 ? held.subarray(1) : null;
+				if (drained && held !== null) drained = writeHeld();
+			} else {
+				// uWS does not send its own buffer once a callback is set. An
+				// empty cork does.
+				res.cork(() => {});
+			}
+			if (drained) finish(true);
+			else if (!settled) {
+				clearTimer(timer);
+				timer = setTimer(expire, timeoutMs);
+			}
+			return drained;
+		});
 	});
-	if (state?.aborted && drainPromise === null) return Promise.resolve(false);
-	return ok ? true : /** @type {Promise<boolean>} */ (drainPromise);
 }
 
 /**

@@ -73,7 +73,7 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 	});
 
-	it('get the whole answer after a pause on every lane', async () => {
+	it.concurrent('get the whole answer after a pause on every lane', async () => {
 		const lanes = [
 			['/large-static/memory', 4 * MB, {}, sha(files.memory)],
 			['/large-static/disk', 21 * MB, {}, sha(files.disk)],
@@ -86,6 +86,46 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 			const answer = await get(target, pause, headers);
 			expect({ target, ...answer }).toEqual({ target, complete: true, length, hash: hash ?? expect.any(String) });
 		})));
+	}, 60000);
+
+	it.concurrent('get large chunks of a stream whole, whoever pauses', async () => {
+		const size = 16 * MB;
+		const stream = '/declared-stream?te=1&size=' + size;
+		await Promise.all(servers.flatMap(({ get }) => [
+			// The rest of the last chunk is still on its way when the source ends.
+			async () => {
+				let paused = false;
+				const answer = await get(stream + '&chunks=2', (res) => {
+					pause(res);
+					res.on('data', () => { if (!paused && res.received > 3 * MB) { paused = true; pause(res); } });
+				});
+				expect(answer).toMatchObject({ complete: true, length: 2 * size });
+			},
+			// The source pauses before its last chunk, after one or two large ones.
+			...[2, 3].map((chunks) => async () => {
+				let before = 0;
+				const answer = await get(`${stream}&chunks=${chunks}&wait=${PAUSE_MS}`, (res) => {
+					setTimeout(() => { before = res.received; }, PAUSE_MS - 2000);
+				});
+				expect(before).toBe((chunks - 1) * size);
+				expect(answer).toMatchObject({ complete: true, length: chunks * size });
+			}),
+			// The source pauses right after a chunk that did not fit.
+			async () => {
+				let before = 0;
+				const answer = await get('/declared-stream?te=1&chunks=1000&held=5000', (res) => {
+					pause(res, 2000);
+					setTimeout(() => { before = res.received; }, 5000);
+				});
+				expect(before).toBeGreaterThan(MB);
+				expect(answer).toMatchObject({ complete: true, length: before });
+			},
+			// The source writes its next chunk into the same buffer.
+			async () => {
+				const answer = await get(stream + '&chunks=2&reuse=1', (res) => pause(res, 500));
+				expect(answer.hash).toBe(sha(Buffer.concat([Buffer.alloc(size, 0), Buffer.alloc(size, 1)])));
+			}
+		].map((run) => run())));
 	}, 60000);
 
 	it('are closed when they read nothing, and may leave at any time', async () => {

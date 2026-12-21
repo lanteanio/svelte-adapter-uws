@@ -8,7 +8,9 @@
 // leader of a public target buffers whole). `?public=1` marks it public. `?te=1` adds a Transfer-Encoding beside the
 // length. `?detach=1` transfers each chunk's buffer away 100 ms after it was
 // enqueued, the way a producer that recycles buffers would. `?detach=tail`
-// transfers the last chunk at EOF. Any path under
+// transfers the last chunk at EOF. `?wait=N` waits N ms before the last chunk.
+// `?reuse=1` hands over one buffer for every chunk. `?held=N` ends the body N ms
+// after the first chunk the client held up. Any path under
 // /declared-stream serves the same body, so a case can use a route path of its
 // own.
 export function GET({ url }) {
@@ -16,9 +18,11 @@ export function GET({ url }) {
 	const chunks = Number(url.searchParams.get('chunks') ?? 3);
 	const declared = url.searchParams.has('length') ? Number(url.searchParams.get('length')) : Number(url.searchParams.get('declare') ?? chunks) * size;
 	const detach = url.searchParams.get('detach');
+	const wait = Number(url.searchParams.get('wait') ?? 5);
+	const reused = url.searchParams.has('reuse') ? new Uint8Array(size) : null;
 	let tail = null;
 	const chunk = (i) => {
-		const bytes = new Uint8Array(size).fill(i & 255);
+		const bytes = (reused ?? new Uint8Array(size)).fill(i & 255);
 		if (detach === 'tail' && i + 1 === chunks) tail = bytes;
 		else if (detach === '1') setTimeout(() => bytes.buffer.transfer(), 100);
 		return bytes;
@@ -34,16 +38,24 @@ export function GET({ url }) {
 			}
 		}), { headers });
 	}
+	const held = Number(url.searchParams.get('held'));
+	let last = Infinity;
 	let i = 0;
 	return new Response(new ReadableStream({
 		async pull(controller) {
-			if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+			if (held > 0 && performance.now() - last > 300) {
+				await new Promise((resolve) => setTimeout(resolve, held));
+				controller.close();
+				return;
+			}
+			if (i > 0 && !held) await new Promise((resolve) => setTimeout(resolve, i + 1 === chunks ? wait : 5));
 			if (i < chunks) controller.enqueue(chunk(i++));
 			else {
 				tail?.buffer.transfer();
 				controller.close();
 			}
+			last = performance.now();
 		}
-	}), { headers });
+	}, { highWaterMark: held > 0 ? 0 : 1 }), { headers });
 }
 export const POST = GET;
