@@ -66,7 +66,7 @@ import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneShare
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './handler/resume-buffer.js';
 import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js';
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
-import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
+import { readSubscribeHooks, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { noticeUngrantedSubscribe } from './utils/open-subscribe-notice.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
@@ -2937,7 +2937,9 @@ if (WS_ENABLED) {
 						// granted is hard-denied here UNLESS the app ships its own subscribe
 						// hook, which then decides via `runUserSubscribeGate` below. `isNew`
 						// is exactly "not already server-authorized on this connection".
-						if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
+						const hooks = readSubscribeHooks(wsModule);
+						let hasUserHook = hasUserSubscribeHook(hooks);
+						if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 							noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
 							return;
@@ -2964,7 +2966,7 @@ if (WS_ENABLED) {
 						// tombstone and discards the grant (revocation TOCTOU).
 						const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
 						const abortPending = () => { settlePendingSubscribe(pendingUd, msg.topic, pendingToken); };
-						const denial = await runUserSubscribeGate(ws, msg.topic, 'wire');
+						const denial = await runUserSubscribeGate(ws, msg.topic, 'wire', hooks);
 						if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
 							abortPending();
 							return;
@@ -2985,6 +2987,9 @@ if (WS_ENABLED) {
 							sendSubscribeDenied(ws, msg.topic, ref, denial);
 							return;
 						}
+						// A hook that is gone when its answer arrives no longer decides, so
+						// the topic needs a server grant from here on.
+						hasUserHook = hasUserHook && hasUserSubscribeHook();
 						// Post-await re-check: a concurrent subscribe (single or batch)
 						// may have raced through and already added the topic while
 						// the user hook awaited. Idempotent ack and skip the
@@ -2997,7 +3002,7 @@ if (WS_ENABLED) {
 						// the recover lane instead; it acks through its own
 						// already-subscribed branch once the gap is filled.
 						const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: _recover });
-						if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+						if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 								unwindRevokedMembership(ws, msg.topic);
 								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -3065,7 +3070,7 @@ if (WS_ENABLED) {
 							// rather than acked-and-silently-dropped.
 							_recoverRevoked = recoverIsRevoked({
 								held: subs instanceof Set && heldNow && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-								wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !hasUserSubscribeHook()),
+								wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !hasUserHook),
 								cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
 								topic: msg.topic
 							});
@@ -3089,10 +3094,11 @@ if (WS_ENABLED) {
 									abortPending();
 									return;
 								}
+								hasUserHook = hasUserHook && hasUserSubscribeHook();
 								// Re-check after the await: a concurrent subscribe may have added
 								// it, so the client is already live and the buffered frames would
 								// be duplicates - discard them.
-								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
 										runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -3126,7 +3132,7 @@ if (WS_ENABLED) {
 								abortPending();
 								return;
 							}
-							if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
+							if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
 								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
@@ -3300,10 +3306,12 @@ if (WS_ENABLED) {
 						// as the single-subscribe path. `authzDenied` short-circuits the
 						// hook calls for the pre-denied topics.
 						// Hoisted once per frame rather than read per topic, so every topic
-						// in one frame is judged against one reading of the app's hooks.
+						// in one frame is judged against one reading of the app's hooks, and
+						// checked again after each await as on the single path.
 						// NOT hoisted: the ARM flag. `subscribeAuth.enabled` is
 						// runtime-mutable and is read fresh at each decision below.
-						const _hasUserHook = hasUserSubscribeHook();
+						const hooks = readSubscribeHooks(wsModule);
+						let _hasUserHook = hasUserSubscribeHook(hooks);
 						const _wireAuthz = wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !_hasUserHook);
 						const authzDenied = _wireAuthz
 							? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: userData[WS_SUBSCRIPTIONS].has(t) && !membershipUnconfirmed(userData, t), topic: t }))
@@ -3392,7 +3400,7 @@ if (WS_ENABLED) {
 							}
 						}
 						const batchDenials = hookTopics.length > 0
-							? await runSubscribeBatchHook(ws, hookTopics, hookWireTopics)
+							? await runSubscribeBatchHook(ws, hookTopics, hookWireTopics, undefined, hooks)
 							: null;
 						if (hookTopics.length > 0 && (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws))) {
 							abortBatchPending();
@@ -3400,16 +3408,17 @@ if (WS_ENABLED) {
 						}
 						// When falling back to per-topic, run the hooks in parallel so
 						// a slow async hook on N topics is one round-trip not N.
-						const perTopicDenials = batchDenials === null && wsModule.subscribe
+						const perTopicDenials = batchDenials === null && hooks.subscribe
 							? await Promise.all(valid.map((t, i) =>
 								(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 									? null
-									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
+									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t, undefined, hooks)))
 							: null;
 						if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
 							abortBatchPending();
 							return;
 						}
+						_hasUserHook = _hasUserHook && hasUserSubscribeHook();
 
 						// Resume-on-subscribe (batch): gap-fill every recover-tagged topic that
 						// passed the auth gate in one resume-hook call, before the subscribe loop
@@ -3470,7 +3479,7 @@ if (WS_ENABLED) {
 									// BOTH halves must read the way the LANDING reads them, or the two
 									// sites disagree inside one frame - which is how the first version
 									// of this repair still served history and then denied. `armed` is
-									// fresh at both; `hasUserHook` is the frame's single reading at
+									// fresh at both; `hasUserHook` is one value for the whole frame at
 									// both, because an app hook appearing or vanishing mid-await must
 									// not split one batch across two authorization models.
 									wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, ud) && (subscribeAuth.strict || !_hasUserHook),
@@ -3520,6 +3529,7 @@ if (WS_ENABLED) {
 									abortBatchPending();
 									return;
 								}
+								_hasUserHook = _hasUserHook && hasUserSubscribeHook();
 							}
 							// One scope for every topic's resume flush in this batch.
 							const fanout = deliveryAuthorization.begin();
@@ -3555,10 +3565,10 @@ if (WS_ENABLED) {
 									const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 									const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
 										?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-										?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null
 											? (batchDenials[hookTopic] ?? null)
 											: (perTopicDenials !== null ? perTopicDenials[i] : null))
+										?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 										?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 									if (denial !== null) {
 										if (authzDenied?.[i]) noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);

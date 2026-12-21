@@ -3,7 +3,7 @@ import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
-import { hasAuthorizingSubscribeHook } from '../utils/subscribe-policy.js';
+import { hasAuthorizingSubscribeHook, readSubscribeHooks } from '../utils/subscribe-policy.js';
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
@@ -39,12 +39,13 @@ export function hasRef(ref) {
  * @param {string} topic
  * @param {string} [wireTopic]
  * @param {true} [authorizationOnly]
+ * @param {any} [hooks]
  * @returns {Promise<string | null>}
  */
-export async function runSubscribeHook(ws, topic, wireTopic = topic, authorizationOnly) {
-	if (!wsModule.subscribe) return null;
+export async function runSubscribeHook(ws, topic, wireTopic = topic, authorizationOnly, hooks = wsModule) {
+	if (!hooks.subscribe) return null;
 	try {
-		const result = await wsModule.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+		const result = await hooks.subscribe.call(wsModule, ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -75,13 +76,14 @@ export async function runSubscribeHook(ws, topic, wireTopic = topic, authorizati
  * @param {string[]} topics
  * @param {string[]} [wireTopics]
  * @param {true} [authorizationOnly]
+ * @param {any} [hooks]
  * @returns {Promise<Record<string, string> | null>}
  */
-export async function runSubscribeBatchHook(ws, topics, wireTopics, authorizationOnly) {
-	if (!wsModule.subscribeBatch) return null;
+export async function runSubscribeBatchHook(ws, topics, wireTopics, authorizationOnly, hooks = wsModule) {
+	if (!hooks.subscribeBatch) return null;
 	let result;
 	try {
-		result = await wsModule.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
+		result = await hooks.subscribeBatch.call(wsModule, ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 	} catch (err) {
 		// Fail closed: deny every topic in the group with 'INTERNAL_ERROR'
 		// so a throwing (or rejecting) hook cannot let unauthorized
@@ -138,9 +140,10 @@ export async function runSubscribeBatchHook(ws, topics, wireTopics, authorizatio
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} topic
  * @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane]
+ * @param {any} [hooks] the frame's own reading, see readSubscribeHooks
  * @returns {Promise<string | null>}
  */
-export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
+export async function runUserSubscribeGate(ws, topic, lane = 'wire', hooks = readSubscribeHooks(wsModule)) {
 	let hookTopic = topic;
 	if (hasMatchingPrefixSubscribeGate(topic)) {
 		const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
@@ -150,11 +153,11 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
 		hookTopic = prefixResult.topic;
 	}
 	const authorizationOnly = lane === 'observer' ? true : undefined;
-	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
+	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
 	if (batchDenials !== null) {
 		return batchDenials[hookTopic] ?? null;
 	}
-	return await runSubscribeHook(ws, hookTopic, topic, authorizationOnly);
+	return await runSubscribeHook(ws, hookTopic, topic, authorizationOnly, hooks);
 }
 
 /**
@@ -165,12 +168,13 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
  * app that ships its own gate keeps full control (its hook decides every
  * topic). Cheap boolean read of the statically-imported handler module.
  *
+ * @param {any} [hooks]
  * @returns {boolean}
  */
-export function hasUserSubscribeHook() {
+export function hasUserSubscribeHook(hooks = wsModule) {
 	// A plugin's side-effect hook does not count, and `subscribeBatch` takes
 	// precedence over `subscribe` whenever present. See WS_HOOK_SIDE_EFFECT_ONLY.
-	return hasAuthorizingSubscribeHook(wsModule);
+	return hasAuthorizingSubscribeHook(hooks);
 }
 
 /**

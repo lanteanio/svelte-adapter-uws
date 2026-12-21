@@ -33,7 +33,7 @@ import { canonicalizeAddress } from './runtime/utils/address.js';
 import { versionByte } from './runtime/utils/codec-version.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
-import { hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
@@ -404,7 +404,7 @@ export async function createTestServer(input = {}) {
 	// A plugin's side-effect hook does not count as the app taking over the topic
 	// decision, and subscribeBatch takes precedence over subscribe whenever
 	// present, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
-	const hasUserSubscribeHookT = () => hasAuthorizingSubscribeHook(handler);
+	const hasUserSubscribeHookT = (hooks = handler) => hasAuthorizingSubscribeHook(hooks);
 
 	// Same wiring shape as the production handler: a per-instance
 	// admission state instantiated once, consulted at the top of the
@@ -854,11 +854,11 @@ export async function createTestServer(input = {}) {
 
 	/** @param {unknown} ref @returns {ref is number | string} */
 	function hasRefT(ref) { return typeof ref === 'number' || typeof ref === 'string'; }
-	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @param {true} [authorizationOnly] @returns {Promise<string | null>} */
-	async function runSubscribeHookT(ws, topic, wireTopic = topic, authorizationOnly) {
-		if (!handler.subscribe) return null;
+	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @param {true} [authorizationOnly] @param {any} [hooks] @returns {Promise<string | null>} */
+	async function runSubscribeHookT(ws, topic, wireTopic = topic, authorizationOnly, hooks = handler) {
+		if (!hooks.subscribe) return null;
 		try {
-			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+			const result = await hooks.subscribe.call(handler, ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -867,12 +867,12 @@ export async function createTestServer(input = {}) {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @param {true} [authorizationOnly] @returns {Promise<Record<string, string> | null>} */
-	async function runSubscribeBatchHookT(ws, topics, wireTopics, authorizationOnly) {
-		if (!handler.subscribeBatch) return null;
+	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @param {true} [authorizationOnly] @param {any} [hooks] @returns {Promise<Record<string, string> | null>} */
+	async function runSubscribeBatchHookT(ws, topics, wireTopics, authorizationOnly, hooks = handler) {
+		if (!hooks.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
+			result = await hooks.subscribeBatch.call(handler, ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -906,8 +906,8 @@ export async function createTestServer(input = {}) {
 		}
 		return denials;
 	}
-	/** @param {any} ws @param {string} topic @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane] @returns {Promise<string | null>} */
-	async function runUserSubscribeGateT(ws, topic, lane = 'wire') {
+	/** @param {any} ws @param {string} topic @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane] @param {any} [hooks] @returns {Promise<string | null>} */
+	async function runUserSubscribeGateT(ws, topic, lane = 'wire', hooks = readSubscribeHooks(handler)) {
 		let hookTopic = topic;
 		if (hasMatchingPrefixSubscribeGate(topic)) {
 			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_T;
@@ -917,11 +917,11 @@ export async function createTestServer(input = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
+		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly);
+		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly, hooks);
 	}
 	const CONTROL_DELIVERED_T = 0;
 	const CONTROL_REFUSED_T = 1;
@@ -4606,7 +4606,9 @@ export async function createTestServer(input = {}) {
 								// documented group join worked or failed on microtask
 								// coalescing. Safe here for the same reason as production: the
 								// landing re-check below re-tests real membership.
-								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
+								const hooks = readSubscribeHooks(handler);
+								let hasUserHook = hasUserSubscribeHookT(hooks);
+								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
 									sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 									noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);
 									return;
@@ -4633,7 +4635,7 @@ export async function createTestServer(input = {}) {
 									settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 									return true;
 								};
-								const denial = await runUserSubscribeGateT(ws, msg.topic, 'wire');
+								const denial = await runUserSubscribeGateT(ws, msg.topic, 'wire', hooks);
 								if (stopClosedSubscribe()) return;
 								if (denial !== null) {
 									// The hook denied, but it may have installed tracked membership
@@ -4650,13 +4652,15 @@ export async function createTestServer(input = {}) {
 									sendDeniedT(ws, msg.topic, ref, denial);
 									return;
 								}
+								// A hook that is gone when its answer arrives no longer decides.
+								hasUserHook = hasUserHook && hasUserSubscribeHookT();
 								// Mirrors production: a client that asked to recover from an
 								// offset is not caught up merely because something else
 								// installed live membership during the await, since a
 								// re-grant carries no HISTORY. Fall through to the recover
 								// lane, which acks through its own already-subscribed branch.
 								const _wantsRecoverT = wantsRecover({ hasResumeHook: handler.resume, recover: _recover });
-								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
 										runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -4700,7 +4704,7 @@ export async function createTestServer(input = {}) {
 								// one await window is still served.
 								const _recoverRevokedT = recoverIsRevoked({
 									held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUd, msg.topic, pendingToken),
-									wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserSubscribeHookT()),
+									wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserHook),
 									cancelled: isPendingSubscribeCancelled(pendingUd, msg.topic, pendingToken),
 									topic: msg.topic
 								});
@@ -4722,7 +4726,8 @@ export async function createTestServer(input = {}) {
 											_covered = await handler.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
 										} catch (err) { reportRecoverHookError(err); }
 										if (stopClosedSubscribe()) return;
-										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
+										hasUserHook = hasUserHook && hasUserSubscribeHookT();
+										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 											if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 												unwindRevokedMembership(ws, msg.topic);
 												runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
@@ -4755,7 +4760,7 @@ export async function createTestServer(input = {}) {
 									// the platform.subscribe helper above, which is the trusted
 									// server-side path that MINTS grants - a grant check there would
 									// refuse every server-initiated subscribe.
-									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
+									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
@@ -4948,7 +4953,8 @@ export async function createTestServer(input = {}) {
 								// against one reading of the app's hooks. The caller owns this
 								// handler object and may mutate it, which is exactly why the
 								// reading is taken once here rather than per topic.
-								const _hasUserHookT = hasUserSubscribeHookT();
+								const hooks = readSubscribeHooks(handler);
+								let _hasUserHookT = hasUserSubscribeHookT(hooks);
 								const _wireAuthzT = wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT);
 								const authzDeniedT = _wireAuthzT
 									? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t }))
@@ -5014,16 +5020,17 @@ export async function createTestServer(input = {}) {
 									}
 								}
 								const batchDenials = hookTopics.length > 0
-									? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics)
+									? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics, undefined, hooks)
 									: null;
 								if (stopClosedBatch()) return;
-								const perTopicDenials = batchDenials === null && handler.subscribe
+								const perTopicDenials = batchDenials === null && hooks.subscribe
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 											? null
-											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
+											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t, undefined, hooks)))
 									: null;
 								if (perTopicDenials !== null && stopClosedBatch()) return;
+								_hasUserHookT = _hasUserHookT && hasUserSubscribeHookT();
 								// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
 								// that passed the auth gate in one resume-hook call, before the subscribe loop.
 								let _recoverSeqs = null;
@@ -5087,6 +5094,7 @@ export async function createTestServer(input = {}) {
 											_batchCovered = await handler.resume(ws, { sessionId: batchUd[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUd[WS_PLATFORM] });
 										} catch (err) { reportRecoverHookError(err); }
 										if (stopClosedBatch()) return;
+										_hasUserHookT = _hasUserHookT && hasUserSubscribeHookT();
 									}
 									// One scope for every topic's resume flush in this batch.
 									const fanout = deliveryAuthorization.begin();
@@ -5110,10 +5118,10 @@ export async function createTestServer(input = {}) {
 											const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 											const denial = (authzDeniedT?.[i] ? 'FORBIDDEN' : null)
 												?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-												?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 												?? (batchDenials !== null
 													? (batchDenials[hookTopic] ?? null)
 													: (perTopicDenials !== null ? perTopicDenials[i] : null))
+												?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 												?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 											if (denial !== null) {
 												if (authzDeniedT?.[i]) noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);

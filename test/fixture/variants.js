@@ -392,6 +392,13 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
+	// Subscription hooks whose exports change while a frame waits for an answer.
+	changingsubhooks: {
+		out: 'build-changing-sub-hooks',
+		handler: './src/hooks.ws.changing-subscribe-hooks.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	// An upgrade hook with an unmarked application subscribe hook masked by a
 	// marked side-effect-only plugin subscribeBatch hook.
 	mixedsubhooks: {

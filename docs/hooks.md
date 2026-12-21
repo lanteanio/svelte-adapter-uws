@@ -344,7 +344,7 @@ When your WebSocket handler exports `upgrade` and no application `subscribe` or 
 Without `upgrade` or an application subscription hook, clients can subscribe to any valid non-system topic by default. The server [says so once at startup](./errors.md#adapter-err-subscribe-open) if no policy has been set by the end of `init`. The notice checks `subscribeBatch` first because it handles single requests too. If a plugin supplies that hook only for bookkeeping, an exported `subscribe` cannot decide access. Check access in the active hook.
 
 - Set `websocket.authorizeWireSubscribe: false` to allow public topics even behind `upgrade`. This silences the notice. Application hooks still run.
-- Set `websocket.authorizeWireSubscribe: true` or call `platform.authorizeWireSubscribe()` to require grants even without `upgrade`. If you export an application [subscription hook](./authentication.md#authentication), that hook decides which topics a client can join.
+- Set `websocket.authorizeWireSubscribe: true` or call `platform.authorizeWireSubscribe()` to require grants even without `upgrade`. If you export an application [subscription hook](./authentication.md#authentication), that hook decides which topics a client can join. It is read once per request. If it is gone when its answer arrives, the topic needs a grant.
 
 Until one of these decides, the first refusal behind `upgrade` [prints the choices](./errors.md#adapter-err-subscribe-ungranted) once on the server.
 

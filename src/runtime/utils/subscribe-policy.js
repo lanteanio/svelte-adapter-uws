@@ -29,6 +29,16 @@
 import { WS_UPGRADE_GRANTS, isAuthorizationHook, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
 
 /**
+ * Both subscription hooks as exported right now. A frame reads them once, so
+ * the hook that counts as the application's decision is the one that is asked.
+ *
+ * @param {any} handlers
+ */
+export function readSubscribeHooks(handlers) {
+	return { subscribeBatch: handlers.subscribeBatch, subscribe: handlers.subscribe };
+}
+
+/**
  * Whether `handlers` exports an application authorization hook that will
  * actually decide subscribe requests. Matches runtime dispatch precedence:
  * when `subscribeBatch` is present it runs for both single and batch

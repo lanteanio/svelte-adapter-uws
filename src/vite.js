@@ -41,7 +41,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } f
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertOptionBoolean,
 	assertWireSubscribeAuthorization,
@@ -2813,12 +2813,13 @@ export default function uws(options = {}) {
 	 * @param {any} [handlers]
 	 * @param {string} [wireTopic]
 	 * @param {true} [authorizationOnly]
+	 * @param {any} [hooks]
 	 * @returns {Promise<string | null>}
 	 */
-	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly) {
-		if (!handlers.subscribe) return null;
+	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly, hooks = handlers) {
+		if (!hooks.subscribe) return null;
 		try {
-			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+			const result = await hooks.subscribe.call(handlers, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2834,13 +2835,14 @@ export default function uws(options = {}) {
 	 * @param {any} [handlers]
 	 * @param {string[]} [wireTopics]
 	 * @param {true} [authorizationOnly]
+	 * @param {any} [hooks]
 	 * @returns {Promise<Record<string, string> | null>}
 	 */
-	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics, authorizationOnly) {
-		if (!handlers.subscribeBatch) return null;
+	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics, authorizationOnly, hooks = handlers) {
+		if (!hooks.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
+			result = await hooks.subscribeBatch.call(handlers, wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
@@ -2887,7 +2889,7 @@ export default function uws(options = {}) {
 	 * @param {string} topic
 	 * @returns {Promise<string | null>}
 	 */
-	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers, lane = 'wire') {
+	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers, lane = 'wire', hooks = readSubscribeHooks(handlers)) {
 		let hookTopic = topic;
 		if (hasMatchingPrefixSubscribeGate(topic)) {
 			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_V;
@@ -2897,11 +2899,11 @@ export default function uws(options = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic], authorizationOnly);
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic, authorizationOnly);
+		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic, authorizationOnly, hooks);
 	}
 
 	const CONTROL_DELIVERED_V = 0;
@@ -6062,7 +6064,9 @@ export default function uws(options = {}) {
 									// on microtask coalescing. Paired with the landing re-check
 									// below, which is what keeps the exemption from BEING the
 									// gate here.
-									if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic })) {
+									const hooks = readSubscribeHooks(userHandlers);
+									let hasUserHook = hasUserSubscribeHookV(hooks);
+									if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic })) {
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_V);
 										return;
@@ -6088,7 +6092,7 @@ export default function uws(options = {}) {
 										settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 										return true;
 									};
-									const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');
+									const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire', hooks);
 									if (stopClosedSubscribe()) return;
 									if (denial !== null) {
 										// The hook denied, but it may have installed tracked membership
@@ -6105,6 +6109,8 @@ export default function uws(options = {}) {
 										sendDenied(ws, msg.topic, ref, denial);
 										return;
 									}
+									// A hook that is gone when its answer arrives no longer decides.
+									hasUserHook = hasUserHook && hasUserSubscribeHookV(userHandlers);
 									// Post-await re-check: a concurrent subscribe may have
 									// raced through and added the topic during the gate await.
 									// NOT when a gap-fill was requested - live membership
@@ -6112,7 +6118,7 @@ export default function uws(options = {}) {
 									// here leaves a client that asked to recover believing
 									// itself caught up. Mirrors production.
 									const _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: _recover });
-									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 										if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 											unwindRevokedMembership(wrapped, msg.topic);
 											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -6145,7 +6151,7 @@ export default function uws(options = {}) {
 									// socket, or the exemption is the entire gate. Scoped to a
 									// topic the socket does NOT already hold, so the recover
 									// fall-through above cannot be refused by it.
-									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 										settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
@@ -6164,7 +6170,7 @@ export default function uws(options = {}) {
 									// afterwards - by which time the messages have gone out.
 									const _recoverRevokedV = recoverIsRevoked({
 										held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(pendingUdV, msg.topic, pendingTokenV),
-										wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV(userHandlers)),
+										wireAuthz: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserHook),
 										cancelled: isPendingSubscribeCancelled(pendingUdV, msg.topic, pendingTokenV),
 										topic: msg.topic
 									});
@@ -6184,7 +6190,8 @@ export default function uws(options = {}) {
 												await userHandlers.resume(wrapped, { sessionId: pendingUdV[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
 											if (stopClosedSubscribe()) return;
-											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
+											hasUserHook = hasUserHook && hasUserSubscribeHookV(userHandlers);
+											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 												if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 													unwindRevokedMembership(wrapped, msg.topic);
 													runUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: pendingUdV[WS_PLATFORM] });
@@ -6207,7 +6214,7 @@ export default function uws(options = {}) {
 										}
 										// The resume hook can await while strict authorization arms.
 										// Re-check a fresh landing after every user await, as production does.
-										if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
+										if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic), topic: msg.topic })) {
 											settlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);
 											sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 											return;
@@ -6341,11 +6348,10 @@ export default function uws(options = {}) {
 									// valid topic the server has not already authorized when no app
 									// hook is present; with a hook, that hook decides.
 									// Hoisted once per frame, so every topic in one frame is judged
-									// against one reading of the app's hooks. `userHandlers` is
-									// REASSIGNED by the hook-reload path, so a per-topic read could
-									// split a single frame across two versions of the app's hooks.
+									// against one reading of the app's hooks.
 									const batchUdV = /** @type {any} */ (ws).__userData;
-									const _hasUserHookV = hasUserSubscribeHookV(userHandlers);
+									const hooks = readSubscribeHooks(userHandlers);
+									let _hasUserHookV = hasUserSubscribeHookV(hooks);
 									const _wireAuthzV = wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV) && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV);
 									// Fails CLOSED when the grant set is missing. Requiring a
 									// truthy `_authzSubsV` made an absent or malformed slot
@@ -6424,16 +6430,17 @@ export default function uws(options = {}) {
 										}
 									}
 									const batchDenials = hookTopics.length > 0
-										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)
+										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics, undefined, hooks)
 										: null;
 									if (stopClosedBatch()) return;
-									const perTopicDenials = batchDenials === null && userHandlers.subscribe
+									const perTopicDenials = batchDenials === null && hooks.subscribe
 										? await Promise.all(valid.map((t, i) =>
 											(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 												? null
-												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t)))
+												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t, undefined, hooks)))
 										: null;
 									if (perTopicDenials !== null && stopClosedBatch()) return;
+									_hasUserHookV = _hasUserHookV && hasUserSubscribeHookV(userHandlers);
 									const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 									assert(udSubs instanceof Set, 'subs.shape-batch', null);
 									// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
@@ -6495,6 +6502,7 @@ export default function uws(options = {}) {
 												await userHandlers.resume(wrapped, { sessionId: batchUdV[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUdV[WS_PLATFORM] });
 											} catch (err) { reportRecoverHookError(err); }
 											if (stopClosedBatch()) return;
+											_hasUserHookV = _hasUserHookV && hasUserSubscribeHookV(userHandlers);
 										}
 										// One scope for every topic's resume flush in this batch.
 										const fanout = deliveryAuthorization.begin();
@@ -6532,10 +6540,10 @@ export default function uws(options = {}) {
 												const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 												const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
 													?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-													?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
 													?? (batchDenials !== null
 														? (batchDenials[hookTopic] ?? null)
 														: (perTopicDenials !== null ? perTopicDenials[i] : null))
+													?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
 													?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 												if (denial !== null) {
 													if (authzDeniedV?.[i]) noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_V);

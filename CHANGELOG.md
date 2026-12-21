@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or set `authorizeWireSubscribe: false` for public topics. The server names
   these choices once, at the first refusal. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-client-subscriptions-behind-a-websocket-upgrade-hook).
+- A subscription hook that is no longer exported when its answer arrives does not
+  admit a topic that needs a server grant. A batch used to admit it, a single
+  request did not, and neither always asked the hook it had counted on.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
 - `deliverWebhook` closes the response as soon as its status line arrives.
