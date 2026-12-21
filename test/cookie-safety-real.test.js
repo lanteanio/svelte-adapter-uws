@@ -4,19 +4,19 @@ import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as handler from './fixture/src/hooks.ws.cookie-safety.js';
 
-function decodeChunkedBody(raw) {
-	let out = '';
+function decodeChunkedBody(buf) {
+	const chunks = [];
 	let pos = 0;
-	while (pos < raw.length) {
-		const nl = raw.indexOf('\r\n', pos);
+	while (pos < buf.length) {
+		const nl = buf.indexOf('\r\n', pos);
 		if (nl === -1) break;
-		const size = parseInt(raw.slice(pos, nl).split(';')[0], 16);
+		const size = parseInt(buf.subarray(pos, nl).toString('ascii').split(';')[0], 16);
 		if (!Number.isFinite(size) || size === 0) break;
 		const start = nl + 2;
-		out += raw.slice(start, start + size);
+		chunks.push(buf.subarray(start, start + size));
 		pos = start + size + 2;
 	}
-	return out;
+	return Buffer.concat(chunks).toString('utf8');
 }
 
 function rawHttp(port, method, path, extraHeaders, encoding = 'utf8') {
@@ -42,8 +42,10 @@ function rawHttp(port, method, path, extraHeaders, encoding = 'utf8') {
 			if (end === -1) { reject(new Error('response ended before headers')); return; }
 			const head = bytes.subarray(0, end).toString('latin1');
 			const status = Number(head.match(/^HTTP\/1\.1 (\d+)/)?.[1]);
-			let body = bytes.subarray(end + 4).toString('utf8');
-			if (/\r\ntransfer-encoding:\s*chunked/i.test(head)) body = decodeChunkedBody(body);
+			const rawBody = bytes.subarray(end + 4);
+			const body = /\r\ntransfer-encoding:\s*chunked/i.test(head)
+				? decodeChunkedBody(rawBody)
+				: rawBody.toString('utf8');
 			resolve({ status, head, body });
 		});
 		socket.on('error', error => { if (!settled) { settled = true; reject(error); } });
@@ -245,6 +247,75 @@ for (const surface of ['built', 'vite']) {
 				expect(authEnQuad.status).toBe(400);
 			}
 		});
+		it('trims ASCII space and tab but keeps lone U+00A0-padded names untrimmed through authenticate and upgrade', async () => {
+			const encoding = surface === 'built' ? 'utf8' : 'latin1';
+
+			const asciiPadded = 'other=1; \t __Host-sid \t = \t trimmed-ok \t ; tail=2';
+			const authAscii = await rawHttp(
+				server.port,
+				'POST',
+				'/__ws/auth',
+				[
+					'X-Requested-With: XMLHttpRequest',
+					'X-Cookie-Case: read',
+					'X-Cookie-Name: __Host-sid',
+					'Cookie: ' + asciiPadded
+				],
+				encoding
+			);
+			expect(authAscii.status).toBe(200);
+			expect(authAscii.body).toBe('trimmed-ok');
+			expect(await rawUpgradeChoice(server.port, asciiPadded, '__Host-sid', encoding)).toBe('trimmed-ok');
+
+			for (const [label, cookieHeader, expectedKey] of [
+				['leading U+00A0', 'other=1; \u00a0__Host-sid=padded-only', '\u00a0__Host-sid'],
+				['trailing U+00A0', 'other=1; __Host-sid\u00a0=padded-only', '__Host-sid\u00a0']
+			]) {
+				const authSingle = await rawHttp(
+					server.port,
+					'POST',
+					'/__ws/auth',
+					[
+						'X-Requested-With: XMLHttpRequest',
+						'X-Cookie-Case: read',
+						'X-Cookie-Name: __Host-sid',
+						'Cookie: ' + cookieHeader
+					],
+					encoding
+				);
+				expect(authSingle.status, label).toBe(200);
+				expect(authSingle.body, label).toBe('');
+
+				const authAll = await rawHttp(
+					server.port,
+					'POST',
+					'/__ws/auth',
+					[
+						'X-Requested-With: XMLHttpRequest',
+						'X-Cookie-Case: read-all',
+						'Cookie: ' + cookieHeader
+					],
+					encoding
+				);
+				expect(authAll.status, label).toBe(200);
+				const authBag = JSON.parse(authAll.body);
+				expect(Object.hasOwn(authBag, '__Host-sid'), label).toBe(false);
+				expect(authBag[expectedKey], label).toBe('padded-only');
+
+				expect(await rawUpgradeChoice(server.port, cookieHeader, '__Host-sid', encoding), label).toBeNull();
+				const upgradeBag = await rawUpgradeChoice(server.port, cookieHeader, '*', encoding);
+				expect(Object.hasOwn(upgradeBag, '__Host-sid'), label).toBe(false);
+				expect(upgradeBag[expectedKey], label).toBe('padded-only');
+			}
+
+			if (surface === 'built') {
+				const enQuadLone = 'other=1; \u2000__Host-sid=padded-only';
+				expect(await rawUpgradeChoice(server.port, enQuadLone, '__Host-sid', 'utf8'), 'leading U+2000').toBeNull();
+				const enQuadBag = await rawUpgradeChoice(server.port, enQuadLone, '*', 'utf8');
+				expect(Object.hasOwn(enQuadBag, '__Host-sid'), 'leading U+2000').toBe(false);
+				expect(enQuadBag['\u2000__Host-sid'], 'leading U+2000').toBe('padded-only');
+			}
+		});
 		it.each(invalid)('refuses %s before it reaches response headers', async mode => {
 			const answer = await request(server.port, mode);
 			expect(answer.status).toBe(500);
@@ -283,5 +354,20 @@ for (const surface of ['built', 'vite']) {
 	it('does not alias U+00A0 or U+2000 prefixed cookie names onto __Host-sid during upgrade', async () => {
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u00a0__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u2000__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
+	});
+
+	it('trims ASCII space and tab but keeps lone U+00A0 and U+2000 padded names untrimmed during upgrade', async () => {
+		expect(await rawUpgradeChoice(testServer.port, 'other=1; \t __Host-sid \t = \t trimmed-ok \t ; tail=2', '__Host-sid', 'utf8')).toBe('trimmed-ok');
+
+		for (const [label, cookieHeader, expectedKey] of [
+			['leading U+00A0', 'other=1; \u00a0__Host-sid=padded-only', '\u00a0__Host-sid'],
+			['trailing U+00A0', 'other=1; __Host-sid\u00a0=padded-only', '__Host-sid\u00a0'],
+			['leading U+2000', 'other=1; \u2000__Host-sid=padded-only', '\u2000__Host-sid']
+		]) {
+			expect(await rawUpgradeChoice(testServer.port, cookieHeader, '__Host-sid', 'utf8'), label).toBeNull();
+			const bag = await rawUpgradeChoice(testServer.port, cookieHeader, '*', 'utf8');
+			expect(Object.hasOwn(bag, '__Host-sid'), label).toBe(false);
+			expect(bag[expectedKey], label).toBe('padded-only');
+		}
 	});
 });

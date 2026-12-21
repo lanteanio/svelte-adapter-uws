@@ -235,6 +235,36 @@ describe('parseCookies', () => {
 		const nonAsciiVal = parseCookies('sid=\u00a0val\u2000');
 		expect(nonAsciiVal.sid).toBe('\u00a0val\u2000');
 	});
+
+	it('keeps lone U+00A0 and Unicode-space-padded names distinct from unpadded names', () => {
+		const leading = parseCookies('\u00a0session=padded');
+		expect(leading.session).toBeUndefined();
+		expect(Object.hasOwn(leading, 'session')).toBe(false);
+		expect(leading['\u00a0session']).toBe('padded');
+
+		const trailing = parseCookies('session\u00a0=padded');
+		expect(trailing.session).toBeUndefined();
+		expect(Object.hasOwn(trailing, 'session')).toBe(false);
+		expect(trailing['session\u00a0']).toBe('padded');
+
+		const both = parseCookies('\u00a0session\u00a0=padded');
+		expect(both.session).toBeUndefined();
+		expect(both['\u00a0session\u00a0']).toBe('padded');
+
+		const mixed = parseCookies(' \t \u00a0session \t = \t padded \t ');
+		expect(mixed.session).toBeUndefined();
+		expect(mixed['\u00a0session']).toBe('padded');
+
+		const dupPadded = parseCookies('\u00a0session=first; \u00a0session=second');
+		expect(dupPadded.session).toBeUndefined();
+		expect(dupPadded['\u00a0session']).toBe('first');
+
+		for (const ws of ['\u000b', '\u000c', '\u1680', '\u2000', '\u202f', '\u3000', '\ufeff']) {
+			const lone = parseCookies(`${ws}session=padded`);
+			expect(lone.session).toBeUndefined();
+			expect(lone[`${ws}session`]).toBe('padded');
+		}
+	});
 });
 
 // - copyUpgradeUserData -----------------------------------------------------
@@ -1497,6 +1527,22 @@ describe('createCookies', () => {
 		const c = createCookies(undefined, LOCAL_URL);
 		expect(c.getAll()).toEqual({});
 		expect(c._serialize()).toEqual([]);
+	});
+
+	it('trims only ASCII space and horizontal tab on incoming cookie names', () => {
+		const ascii = createCookies(' \t session \t = \t ok \t ', LOCAL_URL);
+		expect(ascii.get('session')).toBe('ok');
+
+		const padded = createCookies('\u00a0session=leading; session\u00a0=trailing; \u2000session=quad', LOCAL_URL);
+		expect(padded.get('session')).toBeUndefined();
+		expect(padded.get('\u00a0session')).toBe('leading');
+		expect(padded.get('session\u00a0')).toBe('trailing');
+		expect(padded.get('\u2000session')).toBe('quad');
+		expect(padded.getAll()).toEqual({
+			'\u00a0session': 'leading',
+			'session\u00a0': 'trailing',
+			'\u2000session': 'quad'
+		});
 	});
 });
 

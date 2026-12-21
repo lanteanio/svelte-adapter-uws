@@ -4,6 +4,8 @@
 
 The browser sends the applicable cookies to WebSocket authentication, including sessions set by your SvelteKit app with `cookies.set()`. Both paths select the first value of a repeated name.
 
+WebSocket `upgrade` and `authenticate` trim only ASCII spaces (`0x20`) and horizontal tabs (`0x09`) from cookie names and values (RFC 6265 / RFC 9110 optional whitespace), regardless of which SvelteKit or `cookie` version the application resolves. Non-ASCII or other whitespace such as U+00A0 (non-breaking space) stays part of the cookie name instead of aliasing onto an unpadded name (such as a `__Host-` session cookie). SvelteKit 2 resolves `cookie` `^0.6.0` by default, which trims with `String.prototype.trim()`, so a cookie name padded with U+00A0 is trimmed on SvelteKit 2 HTTP routes while WebSocket `upgrade` and `authenticate` keep it under its untrimmed name. To apply the same strict space-and-tab trimming on SvelteKit 2 HTTP routes, override `cookie` to `^0.7.2` in your app's `package.json`, or upgrade to SvelteKit 3 (which uses `cookie` 2.x).
+
 SvelteKit 3 routes using `cookie` 2.x preserve surrounding double quotes in a cookie value. WebSocket authentication removes those quotes.
 
 A `__Host-` prefixed session cookie with `Secure`, `Path=/` and no `Domain` attribute keeps the browser's cookie scope on the issuing host. In the native runtime, cookie parsing starts with the header value already normalized by uWebSockets.js.

@@ -2,10 +2,12 @@ import { isDate } from 'node:util/types';
 
 /**
  * Trim leading and trailing ASCII spaces (0x20) and horizontal tabs (0x09)
- * only, matching `cookie` (`cookie.parse` in both 0.7.x and 2.x). JavaScript
- * `String.prototype.trim()` also strips non-ASCII whitespace such as U+00A0
- * (NBSP) or U+2000, which would alias `\u00a0__Host-sid` onto `__Host-sid`
- * while SvelteKit's `cookie` parser treats them as distinct names.
+ * only (RFC 6265 / RFC 9110 OWS), matching `cookie` 0.7.x and 2.x regardless
+ * of which `cookie` version the host application resolves. JavaScript
+ * `String.prototype.trim()` (used by `cookie` 0.6.x, SvelteKit 2's default
+ * dependency) also strips non-ASCII whitespace such as U+00A0 (NBSP) or
+ * U+2000, which would alias `\u00a0__Host-sid` onto `__Host-sid`. Keeping
+ * WebSocket parsing strict is intentionally fail-closed.
  *
  * @param {string} str
  * @returns {string}
@@ -28,12 +30,15 @@ function trimAsciiWs(str) {
 
 /**
  * Parse cookies from a Cookie header string. As in SvelteKit, the first value
- * for each name wins, and leading/trailing whitespace trimming strips ASCII
- * space (0x20) and horizontal tab (0x09) only, matching `cookie` 0.7.x and 2.x.
+ * for each name wins. Leading and trailing whitespace trimming always strips
+ * ASCII space (0x20) and horizontal tab (0x09) only, regardless of the
+ * SvelteKit or `cookie` version resolved by the application. That matches
+ * `cookie` 0.7.x and 2.x (SvelteKit 3) and is deliberately stricter than
+ * `cookie` 0.6.x (SvelteKit 2's default dependency, which uses
+ * `String.prototype.trim()` and strips non-ASCII whitespace such as U+00A0).
  *
- * Surrounding RFC 6265 double quotes on values are stripped to match `cookie`
- * 0.7.2 (used by SvelteKit 2 and pinned in this package's overrides). Note
- * that `cookie` 2.x (used by SvelteKit 3 without an override) keeps literal
+ * Surrounding RFC 6265 double quotes on values are stripped, matching `cookie`
+ * 0.6.x and 0.7.x; `cookie` 2.x (used by SvelteKit 3) keeps literal
  * surrounding double quotes rather than unquoting them.
  *
  * Backed by `Object.create(null)` so the returned bag has no
@@ -56,7 +61,7 @@ export function parseCookies(cookieHeader) {
 			const name = trimAsciiWs(pair.substring(0, eq));
 			if (Object.hasOwn(cookies, name)) continue;
 			const value = trimAsciiWs(pair.substring(eq + 1));
-			// Strip RFC 6265 optional quotes (matches `cookie` 0.7.2)
+			// Strip RFC 6265 optional quotes (matches `cookie` 0.6.x and 0.7.x)
 			const unquoted = value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"'
 				? value.slice(1, -1) : value;
 			try {
