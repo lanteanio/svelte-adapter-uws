@@ -93,7 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and recovery after a capacity refusal on the server and in tests.
 - `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and
   `firstMessageTimeoutMs`. Both default to disabled. The built server
-  warns once at startup if `maxConnections` leaves worker capacity unlimited.
+  warns once at startup if `maxConnections` leaves worker capacity unlimited,
+  and the option and error docs note the `maxConnections * maxBackpressure`
+  queued-write memory budget per worker.
 - Register typed async cleanup with `onShutdown` from
   `svelte-adapter-uws/shutdown`. It returns a disposer and shares the built
   server's shutdown budget with existing process listeners.

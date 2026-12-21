@@ -814,7 +814,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'WebSockets are enabled and maxConnections is zero or absent.',
 		consequence: 'The worker has no overall ceiling on pending upgrades and open sockets. Other configured limits still apply.',
 		automaticRecovery: 'The server continues to accept connections. The warning appears once at startup.',
-		nextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker.',
+		nextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Budget for at least maxConnections * maxBackpressure of queued outbound writes (plus kernel socket buffers) because a non-reading client can hold up to maxBackpressure in the worker while keeping the socket alive.',
 		sources: Object.freeze(['src/runtime/handler/lifecycle.js']),
 		anchor: 'adapter-err-connection-unbounded',
 		help: 'docs/errors.md#adapter-err-connection-unbounded'
