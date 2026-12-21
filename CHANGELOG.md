@@ -413,6 +413,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `staticHeaders` reserves `transfer-encoding` so static response framing
+  remains under server control, and fails the build on non-plain header
+  containers such as `Map`, `Headers`, `Set` or arrays instead of silently
+  omitting every configured header.
 - Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
   The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated

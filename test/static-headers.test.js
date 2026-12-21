@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
 import { parseAst } from 'rollup/parseAst';
+import adapter from '../src/index.js';
+import { hasUWS } from './helpers/real-runtime.js';
 import {
 	mergeStaticHeaders,
 	RESERVED_STATIC_HEADER_KEYS,
@@ -45,17 +50,22 @@ describe('mergeStaticHeaders (runtime)', () => {
 	});
 
 	it('replaces an existing non-reserved header in place (user intent wins, no duplicate)', () => {
-		const merged = mergeStaticHeaders(baseHeaders(), { 'x-content-type-options': 'nosniff' });
+		const merged = mergeStaticHeaders(baseHeaders(), { 'X-Content-Type-Options': 'custom' });
 		const hits = merged.filter((t) => t[0] === 'x-content-type-options');
 		expect(hits).toHaveLength(1);
-		expect(hits[0][1]).toBe('nosniff');
+		expect(hits[0][1]).toBe('custom');
 	});
 
 	it('never overrides reserved transfer/caching headers', () => {
 		const merged = mergeStaticHeaders(baseHeaders(), {
 			'content-type': 'text/evil',
 			'content-encoding': 'identity',
+			'content-range': 'bytes 0-1/2',
+			'content-length': '1',
+			'Transfer-Encoding': 'chunked',
+			Date: 'Thu, 01 Jan 1970 00:00:00 GMT',
 			etag: 'W/"forged"',
+			'last-modified': 'Thu, 01 Jan 1970 00:00:00 GMT',
 			'cache-control': 'no-store',
 			vary: 'Cookie',
 			'accept-ranges': 'none'
@@ -65,10 +75,15 @@ describe('mergeStaticHeaders (runtime)', () => {
 		expect(map['vary']).toBe('Accept-Encoding'); // base preserved
 		expect(map['accept-ranges']).toBe('bytes');
 		expect(map['etag']).toBe('W/"abc-123"');
-		// content-type / content-encoding are written per-response by serveStatic,
-		// so they must never leak into the entry tuple loop as a duplicate.
+		// Framing, transfer and date headers are managed by serveStatic / uWS,
+		// so they must never leak into the entry tuple loop.
 		expect(merged.some((t) => t[0] === 'content-type')).toBe(false);
 		expect(merged.some((t) => t[0] === 'content-encoding')).toBe(false);
+		expect(merged.some((t) => t[0] === 'content-range')).toBe(false);
+		expect(merged.some((t) => t[0] === 'content-length')).toBe(false);
+		expect(merged.some((t) => t[0] === 'transfer-encoding')).toBe(false);
+		expect(merged.some((t) => t[0] === 'date')).toBe(false);
+		expect(merged.some((t) => t[0] === 'last-modified')).toBe(false);
 	});
 
 	it('does not mutate the input base array', () => {
@@ -97,14 +112,24 @@ describe('normalizeStaticHeaders (build)', () => {
 		expect(dropped).toEqual([]);
 	});
 
-	it('strips reserved keys and reports them in `dropped`', () => {
+	it('strips reserved keys including Transfer-Encoding and reports them in `dropped`', () => {
 		const { headers, dropped } = normalizeStaticHeaders({
 			'x-frame-options': 'DENY',
 			'Cache-Control': 'no-store',
-			'content-type': 'text/plain'
+			'content-type': 'text/plain',
+			'Transfer-Encoding': 'chunked'
 		});
 		expect(headers).toEqual({ 'x-frame-options': 'DENY' });
-		expect(dropped.sort()).toEqual(['cache-control', 'content-type']);
+		expect(dropped.sort()).toEqual(['cache-control', 'content-type', 'transfer-encoding']);
+	});
+
+	it('deduplicates repeated reserved keys with different casing in `dropped`', () => {
+		const { headers, dropped } = normalizeStaticHeaders({
+			'Transfer-Encoding': 'chunked',
+			'transfer-encoding': 'gzip'
+		});
+		expect(headers).toBeNull();
+		expect(dropped).toEqual(['transfer-encoding']);
 	});
 
 	it('returns null headers when only reserved keys were supplied', () => {
@@ -113,17 +138,82 @@ describe('normalizeStaticHeaders (build)', () => {
 		expect(dropped).toEqual(['etag']);
 	});
 
-	it('throws on a non-object value', () => {
-		expect(() => normalizeStaticHeaders('x-frame-options: DENY')).toThrow(/must be an object/);
-		expect(() => normalizeStaticHeaders([['x', 'y']])).toThrow(/must be an object/);
+	it('accepts null-prototype and cross-realm plain header objects', () => {
+		expect(normalizeStaticHeaders(Object.create(null))).toEqual({ headers: null, dropped: [] });
+
+		const nullProto = Object.assign(Object.create(null), {
+			'X-Frame-Options': 'DENY',
+			'Transfer-Encoding': 'chunked'
+		});
+		expect(normalizeStaticHeaders(nullProto)).toEqual({
+			headers: { 'x-frame-options': 'DENY' },
+			dropped: ['transfer-encoding']
+		});
+
+		const crossRealm = vm.runInNewContext('({ "X-Frame-Options": "DENY" })');
+		expect(normalizeStaticHeaders(crossRealm)).toEqual({
+			headers: { 'x-frame-options': 'DENY' },
+			dropped: []
+		});
+
+		const crossRealmNullProto = vm.runInNewContext('Object.assign(Object.create(null), { "X-Frame-Options": "DENY" })');
+		expect(normalizeStaticHeaders(crossRealmNullProto)).toEqual({
+			headers: { 'x-frame-options': 'DENY' },
+			dropped: []
+		});
 	});
 
-	it('throws on a non-string header value', () => {
+	it('rejects primitives and non-plain header containers', () => {
+		class CustomHeaders {
+			constructor() {
+				this['x-frame-options'] = 'DENY';
+			}
+		}
+		class NullProtoObject extends null {
+			constructor() {
+				return Object.create(new.target.prototype);
+			}
+		}
+		const inherited = Object.create({ 'x-frame-options': 'DENY' });
+		const nullProtoChild = Object.create(Object.assign(Object.create(null), { 'x-frame-options': 'DENY' }));
+		const spoofedNullProtoChild = Object.create(
+			Object.assign(Object.create(null), { constructor: Object, 'x-frame-options': 'DENY' })
+		);
+
+		for (const bad of [
+			'x-frame-options: DENY',
+			123,
+			true,
+			false,
+			() => ({ 'x-frame-options': 'DENY' }),
+			[],
+			[['x-frame-options', 'DENY']],
+			new Map([['x-frame-options', 'DENY']]),
+			new Headers({ 'x-frame-options': 'DENY' }),
+			new Set(['x-frame-options']),
+			new Date(),
+			/x-frame-options/,
+			new URLSearchParams([['x-frame-options', 'DENY']]),
+			new CustomHeaders(),
+			new NullProtoObject(),
+			Object.prototype,
+			vm.runInNewContext('Object.prototype'),
+			inherited,
+			nullProtoChild,
+			spoofedNullProtoChild
+		]) {
+			expect(() => normalizeStaticHeaders(bad), Object.prototype.toString.call(bad)).toThrow(/must be an object/);
+		}
+	});
+
+	it('throws on a non-string header value, including on reserved keys', () => {
 		expect(() => normalizeStaticHeaders({ 'x-frame-options': 123 })).toThrow(/must be a string/);
 		expect(() => normalizeStaticHeaders({ csp: { nested: true } })).toThrow(/must be a string/);
+		expect(() => normalizeStaticHeaders({ 'Transfer-Encoding': 123 })).toThrow(/must be a string/);
 	});
 
-	it('every reserved key is rejected by the normalizer', () => {
+	it('every reserved key including transfer-encoding is rejected by the normalizer', () => {
+		expect(RESERVED_STATIC_HEADER_KEYS.has('transfer-encoding')).toBe(true);
 		for (const key of RESERVED_STATIC_HEADER_KEYS) {
 			const { headers, dropped } = normalizeStaticHeaders({ [key]: 'x' });
 			expect(headers).toBeNull();
@@ -283,6 +373,78 @@ describe('normalizeStaticHeaders refuses header-splitting input', () => {
 		// configuration that was trying to do something dangerous.
 		expect(() => normalizeStaticHeaders({ 'content-length': '0\r\nx-injected: 1' }))
 			.toThrow(/byte a header value may not carry/);
+		expect(() => normalizeStaticHeaders({ 'Transfer-Encoding': 'bad\nvalue' }))
+			.toThrow(/byte a header value may not carry/);
+		expect(() => normalizeStaticHeaders({ 'Transfer-Encoding': 'chunked\r\nx-injected: 1' }))
+			.toThrow(/byte a header value may not carry/);
+	});
+});
+
+describe('adapter construction validates staticHeaders end-to-end', () => {
+	it('refuses invalid names, splitting values, and unsupported containers at construction', () => {
+		expect(() => adapter({ staticHeaders: { 'bad name': 'value' } })).toThrow(/valid HTTP field name/);
+		expect(() => adapter({ staticHeaders: { 'x-invalid': 'bad\r\nvalue' } })).toThrow(/byte a header value may not carry/);
+		expect(() => adapter({ staticHeaders: { 'Transfer-Encoding': 'bad\nvalue' } })).toThrow(/byte a header value may not carry/);
+		expect(() => adapter({ staticHeaders: /** @type {any} */ (new Map([['x-frame-options', 'DENY']])) })).toThrow(/must be an object/);
+		expect(() => adapter({ staticHeaders: /** @type {any} */ (new Headers({ 'x-frame-options': 'DENY' })) })).toThrow(/must be an object/);
+		expect(() => adapter({ staticHeaders: /** @type {any} */ (new Set(['x-frame-options'])) })).toThrow(/must be an object/);
+		expect(() => adapter({ staticHeaders: /** @type {any} */ ([['x-frame-options', 'DENY']]) })).toThrow(/must be an object/);
+	});
+
+	it('accepts plain and null-prototype header records including reserved keys that warn at adapt time', () => {
+		const nullProto = Object.assign(Object.create(null), {
+			'X-Frame-Options': 'DENY',
+			'Transfer-Encoding': 'chunked'
+		});
+		expect(adapter({ staticHeaders: nullProto }).name).toBe('adapter-uws');
+		expect(adapter({ staticHeaders: { 'X-Frame-Options': 'DENY' } }).name).toBe('adapter-uws');
+	});
+
+	it.runIf(hasUWS)('warns and omits Transfer-Encoding from the emitted STATIC_HEADERS replacement during adapt()', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-static-headers-'));
+		const warnings = [];
+		let staticHeadersExpr = null;
+		try {
+			const instance = adapter({
+				out: path.join(root, 'build'),
+				precompress: false,
+				staticHeaders: Object.assign(Object.create(null), {
+					'X-Frame-Options': 'DENY',
+					'Transfer-Encoding': 'chunked'
+				})
+			});
+			instance.vite.plugins[0].configResolved({ root });
+			await instance.adapt({
+				config: { paths: { base: '' } },
+				log: {
+					minor() {},
+					warn(msg) { warnings.push(msg); }
+				},
+				getBuildDirectory: name => path.join(root, name),
+				rimraf() {},
+				mkdirp: dir => mkdirSync(dir, { recursive: true }),
+				writeClient() {},
+				writePrerendered() {},
+				writeServer(dir) {
+					writeFileSync(path.join(dir, 'index.js'), 'export class Server {}');
+				},
+				generateManifest: () => '{}',
+				getAppPath: () => '_app',
+				prerendered: { paths: [] },
+				routes: [],
+				copy(from, to, options) {
+					cpSync(from, to, { recursive: true });
+					staticHeadersExpr = options?.replace?.STATIC_HEADERS ?? null;
+				}
+			});
+			expect(warnings.some((w) => w.includes('staticHeaders ignored: transfer-encoding'))).toBe(true);
+			expect(staticHeadersExpr).toBeTypeOf('string');
+			const emitted = new Function('return (' + staticHeadersExpr + ');')();
+			expect(emitted).toEqual({ 'x-frame-options': 'DENY' });
+			expect(Object.hasOwn(emitted, 'transfer-encoding')).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 

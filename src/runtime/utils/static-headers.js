@@ -1,20 +1,4 @@
 /**
- * Header names the static file handler manages itself, which `staticHeaders`
- * must not override. These are written per-response by serveStatic
- * (`content-type`, `content-encoding`, `content-range`, `date`), set by uWS
- * from the body (`content-length`), a conditional-request validator (`etag`,
- * and `last-modified`, which the date preconditions answer from the file's
- * real modification time), or correctness-sensitive caching/negotiation
- * headers whose value depends on
- * the specific asset (`cache-control` differs for immutable vs mutable assets;
- * `vary` must keep `Accept-Encoding` so compressed variants cache correctly;
- * `accept-ranges` advertises the range support the handler actually
- * implements). `staticHeaders` may ADD any other header - CSP, HSTS,
- * X-Frame-Options, Referrer-Policy, Permissions-Policy, custom `x-*` headers -
- * and may override the adapter's own default `x-content-type-options`.
- * @type {Set<string>}
- */
-/**
  * The `content-disposition` value for a downloadable asset, with the filename
  * made safe for the quoted-string it is going into.
  *
@@ -39,11 +23,28 @@ export function contentDispositionValue(basename) {
 	return `attachment; filename="${basename.replace(/[\u0000-\u001f\u007f"\\]/g, '')}"`;
 }
 
+/**
+ * Header names the static file handler manages itself, which `staticHeaders`
+ * must not override. These are written per-response by serveStatic
+ * (`content-type`, `content-encoding`, `content-range`), managed by uWS for
+ * response framing and timestamping (`content-length`, `transfer-encoding`,
+ * `date`), a conditional-request validator (`etag`, and `last-modified`, which
+ * the date preconditions answer from the file's real modification time), or
+ * correctness-sensitive caching/negotiation headers whose value depends on
+ * the specific asset (`cache-control` differs for immutable vs mutable assets;
+ * `vary` must keep `Accept-Encoding` so compressed variants cache correctly;
+ * `accept-ranges` advertises the range support the handler actually
+ * implements). `staticHeaders` may ADD any other header - CSP, HSTS,
+ * X-Frame-Options, Referrer-Policy, Permissions-Policy, custom `x-*` headers -
+ * and may override the adapter's own default `x-content-type-options`.
+ * @type {Set<string>}
+ */
 export const RESERVED_STATIC_HEADER_KEYS = new Set([
 	'content-type',
 	'content-encoding',
 	'content-range',
 	'content-length',
+	'transfer-encoding',
 	'date',
 	'etag',
 	'last-modified',

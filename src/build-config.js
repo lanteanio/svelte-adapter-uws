@@ -53,6 +53,42 @@ export function serializeRuntimeLiteral(value) {
  *   build-time warning.
  */
 
+const OBJECT_CTOR_STRING = Function.prototype.toString.call(Object);
+
+/**
+ * Whether `value` is `Object.prototype` from this realm or another realm.
+ *
+ * @param {object} value
+ * @returns {boolean}
+ */
+function isObjectPrototype(value) {
+	return value === Object.prototype || (
+		Object.getPrototypeOf(value) === null &&
+		Object.prototype.hasOwnProperty.call(value, 'constructor') &&
+		typeof value.constructor === 'function' &&
+		value.constructor.prototype === value &&
+		Function.prototype.toString.call(value.constructor) === OBJECT_CTOR_STRING
+	);
+}
+
+/**
+ * Whether `value` is a plain object record (including null-prototype and
+ * cross-realm plain objects). Rejects non-plain containers such as `Map`,
+ * `Headers`, `Set`, arrays, dates, regexes, prototypes, and class instances
+ * that are not plain header records or whose own enumerable keys would be
+ * empty and cause configured headers to vanish silently.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isPlainHeaderObject(value) {
+	if (typeof value !== 'object' || value === null) return false;
+	if (Object.prototype.toString.call(value) !== '[object Object]') return false;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === null) return !isObjectPrototype(value);
+	return isObjectPrototype(proto);
+}
+
 /**
  * Validate and normalize the top-level `staticHeaders` adapter option. Throws
  * on a misshaped value (so the misconfig fails the build loudly) and strips
@@ -63,9 +99,9 @@ export function serializeRuntimeLiteral(value) {
  */
 export function normalizeStaticHeaders(input) {
 	if (input == null) return { headers: null, dropped: [] };
-	if (typeof input !== 'object' || Array.isArray(input)) {
+	if (!isPlainHeaderObject(input)) {
 		throw new Error(
-			"adapter option `staticHeaders` must be an object of string header values, " +
+			"adapter option `staticHeaders` must be an object of string header values (not an Array, Map or Headers), " +
 			"e.g. { 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' }."
 		);
 	}
@@ -115,7 +151,7 @@ export function normalizeStaticHeaders(input) {
 		}
 		const key = rawKey.toLowerCase();
 		if (RESERVED_STATIC_HEADER_KEYS.has(key)) {
-			dropped.push(key);
+			if (!dropped.includes(key)) dropped.push(key);
 			continue;
 		}
 		headers[key] = value;
