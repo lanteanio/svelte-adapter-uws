@@ -1831,12 +1831,6 @@ export const WS_SHARED_COHORTS = Symbol.for('adapter-uws.ws.shared-cohorts');
 export const WS_ANNOUNCED_SHARED_IDS = Symbol.for('adapter-uws.ws.announced-shared-ids');
 
 /**
- * Reserved for the legacy upgrade carrier. Live permits are private to the
- * admission controller, independent of changes to the socket's user data.
- */
-export const WS_CONNECTION_PERMIT = Symbol.for('adapter-uws.ws.connection-permit');
-
-/**
  * Per-connection inbound binary-ingress bindings for `0x03` client->server
  * frames: `Map<ingressId, { kind, target, decode, route, state }>`. A client
  * that advertised `wire.ingress:1` announces `id -> destination` bindings via
@@ -1917,7 +1911,6 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_WIRE_STATE,
 	WS_SHARED_COHORTS,
 	WS_ANNOUNCED_SHARED_IDS,
-	WS_CONNECTION_PERMIT,
 	WS_INGRESS_BINDINGS,
 	WS_LEASE,
 	WS_CONTROL_BUDGET,
