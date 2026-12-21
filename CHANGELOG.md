@@ -100,11 +100,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The [authentication guide](./docs/authentication.md) documents that
-  WebSocket `upgrade` and `authenticate` trim only ASCII space (`0x20`) and
-  horizontal tab (`0x09`) from cookie names and values regardless of the
-  SvelteKit or `cookie` version an application resolves, so U+00A0-padded
-  cookie names stay distinct from unpadded names in WebSocket hooks even on
+- The [authentication guide](./docs/authentication.md) documents that the
+  WebSocket cookie parser trims only ASCII space (`0x20`) and horizontal tab
+  (`0x09`) from names and values in the header string it receives, regardless
+  of the SvelteKit or `cookie` version an application resolves. U+00A0-padded
+  names that reach the parser stay distinct from unpadded names even on
   SvelteKit 2 apps using `cookie` 0.6.x (override `cookie` to `^0.7.2` for the
   same behavior on SvelteKit 2 HTTP routes).
 - The Smooth decoder checks the minimum size of an update batch with integer
