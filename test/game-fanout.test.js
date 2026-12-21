@@ -6,7 +6,7 @@
 // room receives, with the identical room seq. The sender is excluded on both
 // forms. test-vectors/game-fanout-compact.json is the byte-level target for the
 // frozen payload and the deterministic WebTransport (id 0) frame.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createTestServer } from '../src/testing.js';
 import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
@@ -29,32 +29,91 @@ function relayHandler() {
 	return {
 		message(ws, { msg, platform }) {
 			if (!msg || typeof msg !== 'object') return;
-			if (msg.type === 'arm' && typeof msg.room === 'string') platform.grantPublish(ws, msg.room);
-			else if (msg.type === 'disarm') platform.revokePublish(ws);
+			if (msg.type === 'arm' && typeof msg.room === 'string') {
+				platform.grantPublish(ws, msg.room);
+				platform.send(ws, '__sync', 'armed', msg.room);
+			} else if (msg.type === 'disarm') {
+				platform.revokePublish(ws);
+			} else if (msg.type === 'sync') {
+				setImmediate(() => platform.send(ws, '__sync', 'ack', msg.id));
+			}
 		}
 	};
 }
 
+const WAIT_TIMEOUT_MS = 3500;
+
 // Collect BOTH text and binary frames (the oracle test discards binary; the
 // egress twin is exactly the binary a subscriber receives).
+let server;
+let clients = [];
+
 async function connectClient(url) {
 	const { WebSocket } = await import('ws');
 	const ws = new WebSocket(url);
 	const messages = [];
 	const binary = [];
+	const syncEvents = [];
 	ws.on('message', (data, isBinary) => {
-		if (isBinary) binary.push(new Uint8Array(data));
-		else messages.push(JSON.parse(data.toString()));
+		if (isBinary) {
+			binary.push(new Uint8Array(data));
+		} else {
+			const frame = JSON.parse(data.toString());
+			if (frame.topic === '__sync') syncEvents.push(frame);
+			else messages.push(frame);
+		}
 	});
+	const client = {
+		ws,
+		messages,
+		binary,
+		syncEvents,
+		syncSeq: 0,
+		waitFor: (pred, label) => vi.waitFor(() => { if (!pred()) throw new Error('no ' + label); }, { timeout: WAIT_TIMEOUT_MS, interval: 5 })
+	};
+	clients.push(client);
 	await new Promise((resolve, reject) => {
-		ws.on('open', resolve);
-		ws.on('error', reject);
+		ws.once('open', resolve);
+		ws.once('error', reject);
 	});
-	return { ws, messages, binary };
+	ws.on('error', () => {});
+	await client.waitFor(() => client.messages.some((m) => m.type === 'welcome'), 'welcome');
+	return client;
 }
 
-const tick = () => new Promise((r) => setTimeout(r, 50));
 const send = (client, frame) => client.ws.send(JSON.stringify(frame));
+const subscribe = async (client, topic, ref) => {
+	send(client, { type: 'subscribe', topic, ref });
+	await client.waitFor(
+		() => client.messages.some((m) => m.type === 'subscribed' && m.topic === topic && m.ref === ref),
+		`subscribed(${topic}, ref=${ref})`
+	);
+};
+const arm = async (client, room) => {
+	const before = client.syncEvents.length;
+	send(client, { type: 'arm', room });
+	await client.waitFor(
+		() => client.syncEvents.slice(before).some((m) => m.event === 'armed' && m.data === room),
+		`armed(${room})`
+	);
+};
+const bindIngress = async (client, id, kind) => {
+	send(client, { type: 'ingress-bind', id, kind });
+	await client.waitFor(
+		() => client.messages.some((m) => m.type === 'ingress-bound' && m.id === id),
+		`ingress-bound(id=${id})`
+	);
+};
+// Same-socket round-trip barrier: everything the server sent to this client
+// before this returns has already arrived on the wire.
+const sync = async (client) => {
+	const id = ++client.syncSeq;
+	send(client, { type: 'sync', id });
+	await client.waitFor(
+		() => client.syncEvents.some((m) => m.event === 'ack' && m.data === id),
+		`sync(${id})`
+	);
+};
 const gamePayload = (event, data, id) => encodeValue(id === undefined ? [event, data] : [event, data, id]);
 const sendBinaryGame = (client, ingressId, ingressSeq, event, data, id) =>
 	client.ws.send(Buffer.from(buildBinaryFrame(GAME_INGRESS_SCHEMA_VERSION, ingressId, ingressSeq, gamePayload(event, data, id))));
@@ -65,9 +124,6 @@ const fanoutFrames = (client) => client.binary
 	.map((b) => parseBinaryFrame(b))
 	.filter((p) => p !== null)
 	.map((p) => ({ topicId: p.topicId, seq: p.seq, epoch: p.epoch, schemaVersion: p.schemaVersion, payload: p.payload, value: decodeValue(p.payload) }));
-
-let server;
-let clients = [];
 
 async function closeAll() {
 	for (const c of clients) { try { c.ws.close(); } catch {} }
@@ -83,19 +139,20 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		server = await createTestServer({ handler: relayHandler() });
 		const sender = await connectClient(server.wsUrl);
 		const receiver = await connectClient(server.wsUrl);
-		clients = [sender, receiver];
 		send(receiver, { type: 'hello', caps: ['game.fanout:1'] });
-		send(receiver, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(sender, { type: 'arm', room: TOPIC });
-		await tick();
+		await Promise.all([
+			subscribe(receiver, TOPIC, 1),
+			arm(sender, TOPIC)
+		]);
 		let data = 'leaf';
 		for (let i = 0; i < 64; i++) data = [data];
 		send(sender, { type: 'game', event: 'state', data });
-		await tick();
+		await receiver.waitFor(() => dataEvents(receiver).length >= 1, 'JSON fallback game frame');
+		await sync(receiver);
 		expect(dataEvents(receiver).map(message => message.data)).toEqual([data]);
 		expect(fanoutFrames(receiver)).toHaveLength(0);
 		send(sender, { type: 'game', event: 'state', data: 'next' });
-		await tick();
+		await receiver.waitFor(() => fanoutFrames(receiver).length >= 1, 'compact game frame');
 		expect(fanoutFrames(receiver).map(frame => frame.value)).toEqual([['state', 'next']]);
 	});
 
@@ -108,22 +165,26 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		const A = await connectClient(server.wsUrl);
 		const B = await connectClient(server.wsUrl);
 		const C = await connectClient(server.wsUrl);
-		clients = [A, B, C];
 
 		send(A, { type: 'hello', caps: ['wire.ingress:1'] });
 		send(C, { type: 'hello', caps: ['game.fanout:1'] });
-		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(C, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(A, { type: 'arm', room: TOPIC });
-		await tick();
+		await Promise.all([
+			A.waitFor(() => A.messages.some((m) => m.type === 'ingress-ok'), 'A ingress-ok'),
+			subscribe(A, TOPIC, 1),
+			subscribe(B, TOPIC, 1),
+			subscribe(C, TOPIC, 1),
+			arm(A, TOPIC)
+		]);
 		expect(A.messages.some((m) => m.type === 'ingress-ok')).toBe(true);
-		send(A, { type: 'ingress-bind', id: 1, kind: 'game:1' });
-		await tick();
+		await bindIngress(A, 1, 'game:1');
 
 		// Case move-with-id: A relays move {dx:1,dy:0} id 5 -> room seq 1.
 		sendBinaryGame(A, 1, 1, 'move', { dx: 1, dy: 0 }, 5);
-		await tick();
+		await Promise.all([
+			B.waitFor(() => dataEvents(B).length >= 1, 'B move-with-id'),
+			C.waitFor(() => fanoutFrames(C).length >= 1, 'C move-with-id')
+		]);
+		await Promise.all([sync(A), sync(B)]);
 
 		const oracle1 = { topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 5 };
 		expect(dataEvents(B)).toEqual([oracle1]);          // JSON subscriber: the oracle envelope
@@ -148,7 +209,14 @@ describe('compact game fan-out (game.fanout:1)', () => {
 
 		// Case move-no-id: room seq 2, no id in the payload (2-element array).
 		sendBinaryGame(A, 1, 2, 'move', { dx: 0, dy: 1 }, undefined);
-		await tick();
+		await Promise.all([
+			B.waitFor(() => dataEvents(B).length >= 2, 'B move-no-id'),
+			C.waitFor(() => fanoutFrames(C).length >= 2, 'C move-no-id')
+		]);
+		await Promise.all([sync(A), sync(B)]);
+		expect(dataEvents(A)).toEqual([]);
+		expect(A.binary.length).toBe(0);
+		expect(B.binary.length).toBe(0);
 		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) });
 		const f2 = fanoutFrames(C)[1];
 		expect(f2.seq).toBe(2);
@@ -182,19 +250,20 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		server = await createTestServer({ handler: relayHandler() });
 		const A = await connectClient(server.wsUrl);
 		const B = await connectClient(server.wsUrl);
-		clients = [A, B];
 
 		send(A, { type: 'hello', caps: ['wire.ingress:1'] });
 		send(B, { type: 'hello', caps: ['batch'] });        // negotiates something, but NOT game.fanout
-		send(A, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(B, { type: 'subscribe', topic: TOPIC, ref: 1 });
-		send(A, { type: 'arm', room: TOPIC });
-		await tick();
-		send(A, { type: 'ingress-bind', id: 1, kind: 'game:1' });
-		await tick();
+		await Promise.all([
+			A.waitFor(() => A.messages.some((m) => m.type === 'ingress-ok'), 'A ingress-ok'),
+			subscribe(A, TOPIC, 1),
+			subscribe(B, TOPIC, 1),
+			arm(A, TOPIC)
+		]);
+		await bindIngress(A, 1, 'game:1');
 
 		sendBinaryGame(A, 1, 1, 'move', { dx: 1, dy: 0 }, 7);
-		await tick();
+		await B.waitFor(() => dataEvents(B).length >= 1, 'B JSON move');
+		await sync(B);
 		expect(dataEvents(B)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1, dy: 0 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 7 }]);
 		expect(B.binary.length).toBe(0);                    // byte-identical to today: JSON only
 	});
@@ -207,13 +276,10 @@ describe('compact game fan-out (game.fanout:1)', () => {
 			}
 		});
 		const peer = await connectClient(server.wsUrl);
-		send(peer, { type: 'subscribe', topic: TOPIC, ref: 2 });
-		await tick();
+		await subscribe(peer, TOPIC, 2);
 		const bystander = await connectClient(server.wsUrl);
-		clients = [peer, bystander];
 		send(bystander, { type: 'hello', caps: ['game.fanout:1'] });
-		send(bystander, { type: 'subscribe', topic: 'other:room', ref: 1 });
-		await tick();
+		await subscribe(bystander, 'other:room', 1);
 
 		const peerWs = sockets[0];
 		const origPeerGetUserData = peerWs.getUserData;
@@ -230,7 +296,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		} finally {
 			peerWs.getUserData = origPeerGetUserData;
 		}
-		await tick();
+		await peer.waitFor(() => dataEvents(peer).length >= 1, 'peer move seq 1');
 		expect(peerReads).toBe(1);
 		expect(compactReads).toBe(0);
 		expect(dataEvents(peer)).toEqual([{ topic: TOPIC, event: 'move', data: { dx: 1 }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 3 }]);
@@ -238,10 +304,8 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		// When more than half of all sockets hold game.fanout:1 (in another room),
 		// publishGameToRoom falls back to a single connection walk across all sockets.
 		const bystander2 = await connectClient(server.wsUrl);
-		clients.push(bystander2);
 		send(bystander2, { type: 'hello', caps: ['game.fanout:1'] });
-		send(bystander2, { type: 'subscribe', topic: 'other:room', ref: 3 });
-		await tick();
+		await subscribe(bystander2, 'other:room', 3);
 		const bystanderWs = sockets[1];
 		const origBystanderGetUserData = bystanderWs.getUserData;
 		let bystanderReads = 0;
@@ -261,7 +325,7 @@ describe('compact game fan-out (game.fanout:1)', () => {
 			peerWs.getUserData = origPeerGetUserData;
 			bystanderWs.getUserData = origBystanderGetUserData;
 		}
-		await tick();
+		await peer.waitFor(() => dataEvents(peer).length >= 2, 'peer move seq 2');
 		expect(peerReads).toBe(1);
 		expect(bystanderReads).toBe(1);
 		expect(compactReads).toBe(0);
@@ -271,11 +335,11 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		server = await createTestServer({ handler: relayHandler() });
 		const jsonPeer = await connectClient(server.wsUrl);
 		const compactPeer = await connectClient(server.wsUrl);
-		clients = [jsonPeer, compactPeer];
-		send(jsonPeer, { type: 'subscribe', topic: TOPIC, ref: 1 });
 		send(compactPeer, { type: 'hello', caps: ['game.fanout:1'] });
-		send(compactPeer, { type: 'subscribe', topic: TOPIC, ref: 2 });
-		await tick();
+		await Promise.all([
+			subscribe(jsonPeer, TOPIC, 1),
+			subscribe(compactPeer, TOPIC, 2)
+		]);
 
 		const bad = {
 			toJSON() { return { ok: true }; },
@@ -284,7 +348,11 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		expect(() => server.platform.publishGame(null, TOPIC, 'move', bad, 1)).toThrow(TypeError);
 		const next = server.platform.publishGame(null, TOPIC, 'move', { ok: true }, 2);
 		expect(next).toEqual({ seq: 1, delivered: 2 });
-		await tick();
+		await Promise.all([
+			jsonPeer.waitFor(() => dataEvents(jsonPeer).length >= 1, 'jsonPeer move'),
+			compactPeer.waitFor(() => fanoutFrames(compactPeer).length >= 1, 'compactPeer move')
+		]);
+		await Promise.all([sync(jsonPeer), sync(compactPeer)]);
 		expect(dataEvents(jsonPeer)).toEqual([{ topic: TOPIC, event: 'move', data: { ok: true }, seq: 1, epoch: server.platform.topicEpoch(TOPIC), id: 2 }]);
 		expect(fanoutFrames(compactPeer).map((f) => [f.seq, f.value])).toEqual([[1, ['move', { ok: true }, 2]]]);
 	});
