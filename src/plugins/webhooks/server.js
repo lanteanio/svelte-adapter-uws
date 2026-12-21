@@ -569,32 +569,81 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 		if (lookup) /** @type {any} */ (options).lookup = lookup;
 
 		let decided = false;
-		let deadline = setTimer(() => {
-			req.destroy(new Error('outbound webhook: timeout'));
-		}, timeoutMs);
-		if (deadline && deadline.unref) deadline.unref();
+		/** @type {import('node:http').ClientRequest | null} */
+		let req = null;
+		/** @type {any} */
+		let deadline = null;
 		const clearDeadline = () => { if (deadline) { clearTimer(deadline); deadline = null; } };
 
-		const req = doRequest(parsed, options, (res) => {
-			const status = res.statusCode || 0;
-			const location = res.headers['location'];
-			// The decision is known from the status line and `agent: false` never
-			// reuses sockets. Tear down the unused response body and socket BEFORE
-			// resolving so a slow-trickle receiver cannot hold sockets/FDs open past
-			// the caller's `maxConcurrent` bulkhead.
+		try {
+			req = doRequest(parsed, options, (res) => {
+				const status = res.statusCode || 0;
+				const location = res.headers['location'];
+				// The decision is known from the status line and `agent: false` never
+				// reuses sockets. Mark settled before teardown so a synchronous close
+				// or error during destroy cannot overwrite the outcome, and tear down
+				// unconditionally so a late response after timeout cannot hold a socket
+				// past the caller's `maxConcurrent` bulkhead.
+				clearDeadline();
+				const alreadyDecided = decided;
+				decided = true;
+				res.on('error', () => {});
+				if (res.socket) res.socket.on('error', () => {});
+				res.destroy();
+				if (req) req.destroy();
+				if (!alreadyDecided) resolve({ status, location });
+			});
+			// A receiver replying 101 Switching Protocols with Connection: upgrade
+			// emits 'upgrade' (or, without a listener, closes req with neither
+			// 'response' nor 'error'). Attach error handlers before tearing down
+			// the upgraded socket and fail the attempt promptly so retries, the
+			// circuit breaker and caller bulkheads see the failure instead of
+			// hanging forever.
+			req.on('upgrade', (res, socket) => {
+				clearDeadline();
+				const alreadyDecided = decided;
+				decided = true;
+				if (res) res.on('error', () => {});
+				if (socket) socket.on('error', () => {});
+				if (res) res.destroy();
+				if (socket) socket.destroy();
+				if (req) req.destroy();
+				if (!alreadyDecided) {
+					reject(new Error('outbound webhook: HTTP ' + ((res && res.statusCode) || 101)));
+				}
+			});
+			req.on('error', (err) => {
+				clearDeadline();
+				if (!decided) { decided = true; reject(err); }
+			});
+			req.on('close', () => {
+				clearDeadline();
+				if (!decided) {
+					decided = true;
+					reject(new Error('outbound webhook: connection closed without a response'));
+				}
+			});
+			if (!decided) {
+				deadline = setTimer(() => {
+					deadline = null;
+					if (decided) return;
+					decided = true;
+					const err = new Error('outbound webhook: timeout');
+					if (req) req.destroy(err);
+					reject(err);
+				}, timeoutMs);
+				if (deadline && deadline.unref) deadline.unref();
+			}
+			req.end(body);
+		} catch (err) {
 			clearDeadline();
-			if (decided) return;
+			const alreadyDecided = decided;
 			decided = true;
-			res.on('error', () => {});
-			res.destroy();
-			req.destroy();
-			resolve({ status, location });
-		});
-		req.on('error', (err) => {
-			clearDeadline();
-			if (!decided) { decided = true; reject(err); }
-		});
-		req.end(body);
+			if (req) {
+				try { req.destroy(); } catch {}
+			}
+			if (!alreadyDecided) reject(err);
+		}
 	});
 }
 

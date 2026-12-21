@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any
   concurrency limit of the caller.
+- `deliverWebhook` now tears down the socket and fails the attempt promptly
+  when a receiver answers `101 Switching Protocols` or closes without an HTTP
+  response. Previously, an upgraded reply left the delivery promise unsettled
+  past its timeout and held a caller concurrency slot permanently.
 - `deliverWebhook` accepts `nat64Prefix` and applies it to the URL, every
   resolved address and every redirect hop. Raw empty or backslash userinfo in
   the URL or in a redirect `Location` is refused before URL parsing drops it.
