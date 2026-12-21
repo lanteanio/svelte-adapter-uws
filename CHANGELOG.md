@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `adapter({ out })` also refuses the project and working directories and
   their parents when they are written as another path to the same directory,
   such as `\\localhost\C$\app` or a mapped drive.
+- `hello.caps` prioritizes built-in and registered-codec tokens, bounds accepted
+  tokens and unregistered string cardinality per connection and worker, and
+  throttles repeated negotiation so capability accounting stays bounded.
+- An `authenticate` hook returning `false` now includes cookies set or deleted by
+  the hook on the `401` response in the native runtime and Vite development.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
 - `deliverWebhook` closes the response as soon as its status line arrives.

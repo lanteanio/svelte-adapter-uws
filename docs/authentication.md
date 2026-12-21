@@ -246,7 +246,7 @@ export async function upgrade({ cookies }) {
 The `authenticate` event exposes the SvelteKit event shape you already know: `{ request, headers, cookies, url, remoteAddress, getClientAddress, platform }`. Return values:
 
 - `undefined` / nothing - success, responds `204 No Content` with any `Set-Cookie` headers from `cookies.set()` (recommended).
-- `false` - responds `401 Unauthorized`. The client does not open the WebSocket.
+- `false` - responds `401 Unauthorized` with any `Set-Cookie` headers from `cookies.set()` and `cookies.delete()`. The client does not open the WebSocket.
 - A full `Response` - its status, headers and body are used, and any `cookies.set()` calls are merged in. A network-error response (`Response.error()`) answers `500` without those headers or cookies.
 
   A bodyless `304` reports a declared `Content-Length` only when its decimal numeric prefix is a non-negative safe integer (`42abc` still reports `42`); otherwise the length is omitted. The same length rule applies to endpoint `304` and `HEAD` responses.

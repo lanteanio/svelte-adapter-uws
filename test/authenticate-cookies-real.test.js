@@ -9,7 +9,7 @@
 // boots the real built runtime and asserts on the Set-Cookie header a real
 // HTTP client receives.
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -28,10 +28,10 @@ async function authenticateWithProbe(origin, extraHeaders = {}) {
 
 describeUWS('authenticate endpoint Set-Cookie contract', () => {
 	let server;
+	beforeAll(async () => { server = await startRealRuntime({ variant: 'default' }); }, 30_000);
 	afterAll(async () => { await server?.stop(); });
 
 	it('derives Secure from the real request URL and resolves relative paths against it', async () => {
-		server = await startRealRuntime({ variant: 'default' });
 
 		// A non-localhost host (127.0.0.1) over plain HTTP: SvelteKit's rule
 		// emits Secure for everything except http://localhost, and the value
@@ -68,4 +68,16 @@ describeUWS('authenticate endpoint Set-Cookie contract', () => {
 		expect(relative.setCookies).toHaveLength(1);
 		expect(relative.setCookies[0]).toContain('; Path=/__ws/sub');
 	}, 20_000);
+
+	it('serializes every cookie mutation on an authentication refusal', async () => {
+		const { response, setCookies } = await authenticateWithProbe(server.httpUrl, {
+			'x-set-cookie-probe': '0',
+			'x-auth-deny-cookie': '1'
+		});
+		expect(response.status).toBe(401);
+		expect(await response.text()).toBe('Unauthorized');
+		expect(setCookies).toHaveLength(2);
+		expect(setCookies.some(cookie => cookie.startsWith('session=') && cookie.includes('Max-Age=0'))).toBe(true);
+		expect(setCookies.some(cookie => cookie.startsWith('revocation=recorded'))).toBe(true);
+	});
 });

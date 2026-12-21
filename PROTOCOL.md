@@ -291,6 +291,15 @@ ignored entirely (the capability set is unchanged), and non-string entries
 inside the array are skipped. Unknown tokens are recorded but gate nothing, so
 advertising a token the server does not know is harmless.
 
+The reference server prioritizes built-in and registered-codec tokens, accepting
+at most 64 tokens for a connection. It records at most eight unregistered tokens
+per connection, each one to 64 printable ASCII characters, and at most 256
+distinct unregistered tokens across live connections in a worker. Replacing a
+connection's set or closing it releases the corresponding global entries. A
+connection may send eight accepted `hello` frames in a 10-second window and 32
+over its lifetime; excess frames are ignored without changing its capability
+set.
+
 ### 3.2 Subscription
 
 | Frame | Dir | Shape |
