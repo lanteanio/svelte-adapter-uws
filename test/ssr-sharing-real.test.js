@@ -16,9 +16,11 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 (hasUWS ? describe : describe.skip)('SSR response sharing', () => {
 	let server;
 	let runtimeState;
+	let runtimeDedup;
 	beforeAll(async () => {
 		server = await startRealRuntime();
 		runtimeState = await import('./fixture/build/handler/state.js');
+		runtimeDedup = await import('./fixture/build/handler/ssr-dedup.js');
 	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
@@ -65,13 +67,38 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 	const A = { 'x-context': 'a' };
 	const B = { 'x-context': 'b' };
 
+	it('exposes the current sharing contract from the generated build', () => {
+		expect(Object.isFrozen(runtimeDedup.SSR_SHARING_CONTRACT)).toBe(true);
+		expect(runtimeDedup.SSR_SHARING_CONTRACT).toEqual({
+			version: 2,
+			sMaxAgeZeroDeclines: true
+		});
+		expect(runtimeDedup.responseMayBeShared(new Response('x', { headers: { 'cache-control': 's-maxage=0' } }))).toBe(false);
+		expect(runtimeDedup.responseMayBeShared(new Response('x', { headers: { 'cache-control': 'public, s-maxage=0' } }))).toBe(false);
+		expect(runtimeDedup.responseMayBeShared(new Response('x', { headers: { 'cache-control': 'public' } }))).toBe(true);
+		expect(runtimeDedup.responseMayBeShared(new Response('x', { headers: { 'cache-control': 's-maxage=60' } }))).toBe(true);
+	});
+
 	it.each([
 		['no Cache-Control', ''],
 		['private', 'cc=private'],
 		['no-store', 'cc=no-store'],
 		['private, no-store', 'cc=private%2C%20no-store'],
 		['public with no-cache', 'cc=public%2C%20no-cache'],
-		['max-age alone', 'cc=max-age%3D60']
+		['max-age alone', 'cc=max-age%3D60'],
+		['s-maxage=0 alone', 'cc=s-maxage%3D0'],
+		['public with s-maxage=0', 'cc=public%2C%20s-maxage%3D0'],
+		['s-maxage=0 before public', 'cc=s-maxage%3D0%2C%20public'],
+		['s-maxage=00', 'cc=s-maxage%3D00'],
+		['missing s-maxage value', 'cc=public%2C%20s-maxage'],
+		['empty s-maxage value', 'cc=public%2C%20s-maxage%3D'],
+		['invalid s-maxage value with public', 'cc=public%2C%20s-maxage%3Dabc'],
+		['quoted zero s-maxage with public', 'cc=public%2C%20s-maxage%3D%220%22'],
+		['quoted positive s-maxage with public', 'cc=public%2C%20s-maxage%3D%2260%22'],
+		['repeated s-maxage ending in zero', 'cc=s-maxage%3D60%2C%20s-maxage%3D0'],
+		['repeated s-maxage starting with zero', 'cc=s-maxage%3D0%2C%20s-maxage%3D60'],
+		['repeated Cache-Control headers with public and s-maxage=0', 'cc=public&cc=s-maxage%3D0'],
+		['repeated Cache-Control headers with positive then zero s-maxage', 'cc=s-maxage%3D60&cc=s-maxage%3D0']
 	])('renders each caller for itself, without waiting, when the target answers with %s', async (_name, query) => {
 		const path = fresh(query);
 		await warm(path);
@@ -84,8 +111,12 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 	it.each([
 		['public', 'cc=public'],
+		['public, max-age=0', 'cc=public%2C%20max-age%3D0'],
 		['public, max-age', 'cc=public%2C%20max-age%3D60'],
 		['s-maxage', 'cc=s-maxage%3D60'],
+		['public, s-maxage', 'cc=public%2C%20s-maxage%3D60'],
+		['repeated positive s-maxage', 'cc=s-maxage%3D60%2C%20s-maxage%3D120'],
+		['repeated Cache-Control headers with positive s-maxage', 'cc=s-maxage%3D60&cc=s-maxage%3D120'],
 		['public, varying on Accept-Encoding', 'cc=public&vary=Accept-Encoding']
 	])('hands one %s render to a concurrent waiter', async (_name, query) => {
 		const path = fresh(query);
@@ -172,6 +203,11 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		['private', { 'x-cc': 'private' }],
 		['no-store', { 'x-cc': 'no-store' }],
 		['public with no-cache', { 'x-cc': 'public, no-cache' }],
+		['s-maxage=0', { 'x-cc': 's-maxage=0' }],
+		['public with s-maxage=0', { 'x-cc': 'public, s-maxage=0' }],
+		['public with invalid s-maxage', { 'x-cc': 'public, s-maxage=abc' }],
+		['public with quoted s-maxage', { 'x-cc': 'public, s-maxage="0"' }],
+		['repeated s-maxage with zero', { 'x-cc': 's-maxage=60, s-maxage=0' }],
 		['a Set-Cookie', { 'x-cookie': '1' }],
 		['a Vary on a request header', { 'x-vary': 'x-context' }],
 		['Vary: *', { 'x-vary': '*' }],

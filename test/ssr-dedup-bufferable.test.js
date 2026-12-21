@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { declaresBodyPastCap, isDedupBufferable, PublicKeys, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes } from '../src/runtime/handler/ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, PublicKeys, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, SSR_SHARING_CONTRACT, streamOwnedBytes } from '../src/runtime/handler/ssr-dedup.js';
 
 const resp = (headers) => ({ headers: new Headers(headers) });
 
@@ -10,10 +10,118 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': '' })).toBe(false);
 		expect(shared({ 'cache-control': 'max-age=60' })).toBe(false);
 		expect(shared({ 'cache-control': 'public' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, max-age=0' })).toBe(true);
 		expect(shared({ 'cache-control': 'public, max-age=60' })).toBe(true);
 		expect(shared({ 'cache-control': 'max-age=60,s-maxage=60' })).toBe(true);
 		expect(shared({ 'cache-control': 'PUBLIC' })).toBe(true);
 		expect(shared({ 'cache-control': ' \tPublic\t , max-age=1' })).toBe(true);
+	});
+	it('declares its sharing contract marker as frozen metadata', () => {
+		expect(Object.isFrozen(SSR_SHARING_CONTRACT)).toBe(true);
+		expect(SSR_SHARING_CONTRACT).toEqual({
+			version: 2,
+			sMaxAgeZeroDeclines: true
+		});
+	});
+	it('declines zero s-maxage alone and alongside public', () => {
+		expect(shared({ 'cache-control': 's-maxage=0' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=00' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=00000000000000000000000000000000' })).toBe(false);
+		expect(shared({ 'cache-control': 'S-MaxAge=0' })).toBe(false);
+		expect(shared({ 'cache-control': 'S-MAXAGE=0' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, s-maxage=0' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=0, public' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, s-maxage=00' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, S-MaxAge=0' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, max-age=60, s-maxage=0' })).toBe(false);
+	});
+	it('accepts unquoted positive integer s-maxage alone and alongside public', () => {
+		expect(shared({ 'cache-control': 's-maxage=1' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=60' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=01' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=060' })).toBe(true);
+		expect(shared({ 'cache-control': 'S-MaxAge=60' })).toBe(true);
+		expect(shared({ 'cache-control': 'S-MAXAGE=60' })).toBe(true);
+		expect(shared({ 'cache-control': ' \ts-maxage=60\t , public' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, s-maxage=60' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=60, public' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=99999999999999999999999999999999' })).toBe(true);
+	});
+	it.each([
+		's-maxage',
+		's-maxage=',
+		's-maxage=   ',
+		's-maxage=abc',
+		's-maxage=-1',
+		's-maxage=-0',
+		's-maxage=+60',
+		's-maxage=1.5',
+		's-maxage=60s',
+		's-maxage=1e2',
+		's-maxage=0x10',
+		's-maxage=NaN',
+		's-maxage=Infinity',
+		's-maxage=60 0',
+		's-maxage=60=1',
+		's-maxage = 60',
+		's-maxage= 60',
+		's-maxage =60',
+		's-maxage = 0',
+		's-maxage="0"',
+		's-maxage="00"',
+		's-maxage="60"',
+		's-maxage=""',
+		's-maxage="abc"',
+		's-maxage="\\6\\0"',
+		's-maxage="60',
+		's-maxage="60"x',
+		's-maxage=6"0'
+	])('fails closed on missing, invalid, or quoted %s alone and alongside public', (directive) => {
+		expect(shared({ 'cache-control': directive })).toBe(false);
+		expect(shared({ 'cache-control': 'public, ' + directive })).toBe(false);
+		expect(shared({ 'cache-control': directive + ', public' })).toBe(false);
+	});
+	it('handles repeated s-maxage directives within one header and across multiple Cache-Control headers', () => {
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage=0' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=0, s-maxage=60' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, s-maxage=60, s-maxage=0' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, s-maxage=0, s-maxage=60' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage=abc' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=abc, s-maxage=60' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage=' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage="60"' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage="0"' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage=60' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=60, s-maxage=120' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=120, s-maxage=60' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, s-maxage=60, s-maxage=120' })).toBe(true);
+		expect(shared([['cache-control', 's-maxage=60'], ['cache-control', 's-maxage=0']])).toBe(false);
+		expect(shared([['cache-control', 's-maxage=0'], ['cache-control', 's-maxage=60']])).toBe(false);
+		expect(shared([['cache-control', 'public'], ['cache-control', 's-maxage=0']])).toBe(false);
+		expect(shared([['cache-control', 's-maxage=0'], ['cache-control', 'public']])).toBe(false);
+		expect(shared([['cache-control', 'public'], ['cache-control', 's-maxage=invalid']])).toBe(false);
+		expect(shared([['cache-control', 's-maxage=60'], ['cache-control', 's-maxage=120']])).toBe(true);
+		expect(shared([['cache-control', 'public'], ['cache-control', 's-maxage=60']])).toBe(true);
+	});
+	it('ignores fake s-maxage tokens inside quoted extension parameters and keeps compression unaffected by quoted s-maxage', () => {
+		expect(shared({ 'cache-control': 'x="public, s-maxage=60"' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="s-maxage=0"' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, x="a\\", s-maxage=0"' })).toBe(true);
+		expect(shared({ 'cache-control': 'x="a\\\\", s-maxage=0, public' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, x="a\\\\", s-maxage=0' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, __proto__=1, constructor=2, toString=3' })).toBe(true);
+		expect(shared({ 'cache-control': 's-maxage=60\x0b' })).toBe(false);
+		expect(shared({ 'cache-control': 's-maxage=60\xa0' })).toBe(false);
+		expect(responseMayBeShared(/** @type {any} */ ({
+			status: 200,
+			body: {},
+			headers: { get: (k) => (k === 'cache-control' ? 's-maxage=\u0666\u0660' : null), has: () => false }
+		}))).toBe(false);
+		expect(shared({ 'cache-control': 'public', vary: 's-maxage' })).toBe(false);
+		expect(responseMayBeCompressed(new Headers({ 'cache-control': 's-maxage="0", x="no-transform"' }))).toBe(true);
+		expect(responseMayBeCompressed(new Headers({ 'cache-control': 's-maxage="0", no-transform' }))).toBe(false);
+		expect(responseMayBeCompressed(new Headers({ 'cache-control': '="a, no-transform"' }))).toBe(false);
 	});
 	it('reads whole member names only', () => {
 		expect(shared({ 'cache-control': 'publicity' })).toBe(false);
@@ -45,6 +153,8 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': 'public, "a, private"' })).toBe(false);
 		expect(shared({ 'cache-control': 'public', vary: 'Accept="unterminated' })).toBe(false);
 		expect(shared({ 'cache-control': 'public, x="a, private, b"' })).toBe(true);
+		expect(shared({ 'cache-control': 'public, ="a, private"' })).toBe(false);
+		expect(shared({ 'cache-control': 'public, ="a, s-maxage=0"' })).toBe(false);
 		expect(shared({ 'cache-control': 'public, x=""' })).toBe(true);
 		expect(shared({ 'cache-control': 'public, x="a\\\\"' })).toBe(true);
 		expect(shared({ 'cache-control': 'public, x="a\\", private", y' })).toBe(true);
@@ -109,6 +219,7 @@ describe('requestMayShare', () => {
 		expect(requestMayShare({ 'cache-control': 'x="a" y="unterminated' })).toBe(false);
 		expect(requestMayShare({ 'cache-control': 'x=a"b, no-cache"' })).toBe(false);
 		expect(requestMayShare({ 'cache-control': '"a, no-cache"' })).toBe(false);
+		expect(requestMayShare({ 'cache-control': '="a, no-cache"' })).toBe(false);
 		expect(requestMayShare({ pragma: 'x="a, no-cache' })).toBe(false);
 		expect(requestMayShare({ pragma: 'x="unterminated' })).toBe(false);
 		expect(requestMayShare({ pragma: 'x="a" no-cache' })).toBe(false);

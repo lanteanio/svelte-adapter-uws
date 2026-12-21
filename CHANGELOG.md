@@ -123,6 +123,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prerelease are dropped, or answered with `game-denied` when the payload
   sent to the server decodes to something else. See
   [wire compatibility](./docs/wire-compatibility.md#custom-clients-and-servers).
+- SSR render sharing now requires an unquoted positive integer `delta-seconds`
+  value on every `s-maxage` directive and declines sharing whenever any
+  `s-maxage` occurrence is zero (`s-maxage=0`), missing, quoted, or invalid,
+  both alone and alongside `public` or another positive `s-maxage`. `public`
+  alone, `public, max-age=0`, and positive `s-maxage` continue to share one
+  in-flight render. Generated builds export `SSR_SHARING_CONTRACT` from
+  `handler/ssr-dedup.js` so consumers can distinguish current and older
+  generated sharing contracts.
 - The Smooth decoder checks the minimum size of an update batch with integer
   arithmetic, even when the frame has an odd number of bytes left. General
   batches build dense result arrays as they decode.

@@ -14,8 +14,41 @@ const ACCEPT_ENCODING = 64;
 const OTHER = 128;
 const MALFORMED = 256;
 const NO_TRANSFORM = 512;
+const S_MAXAGE_DISALLOW = 1024;
 const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding', 'no-transform'];
 const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING, NO_TRANSFORM];
+
+/**
+ * Declarative contract marker for generated builds. Older generated builds
+ * omit this export and treat any `s-maxage` token as shareable without reading
+ * its value; current builds require an unquoted positive integer
+ * `delta-seconds` value on every `s-maxage` directive and decline sharing when
+ * any `s-maxage` occurrence is zero, missing, quoted, or invalid.
+ */
+export const SSR_SHARING_CONTRACT = Object.freeze({
+	version: 2,
+	sMaxAgeZeroDeclines: true
+});
+
+/**
+ * Whether `value[start, end)` is an RFC 9111 delta-seconds token (`1*DIGIT`)
+ * with a strictly positive value (at least one non-zero ASCII digit).
+ *
+ * @param {string} value
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+function isPositiveDeltaSeconds(value, start, end) {
+	if (start >= end) return false;
+	let nonZero = false;
+	for (let i = start; i < end; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+		if (c !== 48) nonZero = true;
+	}
+	return nonZero;
+}
 
 /**
  * The flag of the list member `value[start, end)`, compared without regard
@@ -48,7 +81,11 @@ function memberFlag(value, start, end) {
  * starts a member of its own; malformed quote syntax (an unterminated quoted
  * argument, non-whitespace trailing a closed quote before the next comma, or
  * a quote inside a member name or unquoted argument) sets MALFORMED so
- * callers fail closed instead of swallowing later directives.
+ * callers fail closed instead of swallowing later directives. For `s-maxage`,
+ * an unquoted RFC 9111 `delta-seconds` token with no whitespace around `=` and
+ * a strictly positive value sets S_MAXAGE; a zero, missing, quoted, or invalid
+ * value sets S_MAXAGE_DISALLOW so callers fail closed even alongside `public`
+ * or another positive `s-maxage`.
  *
  * @param {string} value
  * @returns {number}
@@ -71,8 +108,10 @@ function listFlags(value) {
 			if (t !== 32 && t !== 9) break;
 			end--;
 		}
-		if (end > start) flags |= memberFlag(value, start, end);
+		const flag = end > start ? memberFlag(value, start, end) : 0;
 		if (c === 61) {
+			if (end === start) return flags | MALFORMED;
+			const eq = i;
 			c = value.charCodeAt(++i);
 			while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
 			if (c === 34) {
@@ -86,12 +125,31 @@ function listFlags(value) {
 				c = value.charCodeAt(++i);
 				while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
 				if (i < n && c !== 44) return flags | MALFORMED;
+				flags |= flag === S_MAXAGE ? S_MAXAGE_DISALLOW : flag;
 			} else {
+				const argStart = i;
 				while (i < n && c !== 44) {
 					if (c === 34) return flags | MALFORMED;
 					c = value.charCodeAt(++i);
 				}
+				if (flag === S_MAXAGE) {
+					let argEnd = i;
+					while (argEnd > argStart) {
+						const t = value.charCodeAt(argEnd - 1);
+						if (t !== 32 && t !== 9) break;
+						argEnd--;
+					}
+					const validPositive =
+						end === eq &&
+						argStart === eq + 1 &&
+						isPositiveDeltaSeconds(value, argStart, argEnd);
+					flags |= validPositive ? S_MAXAGE : S_MAXAGE_DISALLOW;
+				} else {
+					flags |= flag;
+				}
 			}
+		} else {
+			flags |= flag === S_MAXAGE ? S_MAXAGE_DISALLOW : flag;
 		}
 		i++;
 	}
@@ -154,12 +212,16 @@ export function requestMayShare(headers) {
  * answer is public: authorization can ride on any header, on the client
  * address, or on server state. So sharing needs the response to say, in the
  * language shared caches already obey, that any client may have it:
- * `Cache-Control` carrying `public` or `s-maxage`, and none of `private`,
- * `no-store` or `no-cache`. A response is never shared when it has no body, is
- * a partial answer (206), sets a cookie, carries a `Content-Encoding` the
- * application chose for its own request, or varies on a request header other
- * than `Accept-Encoding` or `Accept` (the adapter encodes each waiter's copy
- * itself, and a waiter joins only a render for the Accept it sent).
+ * `Cache-Control` carrying `public` or an unquoted positive integer
+ * `s-maxage` (RFC 9111 `delta-seconds` with no whitespace around `=`), and
+ * none of `private`, `no-store`, `no-cache`, malformed quote syntax, or any
+ * zero, missing, quoted, or invalid `s-maxage` occurrence (even alongside
+ * `public` or another positive `s-maxage`). A response is never shared when it
+ * has no body, is a partial answer (206), sets a cookie, carries a
+ * `Content-Encoding` the application chose for its own request, or varies on a
+ * request header other than `Accept-Encoding` or `Accept` (the adapter encodes
+ * each waiter's copy itself, and a waiter joins only a render for the Accept
+ * it sent).
  *
  * @param {Response} response
  * @returns {boolean}
@@ -170,7 +232,10 @@ export function responseMayBeShared(response) {
 	const cacheControl = headers.get('cache-control');
 	if (cacheControl === null) return false;
 	const directives = listFlags(cacheControl);
-	if ((directives & (PUBLIC | S_MAXAGE)) === 0 || (directives & (PRIVATE | NO_STORE | NO_CACHE | MALFORMED)) !== 0) return false;
+	if (
+		(directives & (PUBLIC | S_MAXAGE)) === 0 ||
+		(directives & (PRIVATE | NO_STORE | NO_CACHE | MALFORMED | S_MAXAGE_DISALLOW)) !== 0
+	) return false;
 	if (headers.has('set-cookie') || headers.has('content-encoding')) return false;
 	const vary = headers.get('vary');
 	return vary === null || (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0;

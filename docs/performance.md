@@ -130,10 +130,23 @@ The adapter checks the headers again when the body ends. A `Set-Cookie` added wh
 
 This prevents redundant rendering work during traffic spikes, a common pattern when a post goes viral or a cron job hits a popular page at the same time as real users.
 
-A response is public when `Cache-Control` includes `public` or `s-maxage`
-without `private`, `no-store` or `no-cache`. Without an explicit caching
-policy, the adapter leaves the render private. Even a cookieless request
-may depend on credentials, client address or server state.
+A response is public when `Cache-Control` includes `public` or an unquoted
+positive integer `s-maxage` (RFC 9111 `delta-seconds`: ASCII digits with at
+least one non-zero digit and no whitespace around `=`) without `private`,
+`no-store`, `no-cache`, malformed quote syntax, or any disqualifying
+`s-maxage`. Without an explicit caching policy, the adapter leaves the render
+private. Even a cookieless request may depend on credentials, client address
+or server state.
+
+An `s-maxage` directive with a zero lifetime (`s-maxage=0`, `s-maxage=00`),
+a missing value (`s-maxage`, `s-maxage=`), a quoted value (`s-maxage="0"`,
+`s-maxage="60"`, `s-maxage=""`), or any other invalid value (`s-maxage=abc`,
+`s-maxage=-1`, `s-maxage=1.5`, `s-maxage=60s`, whitespace around `=`) fails
+closed and prevents sharing both alone and alongside `public`. Repeated
+`s-maxage` directives, within one header or across multiple `Cache-Control`
+headers, decline sharing whenever any occurrence is zero, missing, quoted, or
+invalid regardless of order; repeated valid positive `s-maxage` values allow
+sharing.
 
 SvelteKit marks `__data.json` and remote-function answers
 `private, no-store` unless `setHeaders` or a `handle` hook overrides it.
@@ -141,10 +154,35 @@ SvelteKit marks `__data.json` and remote-function answers
 For a page that is identical for all visitors, call
 `setHeaders({ 'cache-control': 'public, max-age=0' })` in its `load`.
 Concurrent requests can share the render, while browsers and CDNs must
-revalidate before reuse. A longer `max-age` permits reuse.
+revalidate before reuse. A longer `max-age` or a positive `s-maxage` permits
+reuse; `s-maxage=0` disables shared-cache reuse and render sharing even when
+`public` is also set.
 
 That header also applies to error pages and `__data.json`. Keep it
 out of shared layouts and hooks that handle personalized routes.
+
+#### Distinguishing current and older generated builds
+
+Older generated builds (from `0.6.0-next.99` and earlier) checked only whether
+an `s-maxage` token appeared in `Cache-Control` and treated `s-maxage=0`,
+`public, s-maxage=0`, and malformed `s-maxage` values as shareable. Consumers
+inspecting a generated server build can distinguish the current contract in
+three ways:
+
+- **Declarative contract marker:** `<build>/handler/ssr-dedup.js` exports a
+  frozen `SSR_SHARING_CONTRACT` object (`{ version: 2, sMaxAgeZeroDeclines: true }`).
+  Older generated builds omit this export (`undefined`).
+- **Direct predicate check:** importing `responseMayBeShared` from
+  `<build>/handler/ssr-dedup.js` and testing a `Response` with
+  `Cache-Control: s-maxage=0` (and `public, s-maxage=0`) returns `false` on
+  current builds and `true` on older builds.
+- **Build metadata and live check:** `<build>/meta/svelte-adapter-uws/package.json`
+  records the adapter version that produced the build. Because unreleased
+  commits can share a prerelease version string before a version bump, check
+  `SSR_SHARING_CONTRACT` or `responseMayBeShared` when inspecting generated
+  files. Against a live server, warming a route that returns
+  `Cache-Control: public, s-maxage=0` and issuing two concurrent uncredentialed
+  GETs runs two independent renders on current builds instead of sharing one.
 
 #### Requests that render separately
 

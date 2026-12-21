@@ -49,12 +49,15 @@ export async function GET({ url, request }) {
 	} finally {
 		active--;
 	}
-	const headers = { 'content-type': 'text/plain' };
-	const cc = choice('cc');
-	if (cc !== null && cc !== 'none') headers['cache-control'] = cc;
+	const headers = new Headers({ 'content-type': 'text/plain' });
+	const xcc = request.headers.get('x-cc');
+	const ccs = xcc !== null ? [xcc] : url.searchParams.getAll('cc');
+	for (const cc of ccs) {
+		if (cc !== 'none') headers.append('cache-control', cc);
+	}
 	const vary = choice('vary');
-	if (vary !== null) headers.vary = vary;
-	if (choice('cookie') !== null) headers['set-cookie'] = 'seen=1; Path=/';
+	if (vary !== null) headers.set('vary', vary);
+	if (choice('cookie') !== null) headers.set('set-cookie', 'seen=1; Path=/');
 	const status = Number(choice('status') ?? 200);
 	if (url.searchParams.has('guard')) {
 		guards++;
@@ -63,9 +66,9 @@ export async function GET({ url, request }) {
 	}
 	let body = 'context=' + (request.headers.get('x-context') ?? '-') + ' accept=' + (request.headers.get('accept') ?? '-');
 	if (url.searchParams.has('full')) body = body.padEnd(512 * 1024, '.');
-	if (status === 206) headers['content-range'] = `bytes 0-${body.length - 1}/${body.length}`;
+	if (status === 206) headers.set('content-range', `bytes 0-${body.length - 1}/${body.length}`);
 	if (choice('encoding') === 'gzip') {
-		headers['content-encoding'] = 'gzip';
+		headers.set('content-encoding', 'gzip');
 		return new Response(gzipSync(body), { status, headers });
 	}
 	if (choice('stream') !== null) {
@@ -94,6 +97,8 @@ export async function GET({ url, request }) {
 		}), { status, headers });
 	}
 	if (choice('after') !== null) {
+		headers.set('etag', '"original"');
+		headers.set('vary', 'Accept');
 		const response = new Response(new ReadableStream({
 			pull(controller) {
 				response.headers.set('x-kept', 'from-body');
@@ -112,7 +117,7 @@ export async function GET({ url, request }) {
 					changes++;
 				});
 			}
-		}, { highWaterMark: 0 }), { status, headers: { ...headers, etag: '"original"', vary: 'Accept' } });
+		}, { highWaterMark: 0 }), { status, headers });
 		return response;
 	}
 	if (choice('late') !== null) {
