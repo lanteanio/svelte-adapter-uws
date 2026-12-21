@@ -121,8 +121,8 @@ export function createInMemoryApp(opts) {
 			},
 			subscribe(topic) { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); topics.add(topic); return true; },
 			unsubscribe(topic) { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); return topics.delete(topic); },
-			isSubscribed(topic) { return topics.has(topic); },
-			getTopics() { return [...topics]; },
+			isSubscribed(topic) { return !closed && topics.has(topic); },
+			getTopics() { return closed ? [] : [...topics]; },
 			getBufferedAmount() { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); return 0; },
 			// Report the same peer the upgrade resolved (the dispatch stamps it onto
 			// userData.remoteAddress), so a live-ws read agrees with the upgrade-time

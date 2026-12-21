@@ -50,7 +50,7 @@ import { flushWireRetirements, retirementsFull, sendWireRetirement } from './run
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
-import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readTestServerOptions, staticSubscriptionHooks, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
@@ -125,6 +125,18 @@ export {
 	WS_ATTRIBUTION,
 	WS_REQUEST_ID_KEY
 };
+
+/**
+ * Whether `app.numSubscribers(topic)` counts `ws`, so that excluding it takes
+ * one recipient off the charge. The transport lets go of a closing socket before
+ * its close hook runs, while its logical subscriptions stay readable there.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+function excludedRecipient(ws, topic) {
+	try { return ws.isSubscribed(topic); } catch { return false; }
+}
 
 /**
  * Build a JSON envelope string matching the production wire format.

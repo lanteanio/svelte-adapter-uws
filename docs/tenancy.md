@@ -117,7 +117,8 @@ instance or the cluster budget means nothing:
   calling `ws.subscribe` directly), which the harness counts and production
   does not.
   Recipients are the origin instance's local subscribers at the instant of the
-  publish, an excluded socket that holds the topic deducted. An implementation
+  publish, an excluded socket that holds the topic deducted. Excluding a socket
+  that is closing, or has closed, charges the readers that remain. An implementation
   may charge a cheaper approximation of the envelope's length while no BYTES
   ceiling is armed (the adapter charges the character length there, which is
   exact for ASCII), but every quantity a bytes ceiling decides on is the

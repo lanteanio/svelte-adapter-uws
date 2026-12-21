@@ -562,6 +562,19 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	egressexclusions: {
+		out: 'build-egress-exclusions',
+		handler: './src/hooks.ws.egress-exclusions.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100,
+			egress: {
+				windowMs: 60000,
+				topic: { deliveries: 5 }
+			}
+		}
+	},
+
 	// Strict wire authorization with an ordinary application subscribe hook.
 	// The hook allows every topic, so only the server-grant half can refuse a
 	// cross-tenant raw subscribe - the hybrid permissive-hook bypass.
