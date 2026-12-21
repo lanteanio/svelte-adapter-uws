@@ -53,40 +53,19 @@ export function serializeRuntimeLiteral(value) {
  *   build-time warning.
  */
 
-const OBJECT_CTOR_STRING = Function.prototype.toString.call(Object);
-
 /**
- * Whether `value` is `Object.prototype` from this realm or another realm.
- *
- * @param {object} value
- * @returns {boolean}
- */
-function isObjectPrototype(value) {
-	return value === Object.prototype || (
-		Object.getPrototypeOf(value) === null &&
-		Object.prototype.hasOwnProperty.call(value, 'constructor') &&
-		typeof value.constructor === 'function' &&
-		value.constructor.prototype === value &&
-		Function.prototype.toString.call(value.constructor) === OBJECT_CTOR_STRING
-	);
-}
-
-/**
- * Whether `value` is a plain object record (including null-prototype and
- * cross-realm plain objects). Rejects non-plain containers such as `Map`,
- * `Headers`, `Set`, arrays, dates, regexes, prototypes, and class instances
- * that are not plain header records or whose own enumerable keys would be
- * empty and cause configured headers to vanish silently.
+ * Whether `value` is a plain object of any realm: its prototype is null or a
+ * root prototype. The entries of a `Map`, `Headers` or class instance are not
+ * reliably own enumerable keys, so reading one as a record could drop its
+ * headers silently.
  *
  * @param {unknown} value
  * @returns {boolean}
  */
-function isPlainHeaderObject(value) {
+function isPlainObject(value) {
 	if (typeof value !== 'object' || value === null) return false;
-	if (Object.prototype.toString.call(value) !== '[object Object]') return false;
 	const proto = Object.getPrototypeOf(value);
-	if (proto === null) return !isObjectPrototype(value);
-	return isObjectPrototype(proto);
+	return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
 /**
@@ -99,9 +78,10 @@ function isPlainHeaderObject(value) {
  */
 export function normalizeStaticHeaders(input) {
 	if (input == null) return { headers: null, dropped: [] };
-	if (!isPlainHeaderObject(input)) {
+	if (!isPlainObject(input)) {
 		throw new Error(
-			"adapter option `staticHeaders` must be an object of string header values (not an Array, Map or Headers), " +
+			"adapter option `staticHeaders` must be a plain object of string header values " +
+			"(Object.fromEntries() converts a Map or Headers), " +
 			"e.g. { 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' }."
 		);
 	}

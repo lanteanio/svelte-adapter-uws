@@ -888,7 +888,7 @@ export const FIXTURE_VARIANTS = {
 		handler: null,
 		staticDotfiles: true,
 		staticLastModified: true,
-		staticHeaders: { ['__proto__']: 'kept', 'x-template-value': '*/' },
+		staticHeaders: { ['__proto__']: 'kept', 'x-template-value': '*/', 'Transfer-Encoding': 'chunked' },
 		websocket: {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100

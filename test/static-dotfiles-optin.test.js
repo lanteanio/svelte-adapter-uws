@@ -72,6 +72,7 @@ describeMaybe('staticDotfiles: true (real runtime)', () => {
 		for (const response of [get, head, cached]) {
 			expect(response.headers.get('__proto__')).toBe('kept');
 			expect(response.headers.get('x-template-value')).toBe('*/');
+			expect(response.headers.has('transfer-encoding')).toBe(false);
 		}
 	});
 });
