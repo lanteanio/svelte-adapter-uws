@@ -93,9 +93,11 @@ describe('runtime and plugin hardening', () => {
 			expect(evicted).toHaveLength(0);
 		});
 
-		it('recovers from backward clock steps without clear()', () => {
-			let nowMs = 10_000;
-			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => nowMs } });
+		it('ignores backward wall-clock steps for sweep cooldown without clear()', () => {
+			let wallMs = 10_000;
+			let monoMs = 10_000;
+			let sweeps = 0;
+			setRuntimeEnv({ clock: { now: () => wallMs, monotonic: () => monoMs, wallEpoch: () => { sweeps++; return wallMs; } } });
 			const evicted = [];
 			const rl = createRateLimit({
 				points: 5,
@@ -103,19 +105,27 @@ describe('runtime and plugin hardening', () => {
 				maxBuckets: 1002,
 				onEvict: (e) => evicted.push(e)
 			});
-			// Insert 1,000 buckets at t=10_000 (resetAt=11_000), then 2 more at t=10_800
-			// (sets lastCleanup=10_800 while all 1,002 buckets remain live).
+			// Insert 1,000 buckets at wall=10_000 (resetAt=11_000), then 2 more at wall=10_800
+			// (sets lastCleanup=10_800 on the monotonic clock while all 1,002 buckets remain live).
 			for (let i = 0; i < 1000; i++) rl.consume(mockWs('k-' + i));
-			nowMs = 10_800;
+			wallMs = 10_800;
+			monoMs = 10_800;
 			rl.consume(mockWs('k-1000'));
 			rl.consume(mockWs('k-1001'));
-			// Step clock backward to t=10_100 without clear(): resets lastCleanup to 10_100.
-			nowMs = 10_100;
+			expect(sweeps).toBe(1);
+			// Step the wall clock backward to 10_100 while monotonic time stays inside the
+			// cooldown: the cooldown must not reset and no sweep may run.
+			sweeps = 0;
+			wallMs = 10_100;
+			monoMs = 10_900;
 			rl.consume(mockWs('k-0'));
-			// At t=11_200, k-1..k-999 are expired. Elapsed since 10_100 is 1,100ms (>= 1,000ms),
-			// whereas elapsed since 10_800 would be 400ms (< 1,000ms) and would evict.
-			nowMs = 11_200;
+			expect(sweeps).toBe(0);
+			// Advance wall clock past resetAt and monotonic clock past the 1,000ms cooldown
+			// (11_800 - 10_800 = 1,000ms): the sweep reclaims k-1..k-999 without evicting.
+			wallMs = 11_200;
+			monoMs = 11_800;
 			rl.consume(mockWs('after-backward-step'));
+			expect(sweeps).toBe(1);
 			expect(evicted).toHaveLength(0);
 		});
 

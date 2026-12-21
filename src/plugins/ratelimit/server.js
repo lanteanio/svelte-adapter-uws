@@ -35,7 +35,7 @@
  * @module svelte-adapter-uws/plugins/ratelimit
  */
 
-import { now, wallEpoch } from '../../runtime/runtime.js';
+import { now, monotonicNow, wallEpoch } from '../../runtime/runtime.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
@@ -534,14 +534,28 @@ export function createRateLimit(options) {
 	const CLEANUP_THRESHOLD = 1000;
 	const cleanupInterval = Math.max(1000, Math.min(interval, 60_000));
 	let lastCleanup = -Infinity;
+	/** The same moment on the clock consume() already reads. */
+	let lastCleanupWall = -Infinity;
 
-	/** Lazy cleanup when the map grows large or hits cap pressure, throttled to prevent O(N^2) sweeps. */
+	/**
+	 * Lazy cleanup when the map grows large or hits cap pressure, throttled on
+	 * the monotonic clock so backward wall-clock steps cannot reset the cooldown
+	 * and trigger O(N^2) sweeps. Reading that clock adds half again to the cost
+	 * of a consume, so it is asked only when the wall clock says that a sweep may
+	 * be due, or has stepped back.
+	 */
 	function cleanup(t, force = false) {
 		if (buckets.size <= CLEANUP_THRESHOLD) return;
-		if (t < lastCleanup) lastCleanup = -Infinity;
 		const minGap = force ? 1000 : cleanupInterval;
-		if (t - lastCleanup < minGap) return;
-		lastCleanup = t;
+		if (!force && t >= lastCleanupWall && t - lastCleanupWall < minGap) return;
+		const mono = monotonicNow();
+		const since = mono - lastCleanup;
+		if (since < minGap) {
+			lastCleanupWall = t - since;
+			return;
+		}
+		lastCleanup = mono;
+		lastCleanupWall = t;
 		// The sweep walks the whole map, so one exact read for the ban half of
 		// the test is noise next to it.
 		const te = wallEpoch();
@@ -897,7 +911,7 @@ export function createRateLimit(options) {
 			// The connection counter keeps counting: open connections keep the
 			// names they were minted, and a new one must not be handed one.
 			buckets.clear();
-			lastCleanup = -Infinity;
+			lastCleanup = lastCleanupWall = -Infinity;
 		}
 	};
 }
