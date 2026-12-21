@@ -54,7 +54,7 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 		});
 	});
 
-	it('backs off after a malformed changed layout', () => {
+	it('learns a changed layout and backs off after a malformed one', () => {
 		const probe = `
 			import inspector from 'node:inspector';
 			import { encodeCell, decodeCell } from './src/plugins/smooth/cell-codec.js';
@@ -70,14 +70,24 @@ describe('wire, smooth, and cursor V8 shape and scratch-pool hardening', () => {
 			const post = (method, params) => new Promise((resolve, reject) => session.post(method, params,
 				(error, result) => error ? reject(error) : resolve(result)));
 			await post('Profiler.enable');
-			await post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-			for (let i = 0; i < 32; i++) if (decodeCell(truncated) !== null) throw new Error('truncated frame decoded');
-			const { result } = await post('Profiler.takePreciseCoverage');
-			await post('Profiler.stopPreciseCoverage');
-			let clones = 0;
-			for (const script of result) for (const fn of script.functions) {
-				if (script.url.includes('wire-value') && fn.functionName === 'cloneTemplate') clones += fn.ranges[0].count;
+			async function countClones(times, read) {
+				await post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+				for (let i = 0; i < times; i++) read();
+				const { result } = await post('Profiler.takePreciseCoverage');
+				await post('Profiler.stopPreciseCoverage');
+				let clones = 0;
+				for (const script of result) for (const fn of script.functions) {
+					if (script.url.includes('wire-value') && fn.functionName === 'cloneTemplate') clones += fn.ranges[0].count;
+				}
+				return clones;
 			}
+			// 36 fields share a template slot with 96 fields of the same first name.
+			const narrow = encodeCell('update', { key: 'p', data: Object.fromEntries(Object.entries(data).slice(0, 36)), t: 3 });
+			if (await countClones(40, () => decodeCell(narrow)) === 0) throw new Error('changed layout was never learned');
+			if (await countClones(40, () => decodeCell(warm)) === 0) throw new Error('first layout was never learned again');
+			const clones = await countClones(32, () => {
+				if (decodeCell(truncated) !== null) throw new Error('truncated frame decoded');
+			});
 			session.disconnect();
 			if (clones !== 1) throw new Error('changed malformed layout cloned ' + clones + ' times');
 		`;
