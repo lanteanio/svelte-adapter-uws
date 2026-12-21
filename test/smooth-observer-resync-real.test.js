@@ -656,6 +656,28 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			expect(remoteKeys()).toEqual([]);
 		});
 
+		it('stays fresh when hide/show interrupts the resync an overflow started', async () => {
+			const { heldSyncs, ch, replyStates, remoteKeys } = await openRosterChannel('resync-overflow');
+
+			await waitFor(() => heldSyncs.length === 1);
+			replyStates(heldSyncs[0], [
+				{ key: 'me', state: { x: 0, y: 0 } },
+				{ key: 'ghost', state: { x: 5, y: 5 } }
+			]);
+			await waitFor(() => remoteKeys().length === 1);
+
+			for (let i = 0; i < 1000 && !ch.overflowed; i++) ch.command({ dx: 1 });
+			expect(ch.overflowed).toBe(true);
+			await waitFor(() => heldSyncs.length === 2);
+			fireVisibility(true);
+			fireVisibility(false);
+			await waitFor(() => heldSyncs.length === 3);
+
+			replyStates(heldSyncs[2], [{ key: 'me', state: { x: 0, y: 0 } }]);
+			await waitFor(() => !ch.overflowed);
+			expect(remoteKeys()).toEqual([]);
+		});
+
 		it('stays fresh across a socket reconnect or failed fresh reply followed by hide/show', async () => {
 			const { heldSyncs, transport, ch, replyStates, remoteKeys } = await openRosterChannel('resync-reconn');
 
