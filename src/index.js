@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
@@ -528,6 +528,26 @@ function unclearSwitch(value) {
 	return typeof value === 'string' && value !== '' && !/^\s*(?:true|1|yes|on)\s*$/i.test(value);
 }
 
+/**
+ * One directory can have several paths that share no text, such as `C:\app`,
+ * `\\localhost\C$\app` and a mapped drive. Its file id is the same under all
+ * of them.
+ * @param {string} directory
+ * @param {string} root
+ */
+function assertDifferentDirectory(directory, root) {
+	const { dev, ino } = statSync(directory, { bigint: true });
+	// Some network file systems report 0 for every file.
+	if (ino === 0n) return;
+	for (let at = root; ; at = path.dirname(at)) {
+		let info;
+		// A parent that may be passed through but not read is not compared.
+		try { info = statSync(at, { bigint: true }); } catch {}
+		if (info?.ino === ino && info.dev === dev) throw new Error(OUTPUT_HELP);
+		if (at === path.dirname(at)) return;
+	}
+}
+
 /** @param {unknown} value */
 function outputDirectory(value) {
 	if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(OUTPUT_HELP);
@@ -550,8 +570,10 @@ function resolveOutputDirectory(root, directory) {
 	if (entry && !entry.isSymbolicLink()) {
 		// The native call also gives the case a directory really has.
 		const target = realpathSync.native(out);
-		assertSeparateOutput(target, realpathSync.native(process.cwd()));
-		assertSeparateOutput(target, realpathSync.native(root));
+		for (const used of [realpathSync.native(process.cwd()), realpathSync.native(root)]) {
+			assertSeparateOutput(target, used);
+			assertDifferentDirectory(out, used);
+		}
 	}
 	return out;
 }

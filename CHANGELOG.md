@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `adapter({ out })` also refuses the project and working directories and
+  their parents when they are written as another path to the same directory,
+  such as `\\localhost\C$\app` or a mapped drive.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
 - `deliverWebhook` closes the response as soon as its status line arrives.

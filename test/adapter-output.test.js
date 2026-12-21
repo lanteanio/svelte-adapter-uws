@@ -72,14 +72,26 @@ describe('build output directory', () => {
 				getBuildDirectory: () => path.join(project, '.svelte-kit'),
 				rimraf: vi.fn(() => { throw new Error('removal reached'); })
 			};
-			function build(out) {
+			async function build(out) {
 				const candidate = adapter({ out });
 				candidate.vite.plugins[0].configResolved({ root: alias });
 				return candidate.adapt(builder);
 			}
-			const upper = process.platform === 'win32' ? [project.toUpperCase()] : [];
-			for (const out of [alias, project, root, path.join(project, 'parent', 'project'), path.join(alias, 'parent', 'project'), ...upper]) {
-				await expect(build(out)).rejects.toThrow(/out must be a non-empty path/);
+			// Other Windows paths to one directory. The administrative share is
+			// missing for users without administrator rights.
+			function spellings(directory) {
+				if (process.platform !== 'win32') return [];
+				const share = `localhost\\${directory[0]}$${directory.slice(2)}`;
+				return [
+					directory.toUpperCase(), `\\\\?\\${directory}`, `\\\\.\\${directory}.`,
+					`\\\\${share}`, `\\\\?\\UNC\\${share}`, `//${share.replaceAll('\\', '/')}`
+				].filter((spelling) => existsSync(spelling));
+			}
+			for (const out of [
+				alias, project, root, path.join(project, 'parent', 'project'), path.join(alias, 'parent', 'project'),
+				...[project, root, process.cwd()].flatMap(spellings)
+			]) {
+				await expect(build(out), out).rejects.toThrow(/out must be a non-empty path/);
 			}
 			expect(builder.rimraf).not.toHaveBeenCalled();
 			for (const out of [
@@ -87,7 +99,7 @@ describe('build output directory', () => {
 				path.join(project, 'link'), path.join(project, 'link', 'build'), path.join(alias, 'dist'),
 				// A link to a parent is replaced, not followed; a file is replaced as well.
 				path.join(project, 'parent'), path.join(project, 'file'), 'build.',
-				...(process.platform === 'win32' ? ['C:build'] : ['build:site'])
+				...(process.platform === 'win32' ? ['C:build', ...spellings(outside)] : ['build:site'])
 			]) {
 				await expect(build(out)).rejects.toThrow('removal reached');
 				expect(builder.rimraf).toHaveBeenLastCalledWith(path.resolve(out ?? 'build'));
