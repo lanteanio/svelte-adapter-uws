@@ -364,8 +364,8 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 			);
 		}
 
-		const port = await freePort();
-		await handler.start(host, port);
+		// A port probed on 127.0.0.1 can be taken on the address the fixture binds.
+		const port = await handler.start(host, 0);
 
 		/** @type {Promise<void> | undefined} */
 		let stopping;

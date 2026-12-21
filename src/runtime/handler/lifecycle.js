@@ -546,7 +546,7 @@ function whenAborted(signal) {
  *   the normal listen-and-init path. `serves` says whether this worker answers
  *   requests, which decides whether it warms; it defaults to `listen`, and an
  *   acceptor io worker passes `serves: true` with `listen: false`.
- * @returns {Promise<void>}
+ * @returns {Promise<number | undefined>} the bound local port when listening, or undefined when `listen: false`
  */
 export async function start(host, port, opts) {
 	// A fresh boot of the same App must not inherit Connection: close
@@ -554,6 +554,8 @@ export async function start(host, port, opts) {
 	if (lifecycle_state === 'closed') setLifecycleState('starting');
 	const doListen = !opts || opts.listen !== false;
 	const serves = opts?.serves ?? doListen;
+	/** @type {number | undefined} */
+	let boundPort;
 	if (doListen) {
 		await new Promise((resolve) => {
 			app.listen(host, port, (socket) => {
@@ -564,7 +566,7 @@ export async function start(host, port, opts) {
 					// below, and saying "ready" here is what let a balancer route into
 					// an instance whose app boot work had not run.
 					const scheme = is_tls ? 'https' : 'http';
-					const boundPort = uWS.us_socket_local_port(socket);
+					boundPort = uWS.us_socket_local_port(socket);
 					emitLifecycleEvent('runtime.listen.bound', 'The server bound its listening socket.',
 						{ threadId, scheme, host, port: boundPort, durationMs: Number(startup) },
 						() => console.log(`[svelte-adapter-uws] Listening on ${scheme}://${host}:${boundPort} (bound in ${startup}ms)`));
@@ -638,6 +640,8 @@ export async function start(host, port, opts) {
 				() => console.log(`[svelte-adapter-uws] Ready for traffic (${bootMs}ms since boot)`));
 		}
 	}
+
+	return boundPort;
 }
 
 /**

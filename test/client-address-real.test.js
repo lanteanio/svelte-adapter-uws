@@ -9,7 +9,7 @@
 // every surface must report `127.0.0.1`. An IPv6 client must read `::1`, not
 // the expanded text uWS prints for it.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
 import { once } from 'node:events';
 import { connect as http2Connect } from 'node:http2';
@@ -135,7 +135,15 @@ describeUWS('the built runtime on a dual-stack listener', () => {
 	let server = null;
 	beforeAll(async () => {
 		if (CLIENTS.length === 0) return;
-		server = await startRealRuntime({ variant: 'clientaddress', host: '::' });
+		// The runtime has to choose its own port: one that is free on 127.0.0.1
+		// can still be taken on ::1.
+		const probe = vi.spyOn(net.Server.prototype, 'listen');
+		try {
+			server = await startRealRuntime({ variant: 'clientaddress', host: '::' });
+			expect(probe).not.toHaveBeenCalled();
+		} finally {
+			probe.mockRestore();
+		}
 	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
