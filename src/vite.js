@@ -509,9 +509,10 @@ const KNOWN_PLUGIN_OPTION_KEYS = new Set([
 	'dashboard'
 ]);
 
-// Kit evaluates the config again for the client and in newly spawned
-// analysis and prerender workers. They inherit Node's environment data.
-// Share only a fingerprint. Different typos can have identical labels.
+// One Kit build evaluates the config several times, also in the analysis and
+// prerender workers, which inherit Node's environment data. So each set of
+// typos is reported once per process. Share only a fingerprint. Different
+// typos can have identical labels.
 /** @param {import('./vite.d.ts').UWSPluginOptions} options */
 function warnUnknownPluginOptions(options) {
 	/** @type {string[]} */
@@ -520,25 +521,18 @@ function warnUnknownPluginOptions(options) {
 		keys.push(key);
 		return describeValue(key);
 	});
-	if (!keys.length) return null;
+	if (!keys.length) return;
 	const slot = 'svelte-adapter-uws.vite.unknownOptions';
 	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
-	const active = getEnvironmentData(slot) ?? new Map();
-	if (active.has(id)) return null;
-	// A factory called outside Vite might never receive closeBundle.
-	if (active.size >= 128) active.delete(active.keys().next().value);
-	const owner = {};
-	active.set(id, owner);
-	setEnvironmentData(slot, active);
+	const reported = getEnvironmentData(slot) ?? new Set();
+	if (reported.has(id)) return;
+	setEnvironmentData(slot, reported.add(id));
 	console.warn(
 		`[adapter-uws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +
 		'not recognized by the dev plugin and ignored. Check the spelling against ' +
 		'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
 		'a `websocket` key as svelte.config.js does.'
 	);
-	return () => {
-		if (active.get(id) === owner) active.delete(id);
-	};
 }
 
 function viteDiagnosticEndpoint(server) {
@@ -4600,8 +4594,8 @@ export default function uws(options = {}) {
 		load: { order: 'pre', handler(id) { observe(this, id); } },
 		transform: { order: 'pre', handler(code, id) { return observe(this, id, code); } }
 	};
-	// A factory that throws during validation never receives closeBundle.
-	const releaseWarning = warnUnknownPluginOptions(options);
+	// After validation: options that are refused have not been reported.
+	warnUnknownPluginOptions(options);
 	return {
 		name: 'svelte-adapter-uws',
 		config(config = {}) {
@@ -6889,7 +6883,6 @@ export default function uws(options = {}) {
 			return runnerHotUpdate(state.server.environments.ssr, state, type, file, forwarded);
 		},
 		closeBundle() {
-			releaseWarning?.();
 			if (this.environment) return stopLifecycle(environmentStates.get(this.environment));
 		}
 	};

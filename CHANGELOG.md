@@ -591,8 +591,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generation, including when a wrapper forwards `publish` and its options
   to the built-in platform. Subscribers that joined before or after the
   read can recover missed messages on reconnect.
-- Repeated Vite config evaluations in a SvelteKit build now warn once for
-  the same set of unrecognized `uws()` options.
+- A set of unrecognized `uws()` options is reported once per process, also when
+  a SvelteKit build evaluates the Vite config several times.
 - `createTestServer` warns about misspelled options and hook names. It also
   reports bad hooks, numeric ports, options that are not an object and unused
   production settings without preventing a test server from starting. Bind
