@@ -1,6 +1,6 @@
 import http from 'node:http';
 import WebSocket from 'ws';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 import { createRateLimit } from '../src/plugins/ratelimit/server.js';
 import { createLock } from '../src/plugins/lock/server.js';
 import { throttle, debounce } from '../src/plugins/throttle/server.js';
@@ -193,6 +193,8 @@ describe('runtime and plugin hardening', () => {
 		});
 
 		it('reclaims maxWaitersPerKey slots immediately on timeout and preserves FIFO order', async () => {
+			vi.useFakeTimers();
+			onTestFinished(() => { vi.useRealTimers(); });
 			const lock = createLock({ maxWaitersPerKey: 2 });
 			let releaseHolder;
 			const order = [];
@@ -209,7 +211,10 @@ describe('runtime and plugin hardening', () => {
 			// Queue is full (2 waiters) while w2 is still live.
 			await expect(lock.withLock('k', async () => {})).rejects.toMatchObject({ code: 'LOCK_QUEUE_FULL' });
 
-			// Wait for w2 to time out and unlink immediately.
+			// The slot stays taken until w2 times out, then frees at once.
+			vi.advanceTimersByTime(14);
+			await expect(lock.withLock('k', async () => {})).rejects.toMatchObject({ code: 'LOCK_QUEUE_FULL' });
+			vi.advanceTimersByTime(1);
 			await expect(w2).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
 
 			// Slot is now free again while holder still holds the lock.
@@ -380,11 +385,7 @@ describe('runtime and plugin hardening', () => {
 					retry: { attempts: 1 }
 				}, 'test', 'ev', { ok: true });
 				expect(outcome.ok).toBe(true);
-				const deadline = Date.now() + 1000;
-				while (!serverSocketClosed && Date.now() < deadline) {
-					await new Promise((r) => setTimeout(r, 10));
-				}
-				expect(serverSocketClosed).toBe(true);
+				await vi.waitFor(() => expect(serverSocketClosed).toBe(true), { timeout: 3000 });
 			} finally {
 				server.closeAllConnections?.();
 				await new Promise((resolve) => server.close(resolve));
@@ -516,9 +517,11 @@ describe('runtime and plugin hardening', () => {
 
 		it('enforces hello.caps bounds and hello rate limiting on live test server sockets', async () => {
 			let serverWs = null;
+			let synced = 0;
 			const srv = await createTestServer({
 				handler: {
-					open(ws) { serverWs = ws; }
+					open(ws) { serverWs = ws; },
+					message() { synced++; }
 				},
 				authorizeWireSubscribe: false
 			});
@@ -527,7 +530,8 @@ describe('runtime and plugin hardening', () => {
 				await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 				const flood = Array.from({ length: 100 }, (_, i) => 'flood:' + i);
 				ws.send(JSON.stringify({ type: 'hello', caps: [...flood, 'batch'] }));
-				await new Promise((r) => setTimeout(r, 40));
+				ws.send('sync');
+				await vi.waitFor(() => expect(synced).toBe(1), { timeout: 3000 });
 				expect(serverWs).not.toBeNull();
 				const initialCaps = serverWs.getUserData()[WS_CAPS];
 				expect(initialCaps.has('batch')).toBe(true);
@@ -539,7 +543,8 @@ describe('runtime and plugin hardening', () => {
 					ws.send(JSON.stringify({ type: 'hello', caps: ['batch', 'lease'] }));
 				}
 				ws.send(JSON.stringify({ type: 'hello', caps: ['hello.ok:1'] }));
-				await new Promise((r) => setTimeout(r, 40));
+				ws.send('sync');
+				await vi.waitFor(() => expect(synced).toBe(2), { timeout: 3000 });
 				const finalCaps = serverWs.getUserData()[WS_CAPS];
 				expect(finalCaps.has('batch')).toBe(true);
 				expect(finalCaps.has('lease')).toBe(true);

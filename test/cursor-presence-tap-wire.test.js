@@ -12,7 +12,7 @@
 // gate (so platform.checkSubscribe runs it), and handler.message routes the
 // snapshot / join / leave / move frames to the plugins.
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 
@@ -24,23 +24,40 @@ try {
 }
 const describeUWS = uWS ? describe : describe.skip;
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const WAIT_OPTS = { timeout: 3500, interval: 10 };
 
 async function connect(url) {
 	const { WebSocket } = await import('ws');
 	const ws = new WebSocket(url);
 	const frames = []; // raw frame text
-	ws.on('message', (data) => { frames.push(data.toString()); });
-	await new Promise((resolve, reject) => {
-		ws.on('open', resolve);
-		ws.on('error', reject);
+	let welcomed = false;
+	let synced = 0;
+	ws.on('message', (data) => {
+		const raw = data.toString();
+		const frame = JSON.parse(raw);
+		if (frame.type === 'welcome') welcomed = true;
+		else if (frame.topic === '__sync') synced = frame.data;
+		else frames.push(raw);
 	});
+	ws.on('error', () => {});
+	await vi.waitFor(() => expect(welcomed).toBe(true), WAIT_OPTS);
 	return {
 		ws,
 		frames,
 		send: (obj) => ws.send(JSON.stringify(obj)),
 		clear: () => { frames.length = 0; },
-		has: (substr) => frames.some((f) => f.includes(substr))
+		// Everything the server sent before this returns has arrived.
+		sync: async () => {
+			const id = synced + 1;
+			ws.send(JSON.stringify({ type: 'sync', id }));
+			await vi.waitFor(() => expect(synced).toBe(id), WAIT_OPTS);
+		},
+		waitForFrame: (topic, event, matches = () => true) => vi.waitFor(() => {
+			expect(frames.some((raw) => {
+				const frame = JSON.parse(raw);
+				return frame.topic === topic && frame.event === event && matches(frame.data);
+			})).toBe(true);
+		}, WAIT_OPTS)
 	};
 }
 
@@ -60,6 +77,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
 		const presence = createPresence(options);
 		const cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });
+		onTestFinished(() => { presence.clear(); cursor.clear(); });
 		const sockets = [];
 		clients = [];
 
@@ -74,13 +92,18 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 				open(ws) { sockets.push(ws); },
 				// Authorization gate. Used by wire-subscribes AND by
 				// platform.checkSubscribe (which the snapshot handshakes call), so
-				// the topic 'private' is unreachable via either path.
-				subscribe(_ws, topic) {
-					return topic === 'private' ? 'FORBIDDEN' : null;
+				// only the two publishers can subscribe to 'private'.
+				subscribe(ws, topic) {
+					const { id } = ws.getUserData();
+					return topic === 'private' && id !== 'member' && id !== 'mover' ? 'FORBIDDEN' : null;
 				},
 				message(ws, { data, platform }) {
 					let m;
 					try { m = JSON.parse(Buffer.from(data).toString('utf8')); } catch { return; }
+					if (m.type === 'sync') {
+						setImmediate(() => platform.send(ws, '__sync', 'ack', m.id));
+						return;
+					}
 					if (m.type === 'presence-join') { presence.join(ws, m.topic, platform); return; }
 					if (m.type === 'presence-leave') { presence.hooks.unsubscribe(ws, m.topic, { platform }); return; }
 					if (m.type === 'presence-snapshot') { presence.hooks.message(ws, { data, msg: m, platform }); return; }
@@ -109,8 +132,18 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		await vi.waitFor(() => expect(c.frames.some(raw => {
 			const frame = JSON.parse(raw);
 			return frame.type === 'subscribed' && frame.topic === topic && frame.ref === 1;
-		})).toBe(true));
+		})).toBe(true), WAIT_OPTS);
+		// A delayed tap frame cannot disappear with the subscription reply.
+		expect(c.frames.map(raw => JSON.parse(raw)))
+			.toMatchObject([{ type: 'subscribed', topic, ref: 1 }]);
 		c.clear();
+	}
+
+	async function cursorSnapshot(c, topic) {
+		c.send({ type: 'cursor-snapshot', topic });
+		await vi.waitFor(() => expect(c.frames.map(raw => JSON.parse(raw))).toMatchObject(
+			['time', 'you', 'catalog', 'bulk'].map(event => ({ topic: '__cursor:' + topic, event }))
+		), WAIT_OPTS);
 	}
 
 	function snapshots(c, event) {
@@ -128,39 +161,51 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const c = await client('viewer');
 			for (const [ref, topic] of rooms.entries()) c.send({ type: 'subscribe', topic, ref: ref + 1 });
-			await vi.waitFor(() => expect(c.frames.filter(raw => JSON.parse(raw).type === 'subscribed')).toHaveLength(100));
+			await vi.waitFor(() => expect(c.frames.filter(raw => JSON.parse(raw).type === 'subscribed')).toHaveLength(100), WAIT_OPTS);
 			for (const topic of rooms) requestBoth(c, topic);
 			await vi.waitFor(() => {
 				for (const [event, prefix] of [['state', '__presence:'], ['bulk', '__cursor:']]) {
 					expect(snapshots(c, event).map(row => row.topic).sort()).toEqual(rooms.map(topic => prefix + topic).sort());
 				}
-			});
+			}, WAIT_OPTS);
 			c.ws.close();
 		}
 	});
 
 	it('combines quick remounts into a fresh snapshot of each tap', async () => {
-		await startServer({ cooldownMs: 300 });
+		await startServer({ cooldownMs: 500 });
 		const c = await client('viewer');
+		const member = await client('member');
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
-		await vi.waitFor(() => expect(snapshots(c, 'bulk')).toHaveLength(1));
-		expect(snapshots(c, 'state')).toHaveLength(1);
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
 		for (let i = 0; i < 4; i++) requestBoth(c, 'room');
-		c.send({ type: 'presence-join', topic: 'room' });
+		// Use a second client to mutate presence so c receives only a diff (not an
+		// immediate join state), ensuring snapshots(c, 'state')[1] is the coalesced refresh.
+		member.send({ type: 'presence-join', topic: 'room' });
 		c.send({ type: 'cursor', topic: 'room', data: { x: 7, y: 3 } });
 		await vi.waitFor(() => {
-			expect(snapshots(c, 'state').at(1)?.data).toHaveProperty('viewer');
+			expect(snapshots(c, 'state').at(1)?.data).toHaveProperty('member');
 			expect(snapshots(c, 'bulk').at(1)?.data).toMatchObject([{ data: { x: 7, y: 3 } }]);
-		});
+		}, WAIT_OPTS);
+		await c.sync();
+		expect(snapshots(c, 'state')).toHaveLength(2);
+		expect(snapshots(c, 'bulk')).toHaveLength(2);
 	});
 
 	it('serves a new subscription after cancelling a queued refresh for the old one', async () => {
-		await startServer({ cooldownMs: 400 });
+		await startServer({ cooldownMs: 800 });
 		const c = await client('viewer');
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
-		await vi.waitFor(() => expect(snapshots(c, 'bulk')).toHaveLength(1));
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
+		c.clear();
 		requestBoth(c, 'room');
 		c.send({ type: 'unsubscribe', topic: 'room' });
 		await subscribeBase(c, 'room');
@@ -168,7 +213,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		await vi.waitFor(() => {
 			expect(snapshots(c, 'state')).toHaveLength(1);
 			expect(snapshots(c, 'bulk')).toHaveLength(1);
-		});
+		}, WAIT_OPTS);
 	});
 
 	it('shares the burst across topics but leaves another socket and server calls independent', async () => {
@@ -184,7 +229,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		await vi.waitFor(() => {
 			expect(snapshots(a, 'bulk')).toHaveLength(1);
 			expect(snapshots(b, 'bulk')).toHaveLength(1);
-		});
+		}, WAIT_OPTS);
 		await presence.sync(sockets[0], 'next', server.platform);
 		await cursor.snapshot(sockets[0], 'next', server.platform);
 		await vi.waitFor(() => {
@@ -192,7 +237,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 				expect(snapshots(a, event).map(row => row.topic)).toEqual([prefix + 'first', prefix + 'next']);
 				expect(snapshots(b, event).map(row => row.topic)).toEqual([prefix + 'next']);
 			}
-		});
+		}, WAIT_OPTS);
 	});
 
 	it('allows immediate repeat requests when the snapshot limit is disabled', async () => {
@@ -203,7 +248,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		await vi.waitFor(() => {
 			expect(snapshots(c, 'state')).toHaveLength(3);
 			expect(snapshots(c, 'bulk')).toHaveLength(3);
-		});
+		}, WAIT_OPTS);
 	});
 
 	describe('presence', () => {
@@ -227,7 +272,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			c.send({ type: 'presence-snapshot', topic });
 			await vi.waitFor(() => {
 				expect(snapshots(c, 'state').map(row => row.topic)).toEqual(['__presence:' + topic]);
-			});
+			}, WAIT_OPTS);
 			expect(sockets[0].isSubscribed('__presence:' + topic)).toBe(true);
 		});
 
@@ -237,25 +282,25 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			const bob = await client('bob');     // participant of 'board'
 
 			await subscribeBase(alice, 'board');
-			alice.send({ type: 'presence-join', topic: 'board' });     // participant
-			alice.send({ type: 'presence-snapshot', topic: 'board' }); // observer
-			await wait(60);
+			for (const type of ['presence-join', 'presence-snapshot']) {
+				alice.clear();
+				alice.send({ type, topic: 'board' });
+				await alice.waitForFrame('__presence:board', 'state', data => data.alice?.id === 'alice');
+			}
 
 			bob.send({ type: 'presence-join', topic: 'board' });
-			await wait(60);
-			expect(alice.has('bob')).toBe(true); // observer saw bob join
+			await alice.waitForFrame('__presence:board', 'diff', data => data.joins.bob?.id === 'bob');
 
 			// Alice drops her PARTICIPANT role but stays an observer.
 			alice.clear();
 			alice.send({ type: 'presence-leave', topic: 'board' });
-			await wait(60);
+			await alice.waitForFrame('__presence:board', 'diff', data => data.leaves.alice?.id === 'alice');
 
 			// Bob leaves -> the leave diff must still reach alice (the observer).
 			// Pre-fix, alice's participant leave evicted her from __presence:board,
 			// so she never saw bob's leave and her roster froze.
 			bob.send({ type: 'presence-leave', topic: 'board' });
-			await wait(80);
-			expect(alice.has('bob')).toBe(true); // bob's leave reached the observer
+			await alice.waitForFrame('__presence:board', 'diff', data => data.leaves.bob?.id === 'bob');
 		});
 
 		it('a presence-snapshot for a topic the client cannot subscribe to delivers nothing', async () => {
@@ -266,19 +311,21 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			// Denied: 'private' fails the authorization gate.
 			attacker.clear();
 			attacker.send({ type: 'presence-snapshot', topic: 'private' });
-			await wait(60);
+			await attacker.sync();
 			expect(attacker.frames).toHaveLength(0); // no roster state
 
 			// And a real participant on 'private' does not reach the attacker.
+			await subscribeBase(member, 'private');
 			member.send({ type: 'presence-join', topic: 'private' });
-			await wait(60);
+			await member.waitForFrame('__presence:private', 'diff', data => data.joins.member?.id === 'member');
+			await attacker.sync();
 			expect(attacker.frames).toHaveLength(0);
 
 			// A confirmed member of the allowed topic receives its snapshot.
 			await subscribeBase(attacker, 'public');
 			attacker.send({ type: 'presence-snapshot', topic: 'public' });
-			await wait(60);
-			expect(attacker.frames.length).toBeGreaterThan(0);
+			await attacker.waitForFrame('__presence:public', 'state');
+			expect(attacker.frames).toHaveLength(1);
 		});
 	});
 
@@ -294,14 +341,11 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			// silent no-op. A move requires a prior authorized snapshot (the move
 			// path keeps its isSubscribed gate), so b snapshots before it moves.
 			await Promise.all([subscribeBase(a, 'room'), subscribeBase(b, 'room')]);
-			a.send({ type: 'cursor-snapshot', topic: 'room' });
-			b.send({ type: 'cursor-snapshot', topic: 'room' });
-			await wait(60);
+			await Promise.all([cursorSnapshot(a, 'room'), cursorSnapshot(b, 'room')]);
 
 			a.clear();
 			b.send({ type: 'cursor', topic: 'room', data: { x: 7, y: 9 } });
-			await wait(80);
-			expect(a.frames.length).toBeGreaterThan(0); // a received b's cursor over the wire
+			await a.waitForFrame('__cursor:room', 'update', ({ data }) => data.x === 7 && data.y === 9);
 		});
 
 		it('a cursor-snapshot for a topic the client cannot subscribe to delivers nothing', async () => {
@@ -311,19 +355,20 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 
 			attacker.clear();
 			attacker.send({ type: 'cursor-snapshot', topic: 'private' });
-			await wait(60);
+			await attacker.sync();
 			expect(attacker.frames).toHaveLength(0); // no catalog / positions
 
 			// A real mover on 'private' does not reach the attacker either.
+			await subscribeBase(mover, 'private');
+			await cursorSnapshot(mover, 'private');
 			mover.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 1 } });
-			await wait(60);
+			await mover.waitForFrame('__cursor:private', 'update', ({ data }) => data.x === 1 && data.y === 1);
+			await attacker.sync();
 			expect(attacker.frames).toHaveLength(0);
 
 			// A confirmed member of the allowed topic receives its snapshot.
 			await subscribeBase(attacker, 'public');
-			attacker.send({ type: 'cursor-snapshot', topic: 'public' });
-			await wait(60);
-			expect(attacker.frames.length).toBeGreaterThan(0);
+			await cursorSnapshot(attacker, 'public');
 		});
 	});
 });
