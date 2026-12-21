@@ -70,6 +70,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	SUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
+	SUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',
 	CONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
@@ -801,6 +802,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
 		anchor: 'adapter-err-subscribe-open',
 		help: 'docs/errors.md#adapter-err-subscribe-open'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SUBSCRIBE_UNGRANTED,
+		code: null,
+		event: 'runtime.subscription.ungranted',
+		component: 'runtime.subscription',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), check access in subscribeBatch if present or in subscribe, or set websocket.authorizeWireSubscribe to false for public topics.',
+		messagePrefix: direct('runtime.subscription', 'runtime.subscription.ungranted', 'warn', 'A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), check access in subscribeBatch if present or in subscribe, or set websocket.authorizeWireSubscribe to false for public topics.'),
+		cause: 'The handler exports upgrade, authorizeWireSubscribe is not set or armed, and no hook of the application decides who may subscribe. A client then needs a server grant for each topic, and one asked for a topic without a grant. A plugin hook that only keeps its own records does not decide.',
+		consequence: 'That subscription and every other one without a grant is refused with FORBIDDEN. The client gets no events for the topic unless the server joined it with ws.subscribe, which is not a grant.',
+		automaticRecovery: 'None. The line is printed once per process at the first such refusal; later refusals are only reported to the client.',
+		nextAction: 'Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false and repeat it on the uws() dev plugin.',
+		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
+		anchor: 'adapter-err-subscribe-ungranted',
+		help: 'docs/errors.md#adapter-err-subscribe-ungranted'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CONNECTION_UNBOUNDED,

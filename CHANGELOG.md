@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING** WebSocket handlers that export `upgrade` without an application
   `subscribe` or `subscribeBatch` hook now refuse ungranted client subscriptions
   with `FORBIDDEN`. Grant topics with `platform.subscribe`, check them in a hook,
-  or set `authorizeWireSubscribe: false` for public topics. See the
+  or set `authorizeWireSubscribe: false` for public topics. The server names
+  these choices once, at the first refusal. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-client-subscriptions-behind-a-websocket-upgrade-hook).
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.

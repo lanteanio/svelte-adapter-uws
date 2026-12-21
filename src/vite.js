@@ -33,7 +33,7 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
-import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
+import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -6064,6 +6064,7 @@ export default function uws(options = {}) {
 									// gate here.
 									if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserSubscribeHookV(userHandlers) && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic })) {
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
+										noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_V);
 										return;
 									}
 									// ENROL before the await, so a revocation landing while the
@@ -6537,6 +6538,7 @@ export default function uws(options = {}) {
 														: (perTopicDenials !== null ? perTopicDenials[i] : null))
 													?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 												if (denial !== null) {
+													if (authzDeniedV?.[i]) noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_V);
 													// The hook denied, but it may have installed tracked membership
 													// (a plugin join) before deciding, and a revocation may have tombstoned
 													// this attempt mid-await. Settling blindly here left that membership

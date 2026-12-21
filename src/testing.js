@@ -34,7 +34,7 @@ import { versionByte } from './runtime/utils/codec-version.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
+import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
@@ -4608,6 +4608,7 @@ export async function createTestServer(input = {}) {
 								// landing re-check below re-tests real membership.
 								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
 									sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
+									noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);
 									return;
 								}
 								// Track the in-flight subscribe, exactly as production does: a
@@ -5115,6 +5116,7 @@ export async function createTestServer(input = {}) {
 													: (perTopicDenials !== null ? perTopicDenials[i] : null))
 												?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 											if (denial !== null) {
+												if (authzDeniedT?.[i]) noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);
 												// The hook denied, but it may have installed tracked membership
 												// (a plugin join) before deciding, and a revocation may have tombstoned
 												// this attempt mid-await. Settling blindly here left that membership

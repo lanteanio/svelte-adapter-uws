@@ -2,17 +2,18 @@ import { emitOperationalEvent } from '../diagnostic.js';
 import { hasAuthorizingSubscribeHook } from './subscribe-policy.js';
 import { hasAnyPrefixSubscribeGate } from './ws-symbols.js';
 
-// One notice per process. The dev plugin can load this module more than once,
-// so the mark lives on globalThis. Worker threads have their own global object
-// and share the flag their primary handed them instead.
+// Each notice once per process. The dev plugin can load this module more than
+// once, so the marks live on globalThis. Worker threads have their own global
+// object and share the flags their primary handed them instead.
 const NOTICED = Symbol.for('adapter-uws.open-subscribe-noticed');
+const UNGRANTED = Symbol.for('adapter-uws.ungranted-subscribe-noticed');
 
-/** @param {Int32Array | null | undefined} shared */
-function claim(shared) {
-	if (shared) return Atomics.compareExchange(shared, 0, 0, 1) === 0;
+/** @param {symbol} mark @param {number} slot @param {Int32Array | null | undefined} shared */
+function claim(mark, slot, shared) {
+	if (shared) return Atomics.compareExchange(shared, slot, 0, 1) === 0;
 	const globals = /** @type {any} */ (globalThis);
-	if (globals[NOTICED]) return false;
-	globals[NOTICED] = true;
+	if (globals[mark]) return false;
+	globals[mark] = true;
 	return true;
 }
 
@@ -32,7 +33,7 @@ export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
 	// A plugin hook that only keeps its own records decides nothing, and a
 	// marked plugin subscribeBatch masks an exported subscribe hook.
 	if (hasAuthorizingSubscribeHook(handlers)) return false;
-	if (!claim(shared)) return false;
+	if (!claim(NOTICED, 0, shared)) return false;
 	emitOperationalEvent({
 		source: 'svelte-adapter-uws',
 		component: 'runtime.subscription',
@@ -43,4 +44,25 @@ export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
 		attributes: {}
 	});
 	return true;
+}
+
+/**
+ * Say once what to do about a client subscription refused for lack of a grant.
+ * An application that armed the authorization expects these. Otherwise only the
+ * upgrade default can have refused it.
+ *
+ * @param {boolean} armed wire-subscribe authorization is on
+ * @param {Int32Array | null} [shared] the flags shared by this process's worker threads
+ */
+export function noticeUngrantedSubscribe(armed, shared) {
+	if (armed || !claim(UNGRANTED, 2, shared)) return;
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.subscription',
+		event: 'runtime.subscription.ungranted',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), check access in subscribeBatch if present or in subscribe, or set websocket.authorizeWireSubscribe to false for public topics.',
+		attributes: {}
+	});
 }

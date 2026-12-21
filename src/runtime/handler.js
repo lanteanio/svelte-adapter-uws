@@ -68,6 +68,7 @@ import { signalRelayGaps, signalRelayStreamReset } from './handler/lifecycle.js'
 import { releaseSharedWireId } from './handler/shared-wire-id.js';
 import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap } from './utils/subscribe-policy.js';
 import { startPostureExport } from './utils/posture-export.js';
+import { noticeUngrantedSubscribe } from './utils/open-subscribe-notice.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
@@ -2938,6 +2939,7 @@ if (WS_ENABLED) {
 						// is exactly "not already server-authorized on this connection".
 						if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(ud, msg.topic), topic: msg.topic })) {
 							sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
+							noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
 							return;
 						}
 						const pendingUd = ud;
@@ -3559,6 +3561,7 @@ if (WS_ENABLED) {
 											: (perTopicDenials !== null ? perTopicDenials[i] : null))
 										?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 									if (denial !== null) {
+										if (authzDenied?.[i]) noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
 										// The hook denied, but it may have installed tracked membership
 										// (a plugin join) before deciding, and a revocation may have tombstoned
 										// this attempt mid-await. Settling blindly here left that membership

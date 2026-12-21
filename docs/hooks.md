@@ -346,6 +346,8 @@ Without `upgrade` or an application subscription hook, clients can subscribe to 
 - Set `websocket.authorizeWireSubscribe: false` to allow public topics even behind `upgrade`. This silences the notice. Application hooks still run.
 - Set `websocket.authorizeWireSubscribe: true` or call `platform.authorizeWireSubscribe()` to require grants even without `upgrade`. If you export an application [subscription hook](./authentication.md#authentication), that hook decides which topics a client can join.
 
+Until one of these decides, the first refusal behind `upgrade` [prints the choices](./errors.md#adapter-err-subscribe-ungranted) once on the server.
+
 Two things do _not_ stand the gate down, because neither is your app deciding: a plugin hook you re-export verbatim (presence's and groups' are marked as side effects, so following their READMEs no longer disables the gate for every other topic), and a plugin's own `__`-prefixed channel (a group is joined by subscribing to `__group:<name>`, which that plugin's hook authorizes - the gate defers to it there and nowhere else).
 
 Wrap a plugin hook in your own function and it counts as yours again.
