@@ -161,32 +161,31 @@ export function createServerClock(options = {}) {
 
 		/**
 		 * The estimated server wall time at the given client-monotonic reading,
-		 * or `null` before the first sample. Advances the slew limiter, so call
-		 * it with non-decreasing readings (one call per render frame).
+		 * or `null` before the first sample. Advances the slew limiter unless
+		 * `peek` is truthy (a pure read that never initializes the applied
+		 * offset or advances slew state).
 		 * @param {number} monoNow
+		 * @param {boolean} [peek]
 		 * @returns {number | null}
 		 */
-		estServerNow(monoNow) {
+		estServerNow(monoNow, peek) {
 			const t = target(monoNow);
 			if (t === null) return hasApplied ? monoNow + applied : null;
-			if (!hasApplied) {
-				applied = t;
-				hasApplied = true;
-				lastSlewMono = monoNow;
-				return monoNow + applied;
-			}
-			const diff = t - applied;
-			if (diff > snapMs || diff < -snapMs) {
-				applied = t;
-			} else {
-				const dt = monoNow - lastSlewMono;
-				if (dt > 0) {
-					const limit = dt * slewRate;
-					applied += diff > limit ? limit : diff < -limit ? -limit : diff;
+			let next = t;
+			if (hasApplied) {
+				const diff = t - applied;
+				if (diff <= snapMs && diff >= -snapMs) {
+					const dt = monoNow - lastSlewMono;
+					const limit = dt > 0 ? dt * slewRate : 0;
+					next = applied + (diff > limit ? limit : diff < -limit ? -limit : diff);
 				}
 			}
-			lastSlewMono = monoNow;
-			return monoNow + applied;
+			if (!peek) {
+				applied = next;
+				hasApplied = true;
+				lastSlewMono = monoNow;
+			}
+			return monoNow + next;
 		},
 
 		/**

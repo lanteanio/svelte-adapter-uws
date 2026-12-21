@@ -467,6 +467,7 @@ export function createSmoothChannel(options) {
 		// units-per-second ceiling; 0 turns both off.
 		snapSpeedPerSec: options.snapSpeedPerSec === undefined ? 'auto' : options.snapSpeedPerSec
 	});
+	const peekServerNow = (mono = monotonicNow()) => smoother.clock.estServerNow(mono, true);
 
 	/** Latest merged remote states (positions interpolate, other fields are
 	 * latest-value). The local entity never lives here. */
@@ -806,14 +807,22 @@ export function createSmoothChannel(options) {
 	 * @param {'fresh' | 'soft'} [mode]
 	 */
 	function resync(mode) {
-		if (destroyed || syncInFlight || prevStatus !== 'open') return;
+		if (destroyed) return;
+		const soft = mode === 'soft';
+		if (!soft) {
+			if (syncInFlight && hasRoster) {
+				binding++;
+				syncInFlight = false;
+			}
+			hasRoster = false;
+		}
+		if (syncInFlight || prevStatus !== 'open') return;
 		const current = binding;
 		if (flushTimer !== null) {
 			clearTimer(flushTimer);
 			flushTimer = null;
 		}
 		synced = false;
-		const soft = mode === 'soft';
 		syncInFlight = true;
 		lastSyncAttemptMono = monotonicNow();
 		const sendMono = lastSyncAttemptMono;
@@ -845,10 +854,7 @@ export function createSmoothChannel(options) {
 					_cellChannels.set(smoothName, {
 						ingest: ingestCell,
 						resolveEntityKey,
-						getRefEpochMs: () => {
-							const est = smoother.clock.estServerNow(monotonicNow());
-							return est === null ? now() : est;
-						}
+						getRefEpochMs: () => peekServerNow() ?? now()
 					});
 				}
 				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
@@ -1031,7 +1037,7 @@ export function createSmoothChannel(options) {
 	}
 
 	// A new socket opened in a hidden tab also reports 'suspended'. Keep
-	// the roster through repeated hides, even during a pending soft sync.
+	// the roster through repeated hides only while no fresh rebuild is pending.
 	const statusUnsub = status.subscribe((s) => {
 		prevStatus = s;
 		binding++;
@@ -1132,7 +1138,7 @@ export function createSmoothChannel(options) {
 			// present - an honest miss on a moving target, never a wrong-position hit.
 			// An app-supplied instant is suppressed with it: without a synced
 			// clock the app has no server axis to have derived it from.
-			const est = smoother.clock.estServerNow(monotonicNow());
+			const est = peekServerNow();
 			if (est === null) {
 				transport.sendShoot({ cmd: wcmd });
 				return;
@@ -1205,7 +1211,7 @@ export function createSmoothChannel(options) {
 			frameLocal.y = frameLocal.positional && typeof point.y === 'number' ? point.y : NaN;
 			if (renderedRevision < 0) {
 				const now = monotonicNow();
-				frameView.renderTime = (smoother.clock.estServerNow(now) ?? now) - smoother.delay;
+				frameView.renderTime = (peekServerNow(now) ?? now) - smoother.delay;
 			} else {
 				frameView.renderTime = activeRenderTime;
 			}
@@ -1286,8 +1292,7 @@ export function createSmoothChannel(options) {
 		 * @returns {number}
 		 */
 		now() {
-			const est = smoother.clock.estServerNow(monotonicNow());
-			return est === null ? now() : est;
+			return smoother.clock.estServerNow(monotonicNow()) ?? now();
 		},
 
 		/** The caller's own entity key, once the sync reply announced it. */
@@ -1352,7 +1357,7 @@ export function createSmoothChannel(options) {
 				lastDivergence: predictor.lastDivergence,
 				correcting: predictor.correcting,
 				interpDelayMs: smoother.delay,
-				clockSynced: smoother.clock.estServerNow(mono) !== null,
+				clockSynced: peekServerNow(mono) !== null,
 				remoteCount: merged.size
 			};
 		},

@@ -176,4 +176,41 @@ describe('createServerClock', () => {
 		// Past upperTtlMs -> unbounded again.
 		expect(c.uncertainty(1_200)).toBe(Infinity);
 	});
+
+	it('peek mode reads the estimate without initializing or advancing slew state', () => {
+		const peeked = createServerClock();
+		const plain = createServerClock();
+		expect(peeked.estServerNow(1000, true)).toBe(null);
+		expect(peeked.offset()).toBe(null);
+
+		// Seed with a 200ms RTT window (lower = 40000, upper = 40200).
+		peeked.seed(50_000, 9_800, 10_000);
+		plain.seed(50_000, 9_800, 10_000);
+
+		// Peeking before first commit returns the estimate without latching applied.
+		expect(peeked.estServerNow(10_000, true)).toBe(50_000);
+		expect(peeked.offset()).toBe(null);
+
+		// A 100ms newer stamp arrives before first commit.
+		peeked.sample(50_110, 10_010);
+		plain.sample(50_110, 10_010);
+
+		// First committing read initializes identically from the newer target.
+		expect(Object.is(peeked.estServerNow(10_050), plain.estServerNow(10_050))).toBe(true);
+		expect(Object.is(peeked.offset(), plain.offset())).toBe(true);
+		expect(peeked.offset()).toBe(40_100);
+
+		// After commit, peeking at future instants returns the slewed value
+		// without mutating applied or lastSlewMono.
+		peeked.sample(50_210, 10_060); // target = 40_150 (within upper = 40_200)
+		plain.sample(50_210, 10_060);
+		const preview = peeked.estServerNow(10_200, true);
+		expect(preview).toBe(10_200 + 40_100 + 150 * 0.05);
+		expect(Object.is(peeked.offset(), plain.offset())).toBe(true);
+		expect(peeked.offset()).toBe(40_100);
+
+		expect(Object.is(peeked.estServerNow(10_070), plain.estServerNow(10_070))).toBe(true);
+		expect(Object.is(peeked.offset(), plain.offset())).toBe(true);
+		expect(peeked.offset()).toBe(40_100 + 20 * 0.05);
+	});
 });

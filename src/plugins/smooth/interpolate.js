@@ -461,7 +461,7 @@ export function createSmoother(options) {
 		// Unstamped frame (older server, JSON-only deployment): place it on
 		// the same axis at its estimated server arrival time, degrading to the
 		// raw monotonic arrival axis when no stamp has ever been seen.
-		const est = clock.estServerNow(recvMono);
+		const est = clock.estServerNow(recvMono, true);
 		return est === null ? recvMono : est;
 	}
 

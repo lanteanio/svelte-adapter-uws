@@ -440,6 +440,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remains under server control, and fails the build on non-plain header
   containers such as `Map`, `Headers`, `Set` or arrays instead of silently
   omitting every configured header.
+- Reading a Smooth channel through `sample()`, `stats()`, `shoot()`, or
+  short-timestamp cell decoding before the first paint no longer initializes
+  or advances the server-clock estimator, so passive observers leave first
+  paint and subsequent interpolation identical to an unobserved channel.
+- An explicit Smooth `resync()` interrupted by page hide/show or requested
+  while a soft refocus sync is in flight now stays on the fresh rebuild path
+  and drops removed entities once the fresh catalog arrives, instead of
+  downgrading to an in-place soft sync.
 - Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
   The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated
