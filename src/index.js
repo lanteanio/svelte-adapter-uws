@@ -311,15 +311,13 @@ export function renderRefusedDotfileWarning(refused) {
  */
 export function serializeWsOptions(websocket, adminPath) {
 	// A flag that RESTRICTS access must never be coerced. The reads below are
-	// `=== true`, which treats every other value as "off" - so
-	// `authorizeWireSubscribe: process.env.WS_AUTHZ` (a string when set,
-	// undefined when not) would emit `"authorizeWireSubscribe":false` with no
-	// warning and leave the gate disarmed. That is the same silent no-op as
-	// dropping the key entirely, moved from the key to the value, and the
-	// unknown-key warning cannot catch it because the key is known. The
-	// permissive siblings (allowSystemTopicSubscribe, allowNonAsciiTopics) can
-	// coerce safely because coercing them yields the SAFE state; this one is
-	// the inverted case, so a misshaped value is a build error instead.
+	// `=== true` or `!== false`, which silently ignore a string from the
+	// environment - so `authorizeWireSubscribe: process.env.WS_AUTHZ` would
+	// emit `"authorizeWireSubscribe":false` with no warning and leave the gate
+	// disarmed. That is the same silent no-op as dropping the key entirely,
+	// moved from the key to the value, and the unknown-key warning cannot catch
+	// it because the key is known. This option accepts true, false, or 'strict'
+	// here; the plain boolean flags are validated by assertSharedOptionValues.
 	assertWireSubscribeAuthorization(websocket, 'authorizeWireSubscribe');
 	assertUpgradeLimits(websocket, key => `websocket.${key}`);
 	// The SIZE and TIMEOUT bounds are protective too, and they are handed

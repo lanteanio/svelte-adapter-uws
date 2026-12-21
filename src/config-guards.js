@@ -553,8 +553,8 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 	}
 }
 
-/** Require an explicitly configured transport flag to be a boolean. */
-function assertTransportBoolean(value, surface, behavior) {
+/** Require an explicitly configured boolean option to be true or false. */
+function assertOptionBoolean(value, surface, behavior) {
 	if (value === undefined || typeof value === 'boolean') return;
 	throw new Error(
 		`${surface} must be true or false - got ${describeValue(value)}. ` +
@@ -587,10 +587,22 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
-	assertTransportBoolean(bag?.closeOnBackpressureLimit, surfaceFor('closeOnBackpressureLimit'),
+	assertOptionBoolean(bag?.closeOnBackpressureLimit, surfaceFor('closeOnBackpressureLimit'),
 		'This transport flag controls whether uWS closes a socket when it exceeds the backpressure limit.');
-	assertTransportBoolean(bag?.sendPingsAutomatically, surfaceFor('sendPingsAutomatically'),
+	assertOptionBoolean(bag?.sendPingsAutomatically, surfaceFor('sendPingsAutomatically'),
 		'This transport flag controls whether uWS sends automatic pings on idle sockets.');
+	assertOptionBoolean(bag?.allowSystemTopicSubscribe, surfaceFor('allowSystemTopicSubscribe'),
+		'This flag controls whether clients may wire-subscribe to reserved __-prefixed system topics.');
+	assertOptionBoolean(bag?.allowNonAsciiTopics, surfaceFor('allowNonAsciiTopics'),
+		'This flag controls whether clients may wire-subscribe to topics containing non-ASCII characters.');
+	assertOptionBoolean(bag?.authPathRequireOrigin, surfaceFor('authPathRequireOrigin'),
+		'This flag controls whether the auth preflight endpoint requires an allowed Origin or equivalent same-origin header.');
+	assertOptionBoolean(bag?.compressCredentialedResponses, surfaceFor('compressCredentialedResponses'),
+		'This flag controls whether responses to requests carrying Cookie or Authorization headers may use dynamic compression.');
+	assertOptionBoolean(bag?.unsafeSameOriginWithoutHostPin, surfaceFor('unsafeSameOriginWithoutHostPin'),
+		'This flag controls whether same-origin mode may start without an ORIGIN, HOST_HEADER, native TLS, or upgrade hook pin.');
+	assertOptionBoolean(bag?.adminAuthAcknowledged, surfaceFor('adminAuthAcknowledged'),
+		'This flag acknowledges that your admin() handler authenticates its own requests and silences the startup warning.');
 	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as
 	// unlimited buffering, so 2**32 would silently wrap to unlimited and 2**32 + 1
 	// to a 1-byte cap.

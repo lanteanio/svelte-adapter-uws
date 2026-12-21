@@ -466,6 +466,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The rate limiter's expired-bucket sweep cooldown now runs on the monotonic
   clock, so backward wall-clock steps do not reset the cooldown or trigger a
   full-map sweep on every `consume()`.
+- WebSocket option validation requires booleans for `allowSystemTopicSubscribe`,
+  `allowNonAsciiTopics`, `authPathRequireOrigin`,
+  `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin`, and
+  `adminAuthAcknowledged` across the build, the `uws()` Vite plugin, and
+  `createTestServer`. A string such as `'true'` was ignored without a message;
+  convert environment variables to booleans first.
 - Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
   The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated

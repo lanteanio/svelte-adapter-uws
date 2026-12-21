@@ -92,8 +92,14 @@ it('distinguishes a below-floor number from a fractional count without rendering
 
 it.each([
 	['closeOnBackpressureLimit', /closes a socket when it exceeds the backpressure limit/],
-	['sendPingsAutomatically', /sends automatic pings on idle sockets/]
-])('describes the role of the %s transport flag', (option, behavior) => {
+	['sendPingsAutomatically', /sends automatic pings on idle sockets/],
+	['allowSystemTopicSubscribe', /reserved __-prefixed system topics/],
+	['allowNonAsciiTopics', /non-ASCII characters/],
+	['authPathRequireOrigin', /auth preflight endpoint requires an allowed Origin/],
+	['compressCredentialedResponses', /responses to requests carrying Cookie or Authorization headers/],
+	['unsafeSameOriginWithoutHostPin', /same-origin mode may start without/],
+	['adminAuthAcknowledged', /admin\(\) handler authenticates its own requests/]
+])('describes the role of the %s boolean flag without echoing its value', (option, behavior) => {
 	let error;
 	try { uws({ [option]: 'enabled' }); } catch (caught) { error = caught; }
 	expect(error?.message).toMatch(behavior);
@@ -102,11 +108,9 @@ it.each([
 });
 
 describe('a restrictive flag refuses a misshaped value rather than reading it as off', () => {
-	// The reads are `=== true`, which treats every other value as "off". For a
-	// PERMISSIVE flag that is harmless, because coercing lands on the safe
-	// state. `authorizeWireSubscribe` is the inverted case: coercing lands on
-	// "no enforcement", and the unknown-key warning cannot catch it because the
-	// key is spelled correctly and only the value is wrong.
+	// `authorizeWireSubscribe` accepts true, false, or 'strict'; any other
+	// value would silently read as off and leave the gate disarmed, while the
+	// unknown-key warning cannot catch it because the key is spelled correctly.
 	for (const bad of ['1', 'true', 'yes', 1, 0, null, {}]) {
 		it(`refuses authorizeWireSubscribe = ${JSON.stringify(bad)}`, () => {
 			expect(() => serializeWsOptions({ authorizeWireSubscribe: bad }, false))
@@ -223,19 +227,78 @@ describe('the dev plugin does not drop its options in silence', () => {
 	});
 });
 
-describe.each(['closeOnBackpressureLimit', 'sendPingsAutomatically'])('%s', (option) => {
-	it.each(['true', 'false', 1, 0, null])('requires a boolean on all option intake surfaces (%j)', async (value) => {
-		const options = { [option]: value };
-		const message = new RegExp(option + ' must be true or false');
-		expect(() => serializeWsOptions(options, false)).toThrow(message);
-		expect(() => uws(options)).toThrow(message);
-		await expect(createTestServer(options).then(async (server) => {
-			await server.close();
-		})).rejects.toThrow(message);
+describe.each([
+	['closeOnBackpressureLimit', false],
+	['sendPingsAutomatically', true],
+	['allowSystemTopicSubscribe', false],
+	['allowNonAsciiTopics', false],
+	['authPathRequireOrigin', true],
+	['compressCredentialedResponses', false],
+	['unsafeSameOriginWithoutHostPin', false],
+	['adminAuthAcknowledged', false]
+])('%s', (option, defaultValue) => {
+	const invalidValues = ['true', 'false', 'yes', '', 1, 0, null, {}];
+
+	it('requires a boolean in build serialization (serializeWsOptions)', () => {
+		const pattern = new RegExp('websocket\\.' + option + ' must be true or false');
+		for (const value of invalidValues) {
+			expect(() => serializeWsOptions({ [option]: value }, false)).toThrow(pattern);
+		}
+		const obj = { secret: 'no-echo', toJSON: vi.fn(() => 'no-echo') };
+		let error;
+		try { serializeWsOptions({ [option]: obj }, false); } catch (caught) { error = caught; }
+		expect(error?.message).toMatch(pattern);
+		expect(error.message).not.toContain('no-echo');
+		expect(obj.toJSON).not.toHaveBeenCalled();
 	});
 
-	it.each([true, false])('keeps an explicit boolean in production configuration (%j)', (value) => {
-		expect(serializeWsOptions({ [option]: value }, false)[option]).toBe(value);
+	it('requires a boolean on the uws() dev plugin', () => {
+		const pattern = new RegExp('the uws\\(\\) dev plugin option ' + option + ' must be true or false');
+		for (const value of invalidValues) {
+			expect(() => uws({ [option]: value })).toThrow(pattern);
+		}
+	});
+
+	it('requires a boolean on createTestServer', async () => {
+		const pattern = new RegExp('the createTestServer option ' + option + ' must be true or false');
+		for (const value of invalidValues) {
+			await expect(createTestServer({ [option]: value }).then(async (server) => {
+				await server.close();
+			})).rejects.toThrow(pattern);
+		}
+	});
+
+	it.each([true, false])('accepts an explicit boolean on all option intake surfaces (%j)', async (value) => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(serializeWsOptions({ [option]: value }, false)[option]).toBe(value);
+			expect(() => uws({ [option]: value })).not.toThrow();
+			const server = await createTestServer({ [option]: value });
+			try {
+				expect(server.port).toBeGreaterThan(0);
+			} finally {
+				await server.close();
+			}
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it('keeps its documented default when omitted or undefined', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(serializeWsOptions({}, false)[option]).toBe(defaultValue);
+			expect(serializeWsOptions({ [option]: undefined }, false)[option]).toBe(defaultValue);
+			expect(() => uws({ [option]: undefined })).not.toThrow();
+			const server = await createTestServer({ [option]: undefined });
+			try {
+				expect(server.port).toBeGreaterThan(0);
+			} finally {
+				await server.close();
+			}
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
 
