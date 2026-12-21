@@ -261,16 +261,16 @@ describe('createCoarseTimingWheel', () => {
 		expect(wheel.size).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
 
-		// Scenario B: K1 cancels sibling K2 in the same bucket.
-		let k2Handle = null;
+		// Scenario B: one timer cancels its sibling in the same bucket.
+		let siblingHandle = null;
 		wheel.schedule(500, () => {
-			fired.push('K1');
-			expect(wheel.cancel(k2Handle)).toBe(true);
+			fired.push('canceller');
+			expect(wheel.cancel(siblingHandle)).toBe(true);
 		});
-		k2Handle = wheel.schedule(500, () => fired.push('K2'));
+		siblingHandle = wheel.schedule(500, () => fired.push('cancelled'));
 
 		vi.advanceTimersByTime(500);
-		expect(fired).toEqual(['H1', 'H3', 'K1']);
+		expect(fired).toEqual(['H1', 'H3', 'canceller']);
 		expect(wheel.size).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
 	});
