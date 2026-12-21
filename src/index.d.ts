@@ -2382,15 +2382,16 @@ export interface ResumeContext {
 	 * integer (entries with strings, floats, negative numbers, objects,
 	 * `null`, or unsafe integers are filtered out before the hook runs); each
 	 * served key is a topic the connection already holds or, with no
-	 * authorization in force (no truthy `subscribe` / `subscribeBatch` export
-	 * and `authorizeWireSubscribe` off), any well-formed topic other than a
-	 * plugin channel such as `__group:*` it does not hold. Under an
-	 * authorization the other topics are kept: the next subscribe frame naming
-	 * one takes it, and recovers it only when that frame carries a `ref` and
-	 * no `recover` field and is allowed (a `RATE_LIMITED` or `BATCH_OVERFLOW`
-	 * refusal leaves it kept for the retry); your subscribe hook is not run
-	 * for the frame. A refused topic is absent here and the client was told
-	 * (`__replay:{topic}` `denied` on the whole-session frame,
+	 * authorization in force (no truthy `subscribe` / `subscribeBatch` export,
+	 * `authorizeWireSubscribe` off, and the connection was not admitted by an
+	 * `upgrade` hook with `authorizeWireSubscribe` unset), any well-formed
+	 * topic other than a plugin channel such as `__group:*` it does not hold.
+	 * Under an authorization the other topics are kept: the next subscribe
+	 * frame naming one takes it, and recovers it only when that frame carries a
+	 * `ref` and no `recover` field and is allowed (a `RATE_LIMITED` or
+	 * `BATCH_OVERFLOW` refusal leaves it kept for the retry); your subscribe
+	 * hook is not run for the frame. A refused topic is absent here and the
+	 * client was told (`__replay:{topic}` `denied` on the whole-session frame,
 	 * `subscribe-denied` on a resubscribe). If no topics remain in
 	 * `lastSeenSeqs` on a whole-session `resume` frame, the `resume` hook is
 	 * not called and the server still answers with `resumed`.

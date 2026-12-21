@@ -34,14 +34,14 @@ import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js'
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertOptionBoolean,
 	assertWireSubscribeAuthorization,
@@ -924,9 +924,9 @@ export default function uws(options = {}) {
 	let SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
 	let SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
 	// A plugin's side-effect hook does not count as the app taking over the topic
-	// decision, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
-	const hasUserSubscribeHookV = (handlers = userHandlers) =>
-		isAuthorizationHook(handlers.subscribe) || isAuthorizationHook(handlers.subscribeBatch);
+	// decision, and subscribeBatch takes precedence over subscribe whenever
+	// present, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
+	const hasUserSubscribeHookV = (handlers = userHandlers) => hasAuthorizingSubscribeHook(handlers);
 	// Mirror production CSRF defense for the authenticate POST endpoint.
 	// Same opt-out shape as the production handler: pass
 	// `authPathRequireOrigin: false` to the dev plugin to accept native
@@ -4217,6 +4217,11 @@ export default function uws(options = {}) {
 			handlerFailed = false;
 			handlerEverLoaded = false;
 			platformEpoch.handlers = {};
+			noticeOpenSubscribe({
+				handlers: platformEpoch.handlers,
+				armed: SUBSCRIBE_AUTHZ_V,
+				stated: wirePolicy !== undefined
+			});
 		});
 		state.ready = work;
 		if (lifecycleState === state) setHandlerReady(work);
@@ -5101,6 +5106,14 @@ export default function uws(options = {}) {
 				};
 			} else retireStartup();
 			if (state.path || state.metrics) reloadHandlers(state);
+			else void state.listening.then(() => {
+				if (state.closed || lifecycleState !== state || state.path || state.metrics) return;
+				noticeOpenSubscribe({
+					handlers: platformEpoch.handlers,
+					armed: SUBSCRIBE_AUTHZ_V,
+					stated: wirePolicy !== undefined
+				});
+			});
 			// The watcher reports files present when its initial scan ends as
 			// initial files, never as created ones. A handler file written
 			// between the discovery above and that point is found here.

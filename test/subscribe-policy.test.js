@@ -11,6 +11,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	hasAuthorizingSubscribeHook,
 	carriesPreParsedEnvelope,
 	deniesWireSystemTopicSubscribe,
 	deniesWireSubscribePreHook,
@@ -19,7 +20,7 @@ import {
 	recoverIsRevoked,
 	exceedsSubscriptionCap
 } from '../src/runtime/utils/subscribe-policy.js';
-import { registerPluginOwnedPrefix, isPluginOwnedTopic } from '../src/runtime/utils/ws-symbols.js';
+import { registerPluginOwnedPrefix, isPluginOwnedTopic, markSideEffectHooks } from '../src/runtime/utils/ws-symbols.js';
 
 registerPluginOwnedPrefix('__policytest:');
 
@@ -278,5 +279,31 @@ describe('exceedsSubscriptionCap', () => {
 		for (const badSize of [undefined, null, NaN, '0', {}]) {
 			expect(exceedsSubscriptionCap({ held: false, size: badSize, max: 10 }), `size=${String(badSize)}`).toBe(true);
 		}
+	});
+});
+
+describe('hasAuthorizingSubscribeHook', () => {
+	const appSub = () => 'FORBIDDEN';
+	const appBatch = () => ({});
+	const pluginSub = markSideEffectHooks({ subscribe() {} }, ['subscribe']).subscribe;
+	const pluginBatch = markSideEffectHooks({ subscribeBatch() { return {}; } }, ['subscribeBatch']).subscribeBatch;
+
+	it('matches runtime precedence where subscribeBatch masks subscribe', () => {
+		expect(hasAuthorizingSubscribeHook({})).toBe(false);
+		expect(hasAuthorizingSubscribeHook(null)).toBe(false);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: pluginSub })).toBe(false);
+		expect(hasAuthorizingSubscribeHook({ subscribeBatch: appBatch })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribeBatch: pluginBatch })).toBe(false);
+		// A marked side-effect subscribeBatch takes dispatch precedence over
+		// subscribe, so the application subscribe hook never runs and must not
+		// disarm the wire grant gate.
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: pluginBatch })).toBe(false);
+		expect(hasAuthorizingSubscribeHook({ subscribe: pluginSub, subscribeBatch: appBatch })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: appBatch })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: undefined })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: null })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: false })).toBe(true);
+		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: {} })).toBe(false);
 	});
 });

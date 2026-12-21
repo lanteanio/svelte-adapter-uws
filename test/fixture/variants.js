@@ -392,6 +392,14 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
+	// An upgrade hook with an unmarked application subscribe hook masked by a
+	// marked side-effect-only plugin subscribeBatch hook.
+	mixedsubhooks: {
+		out: 'build-mixed-sub-hooks',
+		handler: './src/hooks.ws.mixed-subscribe-hooks.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	// The SAME handler as `grant`, with the wire-subscribe gate DISARMED -
 	// the only configuration in which the
 	// client-facing subscription-cap sites are reachable at all.

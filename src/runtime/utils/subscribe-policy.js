@@ -26,7 +26,23 @@
  * defect this module exists to make impossible.
  */
 
-import { WS_UPGRADE_GRANTS, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+import { WS_UPGRADE_GRANTS, isAuthorizationHook, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+
+/**
+ * Whether `handlers` exports an application authorization hook that will
+ * actually decide subscribe requests. Matches runtime dispatch precedence:
+ * when `subscribeBatch` is present it runs for both single and batch
+ * subscribes, so a marked side-effect-only plugin `subscribeBatch` masks an
+ * exported `subscribe` and does not count as application authorization.
+ *
+ * @param {any} handlers
+ * @returns {boolean}
+ */
+export function hasAuthorizingSubscribeHook(handlers) {
+	const batch = handlers?.subscribeBatch;
+	if (batch) return isAuthorizationHook(batch);
+	return isAuthorizationHook(handlers?.subscribe);
+}
 
 /**
  * Only connections admitted by an upgrade hook inherit the grant default.

@@ -2,7 +2,8 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
-import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { hasAuthorizingSubscribeHook } from '../utils/subscribe-policy.js';
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
 import { bumpOutUserData } from './pressure-metrics.js';
@@ -167,11 +168,9 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire') {
  * @returns {boolean}
  */
 export function hasUserSubscribeHook() {
-	// A plugin's side-effect hook does not count: presence's subscribe joins a
-	// roster and never denies, so treating it as the app taking over the topic
-	// decision disarmed the grant gate for every app that followed the presence
-	// README while arming it. See WS_HOOK_SIDE_EFFECT_ONLY.
-	return isAuthorizationHook(wsModule.subscribe) || isAuthorizationHook(wsModule.subscribeBatch);
+	// A plugin's side-effect hook does not count, and `subscribeBatch` takes
+	// precedence over `subscribe` whenever present. See WS_HOOK_SIDE_EFFECT_ONLY.
+	return hasAuthorizingSubscribeHook(wsModule);
 }
 
 /**

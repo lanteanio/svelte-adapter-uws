@@ -1,5 +1,6 @@
 import { emitOperationalEvent } from '../diagnostic.js';
-import { hasAnyPrefixSubscribeGate, isAuthorizationHook } from './ws-symbols.js';
+import { hasAuthorizingSubscribeHook } from './subscribe-policy.js';
+import { hasAnyPrefixSubscribeGate } from './ws-symbols.js';
 
 // One notice per process. The dev plugin can load this module more than once,
 // so the mark lives on globalThis. Worker threads have their own global object
@@ -28,8 +29,9 @@ function claim(shared) {
  */
 export function noticeOpenSubscribe({ handlers, armed, stated, shared }) {
 	if (armed || stated || typeof handlers?.upgrade === 'function' || hasAnyPrefixSubscribeGate()) return false;
-	// A plugin hook that only keeps its own records decides nothing.
-	if (isAuthorizationHook(handlers?.subscribe) || isAuthorizationHook(handlers?.subscribeBatch)) return false;
+	// A plugin hook that only keeps its own records decides nothing, and a
+	// marked plugin subscribeBatch masks an exported subscribe hook.
+	if (hasAuthorizingSubscribeHook(handlers)) return false;
 	if (!claim(shared)) return false;
 	emitOperationalEvent({
 		source: 'svelte-adapter-uws',

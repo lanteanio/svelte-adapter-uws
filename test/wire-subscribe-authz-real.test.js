@@ -9,15 +9,17 @@
 // branch - is exercised end to end, and the only one that fails if any hop of
 // it breaks.
 //
-// Both variants export upgrade and a plugin side-effect hook. Exercise the
-// implicit grant requirement alongside the explicit option.
+// The built variants export upgrade with plugin side-effect hooks, exercising
+// the implicit grant requirement alongside the explicit option and mixed shapes.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { markSideEffectHooks } from '../src/subscriptions.js';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
+import { bootViteDev } from './helpers/vite-dev.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
-describeUWS.each([{ variant: 'grant' }, { variant: 'upgradegrant' }])('wire-subscribe authorization (built runtime, $variant)', ({ variant }) => {
+describeUWS.each([{ variant: 'grant' }, { variant: 'upgradegrant' }, { variant: 'mixedsubhooks' }])('wire-subscribe authorization (built runtime, $variant)', ({ variant }) => {
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
 	let server = null;
 	/** @type {Awaited<ReturnType<typeof connectRealClient>>[]} */
@@ -152,5 +154,53 @@ describeUWS('strict hybrid wire-subscribe authorization (built runtime)', () => 
 		expect((await client.waitFor(
 			(f) => f?.type === 'subscribed' && f.topic === '@t/own/secret'
 		))?.parsed).toMatchObject({ type: 'subscribed', ref: 42 });
+	});
+});
+
+describe('mixed application/plugin subscribe hooks (Vite dev)', () => {
+	it('refuses ungranted single and batch subscribes when a marked plugin subscribeBatch masks an app subscribe hook', async () => {
+		let appSubscribeCalls = 0;
+		const pluginHooks = markSideEffectHooks({ subscribeBatch() { return {}; } }, ['subscribeBatch']);
+		const server = await bootViteDev({
+			pluginOptions: { allowedOrigins: '*' },
+			handler: {
+				upgrade: () => ({ id: 1 }),
+				async open(ws, { platform }) {
+					await platform.subscribe(ws, 'granted:vite');
+				},
+				subscribe() {
+					appSubscribeCalls++;
+					return 'FORBIDDEN';
+				},
+				subscribeBatch: pluginHooks.subscribeBatch
+			}
+		});
+		const client = await connectRealClient('ws://127.0.0.1:' + server.port + '/ws');
+		try {
+			client.send({ type: 'subscribe', topic: 'private:single', ref: 1 });
+			const singleDenied = await client.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1);
+			expect(singleDenied?.parsed).toMatchObject({
+				type: 'subscribe-denied',
+				topic: 'private:single',
+				ref: 1,
+				reason: 'FORBIDDEN'
+			});
+
+			const batchAllowed = client.waitFor((f) => f?.type === 'subscribed' && f.topic === 'granted:vite' && f.ref === 2);
+			const batchDenied = client.waitFor((f) => f?.type === 'subscribe-denied' && f.topic === 'private:batch' && f.ref === 2);
+			client.send({ type: 'subscribe-batch', topics: ['granted:vite', 'private:batch'], ref: 2 });
+			const [allowedFrame, deniedFrame] = await Promise.all([batchAllowed, batchDenied]);
+			expect(allowedFrame?.parsed).toMatchObject({ type: 'subscribed', topic: 'granted:vite', ref: 2 });
+			expect(deniedFrame?.parsed).toMatchObject({
+				type: 'subscribe-denied',
+				topic: 'private:batch',
+				ref: 2,
+				reason: 'FORBIDDEN'
+			});
+			expect(appSubscribeCalls).toBe(0);
+		} finally {
+			client.close();
+			await server.close();
+		}
 	});
 });

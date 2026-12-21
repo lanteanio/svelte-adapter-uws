@@ -159,7 +159,7 @@ If none remain, the server skips the hook and still replies.
 | --- | --- |
 | Already held | Immediately. Live frames may interleave with replay, so order by `seq`. |
 | Unheld, with no authorization in force | Immediately if valid, except for plugin channels. |
-| Unheld, with a truthy `subscribe` or `subscribeBatch` export (including plugins or non-functions) or `authorizeWireSubscribe` enabled | On the next qualifying subscription. |
+| Unheld, with a truthy `subscribe` or `subscribeBatch` export (including plugins or non-functions), `authorizeWireSubscribe` enabled, or a connection admitted by an `upgrade` hook while `authorizeWireSubscribe` is unset | On the next qualifying subscription. |
 | Unheld plugin channel such as `__group:*` | On the next qualifying subscription. |
 | Unheld, malformed or otherwise reserved by `__` without `allowSystemTopicSubscribe` | Omitted from both maps. The server sends a `denied` event with a reason on `__replay:{topic}` so the client can request a fresh snapshot. |
 

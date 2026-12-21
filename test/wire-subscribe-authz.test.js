@@ -435,6 +435,109 @@ describeUWS('wire-subscribe authorization', () => {
 		expect(denied).toEqual([]);
 		expect(subs.has('topic:b')).toBe(true);
 	});
+
+	it.each([
+		['implicit upgrade default', { upgrade: () => ({ id: 1 }) }, {}],
+		['explicit authorizeWireSubscribe: true', {}, { authorizeWireSubscribe: true }]
+	])('does not let a marked plugin subscribeBatch mask an app subscribe hook (%s)', async (_label, baseHooks, options) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { markSideEffectHooks } = await import('../src/subscriptions.js');
+		let appSubscribeCalls = 0;
+		let capturedWs = null;
+		const pluginHooks = markSideEffectHooks({ subscribeBatch() { return {}; } }, ['subscribeBatch']);
+		server = await createTestServer({
+			handler: {
+				...baseHooks,
+				open(ws) { capturedWs = ws; },
+				subscribe() { appSubscribeCalls++; return 'FORBIDDEN'; },
+				subscribeBatch: pluginHooks.subscribeBatch
+			},
+			...options
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			await expect.poll(() => capturedWs).not.toBeNull();
+			expect(await subscribeAndAwait(ws, frames, 'private:single', 1))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:single', reason: 'FORBIDDEN' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['private:batch'], ref: 2 }));
+			expect(await waitForAckTopic(frames, 2, 'private:batch'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:batch', reason: 'FORBIDDEN' });
+			expect(server.platform.subscribers('private:single')).toBe(0);
+			expect(server.platform.subscribers('private:batch')).toBe(0);
+			expect(appSubscribeCalls).toBe(0);
+
+			// Server grants remain valid on both single and batch lanes.
+			expect(await server.platform.subscribe(capturedWs, 'granted:room')).toBeNull();
+			expect(await subscribeAndAwait(ws, frames, 'granted:room', 3))
+				.toMatchObject({ type: 'subscribed', topic: 'granted:room' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['granted:room', 'private:second'], ref: 4 }));
+			expect(await waitForAckTopic(frames, 4, 'granted:room'))
+				.toMatchObject({ type: 'subscribed', topic: 'granted:room' });
+			expect(await waitForAckTopic(frames, 4, 'private:second'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:second', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
+	it('lets an application subscribeBatch decide alongside a marked plugin subscribe hook', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { markSideEffectHooks } = await import('../src/subscriptions.js');
+		const pluginHooks = markSideEffectHooks({ subscribe() {} }, ['subscribe']);
+		server = await createTestServer({
+			handler: {
+				upgrade: () => ({ id: 1 }),
+				subscribe: pluginHooks.subscribe,
+				subscribeBatch(_ws, topics) {
+					const denials = {};
+					for (const topic of topics) if (topic.startsWith('private:')) denials[topic] = 'FORBIDDEN';
+					return denials;
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(await subscribeAndAwait(ws, frames, 'public:ok', 1))
+				.toMatchObject({ type: 'subscribed', topic: 'public:ok' });
+			expect(await subscribeAndAwait(ws, frames, 'private:no', 2))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:no', reason: 'FORBIDDEN' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['public:batch', 'private:batch'], ref: 3 }));
+			expect(await waitForAckTopic(frames, 3, 'public:batch'))
+				.toMatchObject({ type: 'subscribed', topic: 'public:batch' });
+			expect(await waitForAckTopic(frames, 3, 'private:batch'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:batch', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
+	it('defers unheld whole-session resume topics and requires grants for observer checks behind upgrade', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		const resumeCalls = [];
+		server = await createTestServer({
+			handler: {
+				upgrade: () => ({ id: 1 }),
+				open(ws) { capturedWs = ws; },
+				resume(_ws, { lastSeenSeqs }) {
+					resumeCalls.push({ ...lastSeenSeqs });
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			await expect.poll(() => capturedWs).not.toBeNull();
+			// Observer check behind upgrade refuses ungranted topics and accepts granted ones.
+			expect(await server.platform.checkSubscribe(capturedWs, 'private:obs', { requireGrant: true })).toBe('FORBIDDEN');
+			expect(await server.platform.subscribe(capturedWs, 'granted:obs')).toBeNull();
+			expect(await server.platform.checkSubscribe(capturedWs, 'granted:obs', { requireGrant: true })).toBeNull();
+
+			// Whole-session resume serves only held topics immediately and defers unheld ones.
+			ws.send(JSON.stringify({
+				type: 'resume',
+				sessionId: 'prev-session',
+				lastSeenSeqs: { 'granted:obs': 2, 'unheld:secret': 5 }
+			}));
+			await expect.poll(() => frames.some((f) => f.type === 'resumed')).toBe(true);
+			expect(resumeCalls).toEqual([{ 'granted:obs': 2 }]);
+		} finally { ws.close(); }
+	});
 });
 
 function waitForAckTopic(frames, ref, topic) {

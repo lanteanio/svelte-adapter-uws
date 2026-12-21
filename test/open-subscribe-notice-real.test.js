@@ -1,12 +1,16 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
+import uws from '../src/vite.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { markSideEffectHooks, registerPrefixSubscribeGate } from '../src/subscriptions.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, freePort, hasUWS } from './helpers/real-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
+import { bootViteDev, nodeBuiltins } from './helpers/vite-dev.js';
 import { variantOut } from './fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -59,7 +63,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		expect((await run('addresscapacity')).unbounded).toEqual([]);
 	}, 400000);
 
-	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire'], ['an upgrade hook and only a plugin hook', 'upgradegrant']])(
+	it.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire'], ['an upgrade hook and only a plugin hook', 'upgradegrant'], ['an upgrade hook with a plugin subscribeBatch masking subscribe', 'mixedsubhooks']])(
 		'stays away with %s', async (_what, variant) => {
 			expect((await run(variant)).open).toEqual([]);
 		}, 400000);
@@ -71,6 +75,9 @@ const cases = [
 	['an upgrade hook alone', { upgrade: () => ({ id: 1 }) }, {}, 0],
 	['an upgrade hook and a plugin hook', markSideEffectHooks({ upgrade: () => ({}), subscribe() {} }, ['subscribe']), {}, 0],
 	['a plugin hook alone', markSideEffectHooks({ subscribe() {} }, ['subscribe']), {}, 1],
+	['an app subscribe masked by a plugin subscribeBatch', { subscribe: () => 'FORBIDDEN', ...markSideEffectHooks({ subscribeBatch: () => ({}) }, ['subscribeBatch']) }, {}, 1],
+	['an upgrade hook with an app subscribe masked by a plugin subscribeBatch', { upgrade: () => ({}), subscribe: () => 'FORBIDDEN', ...markSideEffectHooks({ subscribeBatch: () => ({}) }, ['subscribeBatch']) }, {}, 0],
+	['a plugin subscribe alongside an app subscribeBatch', { ...markSideEffectHooks({ subscribe() {} }, ['subscribe']), subscribeBatch: () => ({}) }, {}, 0],
 	['a subscribe hook that allows everything', { subscribe: () => null }, {}, 0],
 	['a subscribeBatch hook', { subscribeBatch: () => ({}) }, {}, 0],
 	['the option on', {}, { authorizeWireSubscribe: true }, 0],
@@ -131,3 +138,68 @@ for (const surface of ['test server', 'vite dev']) {
 		});
 	});
 }
+
+describe('the open-subscription notice on Vite dev without a handler file', () => {
+	const noticed = Symbol.for('adapter-uws.open-subscribe-noticed');
+	const events = [];
+	let close = null;
+
+	async function startNoHandler(pluginOptions = {}) {
+		delete globalThis[noticed];
+		events.length = 0;
+		setOperationalEventSink((record) => { if (record.event === EVENT) events.push(record); });
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-vite-no-handler-'));
+		const server = await createServer({
+			configFile: false,
+			root,
+			logLevel: 'silent',
+			clearScreen: false,
+			appType: 'custom',
+			environments: { ssr: { resolve: { builtins: nodeBuiltins } } },
+			optimizeDeps: { noDiscovery: true, include: [] },
+			server: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false },
+			plugins: [uws({ allowedOrigins: '*', ...pluginOptions })]
+		});
+		const httpServer = server.httpServer;
+		await new Promise((resolve, reject) => {
+			httpServer.once('error', reject);
+			httpServer.listen(0, '127.0.0.1', () => {
+				httpServer.off('error', reject);
+				resolve(undefined);
+			});
+		});
+		const port = /** @type {import('node:net').AddressInfo} */ (httpServer.address()).port;
+		close = async () => {
+			await server.close();
+			rmSync(root, { recursive: true, force: true });
+		};
+		return port;
+	}
+
+	afterEach(async () => {
+		setOperationalEventSink(null);
+		globalThis[noticed] = true;
+		await close?.();
+		close = null;
+	});
+
+	it('emits once when no handler file or policy option is configured, and admits subscriptions', async () => {
+		const port = await startNoHandler();
+		await expect.poll(() => events.length, { timeout: 5000 }).toBe(1);
+		expect(events[0]).toMatchObject({ severity: 'warn', component: 'runtime.subscription' });
+		const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
+		try {
+			client.send({ type: 'subscribe', topic: 'public:lobby', ref: 1 });
+			expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 3000)).not.toBeNull();
+		} finally { client.close(); }
+	});
+
+	it.each([
+		['explicit false', { authorizeWireSubscribe: false }],
+		['explicit true', { authorizeWireSubscribe: true }]
+	])('stays away with no handler file when %s is set', async (_label, pluginOptions) => {
+		await startNoHandler(pluginOptions);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(events).toHaveLength(0);
+	});
+});
