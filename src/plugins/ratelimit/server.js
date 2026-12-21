@@ -223,10 +223,10 @@ function assertTenantId(source, tenantId) {
  * @property {(key: unknown, tenant?: string | null) => void} reset - Clear the bucket for a key,
  *   named as `consume` names a keyBy result.
  * @property {(key: unknown, duration?: number, tenant?: string | null) => void} ban -
- *   Manually ban a key. Uses `duration` or `blockDuration` or 60 000 ms. Banning a key
- *   the limiter has not seen is an insert, so at `maxBuckets` it evicts another key's
- *   bucket to make room - an app that bans attacker-supplied ids therefore lets the
- *   attacker force one eviction of somebody else's state per ban.
+ *   Manually ban a key. Uses `duration` or `blockDuration` or 60 000 ms. The window is
+ *   untouched. Banning a key the limiter has not seen is an insert, so at `maxBuckets` it
+ *   evicts another key's bucket to make room - an app that bans attacker-supplied ids
+ *   therefore lets the attacker force one eviction of somebody else's state per ban.
  * @property {(key: unknown, tenant?: string | null) => void} unban - Remove a ban (the window counter is untouched).
  * @property {(tenant?: string | null) => void} clear - Reset all state, or only one tenant's buckets when a tenant id is given.
  */
@@ -846,7 +846,9 @@ export function createRateLimit(options) {
 				// way to grow the map past the cap.
 				if (buckets.size >= maxBuckets) cleanup(t, true);
 				if (buckets.size >= maxBuckets) evicted = evictOne(t);
-				bucket = { points: 0, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
+				// No window is running, so none may outlast the ban. An expired
+				// bucket that no sweep has removed yet behaves the same.
+				bucket = { points, resetAt: -Infinity, bannedUntil: 0, prev: 0, banSeq: 0 };
 				buckets.set(bk, bucket);
 			}
 			bucket.bannedUntil = epoch + dur;

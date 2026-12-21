@@ -222,6 +222,9 @@ export interface RateLimiter {
 	 * overflow the safe timestamp range throw a `RangeError`. Extra arguments beyond
 	 * `(key, duration, tenant)` throw a `TypeError`.
 	 *
+	 * A ban leaves the window alone: afterwards a running window keeps its points and
+	 * refill time, and any other key starts a fresh one.
+	 *
 	 * Banning a key the limiter has not seen inserts a bucket, so at `maxBuckets` it
 	 * evicts another key's bucket to make room. An app that bans ids supplied by the
 	 * traffic it is defending against therefore hands the attacker one eviction of
@@ -234,7 +237,7 @@ export interface RateLimiter {
 	 */
 	ban(key: RateLimitAdminKey, duration?: number, tenant?: string | null): void;
 
-	/** Remove a ban (optionally scoped to a tenant). The bucket stays with its current token count. Takes `(key, tenant?)`; extra arguments throw a `TypeError`. The key follows the same rules as `reset`. */
+	/** Remove a ban (optionally scoped to a tenant). The window is untouched. Takes `(key, tenant?)`; extra arguments throw a `TypeError`. The key follows the same rules as `reset`. */
 	unban(key: RateLimitAdminKey, tenant?: string | null): void;
 
 	/**

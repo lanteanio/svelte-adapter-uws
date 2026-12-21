@@ -454,6 +454,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while a soft refocus sync is in flight now stays on the fresh rebuild path
   and drops removed entities once the fresh catalog arrives, instead of
   downgrading to an in-place soft sync.
+- `ratelimit.ban()` on a key the limiter has not seen, or has forgotten, no
+  longer blocks it beyond the ban until a full `interval` has passed. A window
+  that is still running keeps its points and refill time.
 - Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
   The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated

@@ -1595,4 +1595,58 @@ describe('ratelimit plugin', () => {
 			expect(rl.consume(mockWs({ remoteAddress: '1.2.3.4', tenant: 'acme' })).allowed).toBe(false);
 		});
 	});
+
+	describe('allowance after a ban', () => {
+		const fresh = { allowed: true, remaining: 4, resetMs: 30_000 };
+
+		it('gives an unseen key a full window once the ban ends or is lifted', () => {
+			const rl = createRateLimit({ points: 5, interval: 30_000 });
+			vi.spyOn(Date, 'now').mockReturnValue(10_000);
+			rl.ban('ended', 379);
+			rl.ban('lifted', 10_000);
+			rl.unban('lifted');
+			expect(rl.consume(mockWs({ remoteAddress: 'lifted' }))).toEqual(fresh);
+
+			Date.now.mockReturnValue(10_378);
+			expect(rl.consume(mockWs({ remoteAddress: 'ended' }))).toEqual({ allowed: false, remaining: 0, resetMs: 1 });
+			Date.now.mockReturnValue(10_379);
+			expect(rl.consume(mockWs({ remoteAddress: 'ended' }))).toEqual(fresh);
+		});
+
+		it('does not depend on whether a sweep removed the expired bucket', () => {
+			const kept = createRateLimit({ points: 5, interval: 30_000 });
+			const swept = createRateLimit({ points: 5, interval: 30_000 });
+			const ws = mockWs({ remoteAddress: 'known' });
+			vi.spyOn(Date, 'now').mockReturnValue(1_000);
+			kept.consume(ws, 5);
+			swept.consume(ws, 5);
+			for (let i = 0; i < 1005; i++) swept.consume(mockWs({ remoteAddress: 'filler-' + i }));
+
+			// Both windows are over; only the large map sweeps.
+			Date.now.mockReturnValue(35_000);
+			swept.consume(mockWs({ remoteAddress: 'trigger' }));
+			kept.ban('known', 379);
+			swept.ban('known', 379);
+			Date.now.mockReturnValue(35_379);
+			expect(kept.consume(ws)).toEqual(fresh);
+			expect(swept.consume(ws)).toEqual(fresh);
+		});
+
+		it('keeps the points and the refill time of a running window', () => {
+			const rl = createRateLimit({ points: 5, interval: 30_000 });
+			const partial = mockWs({ remoteAddress: 'partial' });
+			const empty = mockWs({ remoteAddress: 'empty' });
+			vi.spyOn(Date, 'now').mockReturnValue(1_000);
+			rl.consume(partial, 2);
+			rl.consume(empty, 5);
+			rl.ban('partial', 379);
+			rl.ban('empty', 379);
+
+			Date.now.mockReturnValue(2_000);
+			expect(rl.consume(partial)).toEqual({ allowed: true, remaining: 2, resetMs: 29_000 });
+			expect(rl.consume(empty)).toEqual({ allowed: false, remaining: 0, resetMs: 29_000 });
+			Date.now.mockReturnValue(31_000);
+			expect(rl.consume(empty)).toEqual(fresh);
+		});
+	});
 });
