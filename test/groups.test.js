@@ -374,6 +374,32 @@ describe('groups plugin - server', () => {
 			expect(platform.sent[1].ws).toBe(ws3);
 		});
 
+		it('filtered by role: refuses bad input even when nobody holds the role', () => {
+			group.join(mockWs(), platform, 'member');
+
+			expect(() => group.publish(platform, 'note', { count: 1n }, 'admin')).toThrow(TypeError);
+			expect(() => group.publish(platform, 42, {}, 'admin')).toThrow('event must be a string');
+			expect(() => group.publish({ publish() {} }, 'note', {}, 'admin')).toThrow('platform.send must be a function');
+		});
+
+		it('filtered by role: skips a member who leaves during the same publish', () => {
+			const first = mockWs();
+			const second = mockWs();
+			group.join(first, platform, 'admin');
+			group.join(second, platform, 'admin');
+			const reached = [];
+
+			group.publish({
+				publish() {},
+				send(ws) {
+					reached.push(ws);
+					if (ws === first) group.leave(second, platform);
+				}
+			}, 'note', {}, 'admin');
+
+			expect(reached).toEqual([first]);
+		});
+
 		it('is no-op when group is closed', () => {
 			group.join(mockWs(), platform);
 			group.close(platform);
