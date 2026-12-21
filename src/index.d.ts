@@ -2700,7 +2700,12 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   recognises `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
 	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'` as the canonical codes. Other
 	 *   strings are forwarded verbatim to the client.
-	 * - Anything else (or omit this export) - allow.
+	 * - Anything else - allow.
+	 *
+	 * Without a `subscribe` or `subscribeBatch` export, connections accepted by
+	 * an `upgrade` hook need a server grant for each topic, unless
+	 * `authorizeWireSubscribe` says otherwise. Other connections may subscribe
+	 * to any non-system topic.
 	 *
 	 * May be async: the returned promise is awaited before the value is
 	 * inspected, so `async () => false` denies just like `() => false`,

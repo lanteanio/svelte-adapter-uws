@@ -363,11 +363,11 @@ The server removes a subscription that fails this check. If the request that joi
 `platform.subscribe` establishes a grant through the application hook.
 Presence and cursor snapshots use
 `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
-Base membership is required when wire authorization is armed, a prefix
-gate matches, or a subscription hook has no observer opt-in. The bundled
-stores retry when membership is confirmed.
+Base membership is required when the connection needs server grants, a
+prefix gate matches, or a subscription hook has no observer opt-in. The
+bundled stores retry when membership is confirmed.
 
-An unarmed public deployment can serve snapshots without membership if
+A deployment with public topics can serve snapshots without membership if
 it has no hook or explicitly opts a side-effect hook in with
 `markSideEffectHooks(hooks, names, { observerCheck: true })`.
 For an observer check the hook receives `authorizationOnly: true`.
