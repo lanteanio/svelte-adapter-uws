@@ -27,7 +27,9 @@ import {
 } from '../src/runtime/relay-ring.js';
 import {
 	batchRelay,
+	batchRelayCoalesced,
 	closeRelayRingWriter,
+	relayBatched,
 	setRelayRingWriter
 } from '../src/runtime/handler/relay.js';
 import { envelopePrefix, clearEnvelopePrefixCache } from '../src/runtime/handler/envelope-cache.js';
@@ -620,6 +622,30 @@ describe('setImmediate same-turn coalescing and teardown cancellation', () => {
 		expect(spy.write).not.toHaveBeenCalled();
 		expect(spy.notify).not.toHaveBeenCalled();
 		expect(spy.close).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['ring', 'postMessage'])('refuses every relay after the close without another flush (%s)', (lane) => {
+		const setImmediate = vi.fn();
+		setRuntimeEnv({ timers: { setImmediate } });
+		const writer = { write: vi.fn(() => true), notify: vi.fn(), close: vi.fn() };
+		setRelayRingWriter(lane === 'ring' ? writer : null);
+		closeRelayRingWriter();
+
+		expect(batchRelay('room', '{}', false, 1)).toBe(false);
+		expect(batchRelay('room', '{}', false, 2, undefined, undefined, undefined, true)).toBe(false);
+		expect(batchRelayCoalesced('room', 'ev', 'k', '1')).toBe(false);
+		expect(relayBatched([{ topic: 'room', env: '{}', seq: 3 }], false)).toBe(false);
+		expect(setImmediate).not.toHaveBeenCalled();
+		expect(writer.write).not.toHaveBeenCalled();
+	});
+
+	it('refuses a relay once the ring has closed itself', () => {
+		const setImmediate = vi.fn();
+		setRuntimeEnv({ timers: { setImmediate } });
+		setRelayRingWriter({ closed: true, write: vi.fn(), notify: vi.fn(), close: vi.fn() });
+
+		expect(batchRelay('room', '{}', false, 1)).toBe(false);
+		expect(setImmediate).not.toHaveBeenCalled();
 	});
 
 	it('cancels pending setImmediate and flushes coalesced order immediately on commit=true', async () => {
