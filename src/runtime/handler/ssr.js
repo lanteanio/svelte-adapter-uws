@@ -21,6 +21,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
+import { WRITABLE_LIMIT_MS, onWritable } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
@@ -1369,7 +1370,7 @@ function endBoundedBody(res, body, state) {
 		const settle = () => { if (finish()) resolve(); };
 		const stop = () => { previous?.(); settle(); };
 		state.cancelResponse = stop;
-		res.onWritable((offset) => {
+		onWritable(res, (offset) => {
 			if (!open) return true;
 			if (state.aborted) {
 				settle();
@@ -1442,9 +1443,6 @@ function readsAhead(response) {
 	return declared === null || declared <= MAX_DYNAMIC_COMPRESS_BYTES;
 }
 
-// A response with no progress on its socket for this long ends the wait.
-const DRAIN_DEADLINE_MS = 30000;
-
 // Routes whose length mismatch was reported, so each is reported once. The key
 // is the SvelteKit route id, or the request path for one no route pattern
 // matches (a rerouted request); it never reaches the report. Once the set
@@ -1508,8 +1506,8 @@ export function reportLengthMismatch(target, requestId, declaredLength, observed
  * before that byte and closed, and one that ends short of it closes too; the
  * client sees either as a truncated answer and never more bytes than it was
  * told, whatever the body's chunks were, and the mismatch is reported once
- * per route. A wait for the socket ends after DRAIN_DEADLINE_MS without
- * progress, not per chunk, so a slow reader that keeps reading is not cut.
+ * per route. A wait ends after WRITABLE_LIMIT_MS without a writable event, not
+ * per chunk, so a slow reader that keeps reading is not cut.
  */
 class FramedBody {
 	/**
@@ -1602,7 +1600,6 @@ class FramedBody {
 			const state = this.state;
 			const previous = state.cancelResponse ?? null;
 			let settled = false;
-			let progress = start;
 			const end = () => {
 				if (settled) return false;
 				settled = true;
@@ -1612,9 +1609,9 @@ class FramedBody {
 			};
 			const settle = (/** @type {boolean} */ drained) => { if (end()) resolve(drained); };
 			const cancel = () => { try { previous?.(); } finally { settle(false); } };
-			let timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
+			let timer = setTimer(() => settle(false), WRITABLE_LIMIT_MS);
 			state.cancelResponse = cancel;
-			res.onWritable((offset) => {
+			onWritable(res, (offset) => {
 				if (settled || state.aborted) {
 					settle(false);
 					return true;
@@ -1624,11 +1621,9 @@ class FramedBody {
 					if (end()) reject(detachedChunk());
 					return true;
 				}
-				if (offset > progress) {
-					progress = offset;
-					clearTimer(timer);
-					timer = setTimer(() => settle(false), DRAIN_DEADLINE_MS);
-				}
+				// Not the offset: over TLS it moves only once a whole chunk is out.
+				clearTimer(timer);
+				timer = setTimer(() => settle(false), WRITABLE_LIMIT_MS);
 				let written = false;
 				res.cork(() => {
 					if (state.aborted) return;
@@ -1990,7 +1985,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				bytes = responseChunkBytes(value);
 			}
 
-			const result = writeChunkWithBackpressure(res, bytes, 30000, state);
+			const result = writeChunkWithBackpressure(res, bytes, WRITABLE_LIMIT_MS, state);
 			if (result !== true) {
 				const drained = await result;
 				if (!drained) break;
@@ -2024,7 +2019,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 					}
 				}
 			} else {
-				// Backpressure drained past the 30s deadline, the source
+				// Backpressure drained past its deadline, the source
 				// failed mid-body (a rejecting reader.read() exits the loop
 				// without setting streamDone), or a framed body ran past its
 				// declared length. Abruptly close the connection

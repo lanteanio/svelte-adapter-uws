@@ -1,0 +1,58 @@
+import { monotonicNow, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
+
+// How long a response waits for its socket to take more before it is given up.
+export const WRITABLE_LIMIT_MS = 60000;
+
+// uWebSockets closes a response about 10 seconds after a write that did not fit
+// into the socket. A slow line can need longer until the kernel reports the
+// socket as writable again, although data flows all the time.
+const RENEW_MS = 4000;
+
+/** @type {Map<any, number>} Waiting responses and when each is given up. */
+const waiting = new Map();
+/** @type {ReturnType<typeof setIntervalTimer> | null} */
+let timer = null;
+
+// pause() followed by resume() changes nothing on the connection and starts the
+// 10 seconds again. resume() alone would stop the polling of the socket.
+function renew() {
+	const now = monotonicNow();
+	for (const [res, until] of waiting) {
+		if (now < until) {
+			res.pause();
+			res.resume();
+		} else stopWaiting(res);
+	}
+}
+
+function wait(res) {
+	waiting.set(res, monotonicNow() + WRITABLE_LIMIT_MS);
+	if (timer !== null) return;
+	timer = setIntervalTimer(renew, RENEW_MS);
+	if (typeof timer?.unref === 'function') timer.unref();
+}
+
+/**
+ * `res.onWritable` for a response whose last write did not fit. It stays open
+ * until its socket was not writable for WRITABLE_LIMIT_MS.
+ * @param {any} res
+ * @param {(offset: number) => boolean} callback
+ */
+export function onWritable(res, callback) {
+	wait(res);
+	res.onWritable((offset) => {
+		// Set before the callback, which may end the response.
+		wait(res);
+		const written = callback(offset);
+		if (written) stopWaiting(res);
+		return written;
+	});
+}
+
+/** A finished response must not be touched again. @param {any} res */
+export function stopWaiting(res) {
+	waiting.delete(res);
+	if (waiting.size > 0 || timer === null) return;
+	clearIntervalTimer(timer);
+	timer = null;
+}

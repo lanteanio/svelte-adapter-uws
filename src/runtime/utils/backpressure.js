@@ -1,5 +1,6 @@
 import { setTimer, clearTimer } from '../runtime.js';
 import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
+import { WRITABLE_LIMIT_MS, onWritable, stopWaiting } from './writable-wait.js';
 
 /**
  * Write a chunk to a uWS HttpResponse inside a cork and, if backpressure
@@ -16,7 +17,7 @@ import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
  * @param {{ aborted?: boolean, cancelResponse?: (() => void) | null }} [state]
  * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout or cancellation.
  */
-export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state) {
+export function writeChunkWithBackpressure(res, value, timeoutMs = WRITABLE_LIMIT_MS, state) {
 	if (state?.aborted) return Promise.resolve(false);
 	let ok = false;
 	/** @type {Promise<boolean> | null} */
@@ -33,6 +34,7 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state)
 					if (settled) return;
 					settled = true;
 					clearTimer(timer);
+					stopWaiting(res);
 					if (state?.cancelResponse === cancel) state.cancelResponse = previousCancel;
 					resolve(drained);
 				};
@@ -41,7 +43,7 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state)
 				};
 				const timer = setTimer(() => finish(false), timeoutMs);
 				if (state) state.cancelResponse = cancel;
-				res.onWritable(() => {
+				onWritable(res, () => {
 					finish(true);
 					return true;
 				});

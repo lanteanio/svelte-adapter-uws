@@ -300,14 +300,14 @@ describeUWS('SSR bodies framed by their declared length', () => {
 
 // The drain deadline counts time without progress. A short deadline, through
 // the runtime's timer seam, lets a reader that keeps reading take longer than
-// it without the case taking thirty seconds.
+// it without the case taking a minute.
 describeUWS('a framed body to a slow reader that keeps reading', () => {
 	let server;
 	let runtime;
 	beforeAll(async () => {
 		server = await startRealRuntime({ variant: 'default' });
 		runtime = await import('./fixture/build/runtime.js');
-		runtime.setRuntimeEnv({ timers: { set: (fn, ms, ...args) => setTimeout(fn, ms === 30000 ? 1000 : ms, ...args) } });
+		runtime.setRuntimeEnv({ timers: { set: (fn, ms, ...args) => setTimeout(fn, ms === 60000 ? 1000 : ms, ...args) } });
 	}, 400000);
 	afterAll(async () => { runtime?.resetRuntimeEnv(); await server?.stop(); });
 

@@ -42,6 +42,7 @@ import {
 	copyUpgradeUserData,
 	RESERVED_UPGRADE_DATA_KEYS
 } from '../src/runtime/utils.js';
+import { onWritable, stopWaiting } from '../src/runtime/utils/writable-wait.js';
 import { envelopePrefix, ENVELOPE_CACHE_MAX } from '../src/runtime/handler/envelope-cache.js';
 
 // - parse_as_bytes ---------------------------------------------------------
@@ -1612,6 +1613,40 @@ function makeFakeRes({ writeReturns = [true], onWritableAction = 'never' } = {})
 	return { res, calls, get corkDepth() { return corked; } };
 }
 
+describe('onWritable', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('starts the native timeout again until a minute has passed without a writable event', () => {
+		vi.useFakeTimers();
+		const calls = [];
+		let event;
+		const res = { onWritable(fn) { event = fn; }, pause() { calls.push('pause'); }, resume() { calls.push('resume'); } };
+		onWritable(res, () => false);
+		vi.advanceTimersByTime(4000);
+		expect(calls).toEqual(['pause', 'resume']);
+		vi.advanceTimersByTime(40000);
+		event(0);
+		calls.length = 0;
+		vi.advanceTimersByTime(59999);
+		expect(calls).toHaveLength(2 * 14);
+		vi.advanceTimersByTime(60000);
+		expect(calls).toHaveLength(2 * 14);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('leaves a response alone once its write is out or it has ended', () => {
+		vi.useFakeTimers();
+		let event;
+		const res = { onWritable(fn) { event = fn; } };
+		onWritable(res, () => true);
+		event(0);
+		expect(vi.getTimerCount()).toBe(0);
+		onWritable(res, () => { stopWaiting(res); return false; });
+		event(0);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
 describe('writeChunkWithBackpressure', () => {
 	it('writes inside cork and returns true synchronously when write succeeds', () => {
 		const { res, calls } = makeFakeRes({ writeReturns: [true] });
@@ -1637,6 +1672,7 @@ describe('writeChunkWithBackpressure', () => {
 		expect(names).toEqual(['cork:enter', 'write', 'onWritable', 'cork:exit']);
 		const writable = calls.find((c) => c.name === 'onWritable');
 		expect(writable.corked).toBe(true);
+		res.trigger();
 	});
 
 	it('returned promise resolves true when onWritable fires', async () => {
@@ -1653,7 +1689,8 @@ describe('writeChunkWithBackpressure', () => {
 			const cancelReader = vi.fn();
 			const state = { cancelResponse: cancelReader };
 			const result = writeChunkWithBackpressure(res, 'chunk', 1000, state);
-			expect(vi.getTimerCount()).toBe(1);
+			// The deadline and the renewal of the native one.
+			expect(vi.getTimerCount()).toBe(2);
 			state.cancelResponse();
 			await expect(result).resolves.toBe(false);
 			expect(cancelReader).toHaveBeenCalledOnce();

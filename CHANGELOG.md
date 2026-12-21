@@ -484,6 +484,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the network drops before the server's `welcome` arrives, the client
   reconnects on `online` even while the old socket is still closing. It used to
   report `open` on that socket and never dialed again.
+- Visitors on a slow line get large files and pages in full. The server no
+  longer closes a response while its socket is full, unless the socket has not
+  taken anything for 60 seconds.
 - `staticHeaders` reserves `transfer-encoding` so static response framing
   remains under server control, and fails the build on non-plain header
   containers such as `Map`, `Headers`, `Set` or arrays instead of silently

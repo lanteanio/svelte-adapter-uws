@@ -1,0 +1,124 @@
+// Clients that read slowly, or not at all, on the built runtime over HTTP and
+// HTTPS. uWebSockets closes a response about 10 seconds after a write that did
+// not fit into the socket, so a pause of 14 seconds stands for a slow line.
+// Linux only: elsewhere the loopback takes a whole body at once.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { fork } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { freePort, hasUWS } from './helpers/real-runtime.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
+
+const PAUSE_MS = 14000;
+const MB = 1024 * 1024;
+const openssl = findOpenssl();
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const files = { memory: randomBytes(4 * MB), disk: randomBytes(21 * MB) };
+let dir;
+
+async function startServer(client) {
+	const port = await freePort();
+	const env = { ...process.env, ORIGIN: `${client === https ? 'https' : 'http'}://127.0.0.1:${port}` };
+	if (client === https) Object.assign(env, { SSL_CERT: path.join(dir, 'loopback.crt'), SSL_KEY: path.join(dir, 'loopback.key') });
+	const child = fork(fileURLToPath(new URL('./helpers/static-backpressure-child.js', import.meta.url)), [path.join(dir, 'static'), String(port)], {
+		execArgv: ['--expose-gc'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env
+	});
+	await new Promise((resolve, reject) => {
+		child.once('message', resolve);
+		child.once('exit', (code) => reject(new Error('server exited ' + code)));
+	});
+	return {
+		child,
+		ask: (op, options) => new Promise((resolve) => { child.once('message', resolve); child.send({ id: 1, op, ...options }); }),
+		/** GET a path. `read` gets the response as it starts and may pause it. */
+		get: (target, read = () => {}, headers = {}) => new Promise((resolve, reject) => {
+			client.get({ host: '127.0.0.1', port, path: target, headers, agent: false, rejectUnauthorized: false }, (res) => {
+				const hash = createHash('sha256');
+				res.received = 0;
+				res.on('data', (chunk) => { res.received += chunk.length; hash.update(chunk); });
+				res.on('error', () => {});
+				res.on('close', () => resolve({ complete: res.complete, length: res.received, hash: hash.digest('hex') }));
+				read(res);
+			}).on('error', reject);
+		})
+	};
+}
+const pause = (res, ms = PAUSE_MS) => { res.pause(); setTimeout(() => res.resume(), ms); };
+
+describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
+	const servers = [];
+	beforeAll(async () => {
+		expect(buildFixtureOnce()).toBe(true);
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-slow-client-'));
+		fs.mkdirSync(path.join(dir, 'static'));
+		for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(dir, 'static', name), bytes);
+		if (openssl) loopbackCertificate(openssl, dir);
+		for (const client of openssl ? [http, https] : [http]) servers.push(await startServer(client));
+	}, 400000);
+	afterAll(async () => {
+		for (const { child } of servers) {
+			if (child.exitCode !== null) continue;
+			const stopped = new Promise((resolve) => child.once('exit', resolve));
+			child.send({ op: 'stop' });
+			await stopped;
+		}
+		if (dir) fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('get the whole answer after a pause on every lane', async () => {
+		const lanes = [
+			['/large-static/memory', 4 * MB, {}, sha(files.memory)],
+			['/large-static/disk', 21 * MB, {}, sha(files.disk)],
+			['/large-static/disk', 19 * MB, { range: `bytes=${MB}-${20 * MB - 1}` }, sha(files.disk.subarray(MB, 20 * MB))],
+			['/big-buffer', 32 * MB],
+			['/stream-big?mb=16', 16 * MB],
+			['/declared-stream?te=1&chunks=256', 16 * MB]
+		];
+		await Promise.all(servers.flatMap(({ get }) => lanes.map(async ([target, length, headers, hash]) => {
+			const answer = await get(target, pause, headers);
+			expect({ target, ...answer }).toEqual({ target, complete: true, length, hash: hash ?? expect.any(String) });
+		})));
+	}, 60000);
+
+	it('are closed when they read nothing, and may leave at any time', async () => {
+		const targets = ['/large-static/disk', '/big-buffer', '/declared-stream?te=1&chunks=256'];
+		await Promise.all(servers.map(async ({ ask, get }) => {
+			const responses = async () => (await ask('inflight')).responses;
+			const open = [];
+			const answers = targets.concat(targets).map((target) => get(target, (res) => { res.pause(); open.push(res); }));
+			await expect.poll(() => open.length).toBe(targets.length * 2);
+			await delay(5000);
+			for (const res of open.splice(0, targets.length)) res.destroy();
+			await expect.poll(responses).toBe(targets.length);
+			// The others are still open past the native 10 seconds, which nothing
+			// starts again once their minute is over.
+			await delay(9000);
+			expect(await responses()).toBe(targets.length);
+			await ask('time', { ahead: 70000 });
+			await expect.poll(responses, { timeout: 20000, interval: 500 }).toBe(0);
+			for (const res of open) res.destroy();
+			for (const answer of await Promise.all(answers)) expect(answer.complete).toBe(false);
+			await ask('time');
+			expect((await get('/test.txt')).complete).toBe(true);
+		}));
+	}, 60000);
+
+	// Over TLS the write offset stands still until a whole chunk is out.
+	it('are not given up in the middle of a large chunk they read', async () => {
+		const { ask, get } = /** @type {any} */ (servers.at(-1));
+		await ask('time', { limit: 1500 });
+		const started = performance.now();
+		const answer = await get(`/declared-stream?chunks=2&size=${16 * MB}`, (res) => res.on('data', () => pause(res, 5)));
+		await ask('time');
+		expect(answer).toMatchObject({ complete: true, length: 32 * MB });
+		expect(performance.now() - started).toBeGreaterThan(2000);
+	}, 60000);
+});

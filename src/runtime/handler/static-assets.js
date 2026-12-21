@@ -17,6 +17,7 @@ import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
 import { onHttpAborted, send400 } from './http-helpers.js';
+import { onWritable } from '../utils/writable-wait.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
 
 // File extensions that browsers cannot render inline. Serving these with
@@ -769,7 +770,7 @@ function endStaticBody(res, body) {
 		pending = null;
 		return;
 	}
-	res.onWritable((offset) => {
+	onWritable(res, (offset) => {
 		if (pending === null) return true;
 		let writable = false;
 		res.cork(() => {
@@ -889,7 +890,7 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 	if (!moreOnDisk) closeFd();
 
 	function installWritableHandler() {
-		res.onWritable((offset) => {
+		onWritable(res, (offset) => {
 			if (aborted || done || pending === null) return true;
 			let wOk = false;
 			let wDone = false;

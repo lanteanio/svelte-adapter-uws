@@ -53,7 +53,7 @@ function readPrefix(url, options) {
 				do { released = await stats(); if (released.cancelled && !released.locked) break; await pause(20); }
 				while (Date.now() < releaseDeadline);
 				expect(released.cancelled).toBe(true);
-				expect(released.locked, 'the aborted body reader must be released before the 30-second drain timeout').toBe(false);
+				expect(released.locked, 'the aborted body reader must be released before the drain timeout').toBe(false);
 			} finally { response.destroy(); }
 		});
 	}

@@ -6,13 +6,22 @@ const { cacheDir } = await import(pathToFileURL(path.join(build, 'handler/static
 cacheDir(process.argv[2], '/large-static', false);
 await handler.start('127.0.0.1', Number(process.argv[3]));
 process.send({ ready: true });
-process.on('message', async ({ id, op }) => {
+process.on('message', async ({ id, op, ahead = 0, limit = 60000 }) => {
 	if (op === 'memory') {
 		globalThis.gc();
 		process.send({ id, rss: process.memoryUsage().rss });
 	} else if (op === 'inflight') {
 		const { counters, requestSignals } = await import(pathToFileURL(path.join(build, 'handler/state.js')).href);
-		process.send({ id, inFlight: counters.inFlightCount, signals: requestSignals.size });
+		process.send({ id, inFlight: counters.inFlightCount, responses: counters.inflightRequests, signals: requestSignals.size });
+	} else if (op === 'time') {
+		// Move the clock, and shorten the minute a response may wait.
+		const { monotonicNow, setRuntimeEnv } = await import(pathToFileURL(path.join(build, 'runtime.js')).href);
+		const start = monotonicNow() + ahead - performance.now();
+		setRuntimeEnv({
+			clock: { monotonic: () => start + performance.now() },
+			timers: { set: (fn, ms, ...args) => setTimeout(fn, ms === 60000 ? limit : ms, ...args) }
+		});
+		process.send({ id });
 	} else if (op === 'stop') {
 		await handler.shutdown();
 		handler.forceCloseApp();

@@ -92,6 +92,8 @@ uWebSockets.js manages connection lifecycle at the C++ level. These are its buil
 
 **HTTP keepalive:** uWS closes idle HTTP connections after 10 seconds of inactivity. This is compiled into the C++ layer and is not configurable from JavaScript. Behind a reverse proxy (nginx, Caddy, Cloudflare), the proxy manages keepalive for external clients; uWS handles only the proxy-to-app leg.
 
+**Slow downloads:** uWS closes a response about 10 seconds after a write that did not fit into the socket. On a slow line the next write can take longer than that, so the adapter keeps such a response open. It gives up once the socket has not taken anything for 60 seconds, so that a visitor who is gone does not hold the response. There is no limit on the whole download. A shutdown waits for these responses within `SHUTDOWN_TIMEOUT`.
+
 **Server identification:** responses carry a `uWebSockets: 20` header naming the stack and its major version, the same way most servers identify themselves through `Server:`. The native library writes it. Adding the same header through the adapter creates a second line.
 
 The native binding has an undocumented switch that affects the entire thread, including unrelated apps sharing its event loop. The adapter leaves that switch alone. If you want to omit the header, remove it at a proxy or CDN (`proxy_hide_header uWebSockets;` in nginx or `header -uWebSockets` in Caddy).

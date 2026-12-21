@@ -3,6 +3,7 @@ import { setImmediateTimer } from '../runtime.js';
 import { diagnosticError } from '../diagnostic.js';
 import { assert } from '../utils/assertions.js';
 import { framingRefusal } from '../utils/request-headers.js';
+import { stopWaiting } from '../utils/writable-wait.js';
 
 // In normal operation a synchronous route answers or yields without installing
 // any wrappers. During shutdown it also needs the HTTP connection close policy.
@@ -41,6 +42,7 @@ export function trackHttp(counters, handler, onPending = null) {
 function finishHttp(pending) {
 	if (pending.done) return;
 	pending.done = true;
+	stopWaiting(pending.res);
 	if (pending.owner) pending.owner.inflightRequests--;
 	pending.release?.();
 }
@@ -120,7 +122,7 @@ function bindHttp(res) {
 	let pending = res[pendingHttp];
 	if (!pending) {
 		pending = res[pendingHttp] = {
-			owner: null, release: null, done: false, async: false, closing: false, started: false,
+			res, owner: null, release: null, done: false, async: false, closing: false, started: false,
 			write: res.write, writeHeader: res.writeHeader,
 			end: res.end, endWithoutBody: res.endWithoutBody, close: res.close, tryEnd: res.tryEnd
 		};

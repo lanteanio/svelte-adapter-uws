@@ -394,7 +394,8 @@ connection, including a truncated first request. node:http, and therefore
 `vite dev`, queues pipelined requests instead. `test/http-pipelining-real.test.js`
 pins synchronous responses, waiting routes, and the Linux large-static case;
 `test/static-backpressure-real.test.js` pins bounded memory and complete delivery
-for slow clients without pipelining.
+for slow clients without pipelining, and `test/slow-client-real.test.js` the
+[time limit](./tuning.md#connection-management-uws-defaults) for every response.
 
 A complete SSR body over 64 KiB, the single chunk of an endpoint that serves a
 buffer it holds, takes the same `tryEnd` path when its answer keeps the

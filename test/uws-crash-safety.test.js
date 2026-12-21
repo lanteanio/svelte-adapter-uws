@@ -1,7 +1,7 @@
 // Native uWebSockets.js crash-safety tests covering four runtime failure modes:
 //   1. Synchronous `onAborted` firing inside `res.write()` / `res.tryEnd()`
 //      (backpressure.js, ssr.js, static-assets.js) must never fall through to
-//      `res.onWritable()` or leave dangling 30s drain timers.
+//      `res.onWritable()` or leave dangling drain timers.
 //   2. Exceptions thrown inside `res.cork()` AFTER `res.writeStatus()` or
 //      `res.upgrade()` (admin.js, handler.js upgrade + /__ws/auth) must not
 //      cause `.catch()` to write a second 500 response onto an invalidated res.
@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe('1. writeChunkWithBackpressure aborts cleanly on synchronous onAborted', () => {
-	it('does not call res.onWritable or arm a 30s drain timer when res.write triggers onAborted synchronously', async () => {
+	it('does not call res.onWritable or arm a drain timer when res.write triggers onAborted synchronously', async () => {
 		vi.useFakeTimers();
 		const state = { aborted: false, cancelResponse: null };
 		const onWritable = vi.fn();
@@ -395,7 +395,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 
-		it('ssr.js FramedBody.send does not call res.onWritable or arm 30s timer when tryEnd aborts synchronously', async () => {
+		it('ssr.js FramedBody.send does not call res.onWritable or arm a drain timer when tryEnd aborts synchronously', async () => {
 			vi.useFakeTimers();
 			const state = { aborted: false, responseStarted: false, closedByServer: false, cancelResponse: null };
 			const onWritable = vi.fn();
@@ -428,7 +428,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 
-		it('ssr.js chunked streaming stops without calling res.onWritable or arming a 30s timer when write aborts synchronously', async () => {
+		it('ssr.js chunked streaming stops without calling res.onWritable or arming a drain timer when write aborts synchronously', async () => {
 			vi.useFakeTimers();
 			const state = { aborted: false, responseStarted: false, closedByServer: false, cancelResponse: null };
 			const onWritable = vi.fn();
