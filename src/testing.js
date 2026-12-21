@@ -5350,19 +5350,25 @@ export async function createTestServer(input = {}) {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
 			if (flushPendingClose(ws) || failedOpenConnections.has(ws)) return;
-			// As production: a drain whose held frame was refused closed the
-			// connection, and nothing more runs for it.
-			if (!deliveryAuthorization.drain(ws)) return;
-			// As production: a lease window refused past the backpressure limit
-			// goes out first, then any sendCoalesced traffic held back by
-			// backpressure, then the app drain hook inside its boundary.
-			const lease = ws.getUserData()[WS_LEASE];
-			if (lease && lease.regrant) {
-				sendLeaseGrantT(ws, lease);
-			}
-			flushWireRetirements(ws, sendControlStatusT);
-			flushCoalescedForT(ws);
-			if (handler.drain) runDrainHook(handler, ws, { platform: ws.getUserData()[WS_PLATFORM] });
+			// As production: whatever sends runs one turn later, because a large
+			// frame sent inside this callback may get no further drain event.
+			setImmediateTimer(() => {
+				if (!wsConnections.has(ws)) return;
+				// A drain whose held frame was refused closed the connection, and
+				// nothing more runs for it.
+				if (!deliveryAuthorization.drain(ws)) return;
+				// A lease window refused past the backpressure limit goes out
+				// first, then any sendCoalesced traffic held back by backpressure,
+				// then the app drain hook inside its boundary.
+				const userData = ws.getUserData();
+				const lease = userData[WS_LEASE];
+				if (lease && lease.regrant) {
+					sendLeaseGrantT(ws, lease);
+				}
+				flushWireRetirements(ws, sendControlStatusT);
+				flushCoalescedForT(ws);
+				if (handler.drain && wsConnections.has(ws)) runDrainHook(handler, ws, { platform: userData[WS_PLATFORM] });
+			});
 		},
 
 		close(ws, code, message) {

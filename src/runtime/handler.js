@@ -688,6 +688,29 @@ function sendLeaseGrant(ws, slot, grant) {
 
 // WS_ENABLED is set by the adapter at build time - no inference from exports needed
 if (WS_ENABLED) {
+	/** Everything a drained connection sends, one turn after its drain event. */
+	function resumeAfterDrain(ws) {
+		if (!wsConnections.has(ws)) return;
+		// A frame the delivery policy refused while draining closes the
+		// connection; nothing more runs for it, as no drain follows a close.
+		if (!deliveryAuthorization.drain(ws)) return;
+		const drainUd = ws.getUserData();
+		assert(drainUd[WS_PLATFORM], 'ws.platform-missing-in-drain', null);
+		// A window refused past the backpressure limit goes out now, ahead
+		// of the coalesced values: the client may be holding sends for it.
+		const lease = drainUd[WS_LEASE];
+		if (lease && lease.regrant) {
+			const g = grantSizeFor(ws);
+			lease.granted = g.count;
+			sendLeaseGrant(ws, lease, g);
+		}
+		flushWireRetirements(ws, sendControl);
+		// Resume any sendCoalesced traffic held back by backpressure
+		// before delegating to the user's drain hook.
+		flushCoalescedFor(ws);
+		// A value's serializer can close the connection.
+		if (wsModule.drain && wsConnections.has(ws)) runDrainHook(wsModule, ws, { platform: drainUd[WS_PLATFORM] });
+	}
 	// A connection whose delivery policy held frames resumes its sendCoalesced
 	// keys once they have all reached the transport.
 	deliveryAuthorization.setIdleHandler((ws) => {
@@ -3945,24 +3968,9 @@ if (WS_ENABLED) {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
 			if (flushPendingClose(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
-			// A frame the delivery policy refused while draining closes the
-			// connection; nothing more runs for it, as no drain follows a close.
-			if (!deliveryAuthorization.drain(ws)) return;
-			const drainUd = ws.getUserData();
-			assert(drainUd[WS_PLATFORM], 'ws.platform-missing-in-drain', null);
-			// A window refused past the backpressure limit goes out now, ahead
-			// of the coalesced values: the client may be holding sends for it.
-			const lease = drainUd[WS_LEASE];
-			if (lease && lease.regrant) {
-				const g = grantSizeFor(ws);
-				lease.granted = g.count;
-				sendLeaseGrant(ws, lease, g);
-			}
-			flushWireRetirements(ws, sendControl);
-			// Resume any sendCoalesced traffic held back by backpressure
-			// before delegating to the user's drain hook.
-			flushCoalescedFor(ws);
-			if (wsModule.drain) runDrainHook(wsModule, ws, { platform: ws.getUserData()[WS_PLATFORM] });
+			// A large frame that is sent inside this callback and written only in
+			// part gets no further drain event, so the sends wait for the next turn.
+			setImmediateTimer(resumeAfterDrain, ws);
 		},
 
 		close: (ws, code, message) => {

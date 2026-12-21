@@ -463,6 +463,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ratelimit.ban()` on a key the limiter has not seen, or has forgotten, no
   longer blocks it beyond the ban until a full `interval` has passed. A window
   that is still running keeps its points and refill time.
+- Messages of 16 KiB or more that are sent from the `drain` hook, or by
+  `platform.sendCoalesced` when a slow client catches up, no longer stop a
+  connection that holds no topic. The hook runs right after the drain event
+  instead of inside it.
 - A worker that is shutting down refuses cluster relays once its relay is
   closed. It used to queue them and schedule another flush.
 - The rate limiter's expired-bucket sweep cooldown now runs on the monotonic

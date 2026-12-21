@@ -1085,6 +1085,12 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	drain: {
+		out: 'build-drain',
+		handler: './src/hooks.ws.drain.js',
+		websocket: { allowedOrigins: '*', compression: false }
+	},
+
 	admissionmetrics: {
 		out: 'build-admission-metrics',
 		handler: './src/hooks.ws.runtime-metrics.js',
