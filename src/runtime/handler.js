@@ -582,10 +582,10 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 	console.warn(
 		'[svelte-adapter-uws] Warning: No ' + ENV_PREFIX + 'ORIGIN, ' + ENV_PREFIX + 'HOST_HEADER, or ' + ENV_PREFIX + 'PROTOCOL_HEADER configured. ' +
 		'The server will use http:// with the request Host header. ' +
-		'For production, either:\n' +
+		'For production, configure one of:\n' +
+		'  ' + ENV_PREFIX + 'ORIGIN=https://example.com (behind a TLS proxy, with ' + ENV_PREFIX + 'ADDRESS_HEADER=x-forwarded-for and ' + ENV_PREFIX + 'TRUSTED_PROXIES=<proxy-ip>)\n' +
 		'  ' + ENV_PREFIX + 'SSL_CERT + ' + ENV_PREFIX + 'SSL_KEY for native TLS (no proxy needed)\n' +
-		'  ' + ENV_PREFIX + 'ORIGIN=https://example.com (behind a TLS proxy)\n' +
-		'  ' + ENV_PREFIX + 'PROTOCOL_HEADER=x-forwarded-proto + ' + ENV_PREFIX + 'HOST_HEADER=x-forwarded-host (flexible proxy)\n' +
+		'  ' + ENV_PREFIX + 'PROTOCOL_HEADER=x-forwarded-proto + ' + ENV_PREFIX + 'HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)\n' +
 		'  See: https://svti.me/adapter-origin'
 	);
 }

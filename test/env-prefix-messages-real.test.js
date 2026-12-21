@@ -91,9 +91,11 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 	it('names the prefixed origin settings in the boot warning', async () => {
 		const { output } = await boot('hookcrashproxy', {}, { until: 'istening on' });
 		expect(output).toContain('No TEST_PROXY_ORIGIN, TEST_PROXY_HOST_HEADER, or TEST_PROXY_PROTOCOL_HEADER configured.');
-		expect(output).toContain('  TEST_PROXY_SSL_CERT + TEST_PROXY_SSL_KEY for native TLS');
-		expect(output).toContain('  TEST_PROXY_ORIGIN=https://example.com (behind a TLS proxy)');
-		expect(output).toContain('  TEST_PROXY_PROTOCOL_HEADER=x-forwarded-proto + TEST_PROXY_HOST_HEADER=x-forwarded-host');
+		expect(output).toContain('  TEST_PROXY_ORIGIN=https://example.com (behind a TLS proxy, with TEST_PROXY_ADDRESS_HEADER=x-forwarded-for and TEST_PROXY_TRUSTED_PROXIES=<proxy-ip>)');
+		expect(output).toContain('  TEST_PROXY_SSL_CERT + TEST_PROXY_SSL_KEY for native TLS (no proxy needed)');
+		expect(output).toContain('  TEST_PROXY_PROTOCOL_HEADER=x-forwarded-proto + TEST_PROXY_HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)');
+		expect(output.indexOf('  TEST_PROXY_ORIGIN=https://example.com')).toBeLessThan(output.indexOf('  TEST_PROXY_PROTOCOL_HEADER=x-forwarded-proto'));
+		expect(output).not.toMatch(/flexible proxy/i);
 	}, 40000);
 
 	it.each([
@@ -264,9 +266,25 @@ describeUWS('runtime messages under envPrefix TEST_PIN_', () => {
 		expect(code, output).not.toBe(0);
 		expect(output).toContain('[ADAPTER-ERR-ORIGIN-HOST-PIN]');
 		expect(output).toContain('no host pin is in place: TEST_PIN_ORIGIN env unset, TEST_PIN_HOST_HEADER env unset, no TEST_PIN_SSL_CERT/TEST_PIN_SSL_KEY for native TLS');
-		expect(output).toContain('  - TEST_PIN_SSL_CERT + TEST_PIN_SSL_KEY for native TLS');
-		expect(output).toContain('  - TEST_PIN_ORIGIN=https://example.com (behind a TLS proxy)');
-		expect(output).toContain('  - TEST_PIN_PROTOCOL_HEADER=x-forwarded-proto + TEST_PIN_HOST_HEADER=x-forwarded-host');
+		expect(output).toContain('  - TEST_PIN_ORIGIN=https://example.com (behind a TLS proxy, with TEST_PIN_ADDRESS_HEADER=x-forwarded-for and TEST_PIN_TRUSTED_PROXIES=<proxy-ip>)');
+		expect(output).toContain('  - TEST_PIN_SSL_CERT + TEST_PIN_SSL_KEY for native TLS (no proxy needed)');
+		expect(output).toContain('  - TEST_PIN_PROTOCOL_HEADER=x-forwarded-proto + TEST_PIN_HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)');
+		expect(output.indexOf('  - TEST_PIN_ORIGIN=https://example.com')).toBeLessThan(output.indexOf('  - TEST_PIN_PROTOCOL_HEADER=x-forwarded-proto'));
+		expect(output).not.toMatch(/flexible proxy/i);
+	}, 40000);
+});
+
+describeUWS('runtime messages with default envPrefix', () => {
+	beforeAll(() => { expect(buildFixtureOnce('default')).toBe(true); }, 400000);
+
+	it('warns with unprefixed ORIGIN guidance and host-refusal requirement for HOST_HEADER', async () => {
+		const { output } = await boot('default', {}, { until: 'istening on' });
+		expect(output).toContain('No ORIGIN, HOST_HEADER, or PROTOCOL_HEADER configured.');
+		expect(output).toContain('  ORIGIN=https://example.com (behind a TLS proxy, with ADDRESS_HEADER=x-forwarded-for and TRUSTED_PROXIES=<proxy-ip>)');
+		expect(output).toContain('  SSL_CERT + SSL_KEY for native TLS (no proxy needed)');
+		expect(output).toContain('  PROTOCOL_HEADER=x-forwarded-proto + HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)');
+		expect(output.indexOf('  ORIGIN=https://example.com')).toBeLessThan(output.indexOf('  PROTOCOL_HEADER=x-forwarded-proto'));
+		expect(output).not.toMatch(/flexible proxy/i);
 	}, 40000);
 });
 

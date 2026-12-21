@@ -255,9 +255,9 @@ export function describeUnsafeSameOriginConfig(input) {
 		'non-browser clients. The same-origin check then compares two ' +
 		'attacker-controlled headers (Origin vs Host) and trivially passes for ' +
 		'any non-browser scripted client. Resolve with one of:\n' +
+		`  - ${p}ORIGIN=https://example.com (behind a TLS proxy, with ${p}ADDRESS_HEADER=x-forwarded-for and ${p}TRUSTED_PROXIES=<proxy-ip>)\n` +
 		`  - ${p}SSL_CERT + ${p}SSL_KEY for native TLS (no proxy needed)\n` +
-		`  - ${p}ORIGIN=https://example.com (behind a TLS proxy)\n` +
-		`  - ${p}PROTOCOL_HEADER=x-forwarded-proto + ${p}HOST_HEADER=x-forwarded-host (flexible proxy)\n` +
+		`  - ${p}PROTOCOL_HEADER=x-forwarded-proto + ${p}HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)\n` +
 		'  - export an upgrade() hook from hooks.ws.{js,ts} that authenticates the connection itself\n' +
 		'  - allowedOrigins: [...] with an explicit allowlist\n' +
 		"Apps that have audited this and want the previous warn-only behavior can pass " +

@@ -1123,7 +1123,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The WebSocket endpoint uses the same-origin policy without a configured public host, native TLS, or an upgrade hook.',
 		consequence: 'The server exits before opening its listener.',
 		automaticRecovery: 'None. Startup stops until the configuration changes.',
-		nextAction: 'Set ORIGIN to the public origin of the application, including its scheme and any non-default port. Restart the server.',
+		nextAction: 'Set ORIGIN to the public origin of the application, including its scheme and any non-default port (behind a TLS proxy, also set ADDRESS_HEADER and TRUSTED_PROXIES), or supply SSL_CERT and SSL_KEY for native TLS. Use HOST_HEADER and PROTOCOL_HEADER only when one app serves several host names behind a proxy that refuses every other host name (see docs/proxies.md). Restart the server.',
 		sources: Object.freeze(['src/runtime/utils/origin.js']),
 		anchor: 'adapter-err-origin-host-pin',
 		help: 'docs/errors.md#adapter-err-origin-host-pin',

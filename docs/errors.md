@@ -947,7 +947,7 @@ searchable log prefix is:
 - **Cause:** The WebSocket endpoint uses the same-origin policy without a configured public host, native TLS, or an upgrade hook.
 - **Consequence:** The server exits before opening its listener.
 - **Automatic recovery:** None. Startup stops until the configuration changes.
-- **Next action:** Set ORIGIN to the public origin of the application, including its scheme and any non-default port. Restart the server.
+- **Next action:** Set ORIGIN to the public origin of the application, including its scheme and any non-default port (behind a TLS proxy, also set ADDRESS_HEADER and TRUSTED_PROXIES), or supply SSL_CERT and SSL_KEY for native TLS. Use HOST_HEADER and PROTOCOL_HEADER only when one app serves several host names behind a proxy that refuses every other host name (see docs/proxies.md). Restart the server.
 - **Operator shortlink:** `https://svti.me/adapter-trouble`
 - **Runtime help:** `docs/errors.md#adapter-err-origin-host-pin`
 - **Runtime sources:** [src/runtime/utils/origin.js](../src/runtime/utils/origin.js)

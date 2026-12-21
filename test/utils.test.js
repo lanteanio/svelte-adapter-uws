@@ -4067,6 +4067,22 @@ describe('describeUnsafeSameOriginConfig', () => {
 		expect(err).toMatch(/same-origin/);
 		expect(err).toMatch(/ORIGIN env unset/);
 		expect(err).toMatch(/unsafeSameOriginWithoutHostPin/);
+		expect(err).toContain('  - ORIGIN=https://example.com (behind a TLS proxy, with ADDRESS_HEADER=x-forwarded-for and TRUSTED_PROXIES=<proxy-ip>)');
+		expect(err).toContain('  - SSL_CERT + SSL_KEY for native TLS (no proxy needed)');
+		expect(err).toContain('  - PROTOCOL_HEADER=x-forwarded-proto + HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)');
+		expect(err.indexOf('  - ORIGIN=https://example.com')).toBeLessThan(err.indexOf('  - PROTOCOL_HEADER=x-forwarded-proto'));
+		expect(err).not.toMatch(/flexible proxy/i);
+	});
+
+	it('applies envPrefix to every setting named in the host-pin refusal', () => {
+		const err = describeUnsafeSameOriginConfig({ ...safeBase, envPrefix: 'APP_' });
+		expect(typeof err).toBe('string');
+		expect(err).toContain('APP_ORIGIN env unset, APP_HOST_HEADER env unset, no APP_SSL_CERT/APP_SSL_KEY for native TLS');
+		expect(err).toContain('  - APP_ORIGIN=https://example.com (behind a TLS proxy, with APP_ADDRESS_HEADER=x-forwarded-for and APP_TRUSTED_PROXIES=<proxy-ip>)');
+		expect(err).toContain('  - APP_SSL_CERT + APP_SSL_KEY for native TLS (no proxy needed)');
+		expect(err).toContain('  - APP_PROTOCOL_HEADER=x-forwarded-proto + APP_HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)');
+		expect(err.indexOf('  - APP_ORIGIN=https://example.com')).toBeLessThan(err.indexOf('  - APP_PROTOCOL_HEADER=x-forwarded-proto'));
+		expect(err).not.toMatch(/flexible proxy/i);
 	});
 });
 

@@ -71,6 +71,20 @@ describe('operational error reference', () => {
 		expect(releaseDocumentationRef('1.0.0')).toBe('main');
 	});
 
+	it('keeps ORIGIN_HOST_PIN proxy guidance aligned between registry and docs/errors.md', () => {
+		const entry = byId.get(ADAPTER_ERROR_IDS.ORIGIN_HOST_PIN);
+		const document = read('docs/errors.md');
+		const section = document.split('<a id="' + entry.anchor + '"></a>')[1].split('<a id=')[0];
+		expect(section).toContain('- **Next action:** ' + entry.nextAction);
+		expect(entry.nextAction).toContain('ORIGIN');
+		expect(entry.nextAction).toContain('ADDRESS_HEADER');
+		expect(entry.nextAction).toContain('TRUSTED_PROXIES');
+		expect(entry.nextAction).toContain('HOST_HEADER');
+		expect(entry.nextAction).toContain('refuses every other host name');
+		expect(entry.nextAction).toContain('docs/proxies.md');
+		expect(entry.nextAction).not.toMatch(/flexible proxy/i);
+	});
+
 	it('checks quoted metric names in operator guidance against the signal manifest', () => {
 		const entry = byId.get(ADAPTER_ERROR_IDS.EGRESS_EVICTED);
 		expect(entry.nextAction).toContain('`egress_window_evicted_total{scope}`');

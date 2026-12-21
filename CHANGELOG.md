@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apps with several host names, behind a proxy that refuses every other name;
   the [proxy guide](./docs/proxies.md#nginx) shows how. The upgrade rate-limit
   warning now names `TRUSTED_PROXIES` next to `ADDRESS_HEADER`.
+- The startup same-origin refusal and the no-`ORIGIN` startup warning now
+  recommend `ORIGIN` with `ADDRESS_HEADER` and `TRUSTED_PROXIES` behind a TLS
+  proxy, and note that `HOST_HEADER` is only for apps serving several host
+  names behind a proxy that refuses every other host name (see
+  [docs/proxies.md](./docs/proxies.md)).
 
 ### Added
 
