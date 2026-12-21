@@ -454,6 +454,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while a soft refocus sync is in flight now stays on the fresh rebuild path
   and drops removed entities once the fresh catalog arrives, instead of
   downgrading to an in-place soft sync.
+- `platform.requestTopic` resolves at `timeoutMs` with the replies that have
+  arrived. A silent subscriber could hold them back for up to 250 ms more, too
+  late for the deadline of a cluster-wide request.
 - Calling a socket method without its socket, such as
   `const { send } = ws; send('x')`, throws a `TypeError` on every server. In
   production it used to abort the whole process, and `vite dev` accepted it.

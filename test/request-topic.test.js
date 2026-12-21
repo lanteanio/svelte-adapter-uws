@@ -177,3 +177,30 @@ it.each(requestPolicySurfaces)('keeps request delivery addresses on %s', async (
 		await instance.stop();
 	}
 }, REAL_BOOT_BUDGET_MS + 10_000);
+
+it.each(requestPolicySurfaces)('returns the replies at the deadline although one subscriber is silent on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:silent';
+	const peers = [];
+	try {
+		peers.push(await connectSubscribed(instance.wsUrl, topic, () => 'here'));
+		peers.push(await connectSubscribed(instance.wsUrl, topic, () => undefined));
+		const sockets = [];
+		instance.platform.forEachSubscriber(topic, (ws) => { sockets.push(ws); });
+
+		// Plain requests started first share the 250 ms tick these deadlines round to.
+		const order = [];
+		const plain = Promise.allSettled(sockets.map((ws) => instance.platform.request(ws, 'plain', null, { timeoutMs: 740 })))
+			.then(() => { order.push('plain'); });
+		const results = await instance.platform.requestTopic(topic, 'ask', null, { timeoutMs: 510 });
+		order.push('topic');
+		const returned = results.splice(0);
+		await plain;
+		expect(results, 'late answers stay out of the returned array').toEqual([]);
+		expect(returned.map((result) => result.ok ? result.reply : result.error).sort()).toEqual(['here', expect.stringMatching(/^request timed out/)]);
+		expect(order).toEqual(['topic', 'plain']);
+	} finally {
+		for (const peer of peers) peer.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS + 10_000);

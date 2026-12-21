@@ -332,6 +332,37 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 const requestTimeoutWheel = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });
 
 /**
+ * Ask every socket and collect the answers until `timeoutMs` has passed. The
+ * wheel above can fire up to one tick late, and one silent socket must not
+ * hold back the answers that came in time.
+ *
+ * @param {any[]} sockets
+ * @param {number} timeoutMs
+ * @param {(ws: any) => Promise<any>} request
+ * @returns {Promise<Array<{ ok: true, reply: any } | { ok: false, error: string }>>}
+ */
+function collectReplies(sockets, timeoutMs, request) {
+	if (sockets.length === 0) return Promise.resolve([]);
+	return new Promise((resolve) => {
+		const results = new Array(sockets.length);
+		let open = sockets.length;
+		const timer = setTimer(finish, Math.min(timeoutMs, 2 ** 31 - 1));
+		function finish() {
+			clearTimer(timer);
+			resolve(Array.from(results, (result) => result ?? { ok: false, error: adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT) }));
+		}
+		sockets.forEach((ws, i) => {
+			request(ws)
+				.then((reply) => ({ ok: true, reply }), (err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
+				.then((result) => {
+					results[i] ??= result;
+					if (--open === 0) finish();
+				});
+		});
+	});
+}
+
+/**
  * Cancel a pending `requestSocket` timeout handle.
  * @param {any} handle
  */
@@ -3465,8 +3496,7 @@ export const platform = {
 	 *
 	 * Returns one entry per subscribed socket, in iteration order -
 	 * `{ ok: true, reply }` or `{ ok: false, error }`. `timeoutMs` (default
-	 * 5000) bounds each request; since they run concurrently it is effectively
-	 * the whole-fan-out budget.
+	 * 5000) is the budget of the whole call.
 	 *
 	 * Single-instance: walks THIS worker's subscriber set. A topic whose
 	 * subscribers span a cluster is handled per-instance (the cross-instance
@@ -3488,17 +3518,12 @@ export const platform = {
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (subs && subs.has(topic)) targets.push(ws);
 		}
-		let requests;
 		const fanout = deliveryAuthorization.begin();
 		try {
-			requests = targets.map((ws) =>
-				requestSocket(ws, event, data, { timeoutMs }, topic)
-					.then((reply) => ({ ok: true, reply }))
-					.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
+			return collectReplies(targets, timeoutMs, (ws) => requestSocket(ws, event, data, { timeoutMs }, topic));
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
-		return Promise.all(requests);
 	},
 
 	/**

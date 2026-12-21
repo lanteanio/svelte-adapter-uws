@@ -3879,8 +3879,7 @@ export interface Platform {
 	 * whose socket closed lands in the result as `{ ok: false, error }` and
 	 * never fails the whole call. Returns one entry per subscribed socket.
 	 *
-	 * `timeoutMs` (default 5000) bounds each request; since they run
-	 * concurrently it is effectively the whole-fan-out budget. Walks THIS
+	 * `timeoutMs` (default 5000) is the budget of the whole call. Walks THIS
 	 * worker's subscriber set (cluster-wide broadcast is the extensions layer).
 	 *
 	 * @example
