@@ -154,7 +154,7 @@ describe('Vite server module loading', () => {
 
 			expectedLoader.mockResolvedValue({ init, open: (ws) => ws.send('updated handler') });
 			const restarted = once(client, 'close');
-			hotUpdate(plugin, server);
+			await hotUpdate(plugin, server);
 			expect((await restarted)[0]).toBe(1012);
 			expect(expectedLoader).toHaveBeenCalledTimes(2);
 			expect(expectedLoader).toHaveBeenLastCalledWith(loadedPath);
@@ -2266,14 +2266,19 @@ describe('development handler lifecycle', () => {
 
 	it.each([2, 3])('moves pending Kit %i upgrades and authentication to a newer generation before the old import settles', async (kitVersion) => {
 		const pending = deferred();
+		const started = deferred();
+		const loadPending = () => {
+			started.resolve();
+			return pending.promise;
+		};
 		const handler = { init: vi.fn(), open: ws => ws.send('newest'), authenticate: () => Response.json({ version: 'newest' }) };
 		const httpServer = createServer();
 		const clients = [];
-		const server = viteServer(httpServer, kitVersion, () => pending.promise);
+		const server = viteServer(httpServer, kitVersion, loadPending);
 		let onReload;
 		server.environments.ssr.hot = { send: vi.fn() };
 		server.environments.ssr.runner.import.mockImplementation(id => id.startsWith('\0')
-			? Promise.resolve({ onReload(callback) { onReload = callback; return () => {}; } }) : pending.promise);
+			? Promise.resolve({ onReload(callback) { onReload = callback; return () => {}; } }) : loadPending());
 		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
 		try {
 			await plugin.configureServer(server);
@@ -2290,9 +2295,10 @@ describe('development handler lifecycle', () => {
 			});
 			authenticated.catch(() => {});
 			await requested;
+			await started.promise;
 			if (kitVersion === 2) {
 				server.ssrLoadModule.mockResolvedValue(handler);
-				hotUpdate(plugin, server);
+				await hotUpdate(plugin, server);
 			} else {
 				server.environments.ssr.runner.import.mockResolvedValue(handler);
 				server.environments.ssr.hot.send({ type: 'full-reload' });
@@ -2407,7 +2413,7 @@ describe('development handler lifecycle', () => {
 				'init:start:1', 'init:end:1', 'shutdown:1',
 				'init:start:2', 'init:end:2', 'shutdown:2', 'init:start:3', 'init:end:3'
 			]);
-			hotUpdate(plugin, server);
+			await hotUpdate(plugin, server);
 			const unchanged = new WebSocket(url);
 			clients.push(unchanged);
 			expect(await handlerMessage(unchanged)).toBe('3');
@@ -2600,16 +2606,21 @@ describe('development handler lifecycle', () => {
 
 	it.each(['import', 'init'])('closes during pending %s without installing callbacks', async (stage) => {
 		const pending = deferred();
+		const started = deferred();
 		const handler = {
 			init: vi.fn(() => stage === 'init' ? pending.promise : undefined), shutdown: vi.fn(), open: vi.fn()
 		};
 		const httpServer = createServer();
-		const server = viteServer(httpServer, 2, () => stage === 'import' ? pending.promise : handler);
+		const server = viteServer(httpServer, 2, () => {
+			started.resolve();
+			return stage === 'import' ? pending.promise : handler;
+		});
 		const plugin = uws({ handler: './handler.js', allowedOrigins: '*' });
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			if (stage === 'init') await vi.waitFor(() => expect(handler.init).toHaveBeenCalledOnce());
+			else await started.promise;
 			const stopped = vi.fn();
 			const closing = closeLifecycle(plugin, server).then(stopped);
 			await Promise.resolve();
