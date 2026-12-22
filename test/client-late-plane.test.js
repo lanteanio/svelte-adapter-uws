@@ -267,7 +267,7 @@ describe('the two copies of the sequence rules', () => {
 			'if(eventsSubscribed)eventsStore.set(wsEvent);',
 			'consttStore=topicStores.get(msg.topic);',
 			'if(tStore)tStore.set(wsEvent);',
-			'if(eventStores.size>0){consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);if(eStore)eStore.set(wsEvent.sourceGap===true?{data:msg.data,sourceGap:true}:{data:msg.data});}'
+			'if(eventStores.size>0){consteStore=eventStores.get(`${msg.topic}\\0${msg.event}`);if(eStore)eStore.set(wsEvent.sourceGap?{data:msg.data,sourceGap:true}:{data:msg.data});}'
 		]);
 		expect(frameState().tail).toEqual(['frames.latest=wsEvent;']);
 	});

@@ -674,7 +674,8 @@ export function once(topic, event, options) {
 			// Skip the synchronous initial emission - stores fire immediately
 			// with their current value, which may be stale from a previous event
 			if (first) { first = false; return; }
-			if (data !== null) {
+			// Whoever names no event waits for one of the app, not for a gap notice.
+			if (data !== null && !(data.sourceGap && event === undefined)) {
 				cleanup();
 				resolve(data);
 			}

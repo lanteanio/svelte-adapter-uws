@@ -310,7 +310,8 @@ export interface TopicStore<T> extends Readable<T | null> {
 	 * ```
 	 *
 	 * @param initial - Starting value (e.g. `[]`, `{}`, `0`)
-	 * @param reducer - Called with `(accumulator, event)` on each new event
+	 * @param reducer - Called with `(accumulator, event)` on each new event. A
+	 *   store of a whole topic leaves out source-gap notices (`sourceGap: true`).
 	 */
 	scan<A>(initial: A, reducer: (acc: A, value: T) => A): Readable<A>;
 }
@@ -670,6 +671,7 @@ export function lookup<T extends Record<string, any>>(
 /**
  * Ring buffer of the last N events on a topic.
  * Perfect for chat messages, activity feeds, and notification lists.
+ * Source-gap notices (`sourceGap: true`) are left out.
  *
  * @param topic - Topic to subscribe to
  * @param max - Maximum number of events to keep (default: 50)
@@ -721,7 +723,8 @@ export function count(topic: string, initial?: number): Readable<number>;
  * Follows an explicit connect() after close() until resolved or timed out.
  *
  * @param topic - Topic to listen on
- * @param event - Optional event name to filter on
+ * @param event - Optional event name to filter on. Without one, the next event
+ *   of the app counts, not a source-gap notice.
  * @param options - Options (e.g. `{ timeout: 5000 }`)
  *
  * @example

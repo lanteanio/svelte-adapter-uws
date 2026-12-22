@@ -523,6 +523,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `latest()`, the `.scan()` of a whole topic and of `onReplay()`, and `once(topic)` leave
+  out source-gap notices. After a short Redis interruption a chat list showed an empty
+  row. A reducer on a 0.6 prerelease that read `event.sourceGap` moves that to `on(topic)`.
 - `runSim()` with one worker gives the same frames for the same seed on every run in one
   process, also when the handler publishes through a replay buffer. The second run found
   the topic used by the first and sent other frames.

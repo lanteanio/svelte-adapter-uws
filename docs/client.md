@@ -67,6 +67,8 @@ Like `Array.reduce` but reactive. Each new event feeds through the reducer:
 {/each}
 ```
 
+A [source-gap notice](./source-gaps.md) never reaches the reducer of a whole topic, and `latest()` and `once(topic)` pass it over as well. Read it from `on(topic)` or `on(topic, '__realtime.gap')`.
+
 ### The topic's last event
 
 While anything on the page reads a whole topic, the client keeps the topic's last event and hands it to every new reader. A `.scan()` store applies it like a new event, but never the same event twice. The stores below that start from data of their own treat that data as newer:

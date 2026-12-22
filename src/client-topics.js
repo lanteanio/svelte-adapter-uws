@@ -33,7 +33,9 @@ export const managedTopics = new Set();
 /**
  * Create a .scan() method bound to a source store. A store that is read again
  * after its last reader left gets the topic's kept event once more; an event it
- * has already applied is passed over.
+ * has already applied is passed over. So is the source-gap notice of a whole
+ * topic, which is no event of the app; `on(topic, '__realtime.gap')` has no
+ * topic on its values and keeps it.
  * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
  */
 export function makeScan(source) {
@@ -47,7 +49,7 @@ export function makeScan(source) {
 		let acc = initial, last;
 		// The writable owns one source subscription until its last reader leaves.
 		const accumulated = writable(initial, set => source.subscribe(value => {
-			if (value !== null && value !== last) set(acc = reducer(acc, last = value));
+			if (value !== null && value !== last && !(value.sourceGap && value.topic)) set(acc = reducer(acc, last = value));
 		}));
 		return { subscribe: accumulated.subscribe };
 	};
@@ -808,7 +810,7 @@ function createTopicPlane(connection, link) {
 		if (tStore) tStore.set(wsEvent);
 		if (eventStores.size > 0) {
 			const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
-			if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
+			if (eStore) eStore.set(wsEvent.sourceGap ? { data: msg.data, sourceGap: true } : { data: msg.data });
 		}
 	}
 

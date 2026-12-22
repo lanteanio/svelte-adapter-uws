@@ -217,7 +217,7 @@ function replaySession(topic, options, keepsPosition) {
 		storeUnsub = liveStore.subscribe((event) => {
 			if (event === null) return;
 			if (!replayDone) {
-				if (event.sourceGap === true) heldNotice = event;
+				if (event.sourceGap) heldNotice = event;
 				return;
 			}
 			if (event.seq !== undefined) {
