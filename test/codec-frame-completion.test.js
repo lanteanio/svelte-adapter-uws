@@ -66,7 +66,7 @@ describe('cursor frame completion', () => {
 		const point = { key: 'id', data: { x: 1.25, y: 3 } };
 		const person = { key: 'other', user: { name: 'A' } };
 		for (const [event, data] of [
-			['update', point], ['bulk', [point, point]], ['bulk', []],
+			['update', point], ['bulk', [point, point]], ['bulk', Array(21).fill(point)], ['bulk', []],
 			['join', person], ['catalog', [person]], ['catalog', []], ['remove', point]
 		]) {
 			const bytes = encodeCursor(event, data, encoder);

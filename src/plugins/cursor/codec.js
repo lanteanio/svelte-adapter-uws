@@ -696,12 +696,26 @@ function readCursorFrame(r, frame, stamped, streamed) {
 				if (t !== undefined) out.t = t;
 				return out;
 			}
+			// Creating a DataView costs about as much as it saves on 20 entries,
+			// so a smaller bulk reads its pairs without one. A read past the end
+			// of the view throws, and decodeCursor drops the frame.
+			const view = count > 20 ? r._view : null;
 			for (let i = 0; i < count; i++) {
 				const key = readKeyRef(r, frame);
 				if (key === null) return null;
-				const data = readXYPair(r);
-				if (!data) return null;
-				arr[i] = { key, data };
+				if (view === null) {
+					const data = readXYPair(r);
+					if (!data) return null;
+					arr[i] = { key, data };
+					continue;
+				}
+				const at = r.pos;
+				const x = view.getFloat32(at);
+				const y = view.getFloat32(at + 4);
+				r.pos = at + 8;
+				// Two float32 values cannot overflow a double.
+				if (!Number.isFinite(x + y)) return null;
+				arr[i] = { key, data: { x, y } };
 			}
 			if (!r.done) return null;
 			const out = { event: 'bulk', data: arr };
