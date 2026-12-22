@@ -1364,10 +1364,8 @@ export function createPresence(options = {}) {
 		// while this await is parked must cancel the tap, not be undone by it.
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		let reason = null;
-		const wait = limited ? snapshots?.request(ws, topic) : undefined;
-		if (wait === false) return 'RATE_LIMITED';
 		const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {
-			if (wait && !await wait) return 'RATE_LIMITED';
+			if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
 		});
@@ -1763,10 +1761,11 @@ export function createPresence(options = {}) {
 				// system topics are wire-subscribable. Deny it with the observer
 				// decision, so a refused check cannot leave the native
 				// subscription to `__presence:{topic}` standing after this hook.
-				if (topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
+				if (topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform, true);
 				tracker.join(ws, topic, platform);
 			},
 			unsubscribe(ws, topic, { platform }) {
+				if (topic.startsWith(TOPIC_PREFIX)) snapshots?.cancel(ws, topic.slice(TOPIC_PREFIX.length));
 				if (topic.startsWith('__')) return;
 				const connTopics = wsTopics.get(ws);
 				if (connTopics) leaveTopic(ws, topic, connTopics, platform);

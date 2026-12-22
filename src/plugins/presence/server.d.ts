@@ -430,12 +430,12 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Ready-made WebSocket hooks for zero-config presence.
 	 *
 	 * `subscribe` handles both regular topics (calls `join`) and `__presence:*`
-	 * topics (installs the same observer tap as `sync`, so the client gets the
-	 * current snapshot immediately). For a `__presence:*` topic it resolves to
+	 * topics (installs the same observer tap as `sync` and sends the current
+	 * snapshot, under `snapshotRateLimit`). For a `__presence:*` topic it resolves to
 	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot
-	 * frame a snapshot topic, or the observer authorization's denial reason
-	 * (`'FORBIDDEN'` when the check gives none), so a wire subscribe to the tap
-	 * channel is refused exactly when `sync` would install nothing.
+	 * frame a snapshot topic, `'RATE_LIMITED'` when a newer request replaced one
+	 * waiting under `snapshotRateLimit`, or the observer authorization's denial reason
+	 * (`'FORBIDDEN'` when the check gives none).
 	 * `unsubscribe` removes the user from a single topic's presence when the
 	 * client unsubscribes without disconnecting.
 	 * `message` handles the client's `{type:'presence-snapshot', topic}` reconnect

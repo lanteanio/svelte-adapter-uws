@@ -568,6 +568,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
+  `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
+  drops its waiting request at once instead of letting it use up the next slot.
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks

@@ -65,6 +65,17 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 		expect(await moved(bob, 'slow', 23, 200), 'the cancelled socket receives nothing').toBeNull();
 	});
 
+	it.each(['__presence:', '__cursor:'])('paces repeated wire subscribes to a %s tap and drops the waiting one on unsubscribe', async (prefix) => {
+		const client = await connect();
+		const topic = prefix + 'paced';
+		for (const ref of ['a', 'b', 'c']) client.send({ type: 'subscribe', topic, ref });
+		client.send({ type: 'unsubscribe', topic: 'paced' });
+		client.send({ type: 'subscribe', topic, ref: 'd' });
+		expect((await client.waitFor(frame => frame?.ref === 'd', 3000))?.parsed.type).toBe('subscribed');
+		const answers = client.frames.map(raw => JSON.parse(raw)).filter(frame => frame.ref).map(frame => [frame.ref, frame.reason]);
+		expect(Object.fromEntries(answers)).toEqual({ a: undefined, b: 'RATE_LIMITED', c: 'FORBIDDEN', d: undefined });
+	});
+
 	it('resolves platform.subscribe with null when the socket closes during the hook', async () => {
 		const caller = await connect();
 		caller.send({ type: 'server-subscribe', topic: 'slow' });

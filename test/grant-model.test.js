@@ -300,7 +300,7 @@ describe('grant-model wiring - source guards', () => {
 		// which answer a wire subscribe to the tap channel with it.
 		const presenceTap = [
 			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (wait && !await wait) return 'RATE_LIMITED';",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;",
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
 			'});',
@@ -313,7 +313,7 @@ describe('grant-model wiring - source guards', () => {
 		const cursorTap = [
 			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;",
 			'reason = await platform.checkSubscribe(ws, topic, check);',
 			'return reason;',
 			'});',
@@ -325,7 +325,7 @@ describe('grant-model wiring - source guards', () => {
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);', 'the observer lane passes it');
+		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});

@@ -1185,10 +1185,10 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
-	 * @param {Promise<boolean>} [wait]
+	 * @param {boolean} [limited] - a client asked: wait for the snapshot limit
 	 * @returns {Promise<string | null>}
 	 */
-	async function admitTap(ws, topic, platform, check, wait) {
+	async function admitTap(ws, topic, platform, check, limited = false) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		const tap = TOPIC_PREFIX + topic;
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
@@ -1200,7 +1200,7 @@ export function createCursor(options = {}) {
 		// releases a tap it already installed.
 		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
-				if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';
+				if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
 			});
@@ -1274,9 +1274,7 @@ export function createCursor(options = {}) {
 	async function observe(ws, topic, platform, limited = false) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const wait = limited ? snapshots?.request(ws, room) : undefined;
-		if (wait === false) return 'RATE_LIMITED';
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 		sendSnapshot(ws, room, platform);
 		return null;
@@ -1732,7 +1730,7 @@ export function createCursor(options = {}) {
 				// where the app opted into system-topic subscribes. The observer
 				// decision is the answer, so a refused check cannot leave the
 				// native subscription standing after this hook returns.
-				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
+				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform, true);
 			},
 			message(ws, ctx) {
 				// The runtime decoded and parsed this frame already and handed the

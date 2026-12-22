@@ -80,6 +80,9 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
+/** Per-connection listeners of {@link onPendingSubscribeRevoked}: owner -> listener. */
+const WS_REVOKED_PENDING = Symbol.for('adapter-uws.ws.revoked-pending');
+
 /**
  * Per-connection count of `resume` hook invocations currently in flight.
  * Bounded by `MAX_PENDING_RESUMES_PER_CONNECTION` so a connection flooding
@@ -597,7 +600,24 @@ export function tombstonePendingSubscribe(ud, topic) {
 	// A tombstone invalidates every grant recorded before it: only an
 	// attempt that completes AFTER this revocation re-marks the entry.
 	entry.granted = false;
+	const listeners = ud[WS_REVOKED_PENDING];
+	if (listeners) for (const listener of listeners.values()) listener(topic);
 	return true;
+}
+
+/**
+ * Call `listener(topic)` each time a subscribe still in flight on this
+ * connection is revoked, so a queue holding that subscribe back can drop it at
+ * once. The attempt is revoked with or without a listener. One listener per
+ * `owner`, for the life of the connection.
+ * @param {any} ws
+ * @param {object} owner
+ * @param {(topic: string) => void} listener - synchronous, must not throw
+ */
+export function onPendingSubscribeRevoked(ws, owner, listener) {
+	let ud;
+	try { ud = ws.getUserData(); } catch { return; }
+	(ud[WS_REVOKED_PENDING] ??= new Map()).set(owner, listener);
 }
 
 // The connection's client-publish binding: the single topic this connection is
@@ -1931,6 +1951,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_UPGRADE_STARTED,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_REVOKED_PENDING,
 	WS_PENDING_RESUMES,
 	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,

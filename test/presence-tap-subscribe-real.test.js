@@ -11,8 +11,8 @@ import { markSideEffectHooks } from '../src/subscriptions.js';
 import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
-function presenceHandler(observerCheck = true) {
-	const presence = createPresence({ key: 'id', select: (userData) => ({ id: userData.id }) });
+function presenceHandler(observerCheck = true, snapshotRateLimit) {
+	const presence = createPresence({ snapshotRateLimit, key: 'id', select: (userData) => ({ id: userData.id }) });
 	let next = 0;
 	return markSideEffectHooks({
 		upgrade() { return { id: 'user-' + ++next }; },
@@ -113,6 +113,20 @@ for (const surface of surfaces) {
 			const roster = await observer.waitFor(frame => frame?.event === 'roster', 3000);
 			expect(roster?.parsed.data).toEqual({ members: [], held: false, tap: false });
 			expect(await subscribe(observer, 'lobby')).toEqual({ type: 'subscribed', reason: undefined });
+		});
+
+		it.each(['lobby', '__presence:lobby'])('refuses a tap waiting for the snapshot limit once %s is unsubscribed', async (left) => {
+			server = await surface.start(presenceHandler(true, { burst: 1, refillPerSec: 0.001 }));
+			const observer = await connect();
+			expect(await subscribe(observer, '__presence:first')).toEqual({ type: 'subscribed', reason: undefined });
+			observer.send({ type: 'subscribe', topic: '__presence:lobby', ref: 'waiting' });
+			observer.send({ type: 'read-roster', topic: 'lobby' });
+			expect((await observer.waitFor(frame => frame?.event === 'roster', 3000))?.parsed.data.tap).toBe(false);
+			expect(observer.frames.some(raw => raw.includes('waiting'))).toBe(false);
+			observer.send({ type: 'unsubscribe', topic: left });
+			const answer = await observer.waitFor(frame => frame?.ref === 'waiting', 3000);
+			expect(answer?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			expect(observer.frames.filter(raw => raw.includes('"state"'))).toHaveLength(1);
 		});
 
 		it('answers INVALID_TOPIC for a tap name that cannot frame a snapshot topic', async () => {
