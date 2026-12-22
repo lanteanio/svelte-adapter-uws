@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The WebTransport client sends `hello` as soon as its stream is open. It used to
+  wait for `welcome`, which never came where the browser announces a stream only
+  with its first data, as Safari does. PROTOCOL.md 15.3 now requires it.
 - `cursors.hooks.message()` takes a parsed frame in `data`, as the presence hook does.
   It used to drop it without a word.
 - A user who leaves a page while the WebSocket stays open takes their cursor along,

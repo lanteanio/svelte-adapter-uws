@@ -2640,8 +2640,14 @@ Opening the stream creates one logical protocol connection:
    unless the server closes the lane before admitting it: then its first and
    only record is a close record (15.4). A close record is carriage, not one
    of the frames whose order section 11 promises.
-2. The client MAY send the unchanged `hello` frame. Inner capabilities are
-   negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+2. The client MUST send its first record as soon as the stream is open and
+   MUST NOT wait for `welcome` with it. WebTransport does not promise that the
+   peer learns of a stream before data is sent on it, and a server cannot send
+   `welcome` on a stream it has not heard of. The record is normally the
+   unchanged `hello` frame, which the bundled client sends. Inner capabilities
+   are negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+   A server MUST accept records that arrive before it has sent `welcome`, and
+   handles them after it.
 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records
    then behave as sections 2-11 specify, except where this section says
    otherwise - 15.1's rules on a message larger than its sender may emit
@@ -2664,8 +2670,8 @@ datagram lane. They are independent:
 
 There is no cross-carriage ordering. Stream record order is total within the
 reliable lane; datagram order and loss remain section 14's. CONNECT acceptance
-and datagram membership may precede the first `welcome`, but no reliable
-protocol action exists before `welcome`.
+and datagram membership may precede the first `welcome`, but the server takes no
+reliable protocol action before it has sent `welcome`.
 
 ### 15.4 Liveness and closure
 
@@ -2759,9 +2765,9 @@ does not trigger resume; the open stream and both lane memberships continue.
 
 Recovery applies only after a different WebTransport CONNECT session is
 created. The client declares `lantean.reliable:1`, opens its new reliable
-stream, receives the new `welcome`, re-sends `hello`, and uses the unchanged
-resume-on-subscribe `recover` fields (or compatibility `resume` frame) from
-section 7. Offset and epoch comparison is identical to WebSocket; only the
+stream, sends `hello` on it at once (15.3), receives the new `welcome`, and uses
+the unchanged resume-on-subscribe `recover` fields (or compatibility `resume`
+frame) from section 7. Offset and epoch comparison is identical to WebSocket; only the
 gap-fill, and what the server writes for a topic while a recovery window for
 it is open, differ, by 15.1's rule for a message larger than its sender may
 emit. Datagram `game` membership is re-authorized independently at CONNECT

@@ -473,7 +473,7 @@ describe('WebTransport recovery ledger and welcome.maxPayloadLength clamping', (
 
 		try {
 			// 1. Lowered limit below floor clamps to 125 bytes.
-			const s1 = openReliableStream('https://example.test/ws');
+			const s1 = openReliableStream('https://example.test/ws', () => '{"type":"hello"}');
 			let opened1 = false;
 			s1.onopen = () => { opened1 = true; };
 			await pause(10);
@@ -486,7 +486,7 @@ describe('WebTransport recovery ledger and welcome.maxPayloadLength clamping', (
 			expect(t1.resets).toContain(STREAM_ERROR.RECORD_TOO_LARGE);
 
 			// 2. Raised limit scales outbound sendMessageLimit & pendingByteLimit while keeping inbound capped at 1 MiB.
-			const s2 = openReliableStream('https://example.test/ws');
+			const s2 = openReliableStream('https://example.test/ws', () => '{"type":"hello"}');
 			let opened2 = false;
 			s2.onopen = () => { opened2 = true; };
 			await pause(10);
@@ -501,7 +501,7 @@ describe('WebTransport recovery ledger and welcome.maxPayloadLength clamping', (
 			await waitFor(() => t2.resets.includes(STREAM_ERROR.RECORD_TOO_LARGE), 's2 inbound cap');
 
 			// 3. Keyed resume correlation on openReliableStream during RECORD_TOO_LARGE reset.
-			const s3 = openReliableStream('https://example.test/ws');
+			const s3 = openReliableStream('https://example.test/ws', () => '{"type":"hello"}');
 			let opened3 = false;
 			const delivered3 = [];
 			s3.onopen = () => { opened3 = true; };

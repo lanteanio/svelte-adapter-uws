@@ -2,6 +2,7 @@ import { buildHelloCaps, singleton, singletonClosed } from './client-connection.
 import { connectStreamCore } from './client-stream-core.js';
 import { withTopics } from './client-topics.js';
 import { openReliableStream, reliableStreamUrl } from './client-webtransport-socket.js';
+import { WIRE_REVISION } from './runtime/utils/wire-revision.js';
 
 const reliableConnections = new WeakSet();
 
@@ -47,7 +48,11 @@ function prepareReliableConnection(connection, getSocket) {
 
 /** @param {string} url */
 function openResolvedStream(url) {
-	return openReliableStream(url.startsWith('wss:') ? 'https:' + url.slice(4) : url);
+	return openReliableStream(
+		url.startsWith('wss:') ? 'https:' + url.slice(4) : url,
+		// The text the connection sends on open, so an unchanged one is not sent again.
+		() => JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: reliableHelloCaps() })
+	);
 }
 
 /**
