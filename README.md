@@ -16,6 +16,8 @@
 
 ## Quick start
 
+Already on `@sveltejs/adapter-node`? See [Replace adapter-node](#replace-adapter-node).
+
 ```bash
 npx sv create my-app --template minimal --types ts --no-add-ons --no-install
 cd my-app
@@ -43,11 +45,11 @@ Create `src/hooks.ws.js`. The server replies only to the browser that sent the g
 
 ```js run
 /** @type {import('svelte-adapter-uws').WebSocketHandler['message']} */
-export function message(ws, { msg, platform }) {
+export const message = (ws, { msg, platform }) => {
   if (msg?.type === 'greet') {
     platform.send(ws, 'demo', 'reply', 'Hello from the server!');
   }
-}
+};
 ```
 
 Replace `src/routes/+page.svelte`.
@@ -74,6 +76,31 @@ For a production build, run `npm run build` and set your public origin
 [when starting the server](./docs/websocket.md#step-4-publish-from-the-server).
 The example accepts any visitor. Set [access rules](./docs/authentication.md)
 before sending private data.
+
+## Replace adapter-node
+
+Install the adapter in your app and check that its native addon loads.
+
+```bash
+npm install svelte-adapter-uws@next
+npm exec -- svelte-adapter-uws-preflight
+```
+
+Then change the import where you configure the adapter.
+
+```js
+// Before: import adapter from '@sveltejs/adapter-node';
+import adapter from 'svelte-adapter-uws';
+```
+
+`adapter()` serves [HTTP only](./docs/http.md). Routes, load functions and form
+actions stay as they are, and `node build` still starts the server. If you pass
+options or import the generated handler into your own server, compare the
+[adapter options](./docs/adapter-options.md) first.
+
+To add WebSockets on the same port, set `adapter({ websocket: true })`, add `uws()`
+to the Vite plugins and export a named hook such as `message` from
+`src/hooks.ws.js`, all as shown above. There is no wrapper around the server.
 
 ## What you get
 

@@ -176,6 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The README shows how to replace `@sveltejs/adapter-node`, first for HTTP and then with
+  WebSockets on the same port.
 - The docs, types and metric help say that `websocket.egress` limits only the
   publishing instance. The Redis buses have no such option and
   [still relay](docs/tenancy.md#external-bus-egress-configuration) a refused publish.
@@ -521,6 +523,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `message` hook in the README passes `svelte-check` in a new TypeScript app.
 - After a `publish` wrapper given to `replay.publish()` has thrown, the buffer and the
   server name the same new epoch. Clients that subscribed later were sent to a full
   reload until the topic was cleared.
