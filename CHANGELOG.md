@@ -509,7 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- After `registry.revoke()` a user can connect again at once with a new session. The
+- After `registry.revoke()` a user can connect again at once with a new session. So
+  can a session that your `upgrade` hook still accepts: end it in your store first. The
   registry refused every connection of the identity for a minute with a final 4403,
   and now only those whose upgrade was in flight. `upgradeStartedAt(ws)` from
   `svelte-adapter-uws/connection` gives the instant it compares.
