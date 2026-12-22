@@ -2031,6 +2031,7 @@ function analyzeDeleteOnly(u8, doc, limited) {
  * @param {Set<string> | null} [knownRoots] root names the document already holds
  * @param {boolean} [repaired] the frame is a repaired one: fail for what `repairs` would have to change
  * @param {boolean} [accepted] an authority accepted these structs before: a stored snapshot, or a relayed update
+ * @param {boolean} [last] nothing more is tried: anchors of accepted structs that are still out of order stand
  * @returns {{
  *   valid: boolean,
  *   repairs?: FrameRepairs,
@@ -2052,7 +2053,7 @@ function analyzeDeleteOnly(u8, doc, limited) {
  *   extraDeletes?: DeleteRange[] | null
  * }}
  */
-function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired = false, accepted = false) {
+function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired = false, accepted = false, last = false) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
@@ -2324,6 +2325,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	 * @param {StructEntry | null} R the struct holding the right anchor
 	 */
 	function vCheckYataAnchors(leftId, rightId, L, R) {
+		if (accepted && last) return true;
 		const rightOfL = L ? L.rightOrigin : null;
 		const leftOfR = R ? leftOf(rightId, R) : null;
 		if ((L !== null && sameId(rightOfL, rightId)) || sameId(leftOfR, leftId)) return true;
@@ -2935,7 +2937,7 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 				if (analysis.valid) return { bytes, analysis };
 			}
 			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
-			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted);
+			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted, true);
 			if (analysis.valid || first.shared === null) return { bytes, analysis };
 		}
 		// A client sent different structs under one id, and another one waits here

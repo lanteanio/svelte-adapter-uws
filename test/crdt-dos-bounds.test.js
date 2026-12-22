@@ -815,6 +815,33 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	it('opens a stored document and takes a relayed update with hundreds of inserts that name neighbours out of order', async () => {
+		const doc = new Y.Doc();
+		doc.clientID = 1;
+		doc.getText('t').insert(0, 'a'.repeat(1000));
+		const base = Y.encodeStateAsUpdate(doc);
+		const inserts = Uint8Array.from([1, ...insertsAfterFirst(7, 0, Array.from({ length: 400 }, (_, i) => [1, 2 + i])), 0]);
+		Y.applyUpdate(doc, inserts);
+		const stored = Y.encodeStateAsUpdate(doc);
+		const auth = createCrdtAuthority({ persist: { load: (topic) => topic === 'stored' ? stored : base, store: () => {} } });
+		const textOf = (...updates) => {
+			const reader = new Y.Doc();
+			for (const u of updates) Y.applyUpdate(reader, u);
+			return reader.getText('t').toString();
+		};
+		try {
+			await auth.acquire('stored');
+			expect(textOf(auth.diff('stored'))).toHaveLength(1400);
+			await auth.acquire('relayed');
+			const relayed = auth.admitUpdate('relayed', inserts, { source: 'cluster' });
+			expect(relayed).toMatchObject({ applied: true });
+			expect(textOf(auth.diff('relayed'))).toHaveLength(1400);
+			expect(textOf(base, relayed.bytes)).toBe(textOf(auth.diff('relayed')));
+		} finally {
+			auth.destroy();
+		}
+	});
+
 	describe('runs of plain array values', () => {
 		// Yjs copies all of a run whenever it splits one or merges a value into it.
 		const limit = 2 ** 25;
