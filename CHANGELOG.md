@@ -573,9 +573,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a topic could stop recording its offset and lose the messages of its
   next disconnect without a notice.
 - A flow-control window refused because an `authorizeDelivery` policy holds
-  frames is sent again once those frames have gone out. Without a drain event
-  the client could keep its queued sends indefinitely. The Vite dev server now
-  also sends a window again that a full socket refused.
+  frames is sent again once there is room for it, also while new frames keep
+  arriving. Without a drain event the client could keep its queued sends
+  indefinitely. The Vite dev server now also sends a window again that a full
+  socket refused.
 - A smoothed remote entity or cursor that stops now comes to rest on its last
   received position. It used to stay up to `extrapolateMs` of travel past it.
 - `stalled` and the `'stale'` freshness are for entities that were moving when
