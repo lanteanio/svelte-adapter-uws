@@ -55,6 +55,23 @@ A dedicated cursor socket exposes the same revision pair through the
 `wireMismatch` store on the cursor handle. It clears when the socket opens on a
 matching welcome or as a plain connection, or when the handle is destroyed.
 
+## Rolling back
+
+After a complete rollback no matching server comes back. A page opened on the newer
+version keeps retrying, gets no data and does not reload by itself. Only its own
+code can ask the visitor to load the page again, so ship the notice with the
+first build of the new version.
+
+Read `wireMismatch` as shown above. `serverRevision` is null or lower than
+`clientRevision` both after a rollback and while a rolling deployment still has old
+replicas. Show the notice when that lasts longer than your deployments take.
+
+SvelteKit's [`updated`](https://svelte.dev/docs/kit/$app-state#updated) turns true
+for any other build, also an older one. Set `version.pollInterval` to check regularly. SvelteKit 3
+also checks when the tab gets the focus. If your app already asks for a reload on
+`updated`, it needs nothing more. `updated` cannot tell a rollback from a
+rolling deployment.
+
 ## Upgrading from 0.6.0-next.99
 
 That client contains no reload. The server recognizes its `hello` and

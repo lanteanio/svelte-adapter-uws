@@ -41,4 +41,8 @@ Stop writes that depend on the new storage format. Restore any affected
 backend as its guide requires. Restore the whole previous application and
 its matching browser assets, workers and native addon. If rebuilding,
 restore the old manifest and lockfile together and run `npm ci`. Restart
-the workers and reconnect clients before resuming writes.
+the workers before resuming writes.
+
+Pages opened on 0.6 never connect to a 0.5 server. Visitors have to load the page
+again, a reconnect is not enough. The older server cannot tell them, so the notice
+has to be in your first 0.6 build. See [rolling back](../wire-compatibility.md#rolling-back).
