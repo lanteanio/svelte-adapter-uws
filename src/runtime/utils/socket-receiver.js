@@ -53,6 +53,11 @@ export function withoutSocket(name) {
 	return new TypeError(`ws.${name}() was called without its socket. Pass (...args) => ws.${name}(...args) instead of ws.${name}.`);
 }
 
+/** @param {string} name */
+export function topicsAfterClose(name) {
+	return new Error(`ws.${name}() was called after the connection closed. In the close hook, read ctx.subscriptions instead.`);
+}
+
 /**
  * uWS reads its native handle out of `this` without checking it, so a method
  * called without its socket (`const { send } = ws; send('x')`) aborts the
@@ -77,6 +82,13 @@ export function guardSocketReceiver(ws) {
 				if (!OpenSocket.is(this)) throw withoutSocket(name);
 				if (name === 'close' && isSocketClosed(this)) return;
 				return native.apply(this, arguments);
+			};
+		}
+		for (const name of ['isSubscribed', 'getTopics']) {
+			const native = checked[name];
+			if (native) checked[name] = function () {
+				try { return native.apply(this, arguments); }
+				catch (error) { throw isSocketClosed(this) ? topicsAfterClose(name) : error; }
 			};
 		}
 		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);

@@ -2573,8 +2573,16 @@ export async function createTestServer(input = {}) {
 					} else {
 						const cohortCache = deliveryAuthorization.cache();
 						for (const ws of wsConnections) {
-							if (binFrame && ws.isSubscribed(bin)) { sendWireFanoutT(ws, binFrame, true, topic); delivered = true; }
-							else if (publishJson && ws.isSubscribed(json)) { sendWireFanoutT(ws, env, false, topic, cohortCache); delivered = true; }
+							// A connection stays in the set while its close hook runs.
+							if (isClosePending(ws)) continue;
+							let binary;
+							try {
+								binary = binFrame !== null && ws.isSubscribed(bin);
+								if (!binary && !(publishJson && ws.isSubscribed(json))) continue;
+							} catch { continue; }
+							if (binary) sendWireFanoutT(ws, binFrame, true, topic);
+							else sendWireFanoutT(ws, env, false, topic, cohortCache);
+							delivered = true;
 						}
 					}
 

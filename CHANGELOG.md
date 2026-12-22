@@ -519,6 +519,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ws.isSubscribed()` and `ws.getTopics()` throw in the `close` hook on every
+  server and say to read `ctx.subscriptions`. In development `getTopics()`
+  answered there, and in `runSim` both answered as if the connection had left
+  every topic.
 - `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
   when the connection has closed or is closing, as documented. It used to return
   `true` and bind the room to nobody.

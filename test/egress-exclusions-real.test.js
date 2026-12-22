@@ -67,7 +67,7 @@ describe('delivery ceiling with an excluded socket', () => {
 			handler: {
 				open,
 				close(ws, context) {
-					whileClosing ??= membership(ws);
+					whileClosing ??= app.numSubscribers(topic);
 					return close(ws, context);
 				}
 			}
@@ -84,7 +84,7 @@ describe('delivery ceiling with an excluded socket', () => {
 				await scheduler.run();
 				return reader.json().some((frame) => frame?.finished);
 			}).toBe(true);
-			expect(whileClosing).toEqual([1, false]);
+			expect(whileClosing).toBe(1);
 			expect(ticksPerTopic(reader.json())).toEqual(fiveEach);
 		} finally {
 			await server.close();

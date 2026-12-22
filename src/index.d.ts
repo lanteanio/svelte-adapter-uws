@@ -2226,7 +2226,8 @@ export interface CloseContext {
 	/**
 	 * Topics this connection was subscribed to via the client store's
 	 * subscribe/unsubscribe protocol. Does not include topics subscribed
-	 * via manual `ws.subscribe()` calls in server hooks.
+	 * via manual `ws.subscribe()` calls in server hooks. `ws.getTopics()` and
+	 * `ws.isSubscribed()` throw in this hook, as the connection has closed.
 	 */
 	subscriptions: Set<string>;
 	/**
@@ -2439,7 +2440,7 @@ type SocketHook<UserData, Context> =
  * ```js
  * // src/hooks.ws.js - auto-discovered, no config needed
  *
- * export function upgrade({ cookies }) {
+ * export async function upgrade({ cookies }) {
  *   if (!cookies.session_id) return false; // reject with 401
  *   const user = await validateSession(cookies.session_id);
  *   if (!user) return false;
@@ -2447,7 +2448,8 @@ type SocketHook<UserData, Context> =
  * }
  *
  * export function open(ws, { platform }) {
- *   ws.subscribe(`user:${ws.getUserData().userId}`);
+ *   // Clients behind an upgrade hook can join only the topics granted here
+ *   platform.subscribe(ws, `user:${ws.getUserData().userId}`);
  *   platform.topic('users').increment();
  * }
  *

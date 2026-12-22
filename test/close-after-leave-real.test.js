@@ -7,6 +7,56 @@ import { variantOut } from './fixture/variants.js';
 import { connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 
+function expectNoTopics(ws) {
+	expect(() => ws.isSubscribed('room')).toThrow('In the close hook, read ctx.subscriptions instead.');
+	expect(() => ws.getTopics()).toThrow('In the close hook, read ctx.subscriptions instead.');
+}
+
+it('names ctx.subscriptions when a simulated close hook asks for topics', async () => {
+	const { runSim } = await import('../src/sim.js');
+	const held = [];
+	const result = await runSim({
+		handler: { close(ws, { subscriptions }) { expectNoTopics(ws); held.push(...subscriptions); } },
+		async scenario(api) {
+			const client = api.connect();
+			await api.advance();
+			client.send({ type: 'subscribe', topic: 'room', ref: 1 });
+			await api.advance();
+			client.close();
+			await api.advance();
+		}
+	});
+	expect(result.schedulerUncaught).toEqual([]);
+	expect(held).toEqual(['room']);
+});
+
+it('reaches the others when a simulated close hook publishes to a shared topic under chaos', async () => {
+	const { runSim } = await import('../src/sim.js');
+	const codec = { capability: 'shared:1', schemaVersion: 1, shared: true, encode: (_event, data) => Uint8Array.of(data) };
+	const seen = [];
+	const result = await runSim({
+		handler: { close(ws, { platform }) { platform.publishWire('room', 'left', 7, codec); } },
+		async scenario(api) {
+			const clients = [api.connect(), api.connect()];
+			await api.advance();
+			for (const client of clients) {
+				client.send({ type: 'hello', caps: [codec.capability] });
+				client.send({ type: 'subscribe', topic: 'room', ref: 1 });
+			}
+			await api.advance();
+			api.server.platform.publishWire('room', 'x', 1, codec);
+			await api.advance();
+			api.server.platform.__chaos({ scenario: 'slow-drain', latencyMs: 1 });
+			clients[1].onMessage(({ payload, isBinary }) => { if (isBinary) seen.push(new Uint8Array(payload).at(-1)); });
+			clients[0].close();
+			await api.advance();
+			await api.advance();
+		}
+	});
+	expect(result.schedulerUncaught).toEqual([]);
+	expect(seen).toEqual([7]);
+});
+
 describe.each(serverSurfaces)('closing a connection that has closed on %s', (surface, boot) => {
 	const built = surface === 'built production';
 	const clients = [];
@@ -69,11 +119,23 @@ describe.each(serverSurfaces)('closing a connection that has closed on %s', (sur
 		}
 	});
 
-	it('returns inside the close hook', async () => {
+	it('names ctx.subscriptions when the close hook asks for topics', async () => {
 		const client = await connect();
+		client.ws.send(JSON.stringify({ type: 'subscribe', topic: 'room', ref: 1 }));
+		await client.waitFor((frame) => frame?.type === 'subscribed', 3000);
+		client.socket.subscribe('direct');
+		expect(client.socket.isSubscribed('room')).toBe(true);
+		expect(client.socket.getTopics()).toEqual(expect.arrayContaining(['room', 'direct']));
+		await inHookOf(client, expectNoTopics);
+		expectNoTopics(client.socket);
+	});
+
+	it('returns inside the close hook', async () => inHookOf(await connect(), closeAgain));
+
+	async function inHookOf(client, use) {
 		const { publish } = server.platform;
 		let ran = 0;
-		inCloseHook = (ws) => { if (ws === client.socket) { closeAgain(ws); ran++; } };
+		inCloseHook = (ws) => { if (ws === client.socket) { use(ws); ran++; } };
 		// The built server runs the hook of its fixture, which publishes.
 		if (built) server.platform.publish = (...call) => { inCloseHook(client.socket); return publish(...call); };
 		try {
@@ -84,7 +146,7 @@ describe.each(serverSurfaces)('closing a connection that has closed on %s', (sur
 			inCloseHook = null;
 			server.platform.publish = publish;
 		}
-	});
+	}
 
 	it('binds no room to a connection that has closed or is closing', async () => {
 		const [leaving, closing] = [await connect(), await connect()];

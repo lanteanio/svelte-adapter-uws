@@ -6,7 +6,7 @@ import { responseConnectionHeaders, responseContentLength, isResponseHopHeader }
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
-import { guardDevSocketReceiver } from './runtime/utils/socket-receiver.js';
+import { guardDevSocketReceiver, topicsAfterClose } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
@@ -1117,8 +1117,14 @@ export default function uws(options = {}) {
 				}
 				return true;
 			},
-			isSubscribed(topic) { return rawWs.readyState === 1 && topics.has(topic); },
-			getTopics() { return [...topics]; },
+			isSubscribed(topic) {
+				if (rawWs.readyState > 1) throw topicsAfterClose('isSubscribed');
+				return topics.has(topic);
+			},
+			getTopics() {
+				if (rawWs.readyState > 1) throw topicsAfterClose('getTopics');
+				return [...topics];
+			},
 			getUserData() { return userData; },
 			getBufferedAmount() {
 				if (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');
