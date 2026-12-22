@@ -706,7 +706,7 @@ describe('throttle plugin', () => {
 			setOperationalEventSink((event) => { reports.push(event.attributes.path); d.publish(platform, 'log', 'evt', 1); });
 			try {
 				for (let i = 0; i < 3; i++) d.publish(platform, 's' + i, 'evt', 1);
-				vi.advanceTimersByTime(1000);
+				vi.advanceTimersByTime(400);
 			} finally {
 				setOperationalEventSink(null);
 			}

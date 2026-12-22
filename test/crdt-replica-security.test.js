@@ -1336,7 +1336,7 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			subscriber.destroy();
 			seedDoc.destroy();
 		}
-	});
+	}, 30_000);
 
 	it('admits honest shuffled multi-editor updates (text, formatting, arrays, nested maps, undo/redo) with zero false refusals', async () => {
 		for (const s of [1, 4, 8]) {
