@@ -41,6 +41,14 @@ describe.each(serverSurfaces)('closing a connection that has closed on %s', (sur
 		for (const wrong of [() => ws.end(99), () => ws.end(undefined, 'reason')]) expect(wrong).toThrow(TypeError);
 	}
 
+	function closeBehindFullBuffer({ ws, socket }) {
+		ws.pause();
+		for (const size of [65536, 1024, 64]) {
+			for (let i = 0; i < 1000 && server.platform.send(socket, 'room', 'fill', 'x'.repeat(size)) !== 2; i++);
+		}
+		socket.end(4001, 'r'.repeat(120));
+	}
+
 	it('returns after the client has left, and only what loses something throws', async () => {
 		const [leaving, staying] = [await connect(), await connect()];
 		leaving.close();
@@ -78,14 +86,23 @@ describe.each(serverSurfaces)('closing a connection that has closed on %s', (sur
 		}
 	});
 
+	it('binds no room to a connection that has closed or is closing', async () => {
+		const [leaving, closing] = [await connect(), await connect()];
+		expect(server.platform.grantPublish(closing.socket, 'room')).toBe(true);
+		leaving.close();
+		await leaving.gone();
+		closeBehindFullBuffer(closing);
+		const before = server.platform.closedWsAborts;
+		for (const { socket } of [leaving, closing]) expect(server.platform.grantPublish(socket, 'other')).toBe(false);
+		expect(server.platform.closedWsAborts).toBe(before + 2);
+		expect(server.platform.publishGrant(leaving.socket)).toBe(null);
+		expect(server.platform.publishGrant(closing.socket)).not.toBe('other');
+	});
+
 	it('returns after a close that waited for a full buffer', async () => {
 		const client = await connect();
 		const { socket } = client;
-		client.ws.pause();
-		for (const size of [65536, 1024, 64]) {
-			for (let i = 0; i < 1000 && server.platform.send(socket, 'room', 'fill', 'x'.repeat(size)) !== 2; i++);
-		}
-		socket.end(4001, 'r'.repeat(120));
+		closeBehindFullBuffer(client);
 		if (surface !== 'Vite dev') expect(sockets.has(socket)).toBe(true);
 		client.ws.terminate();
 		await client.gone();

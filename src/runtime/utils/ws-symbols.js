@@ -1217,7 +1217,7 @@ function forgetMembership(ws, ud, topic) {
  * @param {any} ws
  * @returns {boolean}
  */
-function reportsClosed(ws) {
+export function reportsClosed(ws) {
 	if (!ws) return false;
 	try {
 		if (isClosePending(ws) || ws.subscribe?.[CLOSE_PENDING_SUBSCRIBE] === true) return true;

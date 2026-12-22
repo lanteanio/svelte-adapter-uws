@@ -4715,7 +4715,7 @@ export interface Platform {
 	 * sender with `{ type: 'game-denied', reason, id? }`.
 	 *
 	 * Closed-WS safe: returns `false` (and bumps `platform.closedWsAborts`) if the
-	 * socket has already closed, otherwise binds and returns `true`. A topic
+	 * socket has closed or is closing, otherwise binds and returns `true`. A topic
 	 * `platform.subscribe` would refuse as `INVALID_TOPIC` (empty, over 256
 	 * UTF-16 units, a quote, backslash, control character or unpaired
 	 * surrogate) is not granted: the call returns `false` and binds nothing.
