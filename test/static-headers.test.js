@@ -198,6 +198,21 @@ describe('normalizeStaticHeaders (build)', () => {
 		expect(() => normalizeStaticHeaders({ 'Transfer-Encoding': 123 })).toThrow(/must be a string/);
 	});
 
+	it.each([
+		['Price 5 \u20ac', '"\u20ac"'], ['ok \ud83d\ude00', '"\ud83d\ude00"'], ['\u0100\n', '"\u0100"']
+	])('names the character above U+00FF in %j', (value, shown) => {
+		expect(() => normalizeStaticHeaders({ 'x-note': value }))
+			.toThrow(`staticHeaders['x-note']\` contains ${shown}. A header value only carries characters up to U+00FF`);
+	});
+
+	it.each(['a\nb', 'a\0', '\x7f', '\n\u20ac'])('refuses a control character in %j', (value) => {
+		expect(() => normalizeStaticHeaders({ 'x-note': value })).toThrow(/a control character such as CR, LF, NUL/);
+	});
+
+	it('keeps a value of characters up to U+00FF', () => {
+		expect(normalizeStaticHeaders({ 'x-note': '\tJ\u00fcrgen \u0080\u00ff' }).headers).toEqual({ 'x-note': '\tJ\u00fcrgen \u0080\u00ff' });
+	});
+
 	it('every reserved key including transfer-encoding is rejected by the normalizer', () => {
 		expect(RESERVED_STATIC_HEADER_KEYS.has('transfer-encoding')).toBe(true);
 		for (const key of RESERVED_STATIC_HEADER_KEYS) {

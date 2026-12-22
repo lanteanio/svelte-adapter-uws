@@ -517,6 +517,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The build error for a `staticHeaders` value with a character above U+00FF, such
+  as the euro sign, names that character instead of control characters.
 - A route's response with a `Content-Range` header is no longer compressed,
   whatever its status, so the range still counts the bytes that are sent.
 - A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still

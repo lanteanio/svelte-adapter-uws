@@ -133,7 +133,15 @@ export function normalizeStaticHeaders(input) {
 		//
 		// Both predicates are the handshake lane's, imported: see the note over
 		// the import for why this file does not get its own spelling of them.
-		if (UPGRADE_HEADER_VALUE_RE.test(value)) {
+		const refused = UPGRADE_HEADER_VALUE_RE.exec(value);
+		if (refused !== null && refused[0] > '\xff') {
+			const character = String.fromCodePoint(/** @type {number} */ (value.codePointAt(refused.index)));
+			throw new Error(
+				`adapter option \`staticHeaders['${rawKey}']\` contains ${JSON.stringify(character)}. ` +
+				'A header value only carries characters up to U+00FF, so remove this one or encode it.'
+			);
+		}
+		if (refused !== null) {
 			throw new Error(
 				`adapter option \`staticHeaders['${rawKey}']\` contains a byte a header value may not carry ` +
 				'(a control character such as CR, LF, NUL, VT, FF or DEL). Those bytes end or truncate a header ' +
