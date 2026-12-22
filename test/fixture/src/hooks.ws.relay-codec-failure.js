@@ -34,5 +34,12 @@ export async function message(ws, { data, platform }) {
 	} else if (msg.type === 'publish') {
 		platform.publishWire(msg.topic, 'update', { marker: msg.marker, fault: msg.fault, origin: threadId }, codecs.get(msg.capability), { seq: false });
 		reply('published');
+	} else if (msg.type === 'tick') {
+		// The interval drifts against the timers the server itself runs each second.
+		const timer = setInterval(() => {
+			platform.publish('ticks', 'update', { sent: Date.now() }, { seq: false });
+			if (--msg.count === 0) clearInterval(timer);
+		}, 730);
+		reply('ticking');
 	}
 }

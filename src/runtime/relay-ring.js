@@ -2,7 +2,7 @@
 // SPSC shared-memory byte ring for the cross-worker relay hot path.
 //
 // The cluster relay is a star through the primary: a publishing worker hands
-// its per-microtask batch to the primary, and the primary re-sends every
+// its per-turn batch to the primary, and the primary re-sends every
 // message to every other worker. Over `postMessage` each hop structured-clones
 // the message - the primary pays one clone per message per receiving worker,
 // so a hot topic on an N-worker box costs O(N) clones per publish plus the

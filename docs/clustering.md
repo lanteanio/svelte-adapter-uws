@@ -62,7 +62,7 @@ Setting `CLUSTER_MODE=reuseport` on non-Linux platforms is an error (SO_REUSEPOR
 
 ## WebSocket + clustering
 
-`platform.publish()` is automatically relayed across all workers via the primary thread, so subscribers on any worker receive the message. This is built in - no external pub/sub needed. The relay is microtask-batched: a SvelteKit action that calls `publish()` multiple times sends a single IPC message per microtask instead of one per call.
+`platform.publish()` is automatically relayed across all workers via the primary thread, so subscribers on any worker receive the message. This is built in - no external pub/sub needed. The relay is batched: a SvelteKit action that calls `publish()` multiple times sends one batch per event-loop turn instead of one message per call.
 
 The built-in relay provides cluster-wide **fan-out**, not a multi-origin sequence authority.
 

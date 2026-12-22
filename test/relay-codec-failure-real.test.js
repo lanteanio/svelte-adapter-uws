@@ -73,7 +73,7 @@ describeUWS('codec failure containment between real workers', () => {
 		const client = { ws, frames: [], thread: null };
 		clients.push(client);
 		ws.on('error', error => socketErrors.push(error));
-		ws.on('message', (data, binary) => client.frames.push({ binary, value: binary ? parseBinaryFrame(data) : JSON.parse(data.toString()) }));
+		ws.on('message', (data, binary) => client.frames.push({ binary, at: Date.now(), value: binary ? parseBinaryFrame(data) : JSON.parse(data.toString()) }));
 		await once(ws, 'open');
 		client.thread = (await command(client, 'whoami', 'whoami')).threadId;
 		return client;
@@ -90,6 +90,16 @@ describeUWS('codec failure containment between real workers', () => {
 		return client.frames.filter(frame => frame.binary || (frame.value.topic === topic && frame.value.event === 'update'));
 	}
 	function marker(frame) { return frame.binary ? frame.value.payload[0] : frame.value.data.marker; }
+	for (const ring of [true, false]) it('brings a publish from a timer to the other worker at once over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		expect((await command(receiver, 'join', 'joined', { topic: 'ticks' })).denial).toBeNull();
+		await command(origin, 'tick', 'ticking', { count: 5 });
+		await until(() => updates(receiver, 'ticks').length === 5, 'ticks');
+		const late = updates(receiver, 'ticks').map(frame => frame.at - frame.value.data.sent).sort((a, b) => a - b);
+		expect(late[2], 'ms late: ' + late).toBeLessThan(100);
+	}, 60000);
 	for (const ring of [true, false]) it('contains codec failures over ' + (ring ? 'rings' : 'postMessage'), async () => {
 		const server = await boot(ring);
 		const origin = await connect(server.port);

@@ -979,7 +979,7 @@ if (is_primary) {
 					}
 				}
 			} else if (msg.type === 'publish-batch') {
-				// Batched relay: one postMessage per microtask from the publishing worker.
+				// Batched relay: one postMessage per event-loop turn from the publishing worker.
 				// Forward each message individually so receiving workers use the same
 				// single-message 'publish' path in their relayPublish handler. The
 				// stamped seq rides along so the receiver can advance its

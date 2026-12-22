@@ -3178,7 +3178,7 @@ export const platform = {
 	 * NOT wire-level batching: under the hood this is a `for` loop calling
 	 * `publish()` once per message, so N submitted messages still produce
 	 * N WebSocket frames per subscribed connection. The cross-worker
-	 * relay coalesces per microtask (one postMessage no matter how many
+	 * relay coalesces per event-loop turn (one batch no matter how many
 	 * publish() calls the loop makes), but the client still pays N
 	 * onmessage dispatches. For one-frame-per-subscriber wire batching,
 	 * use `publishBatched()` - its declaration-owned block in

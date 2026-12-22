@@ -240,11 +240,15 @@ function queueRelay(message, commit) {
 	return true;
 }
 
-/** Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush. */
+/**
+ * Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush.
+ * It stays ref'd. Node sleeps past an unref'd immediate armed in a timer or
+ * immediate callback until something else wakes the loop, or exits without
+ * running it.
+ */
 function armRelayBatch() {
 	relayBatch = [];
 	relayTimer = setImmediateTimer(flushRelayBatch);
-	if (relayTimer && relayTimer.unref) relayTimer.unref();
 }
 
 /**

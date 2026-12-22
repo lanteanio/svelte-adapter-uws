@@ -29,10 +29,10 @@ const WORKER_BOOT_TIMEOUT_MS = 60000;
 
 /**
  * The originating-side relay coalescer, one per worker. Wired into
- * createTestServer as `__onPublish`. It mirrors handler.js: single publishes
- * coalesce within one timers-phase tick (setTimer(0), unref'd like batchRelay's
- * relayTimer) into a single `publish-batch`; a fast-path publishBatched posts its
- * own `publish-batched` frame (no coalescing, matching the separate production IPC
+ * createTestServer as `__onPublish`. It mirrors handler/relay.js: single publishes
+ * of one turn coalesce into a single `publish-batch` (setTimer(0) here, an
+ * immediate in production); a fast-path publishBatched posts its own
+ * `publish-batched` frame (no coalescing, matching the separate production IPC
  * type). The flush hands the frame to the bus, which models the primary forward.
  *
  * @param {{ workerId: number, bus: ReturnType<typeof createClusterBus> }} opts

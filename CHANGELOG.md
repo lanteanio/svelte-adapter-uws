@@ -611,6 +611,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each reader is sent, JSON or binary.
 - Clients joined with `ws.subscribe` now count against the `egress` ceilings of
   the built server, as they did in `createTestServer` and `vite dev`.
+- Events published from a timer or an immediate leave for the other workers at
+  once. On a quiet worker they waited up to a second for the next timer.
 - When the network drops before the server's `welcome` arrives, the client
   reconnects on `online` even while the old socket is still closing. It used to
   report `open` on that socket and never dialed again.

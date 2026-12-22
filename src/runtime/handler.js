@@ -599,19 +599,18 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 
 
 // - Cross-worker pub/sub relay (batched) ------------------------------------
-// Batch postMessage calls within a single event-loop iteration. A SvelteKit
-// action that publishes N events sends one structured-clone across the thread
-// boundary instead of N. No-op in single-process mode (parentPort is null).
+// Batch relay sends within a single event-loop turn. A SvelteKit action that
+// publishes N events sends one batch across the thread boundary instead of N.
+// No-op in single-process mode (parentPort is null).
 //
-// Why `setTimeout(0)` and not `queueMicrotask`: uWS dispatches each WS message
+// Why `setImmediate` and not `queueMicrotask`: uWS dispatches each WS message
 // as its own JS task, and N-API drains microtasks at the C++/JS boundary
 // between tasks. A microtask-deferred flush fires BEFORE the next socket's
 // handler runs, so cross-socket coalescing is impossible at the microtask
 // level - N publishes from N socket handlers in the same iteration produce N
-// postMessage structured-clones instead of one batched. `setTimeout(0)` lands
-// in libuv's timers phase, which fires only after the poll phase has
-// dispatched every ready socket message in the current iteration. Same
-// structural choice the 0.5.6 cursor always-tick rewrite locked in.
+// batches instead of one. `setImmediate` lands in libuv's check phase, right
+// after the poll phase has dispatched every ready socket message, and does
+// not add the 1 ms minimum of a timer.
 
 
 // - Platform (exposed to SvelteKit via event.platform) ----------------------
