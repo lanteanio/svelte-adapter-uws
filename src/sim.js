@@ -1235,6 +1235,8 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 //       the frame is re-decided against the current policy revision on drain.
 //   L4. Deadline equality: timeout does not fire at `now < deadline` and fires
 //       at exact equality `now === deadline`, closing with 1011 (`timeout`).
+//       When the graceful-end deadline falls on the same instant, the one
+//       armed first decides the close code.
 //   L5. Reentrancy & replacement: operations issued inside a synchronous
 //       policy call run FIFO after the enclosing operation finishes, never
 //       transmitting to a socket that closed meanwhile; late callbacks after
@@ -1710,7 +1712,8 @@ export function createDeliveryQueueModel(config = {}) {
 			conn.ending = {
 				code: action.code ?? 4001,
 				reason: action.reason ?? 'closing',
-				deadline: nowMs + cfg.timeoutMs
+				deadline: nowMs + cfg.timeoutMs,
+				nextAuthId
 			};
 			return { closed: false, closing: true };
 		}
@@ -1810,13 +1813,15 @@ export function createDeliveryQueueModel(config = {}) {
 					const earliest = Math.min(authDue, endDue);
 					if (earliest > target || !Number.isFinite(earliest)) break;
 					nowMs = earliest;
-					if (authDue <= endDue && active.pendingAuth !== null) {
+					// Equal deadlines fire in the order they were armed.
+					const endFirst = authDue === endDue && active.ending.nextAuthId <= active.pendingAuth.authId;
+					if (authDue <= endDue && !endFirst) {
 						const rec = authRegistry.get(active.pendingAuth.authId);
 						if (rec) rec.failedConnection = true;
 						recordRefusal(active, active.pendingAuth.payloadId);
 						active.pendingAuth = null;
 						failConnection(active, 'timeout', false);
-					} else if (active.ending !== null) {
+					} else {
 						const endSpec = active.ending;
 						closeImmediate(active, 'graceful-end', endSpec.code, false);
 					}

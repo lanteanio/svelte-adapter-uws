@@ -237,6 +237,12 @@ describe('bounded seeded history exploration and delta-minimization', () => {
 		expect(report.totalStepsChecked).toBeGreaterThan(500);
 	});
 
+	it('agrees on the close code when the graceful-end and policy deadlines fall together', async () => {
+		// In this history the graceful end was armed before the policy timeout.
+		const report = await exploreDeliveryConformance({ count: 1, startSeed: 2000141, maxSteps: 60 });
+		expect(report.firstMismatch, JSON.stringify(report.firstMismatch, null, 2)).toBeNull();
+	});
+
 	it('detects a discrepancy on a planted mutant SUT and delta-minimizes while keeping the original failing history', async () => {
 		// Mutant SUT that ignores closed state and sends anyway (violating no-send-closed + state equivalence).
 		const mutantFactory = (cfg) => {

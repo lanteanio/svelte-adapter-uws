@@ -123,7 +123,9 @@ conformance structure via `createDeliveryQueueModel`, `runDeliveryConformanceTra
    re-decided against the current policy revision on drain.
 4. **Deadline equality (L4):** Decision and graceful-end timers do not fire at
    `now < deadline` and fire at exact equality `now === deadline`, closing the
-   connection with `1011` (`timeout`) and discarding all held entries.
+   connection with `1011` (`timeout`) and discarding all held entries. A
+   graceful end that ran out closes with its own code; when both fall due at the
+   same instant, the timer armed first decides the code.
 5. **Reentrancy and replacement (L5):** Operations issued inside a synchronous
    policy callback run in FIFO order after the enclosing operation finishes and
    never invoke `ws.send()` on a closed socket. Late callbacks (`resolve`,

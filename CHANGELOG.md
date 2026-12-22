@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The delivery queue model in `svelte-adapter-uws/sim` reported close code 1011
+  where the runtime closes with the application's code: when a graceful end and
+  a later policy decision run out at the same instant.
 - `deliverWebhook()` refuses an idempotency key with a character no HTTP header can
   carry before it sends anything. Such a key used up the retries and could open the
   circuit breaker of a healthy endpoint.
