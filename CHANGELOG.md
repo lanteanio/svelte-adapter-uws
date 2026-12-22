@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The README shows how to replace `@sveltejs/adapter-node`, first for HTTP and then with
+  WebSockets on the same port.
 - The upgrade guides say that pages opened on 0.6 have to be loaded again after a
   rollback to 0.5, and how an app can [ask for it](docs/wire-compatibility.md#rolling-back).
 - The migration guide says that the deprecated `failure.reason` works until the next
@@ -524,6 +526,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `message` hook in the README passes `svelte-check` in a new TypeScript app.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.
