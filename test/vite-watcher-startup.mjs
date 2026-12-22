@@ -38,6 +38,14 @@ async function waitForWatchedFile(watcher, file) {
 		'The native watcher must attach to ' + file));
 }
 
+// The operating system may report one save as several change events. Each is a
+// save to Vite, and a new instance of the module, so a test that counts
+// evaluations or compares instances runs with `watch: null` and reports a save once.
+function saveOnce(server, file, source) {
+	writeFileSync(file, source);
+	server.watcher.emit('change', viteFile(file));
+}
+
 async function boundedPreload(promise, label, timeout = 5000) {
 	let timer;
 	try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), timeout); })]); }
@@ -970,7 +978,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0 },
+			server: { host: '127.0.0.1', port: 0, watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1038,7 +1046,6 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 		};
 		try {
 			await server.listen();
-			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
@@ -1083,7 +1090,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 				},
 				edit(revision = editedRevision) {
 					editStarted = true;
-					writeFileSync(shared, sharedCode(revision));
+					saveOnce(server, shared, sharedCode(revision));
 				},
 				async current(revision, racing) {
 					return until(async () => {
@@ -1116,7 +1123,6 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			await boundedPreload(app.racingImportStarted, 'No HTTP import started during the update', 7000);
 			await app.current(2, await app.racingState());
 			// A second update still uses the shared graph.
-			await delay(120);
 			app.edit(3);
 			await app.current(3);
 			assert.deepEqual(app.evaluations, [1, 2, 3], 'Each revision evaluates once across HTTP and WebSocket');
@@ -1163,8 +1169,8 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 				const secondState = await boundedPreload(second.racingState(), 'Second root waited for a settled dependency');
 				assert.deepEqual(secondState, await second.current(3));
 			} else {
-				// Keep the first URL pending while the second handler reaches its loader.
-				await delay(60);
+				// Keep the first URL pending until the second handler has begun its reload.
+				await until(async () => assert.equal(await second.authStatus(), 503));
 			}
 			finish();
 			const [firstRace, secondRace] = await Promise.all([first.racingState(), second.racingState()]);
@@ -1219,6 +1225,12 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			first.release();
 			second.release();
 			assert.equal((await local.racingState()).revision, 3);
+			// Vite 5 keys pending SSR modules by URL for the whole process, so a
+			// route loaded while another root evaluates the same URL joins that root.
+			for (const app of [a, b]) {
+				await app.racingState();
+				await until(async () => assert.notEqual(await app.authStatus(), 503));
+			}
 			await local.current(3);
 			assert.equal(events[0], 'repair', 'The HTTP import covered only one of the handler blockers');
 		} finally {
@@ -1260,7 +1272,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0 },
+			server: { host: '127.0.0.1', port: 0, watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1291,7 +1303,6 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 				assert.equal(pending.url, viteFile(shared));
 			}
 			await server.listen();
-			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
@@ -1313,7 +1324,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 			assert.equal(first.state.revision, 1);
 			assert.deepEqual(first.state, await httpGet('/state'));
 			editStarted = true;
-			writeFileSync(shared, sharedCode(2));
+			saveOnce(server, shared, sharedCode(2));
 			await until(async () => {
 				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
 				const during = (await httpDuringUpdate).state;
@@ -1367,7 +1378,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0 },
+			server: { host: '127.0.0.1', port: 0, watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1392,7 +1403,6 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 		const sockets = [];
 		try {
 			await server.listen();
-			await waitForWatchedFile(server.watcher, shared);
 			const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 			const httpGet = async pathname => (await fetch(origin + pathname, { signal: AbortSignal.timeout(3000) })).json();
 			const connect = async () => {
@@ -1414,7 +1424,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 			assert.equal(first.state.revision, 1);
 			assert.deepEqual(first.state, await httpGet('/state'));
 			editStarted = true;
-			writeFileSync(shared, sharedCode(2));
+			saveOnce(server, shared, sharedCode(2));
 			await until(async () => {
 				assert.ok(httpDuringUpdate, 'The racing HTTP import must begin during the update');
 				const during = (await httpDuringUpdate).state;
