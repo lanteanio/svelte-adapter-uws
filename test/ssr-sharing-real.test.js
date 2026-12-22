@@ -10,7 +10,7 @@ import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 (hasUWS ? describe : describe.skip)('SSR response sharing', () => {
@@ -426,18 +426,21 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		await warm(path);
 		const before = await stats(true);
 		const sockets = {};
-		const send = (context) => get(path, { 'x-context': context }, (req) => { sockets[context] = req; });
-		const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-		const a = send('a').catch(() => 'gone');
+		const send = (context, headers) => get(path, { 'x-context': context, ...headers }, (req) => { sockets[context] = req; });
+		// A request joins the render in flight in the turn that counts it.
+		const inFlight = (count) => vi.waitFor(() => expect(runtimeState.counters.inFlightCount).toBe(count), { timeout: 5000, interval: 5 });
+		await inFlight(0);
+		// Both leaders go away long before their renders would end.
+		const a = send('a', { 'x-delay': '2000' }).catch(() => 'gone');
 		await rendering(before.renders + 1);
 		// Waiters wake in the order they began to wait: b takes a's place,
 		// then c takes b's.
-		const b = send('b').catch(() => 'gone');
-		await pause(20);
+		const b = send('b', { 'x-delay': '2000' }).catch(() => 'gone');
+		await inFlight(2);
 		const c = send('c');
-		await pause(20);
+		await inFlight(3);
 		const d = send('d');
-		await pause(50);
+		await inFlight(4);
 		sockets.a.destroy();
 		await rendering(before.renders + 2);
 		sockets.b.destroy();
@@ -447,7 +450,9 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect(rc.body).toBe('context=c accept=-');
 		expect(rd.body, 'd has followed two leaders and renders for itself').toBe('context=d accept=-');
 		expect((await stats()).renders - before.renders).toBe(4);
-	});
+		// The abandoned renders must not overlap the next case.
+		await inFlight(0);
+	}, 15000);
 
 	it('releases departed waiters immediately without waiting for a slow leader', async () => {
 		const path = fresh('cc=public');

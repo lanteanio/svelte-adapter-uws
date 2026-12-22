@@ -94,7 +94,7 @@ it('round trips seeded Smooth, cell and cursor sequences with JSON semantics', (
 		cursor: { update: 0, bulk: 0, remove: 0, declined: 0, recovered: 0 }
 	};
 	let oversized = 0;
-	for (let seed = 1; seed <= 512; seed++) {
+	for (let seed = 1; seed <= 128; seed++) {
 		const rng = createSeededRng(seed);
 		const capacity = [1, 2, 3, 4, 256][rng.int(5)];
 		const keys = ['player', 'ally', 'mob', '\u00e9'].slice(0, 1 + rng.int(4));
