@@ -15,6 +15,8 @@ gets the full file. See [static file behavior](./adapter-options.md#static-file-
 
 The adapter can compress SSR HTML and API JSON responses up to 1 MiB
 with zstd (Node 22.15+ and 24+), Brotli or gzip. It weakens a strong `ETag` on compressed responses.
+Bodies up to 64 KiB (8 KiB for gzip) are compressed on the event loop, larger
+ones on Node's thread pool, so a large page does not delay WebSocket messages.
 A response that sets a cookie still qualifies for compression from 1 KiB
 through 1 MiB. `Set-Cookie` prevents sharing a render between callers.
 Requests carrying `Cookie` or `Authorization` skip compression by default.

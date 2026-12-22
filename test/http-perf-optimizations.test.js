@@ -11,6 +11,16 @@ vi.hoisted(() => {
 	globalThis.WS_OPTIONS = {};
 	globalThis.ENV_PREFIX = '';
 });
+// The compressors still compress; the calls say which lane a body took.
+vi.mock('node:zlib', async (original) => {
+	const real = await original();
+	const watched = Object.fromEntries(
+		['brotliCompressSync', 'brotliCompress', 'gzipSync', 'gzip', 'zstdCompressSync', 'zstdCompress']
+			.filter((name) => typeof real[name] === 'function')
+			.map((name) => [name, vi.fn(real[name])])
+	);
+	return { ...real, ...watched, default: { ...real.default, ...watched } };
+});
 vi.mock('../src/runtime/manifest-bridge.js', () => ({
 	base: '', appPath: '_app', prerendered: new Set(), routePatterns: []
 }));
@@ -45,7 +55,7 @@ vi.mock('../src/runtime/handler/config.js', () => ({
 import { cacheDir, serveStatic } from '../src/runtime/handler/static-assets.js';
 import { handleRequest } from '../src/runtime/handler/request.js';
 import { staticCache } from '../src/runtime/handler/state.js';
-import { acquireState, releaseState } from '../src/runtime/handler/state-pool.js';
+import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from '../src/runtime/handler/state-pool.js';
 import { handleSSR, varyIncludesAcceptEncoding } from '../src/runtime/handler/ssr.js';
 import { readUwsUpgradeRequest } from '../src/runtime/utils/ws-handshake.js';
 
@@ -220,102 +230,43 @@ describe('bounded static asset memory and disk-backed streaming', () => {
 	});
 });
 
-describe('lazy request AbortSignal pooling', () => {
-	it('skips AbortController allocation when signal is never accessed', () => {
-		const state = acquireState();
-		try {
-			expect(state.controller).toBeNull();
-			expect(state.signal).toBeNull();
-			expect(state.signalAborted).toBe(false);
-			state.abort('disconnect');
-			expect(state.signalAborted).toBe(true);
-			expect(state.controller).toBeNull();
-		} finally {
-			releaseState(state);
-		}
-	});
-
-	it('materializes AbortSignal lazily and propagates prior or subsequent aborts', () => {
-		// Case 1: signal read before abort
-		const s1 = acquireState();
-		try {
-			const sig1 = s1.getSignal();
-			expect(sig1.aborted).toBe(false);
-			expect(s1.controller).not.toBeNull();
-			s1.abort('client-gone');
-			expect(sig1.aborted).toBe(true);
-			expect(sig1.reason).toBe('client-gone');
-		} finally {
-			releaseState(s1);
-		}
-
-		// Case 2: abort happens before signal is read
-		const s2 = acquireState();
-		try {
-			s2.abort('shutdown');
-			expect(s2.controller).toBeNull();
-			const sig2 = s2.getSignal();
-			expect(sig2.aborted).toBe(true);
-			expect(sig2.reason).toBe('shutdown');
-		} finally {
-			releaseState(s2);
-		}
-	});
-
-	it('isolates post-release request.signal from pooled reuse, preserves clone().signal, and accepts plain states', async () => {
-		/** @type {Request | null} */
-		let capturedReqA = null;
-		/** @type {Request | null} */
-		let capturedCloneA = null;
+describe('request signal of a pooled request state', () => {
+	it('stays with its request once the state serves another one', async () => {
+		const seen = [];
 		serverMock.respond = async (req) => {
-			capturedReqA = req;
-			capturedCloneA = req.clone();
-			expect(Object.keys(req)).not.toContain('signal');
+			seen.push(req.signal, req.clone().signal);
 			return new Response('ok');
 		};
-		const stateA = acquireState();
-		const resA = createMockStaticRes();
-		await handleSSR(resA, 'GET', '/iso-a', { host: 'localhost' }, '127.0.0.1', stateA, '127.0.0.1');
-		await resA.done;
-		stateA.abort('req-a-done');
-		releaseState(stateA);
-
-		// Reading requestA.signal after releaseState must NOT write onto the pooled state
-		// and must still preserve requestA's own abort reason (including on clone()).
-		expect(capturedReqA.signal.aborted).toBe(true);
-		expect(capturedReqA.signal.reason).toBe('req-a-done');
-		expect(capturedCloneA.signal.aborted).toBe(true);
-		expect(capturedCloneA.signal.reason).toBe('req-a-done');
-
-		// Next request reusing the pooled state gets a fresh, unaborted signal.
-		/** @type {Request | null} */
-		let capturedReqB = null;
-		serverMock.respond = async (req) => {
-			capturedReqB = req;
-			return new Response('ok');
+		const send = async (state, target) => {
+			const res = createMockStaticRes();
+			await handleSSR(res, 'GET', target, { host: 'localhost' }, '127.0.0.1', state, '127.0.0.1');
+			await res.done;
+			return res;
 		};
-		const stateB = acquireState();
-		expect(stateB.controller).toBeNull();
-		expect(stateB.signal).toBeNull();
-		const resB = createMockStaticRes();
+		const first = acquireState();
+		const firstController = openRequestSignal();
+		first.signal = firstController.signal;
+		await send(first, '/iso-a');
+		closeRequestSignal(firstController);
+		releaseState(first);
+
+		const second = acquireState();
+		expect(second).toBe(first);
+		expect(second.signal).toBeNull();
+		const secondController = openRequestSignal();
+		second.signal = secondController.signal;
 		try {
-			await handleSSR(resB, 'GET', '/iso-b', { host: 'localhost' }, '127.0.0.1', stateB, '127.0.0.1');
-			await resB.done;
-			expect(capturedReqB.signal.aborted).toBe(false);
-			expect(capturedReqB.signal).not.toBe(capturedReqA.signal);
+			await send(second, '/iso-b');
+			secondController.abort('second');
+			expect(seen.map((signal) => signal.aborted)).toEqual([false, false, true, true]);
+			expect(seen[3].reason).toBe('second');
 		} finally {
-			releaseState(stateB);
+			closeRequestSignal(secondController);
+			releaseState(second);
 		}
 
-		// Plain non-pooled state object without getSignal works without throwing.
-		serverMock.respond = async (req) => {
-			expect(req.signal.aborted).toBe(false);
-			return new Response('plain-ok');
-		};
-		const resPlain = createMockStaticRes();
-		await handleSSR(resPlain, 'GET', '/plain-state', { host: 'localhost' }, '127.0.0.1', { aborted: false }, '127.0.0.1');
-		await resPlain.done;
-		expect(resPlain.status).toBe('200');
+		// A state without a signal is accepted too.
+		expect((await send({ aborted: false }, '/plain-state')).status).toBe('200');
 	});
 });
 
@@ -413,9 +364,8 @@ describe('Vary: Accept-Encoding deduplication helper', () => {
 		expect(varyIncludesAcceptEncoding('Accept, *')).toBe(true);
 	});
 
-	it('deduplicates Vary: Accept-Encoding and offloads >64 KiB SSR compression asynchronously', async () => {
+	it('adds Accept-Encoding to Vary once', async () => {
 		const bigHtml = '<html><body>' + 'hello world repeated content '.repeat(3000) + '</body></html>';
-		expect(Buffer.byteLength(bigHtml)).toBeGreaterThan(64 * 1024);
 
 		// Existing Vary: Accept-Encoding should not be duplicated
 		serverMock.respond = async () => new Response(bigHtml, {
@@ -439,8 +389,6 @@ describe('Vary: Accept-Encoding deduplication helper', () => {
 			const varyHeaders = res1.headers.filter(([k]) => k === 'vary');
 			expect(varyHeaders).toEqual([['vary', 'Accept, Accept-Encoding']]);
 			expect(zlib.gunzipSync(res1.body).toString('utf8')).toBe(bigHtml);
-			// Lazy signal stayed unallocated because server.respond never read request.signal
-			expect(state1.controller).toBeNull();
 		} finally {
 			releaseState(state1);
 		}
@@ -467,6 +415,50 @@ describe('Vary: Accept-Encoding deduplication helper', () => {
 		} finally {
 			releaseState(state2);
 		}
+	});
+});
+
+describe('dynamic compression lanes', () => {
+	const codings = {
+		gzip: { sync: 'gzipSync', async: 'gzip', decode: zlib.gunzipSync },
+		br: { sync: 'brotliCompressSync', async: 'brotliCompress', decode: zlib.brotliDecompressSync },
+		...(typeof zlib.zstdCompressSync === 'function' && {
+			zstd: { sync: 'zstdCompressSync', async: 'zstdCompress', decode: zlib.zstdDecompressSync }
+		})
+	};
+	const line = '<li class="row"><a href="/items/7">hello world</a></li>\n';
+	const render = async (coding, size) => {
+		const text = line.repeat(Math.ceil(size / line.length)).slice(0, size);
+		serverMock.respond = async () => new Response(text, { headers: { 'content-type': 'text/html' } });
+		for (const { sync, async } of Object.values(codings)) { zlib[sync].mockClear(); zlib[async].mockClear(); }
+		const res = createMockStaticRes();
+		await handleSSR(res, 'GET', '/lane', { 'accept-encoding': coding, host: 'localhost' }, '127.0.0.1', { aborted: false });
+		await res.done;
+		return { res, text };
+	};
+
+	it.each(Object.keys(codings).flatMap((coding) => {
+		const limit = (coding === 'gzip' ? 8 : 64) * 1024;
+		return [
+			[coding, limit, 'sync'],
+			[coding, limit + 1, 'async'],
+			[coding, 1024 * 1024, 'async'],
+			[coding, 1024 * 1024 + 1, 'none']
+		];
+	}))('%s of %i bytes: %s', async (coding, size, lane) => {
+		const { sync, async, decode } = codings[coding];
+		const { res, text } = await render(coding, size);
+		expect([zlib[sync].mock.calls.length, zlib[async].mock.calls.length])
+			.toEqual([lane === 'sync' ? 1 : 0, lane === 'async' ? 1 : 0]);
+		const encoded = res.headers.some(([k, v]) => k === 'content-encoding' && v === coding);
+		expect(encoded).toBe(lane !== 'none');
+		expect((encoded ? decode(res.body) : res.body).toString()).toBe(text);
+	});
+
+	it('compresses a small page with gzip as well as a large one', async () => {
+		const { res, text } = await render('gzip', 8 * 1024);
+		expect(res.body.byteLength).toBeLessThanOrEqual(zlib.gzipSync(text, { level: 6 }).byteLength);
+		expect(res.body.byteLength).toBeLessThan(zlib.gzipSync(text, { level: 1 }).byteLength);
 	});
 });
 

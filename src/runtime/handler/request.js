@@ -2,7 +2,7 @@
 import { counters, staticCache } from './state.js';
 import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequest, sendFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
-import { acquireState, releaseState, registerRequestSignal, closeRequestSignal } from './state-pool.js';
+import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
 import { handleSSR } from './ssr.js';
@@ -309,22 +309,23 @@ export function handleRequest(res, req) {
 	const { direct: directAddress, effective: remoteAddress } = resolveTransportAddress(res);
 
 	// Set onAborted BEFORE any async work (mandatory uWS pattern).
-	// readBody reads the state flag directly; the pooled state lazily allocates
-	// an AbortController only if the app inspects `request.signal`, and aborts
-	// when the client goes away before its request body has arrived in full or
-	// when shutdown drains active requests.
+	// readBody reads the state flag directly; the controller is the one the
+	// application's `request.signal` comes from. It aborts when the client goes
+	// away before its request body has arrived in full or when shutdown drains
+	// active requests.
 	const state = acquireState();
-	registerRequestSignal(state);
+	const controller = openRequestSignal();
+	state.signal = controller.signal;
 	onHttpAborted(res, () => {
 		state.aborted = true;
 		state.body?.fail();
 		state.cancelResponse?.();
-		if (!state.bodyReceived) state.abort();
+		if (!state.bodyReceived) controller.abort();
 	});
 
 	// === ASYNC PHASE: SSR ===
 	counters.inFlightCount++;
-	const done = () => { closeRequestSignal(state); releaseState(state); requestDone(); };
+	const done = () => { closeRequestSignal(controller); releaseState(state); requestDone(); };
 	const escaped = (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done);
 	handleSSR(res, METHOD, url, headers, remoteAddress, state, directAddress).then(done, escaped);
 }

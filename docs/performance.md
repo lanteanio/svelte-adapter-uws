@@ -81,7 +81,7 @@ and use the deterministic I/O budgets above for merge-blocking operation counts.
 
 - No middleware chain (no Polka, no Express)
 - No routing layer (uWS native routing + SvelteKit's router)
-- No per-request stream allocation for static files (in-memory Buffer, not `fs.createReadStream`)
+- No per-request stream for static files held in memory. Only files above the [memory limits](./http.md) are streamed from disk
 - No Node.js `http.IncomingMessage` shim (we construct `Request` directly from uWS)
 
 ## Internal optimizations

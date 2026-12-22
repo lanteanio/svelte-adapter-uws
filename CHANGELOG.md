@@ -176,6 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Rendered pages and JSON of up to 64 KiB are compressed with Brotli quality 2
+  instead of 4, which takes less CPU for slightly more bytes. Larger ones, and
+  gzip above 8 KiB, are compressed on Node's thread pool, so they no longer
+  hold up other requests and WebSocket messages.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on

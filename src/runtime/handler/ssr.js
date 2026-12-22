@@ -10,8 +10,7 @@ const ZSTD_OPTIONS = zstdCompressSync && zlibConstants.ZSTD_c_compressionLevel !
 	: undefined;
 const BR_SYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 2 } };
 const BR_ASYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
-const GZ_SYNC_OPTIONS = { level: 1 };
-const GZ_ASYNC_OPTIONS = { level: 6 };
+const GZ_OPTIONS = { level: 6 };
 import { responseChunkBytes } from './response-body.js';
 import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
@@ -158,16 +157,15 @@ const SMALL_BODY_THRESHOLD = 65536;
 
 // Dynamic response compression: only compress text content types within
 // [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
-// precompression and are never affected by this. Responses up to
-// SYNC_COMPRESS_MAX_SIZE use fast synchronous compression; larger bodies up to
-// MAX_DYNAMIC_COMPRESS_BYTES compress asynchronously on libuv's threadpool so
-// they never stall the JS event loop.
+// precompression and are never affected by this. Bodies up to the limit of their
+// coding compress on the event loop, larger ones on libuv's threadpool: the loop
+// also carries every WebSocket, and gzip takes the longest of the three.
 const COMPRESS_MIN_SIZE = 1024;
-export const SYNC_COMPRESS_MAX_SIZE = 64 * 1024;
+const SYNC_COMPRESS_MAX_BYTES = { gzip: 8 * 1024, br: 64 * 1024, zstd: 64 * 1024 };
 export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
 
 /**
- * Compress a dynamic SSR body (> 64 KiB, <= 1 MiB) asynchronously on libuv's
+ * Compress a dynamic SSR body above its synchronous limit on libuv's
  * threadpool. Returns `body` unchanged when compression does not shrink it.
  *
  * @param {Uint8Array} body
@@ -186,7 +184,7 @@ function compressDynamicAsync(body, chosen) {
 		} else if (chosen === 'br') {
 			brotliCompress(body, BR_ASYNC_OPTIONS, cb);
 		} else {
-			gzip(body, GZ_ASYNC_OPTIONS, cb);
+			gzip(body, GZ_OPTIONS, cb);
 		}
 	});
 }
@@ -747,45 +745,14 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// never touches the response after this answer.
 		let request;
 		try {
-			if (typeof state.getSignal === 'function') {
-				request = new Request(base_origin + url, {
-					method,
-					headers,
-					body,
-					// @ts-expect-error
-					duplex: 'half'
-				});
-				let detached = false;
-				/** @type {AbortSignal | null} */
-				let latchedSignal = null;
-				let latchedAborted = false;
-				/** @type {any} */
-				let latchedReason;
-				state.detachSignal = () => {
-					if (detached) return;
-					detached = true;
-					latchedSignal = state.signal;
-					latchedAborted = Boolean(state.signalAborted);
-					latchedReason = state.abortReason;
-				};
-				const readSignal = () => {
-					if (!detached) return state.getSignal();
-					if (latchedSignal === null) {
-						latchedSignal = latchedAborted ? AbortSignal.abort(latchedReason) : new AbortController().signal;
-					}
-					return latchedSignal;
-				};
-				attachLazySignal(request, readSignal);
-			} else {
-				request = new Request(base_origin + url, {
-					method,
-					headers,
-					body,
-					signal: state.signal ?? undefined,
-					// @ts-expect-error
-					duplex: 'half'
-				});
-			}
+			request = new Request(base_origin + url, {
+				method,
+				headers,
+				body,
+				signal: state.signal ?? undefined,
+				// @ts-expect-error
+				duplex: 'half'
+			});
 		} catch {
 			let close = answerBody(state);
 			if (close !== false) {
@@ -900,7 +867,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			const release = () => { if (holds) { holds = false; ssrHeld--; } };
 			/** @type {(() => void) | null} */
 			let depart = null;
-			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !isSignalAborted(state)) {
+			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signal?.aborted) {
 				const renders = ssrInflight.get(dedupKey);
 				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
 					// Leader: register the entry before any await so waiters attach to it
@@ -937,7 +904,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			// a render says nothing reliable about the key.
 			const note = (/** @type {boolean} */ publicly) => {
 				judged = true;
-				if (dedupKey !== null && !isSignalAborted(state)) ssrPublic.note(dedupKey, accept, publicly);
+				if (dedupKey !== null && !state.signal?.aborted) ssrPublic.note(dedupKey, accept, publicly);
 			};
 
 			try {
@@ -1001,7 +968,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// The application can still edit its Response while compression
 					// runs. Give every writer the same private headers from EOF,
 					// including the fields used for negotiation and framing.
-					const shared = shareable && !isSignalAborted(state)
+					const shared = shareable && !state.signal?.aborted
 						? {
 							response: { status: response.status, headers: new Headers(response.headers), body: null },
 							body: read.bytes,
@@ -1070,43 +1037,6 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			send500(res, requestId, headOnly, close);
 		}
 	}
-}
-
-/**
- * Whether the request signal has aborted, covering both lazy pooled states
- * (where `state.signal` stays null until accessed) and plain states carrying
- * a materialized `AbortSignal`.
- *
- * @param {{ signalAborted?: boolean, signal?: AbortSignal | null }} state
- * @returns {boolean}
- */
-function isSignalAborted(state) {
-	return Boolean(state.signalAborted || state.signal?.aborted);
-}
-
-/**
- * Attach a lazy non-enumerable `signal` getter to a `Request` and propagate
- * it to `request.clone()` so cloned requests share the same lazy abort signal.
- *
- * @param {Request} req
- * @param {() => AbortSignal} readSignal
- */
-function attachLazySignal(req, readSignal) {
-	Object.defineProperty(req, 'signal', {
-		configurable: true,
-		enumerable: false,
-		get: readSignal
-	});
-	Object.defineProperty(req, 'clone', {
-		configurable: true,
-		enumerable: false,
-		writable: true,
-		value() {
-			const cloned = Request.prototype.clone.call(this);
-			attachLazySignal(cloned, readSignal);
-			return cloned;
-		}
-	});
 }
 
 /**
@@ -1848,12 +1778,12 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 							/** @type {Uint8Array | Promise<Uint8Array> | undefined} */
 							let compressed = shared?.[chosen];
 							if (compressed === undefined) {
-								if (body.byteLength <= SYNC_COMPRESS_MAX_SIZE) {
+								if (body.byteLength <= SYNC_COMPRESS_MAX_BYTES[chosen]) {
 									const out = chosen === 'zstd' && zstdCompressSync !== null
 										? zstdCompressSync(body, ZSTD_OPTIONS)
 										: chosen === 'br'
 											? brotliCompressSync(body, BR_SYNC_OPTIONS)
-											: gzipSync(body, GZ_SYNC_OPTIONS);
+											: gzipSync(body, GZ_OPTIONS);
 									compressed = out.byteLength < body.byteLength ? out : body;
 									if (shared) shared[chosen] = compressed;
 								} else {

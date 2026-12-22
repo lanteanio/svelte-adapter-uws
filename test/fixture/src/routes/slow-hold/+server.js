@@ -13,7 +13,8 @@
 // to a handler that does not stop. `globalThis.__slowHoldStarted` counts the
 // holds that have begun and `__slowHoldEntered` the handlers watching their
 // signal, which is when a suite may cut the client off. POST reads its whole
-// body first, then holds the same way.
+// body first, then holds the same way. With `forwarded` in the query the handler
+// watches a `new Request(request)` instead, as a route that proxies its request does.
 
 /**
  * Report the signal aborting, whenever it does - before this call included.
@@ -50,7 +51,7 @@ function holdMs(url) {
 
 export async function GET({ url, request }) {
 	const ms = holdMs(url);
-	watch(request, ms);
+	watch(url.searchParams.has('forwarded') ? new Request(request) : request, ms);
 	return hold(ms);
 }
 
