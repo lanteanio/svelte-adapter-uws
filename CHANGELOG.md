@@ -461,8 +461,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `crud()` replaces a row when a `created` event repeats its key, so a list no
-  longer holds it twice. `latest()` with starting data, and `count()`, no longer
-  apply [an event from before their first read](./docs/client.md#the-topics-last-event),
+  longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
+  and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on

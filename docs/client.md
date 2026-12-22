@@ -69,10 +69,12 @@ Like `Array.reduce` but reactive. Each new event feeds through the reducer:
 
 ### The topic's last event
 
-While anything on the page reads a whole topic, the client keeps the topic's last event and hands it to every new reader. A `.scan()` store applies it like a new event, but never the same event twice. Two of the stores below treat their starting data as newer:
+While anything on the page reads a whole topic, the client keeps the topic's last event and hands it to every new reader. A `.scan()` store applies it like a new event, but never the same event twice. The stores below that start from data of their own treat that data as newer:
 
-- `latest()` skips an event that arrived before its first read when you pass it starting data. Without any, it begins with that event.
+- `crud()`, `lookup()` and `latest()` skip an event that arrived before their first read when you pass them starting data. Without any, they begin with that event.
 - `count()` skips an `increment` or `decrement` that arrived before its first read, and takes a `set`.
+
+This includes an event that arrives while `load()` is still running. A page that must not miss one uses [replay](./plugins.md#replay-ssr-gap).
 
 ## `onDerived(topicFn, store)` - reactive topic subscription
 

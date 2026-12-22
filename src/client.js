@@ -473,14 +473,13 @@ function seededTopic(topic, outdated) {
  * of collection. The seed recreates the initial snapshot and timestamps when
  * the last reader leaves.
  * @template S
- * @param {string} topic
+ * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
  * @param {number} maxAge
  * @param {(timestamps: Map<string, number>) => S} seed
  * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
  * @param {{ keyOf: (item: any) => string | undefined, prepend?: boolean }} options
  */
-function createTimedCollection(topic, maxAge, seed, storage, options) {
-	const source = on(topic);
+function createTimedCollection(source, maxAge, seed, storage, options) {
 	const timestamps = new Map();
 	const { keyOf } = options;
 	// Lets a `created` row skip the search for its key while the key is new.
@@ -547,16 +546,17 @@ export function crud(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
 	const prepend = options.prepend || false;
 	const maxAge = options.maxAge;
+	const source = seededTopic(topic, () => initial.length > 0);
 
 	if (maxAge == null || maxAge <= 0) {
 		const opts = { keyOf: (/** @type {any} */ x) => x[key], prepend };
-		return on(topic).scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
+		return source.scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
 			applyCrudReducer(list, event, data, arrayCrudStorage, opts)
 		);
 	}
 
 	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	return createTimedCollection(topic, maxAge, (timestamps) => {
+	return createTimedCollection(source, maxAge, (timestamps) => {
 		const list = initial.filter(item => keyOf(item) !== undefined);
 		const seededAt = now();
 		for (const item of initial) {
@@ -584,6 +584,7 @@ export function crud(topic, initial = [], options = {}) {
 export function lookup(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
 	const maxAge = options.maxAge;
+	const source = seededTopic(topic, () => initial.length > 0);
 	/** @type {Record<string, any>} */
 	const initialMap = {};
 	for (const item of initial) {
@@ -593,12 +594,12 @@ export function lookup(topic, initial = [], options = {}) {
 
 	if (maxAge == null || maxAge <= 0) {
 		const opts = { keyOf: (/** @type {any} */ x) => collectionId(x, key) };
-		return on(topic).scan(initialMap, (map, { event, data }) =>
+		return source.scan(initialMap, (map, { event, data }) =>
 			applyCrudReducer(map, event, data, recordCrudStorage, opts)
 		);
 	}
 
-	return createTimedCollection(topic, maxAge, (timestamps) => {
+	return createTimedCollection(source, maxAge, (timestamps) => {
 		const map = { ...initialMap };
 		const seededAt = now();
 		for (const id in initialMap) timestamps.set(id, seededAt);

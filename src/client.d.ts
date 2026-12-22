@@ -594,7 +594,8 @@ export function onRequest(
  * on the server for zero-boilerplate real-time lists.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting data (e.g. from a load function)
+ * @param initial - Starting data (e.g. from a load function). Unless it is
+ *   empty, an event that arrived before the first read is skipped.
  * @param options - Options (default key: `'id'`). When `maxAge` is set, items
  *   whose `key` field is missing or not a string or number (including `initial`
  *   items) are skipped and emit a one-time `client.store.key.invalid` debug
@@ -636,7 +637,8 @@ export function crud<T extends Record<string, any>>(
  * Better for dashboards and fast lookups where you need `$users['abc']`.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting data (e.g. from a load function)
+ * @param initial - Starting data (e.g. from a load function). Unless it is
+ *   empty, an event that arrived before the first read is skipped.
  * @param options - Options (default key: `'id'`). Items whose `key` field is
  *   missing or not a string or number (including `initial` items) are skipped
  *   and emit a one-time `client.store.key.invalid` debug diagnostic.

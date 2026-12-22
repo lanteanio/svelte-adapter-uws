@@ -62,6 +62,21 @@ describe.runIf(hasUWS)('stores that start while the topic is already read', () =
 		expect(list.value.map(item => item.text)).toEqual(['a', 'b', 'c', 'd']);
 	});
 
+	it.each([[{}], [{ maxAge: 60000 }]])('fresh page data wins over an older event in crud() and lookup() with options %j', async options => {
+		const publish = await hold('todos');
+		await publish('updated', row(1, 'older'));
+		const list = read(client.crud('todos', [row(1, 'fresh')], options));
+		const map = read(client.lookup('todos', [row(1, 'fresh')], options));
+		expect(list.value).toEqual([row(1, 'fresh')]);
+		expect(map.value).toEqual({ 1: row(1, 'fresh') });
+		// Without starting data the event is all there is.
+		expect(read(client.lookup('todos', [], options)).value).toEqual({ 1: row(1, 'older') });
+
+		await publish('created', row(2));
+		expect(list.value).toEqual([row(1, 'fresh'), row(2)]);
+		expect(map.value).toEqual({ 1: row(1, 'fresh'), 2: row(2) });
+	});
+
 	it('a list filled by the subscribe hook holds each row once after a reconnect', async () => {
 		subscribeHook = (ws, topic, { platform }) => {
 			for (const id of [1, 2, 3]) platform.send(ws, topic, 'created', row(id));
