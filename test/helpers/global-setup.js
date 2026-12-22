@@ -33,21 +33,19 @@ function fileFilters() {
  * Which fixture variants a test file needs, read off its source.
  *
  * A suite names a variant explicitly (`variant: 'grant'`) or takes the default
- * by omitting it. Anything that never mentions the real-runtime helper needs no
- * build at all.
+ * by omitting it. A file that does neither needs no build at all.
  *
  * @param {string} source
  * @returns {string[]}
  */
 function variantsNeededBy(source) {
-	if (!source.includes('real-runtime')) return [];
 	// A suite names its variant through the helper option or by building it
 	// directly - the spawned-child suites call `buildFixtureOnce('x')` and
 	// never `startRealRuntime`, and missing them here re-creates the lock
 	// contention this file exists to remove.
 	const named = [
-		...[...source.matchAll(/variant:\s*'([a-z]+)'/g)].map((m) => m[1]),
-		...[...source.matchAll(/buildFixtureOnce\('([a-z]+)'\)/g)].map((m) => m[1])
+		...[...source.matchAll(/variant:\s*'([a-zA-Z]+)'/g)].map((m) => m[1]),
+		...[...source.matchAll(/buildFixtureOnce\('([a-zA-Z]+)'\)/g)].map((m) => m[1])
 	];
 	// `startRealRuntime()` with no variant (or only some calls naming one) and
 	// a bare `buildFixtureOnce()` both mean the default build.
