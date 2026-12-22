@@ -475,6 +475,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frames is sent again once those frames have gone out. Without a drain event
   the client could keep its queued sends indefinitely. The Vite dev server now
   also sends a window again that a full socket refused.
+- A smoothed remote entity or cursor that stops now comes to rest on its last
+  received position. It used to stay up to `extrapolateMs` of travel past it.
+- `stalled` and the `'stale'` freshness are for entities that were moving when
+  the frames stopped. An entity known only from the join, or whose server
+  [repeats its last state once](./docs/smooth-authority.md#tell-viewers-that-an-entity-has-stopped)
+  when it stops, reads `'live'`, so a room in which nobody moves is no outage.
+  States without numeric `x` and `y` are still reported after any silence.
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.

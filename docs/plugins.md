@@ -1447,7 +1447,7 @@ cursor("board:42", {
   canvas,
   smooth: {
     interpolationMs: "auto", // or a fixed ms: the render-in-the-past delay
-    extrapolateMs: 250, // dead-reckoning cap when the buffer runs dry
+    extrapolateMs: 250, // dead-reckoning cap when the buffer runs dry, then back to the newest position
     snapGapMs: 500, // sample gap snapped (a view re-entry, an idle resume), not smeared
     snapSpeedPerSec: "auto", // jump detection; a number adds a hard ceiling, 0 turns it off
   },
@@ -1556,9 +1556,9 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Why:** Reconciliation replays commands. The first-time guard prevents duplicate effects, while the command-seeded RNG makes the client replay and authority choose the same values. The client's key remains `null` until its first sync announces its identity.
 
-**Required action:** Monitor both `onOverflow(cb)` and `onStall(cb)`. Overflow means the local prediction window stopped receiving acknowledgements; stall means tracked remote entities received no authority frame for `stallMs` (default 1000) on a still-open socket.
+**Required action:** Monitor both `onOverflow(cb)` and `onStall(cb)`. Overflow means the local prediction window stopped receiving acknowledgements; stall means no authority frame arrived for `stallMs` (default 1000) on a still-open socket while a remote entity was moving. A room in which everybody is known to rest is not stalled. That needs numeric `x` and `y`: while an entity without them is in the room, any silence past `stallMs` is reported. A server that repeats unchanged positions on every tick makes them read as rest, so an outage right after such a repeat is not reported.
 
-**Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
+**Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. An entity at rest reads `'live'`, one that went quiet while it was moving reads `'stale'`. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
 
 **Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
 
@@ -1576,7 +1576,9 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** The channel applies remote updates and removes in arrival order and delivers each server event as it arrives. Ordering and single delivery belong to the transport: one connection and the adapter's worker relay keep one origin's frames in order and deliver each once, and a relay between instances must do the same before it republishes (svelte-realtime's cluster drops any broadcast at or below the owning instance's sequence watermark).
 
-**Limits:** A remove that never arrives leaves the entity in place, reported `stale` by its freshness tag, until the next resync, reconnect or overflow rebuilds the roster from the server. A per-entity expiry would remove an entity that is merely resting.
+**Mechanics:** When frames stop, a remote entity goes on at its last speed for up to `extrapolateMs`, then eases back over 150 ms and rests on its newest received position. A server that sends an entity only while it changes also goes quiet when the entity stops, and a viewer cannot tell the two apart. [Repeating its last state once](./smooth-authority.md#tell-viewers-that-an-entity-has-stopped) ends the extrapolation early and marks the entity as resting.
+
+**Limits:** A remove that never arrives leaves the entity in place, reported `live` by its freshness tag if it was resting and `stale` if it was moving, until the next resync, reconnect or overflow rebuilds the roster from the server. A per-entity expiry would remove an entity that is merely resting.
 
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
 

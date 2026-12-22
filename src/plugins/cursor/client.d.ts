@@ -174,7 +174,8 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * trailing delay. `'auto'` (default) tracks twice the measured update
 	 * interval and collapses toward a 32ms floor when updates arrive at
 	 * display rate. `extrapolateMs` caps dead-reckoning when the buffer
-	 * runs dry (default 250); `snapGapMs` is the sample gap treated as a
+	 * runs dry (default 250), after which the cursor eases back to its
+	 * newest known position; `snapGapMs` is the sample gap treated as a
 	 * discontinuity and snapped rather than smeared (default 500);
 	 * `snapSpeedPerSec` decides how a jump is told from travel (default
 	 * `'auto'`) - the case a gap threshold cannot see, because a cursor the app

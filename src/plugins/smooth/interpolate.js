@@ -11,8 +11,12 @@
  *     sample (one or two steps in the steady state).
  *   - When the buffer has run dry (consecutive missed frames), the position
  *     extrapolates along the last observed velocity, but only up to a hard
- *     cap - past it the entity rests where extrapolation left it rather than
- *     flying off on a stale heading.
+ *     cap. Past it the entity eases back over `RETURN_MS` and rests on its
+ *     newest sample: a sender that reports only changes goes quiet the same
+ *     way when the entity stops, and then that sample is where it is.
+ *   - A sample that repeats the newest position says the entity rests there.
+ *     It ends the extrapolation at once, and what was already drawn past it
+ *     is eased back.
  *   - When the straddling pair spans more than `snapGapMs`, the gap is a
  *     discontinuity (the entity left the subscriber's view, an idle pause, a
  *     resumed delivery) and the position snaps to the newer sample instead of
@@ -73,17 +77,21 @@ export const SAMPLE_SETTLED = 2;
 // Per-entity freshness, written into the sample scratch alongside x/y so the
 // render layer can tell a live position from a coasted or frozen one. The
 // magnitude is `over = renderTime - newestSampleTime`: at or behind the newest
-// sample the position is real (LIVE); past it but within the extrapolation cap
-// the position is dead-reckoned (COASTING); past the cap the entity is frozen
-// where extrapolation left it, no fresh data covering this instant (STALE). The
+// sample, or for an entity at rest there, the position is real (LIVE); past it
+// but within the extrapolation cap the position is dead-reckoned (COASTING);
+// past the cap there is no fresh data covering this instant (STALE). The
 // SAMPLE_* status drives the render loop's motion gate; freshness is orthogonal
 // telemetry about data recency and never changes what is painted.
 /** The rendered position is covered by real samples. */
 export const FRESH_LIVE = 0;
 /** The position is extrapolated past the newest sample, within the cap. */
 export const FRESH_COASTING = 1;
-/** Extrapolation is exhausted: the entity is frozen on stale data. */
+/** Extrapolation is exhausted: the entity went quiet while it was moving. */
 export const FRESH_STALE = 2;
+
+/** How long an entity takes back from where extrapolation carried it to its
+ * newest sample. The default `resumeEaseMs`. */
+const RETURN_MS = 150;
 
 /**
  * How far a sample pair must outrun its immediate neighbours before it counts
@@ -153,6 +161,10 @@ export const SampleRing = /* @__PURE__ */ (() => {
 		this.lastV2 = -1;
 		this.head = 0;
 		this.len = 0;
+		// How often the newest position was repeated since it was sampled, and
+		// the time of the last repeat: above 0 the entity is known to rest.
+		this.repeats = 0;
+		this.restT = 0;
 		// Resume-ease overlay: a decaying positional offset added on top of the
 		// sampled position so a reconnect resume slides from where the entity was
 		// last drawn to the new authoritative basis instead of popping. `offAt`
@@ -178,6 +190,32 @@ export const SampleRing = /* @__PURE__ */ (() => {
 		this.lastX = 0;
 		this.lastY = 0;
 		this.lastFresh = -1;
+		// Whether the newest sample was already there at the last render.
+		this.drawn = false;
+	}
+
+	/**
+	 * Take one position. A repeat of the newest one adds no sample, it marks the
+	 * entity as resting there. When it moves on after a single repeat - the
+	 * one a server sends for an entity that stopped - the motion plays from
+	 * the sample itself, as without the repeat. After more of them the sender
+	 * repeats positions all the time, and the motion plays from the last one.
+	 * @param {number} t @param {number} x @param {number} y
+	 * @returns {boolean} true for a repeat
+	 */
+	push(t, x, y) {
+		if (this.len > 0) {
+			const ni = (this.head + this.len - 1) % RING_CAP;
+			if (x === this.x[ni] && y === this.y[ni]) {
+				this.repeats++;
+				this.restT = t;
+				return true;
+			}
+			if (this.repeats > 1) this.append(this.restT, this.x[ni], this.y[ni]);
+			this.repeats = 0;
+		}
+		this.append(t, x, y);
+		return false;
 	}
 
 	/**
@@ -186,7 +224,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	 * backward scan's ordering invariant). Overwrites oldest-first at capacity.
 	 * @param {number} t @param {number} x @param {number} y
 	 */
-	push(t, x, y) {
+	append(t, x, y) {
 		let prev = -1;
 		if (this.len > 0) {
 			prev = (this.head + this.len - 1) % RING_CAP;
@@ -219,6 +257,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 		if (prev >= 0 && v2 >= 0 && back <= JUMP_FACTOR_SQ * v2) this.spikes &= ~(1 << prev);
 		this.lastV2 = v2;
 		this.len++;
+		this.drawn = false;
 	}
 
 	/**
@@ -256,6 +295,12 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	isJump(lo, hi, dx, dy, span, bounds) {
 		if (overSpeed(dx, dy, span, bounds.snapSpeedPerMs)) return true;
 		return bounds.autoSnap && (this.spikes & (1 << hi)) !== 0;
+	}
+
+	/** Whether the newest samples show motion: false for an entity at rest and
+	 * for one with a single known position. */
+	get moving() {
+		return this.len > 1 && this.repeats === 0;
 	}
 
 	/**
@@ -301,35 +346,35 @@ export const SampleRing = /* @__PURE__ */ (() => {
 
 		if (renderTime >= tn) {
 			// Past the newest sample: extrapolate along the last observed
-			// velocity up to the cap, then rest where extrapolation stopped.
-			let vx = 0;
-			let vy = 0;
-			if (len >= 2) {
-				const pi = (head + len - 2) % RING_CAP;
-				const span = tn - this.t[pi];
-				const dx = this.x[ni] - this.x[pi];
-				const dy = this.y[ni] - this.y[pi];
-				// A discontinuity's implied velocity is fiction in both
-				// directions: dead-reckoning along a teleport would fling the
-				// entity onward at the jump's speed for the whole extrapolation
-				// cap - the longest smear the pipeline can paint - which is the
-				// same reason a pair spanning more than the gap threshold
-				// carries no velocity either.
-				if (span > 0 && span <= snapGapMs && !this.isJump(pi, ni, dx, dy, span, bounds)) {
-					vx = dx / span;
-					vy = dy / span;
-				}
+			// velocity up to the cap, then return to the sample.
+			out.x = this.x[ni];
+			out.y = this.y[ni];
+			if (!this.moving) {
+				out.fresh = FRESH_LIVE;
+				return SAMPLE_SETTLED;
 			}
-			const over = renderTime - tn;
-			const dt = over > extrapolateMs ? extrapolateMs : over;
-			out.x = this.x[ni] + vx * dt;
-			out.y = this.y[ni] + vy * dt;
 			// Freshness is the extrapolation magnitude: exactly at the newest
 			// sample is LIVE, dead-reckoning within the cap is COASTING, past
-			// the cap (resting on stale data) is STALE.
+			// the cap is STALE.
+			const over = renderTime - tn;
 			out.fresh = over > extrapolateMs ? FRESH_STALE : over > 0 ? FRESH_COASTING : FRESH_LIVE;
-			const moving = (vx !== 0 || vy !== 0) && over < extrapolateMs;
-			return moving ? SAMPLE_ACTIVE : SAMPLE_SETTLED;
+			const back = over - extrapolateMs;
+			const dt = back < 0 ? over : extrapolateMs * (1 - back / RETURN_MS);
+			if (back >= 0 && dt <= 0) return SAMPLE_SETTLED;
+			const pi = (head + len - 2) % RING_CAP;
+			const span = tn - this.t[pi];
+			const dx = out.x - this.x[pi];
+			const dy = out.y - this.y[pi];
+			// A discontinuity's implied velocity is fiction in both
+			// directions: dead-reckoning along a teleport would fling the
+			// entity onward at the jump's speed for the whole extrapolation
+			// cap - the longest smear the pipeline can paint - which is the
+			// same reason a pair spanning more than the gap threshold
+			// carries no velocity either.
+			if (!(span > 0) || span > snapGapMs || this.isJump(pi, ni, dx, dy, span, bounds)) return SAMPLE_SETTLED;
+			out.x += (dx / span) * dt;
+			out.y += (dy / span) * dt;
+			return SAMPLE_ACTIVE;
 		}
 
 		const oi = head;
@@ -382,6 +427,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	const warm = new SampleRing();
 	warm.spikes = 1 << 30;
 	warm.lastV2 = 0.5;
+	warm.restT = 0.5;
 	warm.offX = 0.5;
 	warm.offY = 0.5;
 	warm.offAt = 0.5;
@@ -433,6 +479,7 @@ export function createSmoother(options) {
 	// axis never jumps when the measured interval shifts.
 	let appliedDelay = -1;
 	let lastFrameMono = -1;
+	let lastRenderTime = 0;
 	let motion = false;
 
 	function targetDelay() {
@@ -475,7 +522,15 @@ export function createSmoother(options) {
 			ring = new SampleRing();
 			rings.set(key, ring);
 		}
-		ring.push(t, x, y);
+		if (ring.push(t, x, y) && ring.drawn && ring.lastFresh > FRESH_LIVE && (ring.lastX !== x || ring.lastY !== y)) {
+			// Extrapolated past the place it rests at: ease back from there. With
+			// a sample that came after the last render the ring decides instead,
+			// so a placement still snaps.
+			ring.offX = ring.lastX - x;
+			ring.offY = ring.lastY - y;
+			ring.offAt = lastRenderTime;
+			ring.offMs = RETURN_MS;
+		}
 	}
 
 	return {
@@ -537,7 +592,8 @@ export function createSmoother(options) {
 			lastFrameMono = monoNow;
 			motion = false;
 			const est = clock.estServerNow(monoNow);
-			return (est === null ? monoNow : est) - appliedDelay;
+			lastRenderTime = (est === null ? monoNow : est) - appliedDelay;
+			return lastRenderTime;
 		},
 
 		/**
@@ -596,6 +652,7 @@ export function createSmoother(options) {
 			ring.lastX = out.x;
 			ring.lastY = out.y;
 			ring.lastFresh = out.fresh;
+			ring.drawn = true;
 			if (s === SAMPLE_ACTIVE) motion = true;
 			return s;
 		},
@@ -662,6 +719,19 @@ export function createSmoother(options) {
 		 */
 		get motionPending() {
 			return motion;
+		},
+
+		/**
+		 * Whether every one of `keys` is known to rest. An entity without a
+		 * position never is: nothing tells whether its state still changes.
+		 * @param {Iterable<string>} keys
+		 */
+		allResting(keys) {
+			for (const key of keys) {
+				const ring = rings.get(key);
+				if (ring === undefined || ring.moving) return false;
+			}
+			return true;
 		},
 
 		/** Number of entities currently holding history. */

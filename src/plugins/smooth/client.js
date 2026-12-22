@@ -116,8 +116,9 @@ export { createSharedRandom } from './random.js';
 // Per-entity freshness tag on each remote frame state: a Symbol key, so it never
 // collides with an app field, is invisible to JSON/`for...in`, and survives an
 // object spread. Read `state[SMOOTH_FRESHNESS]` to tell a live remote position
-// (`'live'`) from a dead-reckoned one (`'coasting'`) or a frozen one (`'stale'`,
-// the render-visible half of a frame stall). `Symbol.for` so a duplicated module
+// (`'live'`, also for an entity at rest) from a dead-reckoned one (`'coasting'`)
+// or one that went quiet while it was moving (`'stale'`, the render-visible half
+// of a frame stall). `Symbol.for` so a duplicated module
 // instance (a bundler resolving the dep twice) still agrees on the one key.
 export const SMOOTH_FRESHNESS = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.smooth.freshness');
 // Indexed by the numeric FRESH_* the smoother writes into the sample scratch.
@@ -425,8 +426,8 @@ export function createSmoothChannel(options) {
 
 	// Frame-arrival stall: a remote blackout (frames stopped while the socket
 	// stayed up) is invisible today until the entities silently coast to rest.
-	// Past `stallMs` with no inbound authority frame - while remote entities are
-	// tracked - the channel reports `stalled`, the health signal for that gap.
+	// Past `stallMs` with no inbound authority frame - when a remote entity was
+	// still moving - the channel reports `stalled`, the health signal for that gap.
 	const stallMs = options.stallMs === undefined ? 1000 : options.stallMs;
 	// Resume ease: how long the remote entities take to slide from where they
 	// were last drawn to the new basis after a short-gap reconnect / resync.
@@ -511,8 +512,10 @@ export function createSmoothChannel(options) {
 	// Frame-arrival stall: the monotonic time of the last inbound authority
 	// position frame (update/remove/catalog), -1 before the first. The loop
 	// compares against it to raise `stalled` when the remote world goes quiet
-	// while entities are still tracked.
+	// while an entity is still moving, judged once per quiet spell.
 	let lastFrameAt = -1;
+	let judgedFrameAt = -1;
+	let quietMidMotion = false;
 	let stalled = false;
 	// The previous connection status, so an 'open' that followed 'suspended' (the
 	// socket survived a background pause) takes the light resume path instead of a
@@ -971,13 +974,20 @@ export function createSmoothChannel(options) {
 		try {
 			flush(mono);
 			if (destroyed) return false;
-			// Frame-arrival stall: while remote entities are tracked, a gap past
-			// stallMs since the last inbound authority frame means the remote world
-			// went quiet on a still-open socket (a blackout prediction overflow never
-			// sees, because that watches the LOCAL command window). Report the
-			// transition; the per-entity `SMOOTH_FRESHNESS` tag shows which entities.
+			// Frame-arrival stall: a gap past stallMs since the last inbound
+			// authority frame, with a remote entity still moving at that frame,
+			// means the remote world went quiet on a still-open socket (a blackout
+			// prediction overflow never sees, because that watches the LOCAL command
+			// window). Report the transition; the per-entity `SMOOTH_FRESHNESS` tag
+			// shows which entities. With everybody at rest there is nothing to send.
+			// States without a position cannot be known to rest, so they count.
 			if (lastFrameAt >= 0) {
-				const nextStalled = merged.size > 0 && mono - lastFrameAt > stallMs;
+				const quiet = mono - lastFrameAt > stallMs;
+				if (quiet && judgedFrameAt !== lastFrameAt) {
+					judgedFrameAt = lastFrameAt;
+					quietMidMotion = !smoother.allResting(merged.keys());
+				}
+				const nextStalled = quiet && quietMidMotion;
 				if (nextStalled !== stalled) {
 					stalled = nextStalled;
 					if (stallCb) stallCb(nextStalled);
@@ -1256,7 +1266,7 @@ export function createSmoothChannel(options) {
 
 		/**
 		 * Observe frame-arrival stall transitions: `true` when the remote world
-		 * has gone quiet for longer than `stallMs` while entities are tracked (a
+		 * has gone quiet for longer than `stallMs` while an entity was moving (a
 		 * blackout on a still-open socket, which prediction overflow never sees -
 		 * that watches the local command window), `false` when frames resume. The
 		 * app health surface's second input, alongside `onOverflow`. One consumer
@@ -1330,7 +1340,7 @@ export function createSmoothChannel(options) {
 		},
 
 		/** True while the remote world is stalled: no inbound authority frame for
-		 * longer than `stallMs` while remote entities are tracked. Clears when
+		 * longer than `stallMs` while a remote entity was moving. Clears when
 		 * frames resume; also delivered as transitions through `onStall`. */
 		get stalled() {
 			return stalled;

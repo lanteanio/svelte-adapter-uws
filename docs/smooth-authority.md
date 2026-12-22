@@ -116,6 +116,17 @@ runTick();
 `canEncodeSmooth(event, data)`, reports the events it declines, so a declined
 publish without `excludeWs` goes out as one native JSON publish.
 
+## Tell viewers that an entity has stopped
+
+`drain()` reports an entity only while it changes. Publish its last state
+once more, unchanged and with the same exclusions, when it has come to rest:
+viewers then hold it there and stop treating the silence as missing frames.
+Wait for at least two publications without a change, and for longer than the
+pause between its last two changes. An entity whose commands arrive less
+often than the ticks also has unchanged ticks while it moves. Without the
+repeat, viewers go past the stop by up to `extrapolateMs` before they return
+to it, and report the room as stalled after `stallMs`.
+
 ## Handle callback failures
 
 **Mechanics:** After an `apply` or `onMissing` failure, `drain()` finishes the other

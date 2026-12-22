@@ -181,15 +181,14 @@ describe('interpolated rendering', () => {
 		const serverBase = 1_000_000;
 		const wire = openSmoothed(ctrl, sock(), serverBase);
 
-		// Three stamped frames: a 100px move over 100ms, then stationary.
+		// A 100px move over 100ms that stops there: a server sends nothing more.
 		wire.sendStamped(0, 0, serverBase);
 		wire.sendStamped(100, 0, serverBase + 100);
-		wire.sendStamped(100, 0, serverBase + 200);
 
-		// Drive ~30 frames with NO further wire data. The motion gate must
+		// Drive ~45 frames with NO further wire data. The motion gate must
 		// keep painting while buffered motion plays out.
 		const xs = [];
-		for (let i = 0; i < 30; i++) {
+		for (let i = 0; i < 45; i++) {
 			sleepFrames(1);
 			const a = arcs(canvas);
 			if (a.length > xs.length) xs.push(a[a.length - 1][1]);

@@ -334,16 +334,18 @@ describe('interpolation, freshness, empty rings, non-positional states, stall, o
 			expect(seen[1].x).toBeCloseTo(150, 5);
 			expect(seen[1].freshness).toBe('coasting');
 
-			// renderTime = 50280 - 50 = 50230 (130ms past newest, beyond extrapolateMs=100) -> stale at x = 200
+			// renderTime = 50280 - 50 = 50230 (130ms past newest, beyond extrapolateMs=100) -> stale, on its
+			// way back from x = 200
 			ch.sample(record, 10280);
-			expect(seen[2].x).toBeCloseTo(200, 5);
+			expect(seen[2].x).toBeCloseTo(180, 5);
 			expect(seen[2].freshness).toBe('stale');
 
-			// Once settled on stale, the following sample reports changed: false.
-			const settled = ch.sample(record, 10300);
+			// Back on its newest sample 150ms past the cap, the following sample reports changed: false.
+			ch.sample(record, 10400);
+			const settled = ch.sample(record, 10416);
 			expect(settled.changed).toBe(false);
-			expect(seen[3].x).toBeCloseTo(200, 5);
-			expect(seen[3].freshness).toBe('stale');
+			expect(seen[4].x).toBe(100);
+			expect(seen[4].freshness).toBe('stale');
 		} finally {
 			ch.destroy();
 		}
@@ -429,6 +431,7 @@ describe('interpolation, freshness, empty rings, non-positional states, stall, o
 			ch.onOverflow((o) => overflows.push(o));
 
 			// Initial sample settles the post-sync dirty flag.
+			MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 			ch.sample(() => {}, fakeMono);
 			ch.sample(() => {}, fakeMono + 16);
 			expect(ch.stalled).toBe(false);
@@ -582,8 +585,8 @@ describe('dirty-gated rendering with forEachRemote', () => {
 			const paintedXs = [];
 			let skippedFrames = 0;
 
-			// Step display frames every 16ms from t=10080 to t=10320 using dirty-gated pattern.
-			for (let mono = 10080; mono <= 10320; mono += 16) {
+			// Step display frames every 16ms from t=10080 to t=10400 using dirty-gated pattern.
+			for (let mono = 10080; mono <= 10400; mono += 16) {
 				const frame = ch.sample(mono);
 				if (!frame.changed) {
 					skippedFrames++;
@@ -838,6 +841,7 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		ch1.onOverflow((o) => overflows1.push(o));
 
 		// Drive into stalled state first.
+		MockWebSocket._last.emit({ topic: wire(t1), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 		fakeMono += 80;
 		ch1.sample(fakeMono);
 		expect(ch1.stalled).toBe(true);
@@ -891,6 +895,7 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		});
 		const visitor2 = vi.fn();
 
+		MockWebSocket._last.emit({ topic: wire(t2), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 		fakeMono += 200; // crosses both stallMs and windowMaxAgeMs
 		const view2 = ch2.sample(visitor2, fakeMono);
 		expect(view2.local.state).toBeNull();

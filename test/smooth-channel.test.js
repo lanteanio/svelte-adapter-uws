@@ -432,7 +432,11 @@ describe('frame-arrival stall', () => {
 		const stalls = [];
 		ch.onStall((s) => stalls.push(s));
 		ch.onFrame(() => {});
-		// No inbound frame for well over stallMs: the world stalls.
+		// Nobody has moved yet, so there is nothing to miss.
+		await flush(120);
+		expect(stalls).toEqual([]);
+		// No inbound frame for well over stallMs in the middle of a move.
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 5.5, y: 5 } } });
 		await flush(120);
 		expect(stalls[0]).toBe(true);
 		expect(ch.stalled).toBe(true);
@@ -443,6 +447,16 @@ describe('frame-arrival stall', () => {
 		await flush(15);
 		expect(ch.stalled).toBe(false);
 		expect(stalls).toContain(false);
+		ch.destroy();
+	});
+
+	it('reports the silence of states without a position', async () => {
+		const t = makeTransport({ states: [{ key: 'other', state: { score: 0 } }] });
+		const ch = makeChannel(t, { stallMs: 50 });
+		await flush();
+		ch.onFrame(() => {});
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { score: 1 } } });
+		await vi.waitFor(() => expect(ch.stalled).toBe(true));
 		ch.destroy();
 	});
 
@@ -498,7 +512,7 @@ describe('interpolation playback between wire frames', () => {
 
 	it('the loop goes quiet again once every ring settles', async () => {
 		const t = makeTransport();
-		const ch = makeChannel(t);
+		const ch = makeChannel(t, { extrapolateMs: 50 });
 		await flush();
 		const xs = [];
 		ch.onFrame((_local, r) => { xs.push(r.get('other')?.x); });
@@ -514,6 +528,7 @@ describe('interpolation playback between wire frames', () => {
 		ch.destroy();
 		// The motion flag bridges playback; it must not pin the loop awake.
 		expect(xs.length).toBe(settled);
+		expect(xs.at(-1)).toBe(100);
 	});
 });
 

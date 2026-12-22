@@ -132,18 +132,46 @@ describe('SampleRing', () => {
 		expect(out.y).toBe(9);
 	});
 
-	it('extrapolates on the last velocity, then rests at the capped tip', () => {
+	it('extrapolates on the last velocity up to the cap, then eases back to the newest sample', () => {
 		const r = new SampleRing();
 		r.push(0, 0, 0);
 		r.push(100, 100, 0); // 1px/ms
 		expect(r.sampleInto(150, out, RING)).toBe(SAMPLE_ACTIVE);
 		expect(out.x).toBeCloseTo(150);
-		// At the cap the motion stops and the status settles...
-		expect(r.sampleInto(350, out, RING)).toBe(SAMPLE_SETTLED);
-		expect(out.x).toBeCloseTo(350);
-		// ...and well past it the position never advances further.
-		expect(r.sampleInto(5000, out, RING)).toBe(SAMPLE_SETTLED);
-		expect(out.x).toBeCloseTo(350);
+		let before = 350;
+		for (let t = 350; t < 500; t += 10) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_ACTIVE);
+			expect(before - out.x).toBeGreaterThanOrEqual(0);
+			expect(before - out.x).toBeLessThan(17); // 250px over 150ms, no jump
+			before = out.x;
+		}
+		for (const t of [500, 5000]) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_SETTLED);
+			expect(out).toEqual({ x: 100, y: 0, fresh: FRESH_STALE });
+		}
+	});
+
+	it('neither extrapolates nor reads stale once a repeat says the entity rests', () => {
+		const r = new SampleRing();
+		r.push(0, 0, 0);
+		r.push(100, 100, 0);
+		r.push(200, 100, 0);
+		for (const t of [101, 150, 201, 5000]) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_SETTLED);
+			expect(out).toEqual({ x: 100, y: 0, fresh: FRESH_LIVE });
+		}
+	});
+
+	it('plays the motion after one repeat as if it had not come, after several from the last one', () => {
+		const xs = (samples) => {
+			const r = new SampleRing();
+			for (const [t, x] of samples) r.push(t, x, 0);
+			return [150, 200, 250, 300, 350].map((t) => { r.sampleInto(t, out, RING); return Math.round(out.x); });
+		};
+		const plain = xs([[0, 0], [100, 100], [300, 200], [400, 300]]);
+		expect(plain).toEqual([125, 150, 175, 200, 250]);
+		expect(xs([[0, 0], [100, 100], [200, 100], [300, 200], [400, 300]])).toEqual(plain);
+		expect(xs([[0, 0], [100, 100], [150, 100], [200, 100], [300, 200], [400, 300]])).toEqual([100, 100, 150, 200, 250]);
 	});
 
 	it('a single sample holds its position and settles immediately', () => {
@@ -443,6 +471,41 @@ describe('createSmoother', () => {
 		rt = s.beginFrame(100_000);
 		s.sampleInto('a', rt, out);
 		expect(s.motionPending).toBe(false);
+	});
+
+	it('eases back what was drawn past the place where an entity turns out to rest', () => {
+		const s = createSmoother({ delayMs: 0, extrapolateMs: 250, snapGapMs: 500 });
+		const at = (x, t) => s.ingest({ event: 'update', data: { key: 'a', data: { x, y: 0 } }, t }, t);
+		const draw = (t) => { s.sampleInto('a', s.beginFrame(t), out); return out.x; };
+		at(0, 1000);
+		at(50, 1050);
+		expect(s.allResting(['a'])).toBe(false);
+		expect(draw(1100)).toBeCloseTo(100);
+		at(50, 1100);
+		expect(s.allResting(['a'])).toBe(true);
+		expect(s.allResting(['a', 'without a position'])).toBe(false);
+		expect(draw(1100)).toBeCloseTo(100);
+		expect(draw(1175)).toBeCloseTo(75);
+		expect(out.fresh).toBe(FRESH_LIVE);
+		expect(s.motionPending).toBe(true);
+		expect(draw(1250)).toBe(50);
+		draw(1266);
+		expect(s.motionPending).toBe(false);
+	});
+
+	it.each([
+		['snaps to a placement', 0, 5000, 5000],
+		['goes on along a straight line', 50, 150, 130]
+	])('%s when its repeat arrives before the next frame', (_name, delayMs, x, drawn) => {
+		const s = createSmoother({ delayMs, extrapolateMs: 250, snapGapMs: 500 });
+		const at = (x, t) => s.ingest({ event: 'update', data: { key: 'a', data: { x, y: 0 } }, t }, t);
+		const draw = (t) => { s.sampleInto('a', s.beginFrame(t), out); return out.x; };
+		for (let k = 0; k <= 5; k++) at(k * 10, 1000 + k * 10);
+		// Drawn 30 past the newest sample, then both frames at once.
+		expect(draw(1080 + delayMs)).toBeCloseTo(80);
+		at(x, 1150);
+		at(x, 1160);
+		expect(draw(1180)).toBeCloseTo(drawn);
 	});
 
 	it('the auto delay tracks the measured stamp interval within bounds', () => {

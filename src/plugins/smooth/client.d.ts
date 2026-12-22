@@ -4,10 +4,10 @@ export { createSharedRandom, type SharedRandom } from './random.js';
 
 /**
  * Per-entity freshness the smoother tags onto each remote frame state (see
- * {@link SMOOTH_FRESHNESS}): `'live'` (position covered by real samples),
- * `'coasting'` (extrapolated past the newest sample, within the cap), `'stale'`
- * (extrapolation exhausted - the entity is frozen on stale data, the per-entity
- * half of a frame stall).
+ * {@link SMOOTH_FRESHNESS}): `'live'` (position covered by real samples, or
+ * the entity rests there), `'coasting'` (extrapolated past the newest sample,
+ * within the cap), `'stale'` (extrapolation exhausted - the entity went quiet
+ * while it was moving, the per-entity half of a frame stall).
  */
 export type SmoothFreshness = 'live' | 'coasting' | 'stale';
 
@@ -156,7 +156,8 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	/** How far in the past remote entities render; `'auto'` (default) tracks
 	 * twice the measured update interval. */
 	interpolationMs?: 'auto' | number;
-	/** Hard cap on dead-reckoning when the remote buffer runs dry (default 250). */
+	/** Hard cap on dead-reckoning when the remote buffer runs dry (default 250).
+	 * Past it the entity eases back to its newest known position. */
 	extrapolateMs?: number;
 	/** Remote sample gap treated as a discontinuity and snapped (default 500). */
 	snapGapMs?: number;
@@ -196,8 +197,9 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	snapSpeedPerSec?: 'auto' | number;
 	/**
 	 * How long the remote world may go without an inbound authority frame - while
-	 * entities are tracked - before the channel reports `stalled` (a blackout on a
-	 * still-open socket, which prediction overflow does not observe). Default 1000.
+	 * an entity was moving - before the channel reports `stalled` (a blackout on a
+	 * still-open socket, which prediction overflow does not observe). An entity
+	 * whose state has no numeric `x` and `y` always counts as moving. Default 1000.
 	 */
 	stallMs?: number;
 	/**
@@ -326,7 +328,7 @@ export interface SmoothChannel<State = any, Command = any> {
 	onOverflow(cb: (overflowed: boolean) => void): void;
 	/**
 	 * Observe frame-arrival stall transitions: `true` when the remote world has
-	 * gone quiet for longer than `stallMs` while entities are tracked (a blackout
+	 * gone quiet for longer than `stallMs` while an entity was moving (a blackout
 	 * on a still-open socket, which `onOverflow` never sees - that watches the
 	 * local command window), `false` when frames resume. One consumer per channel.
 	 */
@@ -354,7 +356,7 @@ export interface SmoothChannel<State = any, Command = any> {
 	/** True while prediction is killed pending recovery. */
 	readonly overflowed: boolean;
 	/** True while the remote world is stalled: no inbound authority frame for
-	 * longer than `stallMs` while remote entities are tracked. Clears when frames
+	 * longer than `stallMs` while a remote entity was moving. Clears when frames
 	 * resume; also delivered as transitions through `onStall`. */
 	readonly stalled: boolean;
 	/** The applied interpolation delay (ms) - diagnostics. */
