@@ -319,6 +319,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
   stream when that saves bytes. An incomplete group still rolls back.
+- Smooth encodes updates and groups faster again: the fields of a state are
+  listed by the engine instead of being collected one by one.
 - The Smooth client reads a group once when an entity enters, leaves, returns
   or sends a plain position; it used to start over with a slower decoder.
   This adds about 170 Brotli bytes to the Smooth client.
