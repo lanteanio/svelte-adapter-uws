@@ -530,6 +530,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `shared: true` codec registered for the prefix of another one no longer
+  sends its frames to clients that asked for the earlier capability. A topic
+  with readers stays with their codec, and other capabilities get JSON there.
 - On SvelteKit 2, a WebSocket handler that is deleted and created again under
   `vite dev` no longer comes back with its old code when HMR is off or a plugin
   has a slow `hotUpdate` hook.
