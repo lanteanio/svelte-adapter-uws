@@ -57,10 +57,11 @@ export const APP_STATUS = 299;
  *   tls?: { key: string, cert: string },
  *   adapter?: Record<string, unknown>,
  *   host?: string,
+ *   logger?: import('vite').Logger,
  *   app?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void
  * }} [options]
  */
-export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter, host = '127.0.0.1', app } = {}) {
+export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter, host = '127.0.0.1', logger, app } = {}) {
 	// An empty root keeps Vite's static and public-dir middlewares from serving
 	// anything in this repository at the paths the suites probe.
 	const root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));
@@ -82,6 +83,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHa
 			configFile: false,
 			root,
 			logLevel: 'silent',
+			customLogger: logger,
 			clearScreen: false,
 			appType: 'custom',
 			environments: { ssr: { resolve: { builtins: nodeBuiltins } } },

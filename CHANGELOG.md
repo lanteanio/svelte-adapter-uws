@@ -509,6 +509,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Vite dev server reads `websocket.authorizeWireSubscribe` from the adapter
+  options. An app that set it only there developed without the subscription
+  check its build enforces, and was told to set the option it had set. A
+  different value on `uws()` still wins in development and prints a warning.
 - The one-time warning about clients that all share the address of a proxy also
   appears when `upgradeAdmission.maxConnectionsPerIp` refuses such a client.
 - `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process

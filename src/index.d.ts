@@ -1817,9 +1817,7 @@ export interface WebSocketOptions {
 	 * gated subscribe path and is not covered by this.) A framework whose subscriptions
 	 * are all server-initiated (svelte-realtime) arms this automatically via
 	 * `platform.authorizeWireSubscribe()`; direct adapter apps set it here.
-	 * The Vite dev server has a separate, flat option bag: repeat this as
-	 * `uws({ authorizeWireSubscribe: true })` in `vite.config.js`. Security flags
-	 * are not copied from `adapter()` into the already-created dev plugin.
+	 * The Vite dev server reads it from here unless `uws()` sets its own.
 	 *
 	 * By default an `upgrade` hook without an application `subscribe` or
 	 * `subscribeBatch` hook requires server grants. Plugin side effects do

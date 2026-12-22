@@ -651,7 +651,9 @@ export default function uws(options = {}) {
 	// leaves dev wide open while the developer's own manual testing shows the
 	// app working, so the misconfiguration is discovered in production or not
 	// at all.
-	const wirePolicy = options.authorizeWireSubscribe;
+	// Without a choice of its own the dev server takes the adapter's, once it
+	// has read the config.
+	let wirePolicy = options.authorizeWireSubscribe;
 	assertWireSubscribeAuthorization({ authorizeWireSubscribe: wirePolicy }, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');
 	assertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',
 		'This flag switches off the development Origin and Host checks.');
@@ -922,8 +924,13 @@ export default function uws(options = {}) {
 	// Mirror production wire-subscribe authorization (see handler.js). `let` so
 	// `platform.authorizeWireSubscribe()` can arm it at runtime the way the
 	// framework does; seeded from the config option for the static path.
-	let SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
-	let SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
+	let SUBSCRIBE_AUTHZ_V = false;
+	let SUBSCRIBE_AUTHZ_STRICT_V = false;
+	const resetWirePolicy = () => {
+		SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
+		SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
+	};
+	resetWirePolicy();
 	// A plugin's side-effect hook does not count as the app taking over the topic
 	// decision, and subscribeBatch takes precedence over subscribe whenever
 	// present, matching production. See WS_HOOK_SIDE_EFFECT_ONLY.
@@ -2733,8 +2740,7 @@ export default function uws(options = {}) {
 		detachPluginMetricMirror(platformEpoch.metrics, platformEpoch.mirror);
 		epoch.handlers = retiredHandlers;
 		deliveryAuthorization.reset();
-		SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';
-		SUBSCRIBE_AUTHZ_STRICT_V = wirePolicy === 'strict';
+		resetWirePolicy();
 		platformEpoch = epoch;
 		platform = epoch.platform;
 		if (globalThis.__uws_dev_platform === previous) globalThis.__uws_dev_platform = platform;
@@ -3735,7 +3741,7 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
-	 * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, envPrefix: string, bodyLimits: Array<any>, from: string | null, configName: string | null }>}
+	 * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, authorizeWireSubscribe?: boolean | 'strict', envPrefix: string, bodyLimits: Array<any>, from: string | null, configName: string | null }>}
 	 */
 	async function adapterHandlerOption(root, resolved) {
 		const ownsConfiguration = adapter => adapter?.name === 'adapter-uws' ||
@@ -3752,6 +3758,7 @@ export default function uws(options = {}) {
 				metrics: typeof metrics === 'string' && metrics ? metrics : null,
 				path: adapter.websocketPath ?? null,
 				authPath: adapter.websocketAuthPath ?? null,
+				authorizeWireSubscribe: adapter.websocketAuthorizeWireSubscribe,
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 				bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 				from: 'websocket.handler in SvelteKit config',
@@ -3779,6 +3786,7 @@ export default function uws(options = {}) {
 					metrics: typeof metrics === 'string' && metrics ? metrics : null,
 					path: adapter.websocketPath ?? null,
 					authPath: adapter.websocketAuthPath ?? null,
+					authorizeWireSubscribe: adapter.websocketAuthorizeWireSubscribe,
 					envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 					bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 					from: `websocket.handler in ${name}`,
@@ -4832,6 +4840,17 @@ export default function uws(options = {}) {
 			const root = state.discoveryRoot = discoveryRootFor(server.config.root);
 			const adapterOption = await adapterHandlerOption(root, server.config);
 			useAdapterPaths(adapterOption);
+			const ownPolicy = options.authorizeWireSubscribe;
+			const builtPolicy = adapterOption.authorizeWireSubscribe;
+			wirePolicy = ownPolicy ?? builtPolicy;
+			resetWirePolicy();
+			if (builtPolicy !== undefined && wirePolicy !== builtPolicy) {
+				server.config.logger.warn(
+					`[svelte-adapter-uws] uws({ authorizeWireSubscribe: ${JSON.stringify(ownPolicy)} }) replaces the adapter's ` +
+					`websocket.authorizeWireSubscribe: ${JSON.stringify(builtPolicy)} on the dev server only. ` +
+					'Remove the plugin option to develop with the policy the build enforces.'
+				);
+			}
 
 			// Vite installs CORS before configureServer. Insert a refusal-only
 			// guard ahead of it through Connect's stack to require origin-form

@@ -124,11 +124,13 @@ disable the automatic mount, set `websocket.adminPath` to `false`.
 ### Vite plugin options
 
 Pass these options directly to `uws()` in `vite.config.ts`. The plugin reads
-the handler and both endpoint paths from the adapter. If you also name one
-on the plugin, the two settings must agree. Keep custom paths on the adapter
-so the production server uses them too.
+the handler, both endpoint paths and `authorizeWireSubscribe` from the adapter.
+If you also name a handler or path on the plugin, the two settings must agree.
+Keep custom paths on the adapter so the production server uses them too. A
+different `authorizeWireSubscribe` on the plugin applies to development only
+and prints a warning.
 
-For matching policies in development, repeat each relevant setting at the
+For matching policies in development, repeat each other relevant setting at the
 top level of `uws({ ... })`. For example, `adapter({ websocket: {
 messageAdmission: limits } })` and `uws({ messageAdmission: limits })`
 can share the same `limits` object. The last three options apply only to dev.
@@ -142,7 +144,7 @@ can share the same `limits` object. The last three options apply only to dev.
 | `authPathRequireOrigin` | Repeat on the plugin | `websocket.authPathRequireOrigin` | Check the preflight request's origin or equivalent headers. Defaults to `true`. |
 | `allowSystemTopicSubscribe` | Repeat on the plugin | `websocket.allowSystemTopicSubscribe` | Permit client subscriptions to reserved `__` topics. Defaults to `false`. |
 | `allowNonAsciiTopics` | Repeat on the plugin | `websocket.allowNonAsciiTopics` | Allow non-ASCII topic names from clients. Defaults to `false`. |
-| `authorizeWireSubscribe` | Repeat on the plugin | `websocket.authorizeWireSubscribe` | With `upgrade` and no application subscription hook, grants are required by default. Choose `false`, `true` or `'strict'` for [client subscription authorization](./hooks.md#wire-subscribe-authorization). |
+| `authorizeWireSubscribe` | Read from the adapter config | `websocket.authorizeWireSubscribe` | With `upgrade` and no application subscription hook, grants are required by default. Choose `false`, `true` or `'strict'` for [client subscription authorization](./hooks.md#wire-subscribe-authorization). |
 | `maxPayloadLength` | Repeat on the plugin | `websocket.maxPayloadLength` | Maximum inbound message size in bytes, default `1048576`. |
 | `messageAdmission` | Repeat on the plugin | `websocket.messageAdmission` | [Limit application messages](#layered-admission-upgrade-path--message-path) on established connections. Off by default. |
 | `egress` | Repeat on the plugin | `websocket.egress` | Set per-topic or per-tenant publish limits. Off by default. |
@@ -791,7 +793,7 @@ Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe
 - **`websocket.compressCredentialedResponses`** (default `false`) - requests carrying `Cookie` or `Authorization` skip dynamic brotli/gzip compression to defend against the [BREACH](https://en.wikipedia.org/wiki/BREACH) attack (compressed length leaks attacker-influenced reflected input alongside a secret). Set `true` only after auditing the page surface for BREACH defenses (random per-response masking, prefix randomization, no secrets reflected with attacker input). Build-time precompressed static files are unaffected.
 - **`websocket.unsafeSameOriginWithoutHostPin`** (default `false`) - when `allowedOrigins: 'same-origin'` is paired with no fronting trust (no `ORIGIN` env, no `HOST_HEADER` env, no native TLS, no `upgrade()` hook), the runtime throws at startup because the same-origin check then compares two attacker-controlled headers (Origin vs Host). Set `true` to restore the previous warn-only behavior. Pin the deployment shape first (`ORIGIN`, `HOST_HEADER`, native TLS, or an `upgrade()` hook).
 
-`websocket.allowSystemTopicSubscribe` (default `false`) and `websocket.allowNonAsciiTopics` (default `false`) are documented in [Topic validation](./hooks.md#topic-validation); `websocket.authorizeWireSubscribe` is documented in [Wire-subscribe authorization](./hooks.md#wire-subscribe-authorization). The Vite plugin mirrors all of these flags, but its options are a separate flat bag: repeat the production posture in `vite.config.js` (for example, `uws({ authorizeWireSubscribe: true })`). Flags are not copied from `adapter()` into the dev plugin. `devSkipOriginCheck` (default `false`) on the plugin disables the dev-mode `allowedOrigins` enforcement for local-only scenarios.
+`websocket.allowSystemTopicSubscribe` (default `false`) and `websocket.allowNonAsciiTopics` (default `false`) are documented in [Topic validation](./hooks.md#topic-validation); `websocket.authorizeWireSubscribe` is documented in [Wire-subscribe authorization](./hooks.md#wire-subscribe-authorization). The Vite plugin mirrors all of these flags. It reads `authorizeWireSubscribe` from the adapter; repeat the other two in `vite.config.js` (for example, `uws({ allowNonAsciiTopics: true })`). `devSkipOriginCheck` (default `false`) on the plugin disables the dev-mode `allowedOrigins` enforcement for local-only scenarios.
 
 `allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`, `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin`, and `adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the default). Convert environment variable strings to booleans before passing them.
 

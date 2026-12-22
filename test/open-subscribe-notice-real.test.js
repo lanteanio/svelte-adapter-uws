@@ -7,6 +7,7 @@ import { markSideEffectHooks, registerPrefixSubscribeGate } from '../src/subscri
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, freePort, hasUWS } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import adapter from '../src/index.js';
 import { variantOut } from './fixture/variants.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -132,7 +133,13 @@ for (const surface of ['test server', 'vite dev']) {
 			events.length = refusals.length = 0;
 			setOperationalEventSink((record) => { (record.event === EVENT ? events : record.event === REFUSED ? refusals : []).push(record); });
 			if (surface === 'vite dev') {
-				const server = await bootViteDev({ handler, pluginOptions: { allowedOrigins: '*', ...options } });
+				const { onAdapter, warn, ...pluginOptions } = options;
+				const server = await bootViteDev({
+					handler,
+					pluginOptions: { allowedOrigins: '*', ...pluginOptions },
+					adapter: onAdapter === undefined ? undefined : adapter({ websocket: { authorizeWireSubscribe: onAdapter } }),
+					logger: warn && { info() {}, warn, warnOnce() {}, error() {}, clearScreen() {}, hasErrorLogged: () => false, hasWarned: false }
+				});
 				close = server.close;
 				return server.port;
 			}
@@ -152,6 +159,10 @@ for (const surface of ['test server', 'vite dev']) {
 
 		it.each(surface === 'vite dev' ? [
 			...cases,
+			['the option on for the adapter', {}, { onAdapter: true }, 0, 'refused'],
+			['the option strict for the adapter and a subscribe hook', { subscribe: () => null }, { onAdapter: 'strict' }, 0, 'refused'],
+			['an upgrade hook and the option stated as false for the adapter', { upgrade }, { onAdapter: false }, 0],
+			['the option on for the adapter and off for the plugin', {}, { onAdapter: true, authorizeWireSubscribe: false }, 0],
 			['no handler file', {}, NO_FILE, 1],
 			['no handler file and the option on', {}, { ...NO_FILE, authorizeWireSubscribe: true }, 0, 'refused'],
 			['no handler file and the option stated as false', {}, { ...NO_FILE, authorizeWireSubscribe: false }, 0]
@@ -172,6 +183,19 @@ for (const surface of ['test server', 'vite dev']) {
 					expect(refusals).toHaveLength(Number(outcome === 'warned'));
 				}
 			} finally { client.close(); }
+		});
+
+		if (surface === 'vite dev') it('says when the plugin replaces the policy of the adapter', async () => {
+			const lines = [];
+			const warn = (line) => { lines.push(line); };
+			await start({}, { onAdapter: true, authorizeWireSubscribe: false, warn });
+			await close();
+			await start({}, { onAdapter: true, authorizeWireSubscribe: true, warn });
+			await close();
+			await start({}, { authorizeWireSubscribe: false, warn });
+			expect(lines.filter(line => line.includes('authorizeWireSubscribe'))).toEqual([
+				expect.stringContaining("uws({ authorizeWireSubscribe: false }) replaces the adapter's websocket.authorizeWireSubscribe: true on the dev server only.")
+			]);
 		});
 
 		if (surface === 'test server') it('does not guess at the policy of a dynamic handler', async () => {

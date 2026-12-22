@@ -10,9 +10,9 @@ import type { WebSocketOptions } from './index.js';
  * `WebSocketOptions` does NOT appear here until it is named below. That gap is
  * how `authorizeWireSubscribe` came to be read by src/vite.js while being a type
  * error to pass, so a flag the dev server honors must be added in both places.
- * These options are flat. The plugin reads `handler`, `path` and `authPath`
- * from the adapter. Repeat security options here to enforce the production
- * posture, e.g. `uws({ authorizeWireSubscribe: true })`.
+ * These options are flat. The plugin reads `handler`, `path`, `authPath` and
+ * `authorizeWireSubscribe` from the adapter. Repeat the other security options
+ * here to enforce the production posture, e.g. `uws({ allowedOrigins })`.
  */
 type SharedAdapterOptions = Pick<
 	WebSocketOptions,
@@ -86,8 +86,8 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
  * - Build: injects `hooks.ws` into Vite's SSR pipeline so application aliases, `$env`, and `$app` resolve correctly
  *
  * The plugin's dev options are separate from `adapter({ websocket: ... })`.
- * Repeat shared security flags explicitly; they are not inherited from
- * `adapter()`.
+ * It reads the handler, the endpoint paths and `authorizeWireSubscribe` from
+ * `adapter()`. Repeat other shared security flags explicitly.
  *
  * ```js
  * import { sveltekit } from '@sveltejs/kit/vite';
@@ -97,7 +97,7 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
  * export default {
  *   plugins: [
  *     sveltekit({ adapter: adapter({ websocket: { authorizeWireSubscribe: true } }) }),
- *     uws({ authorizeWireSubscribe: true })
+ *     uws()
  *   ]
  * };
  * ```

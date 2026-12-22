@@ -848,6 +848,7 @@ export default function (opts = {}) {
 		websocketHandler: websocket?.handler ?? null,
 		websocketPath: websocket?.path ?? null,
 		websocketAuthPath: websocket?.authPath ?? null,
+		websocketAuthorizeWireSubscribe: websocket?.authorizeWireSubscribe,
 
 		// Same contract for the metrics registry. The plugin emits the module as
 		// a chunk of the app's own SSR build, which is what makes the registry
