@@ -1169,6 +1169,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			reconnectAdvisory = null;
 			lastBeforeUnloadMono = -Infinity;
 			lastServerMessage = now();
+			// A sleep from before this socket says nothing about it.
+			readSuspendGap();
 			resetThrottledSilence();
 			// Advertise client capabilities. Server stores these on the
 			// connection's userData and uses them to gate opt-in wire features:
@@ -1807,7 +1809,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		if (!pageSuspended) return;
 		pageSuspended = false;
 		if (paused()) return;
-		readSuspendGap();
 		wakeReconnect(pageSuspendedRetry);
 	}
 
@@ -1821,7 +1822,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function resumeOnline() {
 		if (intentionallyClosed || terminalClosed || !offlineSimulated) return;
 		offlineSimulated = false;
-		readSuspendGap();
 		lastActivityTickWall = now();
 		resetThrottledSilence();
 		doConnect();

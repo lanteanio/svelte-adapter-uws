@@ -460,6 +460,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A device that slept while the connection was down keeps the socket it opens
+  afterwards. When that socket was quiet, the client dropped it once more within
+  30 seconds.
 - `crud()` replaces a row when a `created` event repeats its key, so a list no
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),

@@ -429,6 +429,23 @@ describe('client resilience', () => {
 			expect(MockWebSocket._last).not.toBe(ws);
 		});
 
+		it.each(['online', 'pageshow', 'retry timer'])('keeps the socket opened after a sleep without one (%s)', async trigger => {
+			const { conn, ws } = await open({ liveness: false });
+			if (trigger === 'pageshow') fireWindow('pagehide', {});
+			else ws.close(1006);
+			slept += 120000;
+			if (trigger === 'retry timer') await vi.advanceTimersByTimeAsync(10000);
+			else fireWindow(trigger, { persisted: true });
+			await vi.advanceTimersByTimeAsync(0);
+			const next = MockWebSocket._last;
+			expect(next).not.toBe(ws);
+			next._receive({ type: 'welcome', sessionId: 's2' });
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(next._closeCalls).toEqual([]);
+			expect(MockWebSocket._last).toBe(next);
+			conn.close();
+		});
+
 		it('probes on visibility, and on an online event that found the socket still open', async () => {
 			const { ws } = await open();
 			await vi.advanceTimersByTimeAsync(10000);
