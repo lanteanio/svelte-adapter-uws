@@ -99,12 +99,13 @@ export function createSession(options) {
 	}
 
 	/**
-	 * Insertion-ordered map of token -> { data, expiresAt }.
-	 * Insertion order is used as a fallback eviction signal when the
-	 * map exceeds `maxEntries` after expired-entry pruning.
-	 * @type {Map<string, { data: any, expiresAt: number }>}
+	 * Map of token -> entry. `used` is the number of the last get, set or
+	 * touch. It names the least recently used entries when the map exceeds
+	 * `maxEntries`, and costs a touch per message less than moving the entry.
+	 * @type {Map<string, { data: any, expiresAt: number, used: number }>}
 	 */
 	const entries = new Map();
+	let uses = 0;
 
 	function pruneIfFull() {
 		if (entries.size <= maxEntries * 1.1) return;
@@ -112,11 +113,12 @@ export function createSession(options) {
 		for (const [token, entry] of entries) {
 			if (entry.expiresAt <= t) entries.delete(token);
 		}
-		// Hard cap: if still over, evict oldest insertion-order entries.
-		while (entries.size > maxEntries) {
-			const oldest = entries.keys().next().value;
-			if (oldest === undefined) break;
-			entries.delete(oldest);
+		// Hard cap: if still over, evict the least recently used entries.
+		const over = entries.size - maxEntries;
+		if (over <= 0) return;
+		const last = Float64Array.from(entries.values(), (entry) => entry.used).sort()[over - 1];
+		for (const [token, entry] of entries) {
+			if (entry.used <= last) entries.delete(token);
 		}
 	}
 
@@ -133,6 +135,7 @@ export function createSession(options) {
 				return null;
 			}
 			entry.expiresAt = t + ttl;
+			entry.used = ++uses;
 			return entry.data;
 		},
 		set(token, data) {
@@ -140,10 +143,7 @@ export function createSession(options) {
 				throw new Error('session: token must be a non-empty string');
 			}
 			const expiresAt = now() + ttl;
-			// Re-insert to refresh insertion order for LRU-ish eviction
-			// when the map is over cap with no expired entries to prune.
-			if (entries.has(token)) entries.delete(token);
-			entries.set(token, { data, expiresAt });
+			entries.set(token, { data, expiresAt, used: ++uses });
 			pruneIfFull();
 		},
 		delete(token) {
@@ -168,6 +168,7 @@ export function createSession(options) {
 				return false;
 			}
 			entry.expiresAt = t + ttl;
+			entry.used = ++uses;
 			return true;
 		},
 		size() {

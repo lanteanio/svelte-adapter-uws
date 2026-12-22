@@ -2182,7 +2182,7 @@ Page loads need their own refresh: call `sessions.get(token)` or `sessions.touch
 | Option       | Default    | Description                                                                                                                                                                                                      |
 | ------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ttl`        | _required_ | Time to live in milliseconds. Each `get` / `touch` / `set` extends an entry's expiry to `Date.now() + ttl`. Must be positive.                                                                                    |
-| `maxEntries` | `10000`    | Soft cap on retained entries. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap after pruning, the oldest insertion-order entries are evicted regardless. |
+| `maxEntries` | `10000`    | Soft cap on retained entries. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap after pruning, the entries that went longest without `get`, `set` or `touch` are evicted regardless. |
 
 #### Limitations
 

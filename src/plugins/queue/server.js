@@ -509,6 +509,12 @@ export function createQueue(options = {}) {
 		return Promise.reject(overloadError(code, key, reason, limit));
 	}
 
+	/** Wait until nothing of a key waits or runs. @param {any} q @returns {Promise<void>} */
+	function idle(q) {
+		if (q.items.size === 0 && q.running === 0) return Promise.resolve();
+		return new Promise((resolve) => { q.drains.push(resolve); });
+	}
+
 	return {
 		push(key, task) {
 			if (typeof key !== 'string') {
@@ -577,22 +583,9 @@ export function createQueue(options = {}) {
 		},
 
 		drain(key) {
-			if (key != null) {
-				const q = queues.get(key);
-				if (!q || (q.items.size === 0 && q.running === 0)) {
-					return Promise.resolve();
-				}
-				return new Promise((resolve) => {
-					q.drains.push(resolve);
-				});
-			}
-			// Drain all keys
-			const promises = [];
-			for (const [k] of queues) {
-				promises.push(this.drain(k));
-			}
-			if (promises.length === 0) return Promise.resolve();
-			return Promise.all(promises).then(() => {});
+			if (key == null) return Promise.all([...queues.values()].map(idle)).then(() => {});
+			const q = queues.get(key);
+			return q ? idle(q) : Promise.resolve();
 		},
 
 		stats() {

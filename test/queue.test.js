@@ -345,6 +345,14 @@ describe('queue plugin', () => {
 			expect(completed).toBe(2);
 		});
 
+		it('waits for all keys also when it was taken off the queue', async () => {
+			const { push, drain } = queue;
+			let completed = 0;
+			for (const key of ['a', 'b']) push(key, async () => { await new Promise((r) => setTimeout(r, 1)); completed++; });
+			await drain();
+			expect(completed).toBe(2);
+		});
+
 		it('drain with no active queues resolves immediately', async () => {
 			await expect(queue.drain()).resolves.toBeUndefined();
 		});

@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When the in-memory session store is over `maxEntries`, it evicts the session that went
+  unused longest. It evicted the oldest one, also while its user was active. `drain()`
+  of the queue plugin works without its object, as in `const { drain } = queue`.
 - With `createTestServer`, replay recovery works on every server of a test file. From
   the second one on, a client lost its first recovery when a server before it had
   used the topic with another buffer.

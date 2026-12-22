@@ -15,8 +15,8 @@ export interface SessionOptions {
 	/**
 	 * Soft cap on retained entries. When the map grows past 110% of
 	 * this cap, expired entries are pruned in a single pass; if the
-	 * map is still over cap after pruning, the oldest entries are
-	 * evicted regardless. Default 10000.
+	 * map is still over cap after pruning, the least recently used
+	 * entries are evicted regardless. Default 10000.
 	 */
 	maxEntries?: number;
 }

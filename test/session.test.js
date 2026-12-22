@@ -229,5 +229,14 @@ describe('createSession', () => {
 			// 'a' is the oldest; after the second over-cap insert it should have been evicted.
 			expect(s.get('a')).toBe(null);
 		});
+
+		it.each(['get', 'touch'])('keeps an entry that %s used and evicts the one left alone', (use) => {
+			const s = createSession({ ttl: 60_000, maxEntries: 2 });
+			s.set('used', 1);
+			s.set('idle', 2);
+			s[use]('used');
+			s.set('new', 3);
+			expect(['used', 'idle', 'new'].map((token) => s.get(token))).toEqual([1, null, 3]);
+		});
 	});
 });
