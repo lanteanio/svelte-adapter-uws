@@ -2471,7 +2471,13 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			if (!right) return { ok: false, resolvedParent: null, left, right };
 		}
 		if ((left && !left.isItem) || (right && !right.isItem)) {
-			return { ok: true, resolvedParent: null, left, right };
+			// The units of a list are deleted together. With only the right one
+			// gone it was of another list, or dropped here, and the item goes into
+			// the list of its left one, as it does where the right one still is.
+			const list = left?.isItem ? left.parentInfo : null;
+			const type = list && resolveLiveType(list.parentKey, doc);
+			const gone = list === null || (type !== null && isTypeOrAncestorDeleted(type, deletedParents));
+			return { ok: gone, resolvedParent: gone ? null : list, left, right };
 		}
 		if (s.parent === null) {
 			// Neighboring items belong to the same container and, for keyed
@@ -2684,7 +2690,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			usable = true;
 			return gcEntry(client, clock, end);
 		}
-		if (res.ok) usable = true;
+		if (res.ok || !right.isItem) usable = true;
 		// A map shows the last value of an item that has several for one key.
 		// Y.UndoManager restores such items, and Yjs breaks on one that another
 		// item splits, so the other values go out as deleted.

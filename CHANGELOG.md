@@ -82,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document holding such a struct opens without it.
 - A crafted CRDT update could give a viewer that was behind other content than
   the document has, for good. The `bytes` of an applied result no longer
-  contain what the document held already.
+  contain what the document held already. Two instances also agree now on an
+  item placed between a list and another one that somebody deletes meanwhile.
 - Small crafted CRDT updates could keep a worker busy for seconds. The cost of
   placing the items of an update now grows with the update, not with the
   document. An update that takes more than 16,384 comparisons gets the

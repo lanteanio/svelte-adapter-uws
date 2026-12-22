@@ -171,7 +171,45 @@ const PINNED_SEQUENCES = {
 describe('CRDT authority subscriber-vs-diff equivalence', () => {
 	it.each(Object.entries(PINNED_SEQUENCES))('maintains subscriber === diff() across pinned crafted sequence %s', async (_name, frames) => {
 		const codes = await verifyEquivalenceSequence(frames);
+		// One update of this sequence holds nothing but an item between two lists.
+		if (_name === 'pendingGcEquivocationCrash') expect(codes.splice(19, 1)).toEqual(['MALFORMED_UPDATE']);
 		expect(codes).not.toContain('MALFORMED_UPDATE');
+	});
+
+	it('puts an item between two lists into the same one whether the other list is deleted before or after it', async () => {
+		const [H, X, Z] = [500, 100, 300];
+		const waiting = anyFrame([[X, 0, [{ str: '.', o: [Z, 0] }, { str: 'between', o: [H, 0], r: [H, 3] }]]]);
+		const release = anyFrame([[Z, 0, [{ str: '!', parent: 'x' }]]]);
+		const remove = anyFrame([], [[H, [[2, 1]]]]);
+		const nested = new Y.Doc();
+		nested.clientID = H;
+		nested.getText('x').insert(0, 'ab');
+		nested.getMap('m').set('k', new Y.Array());
+		nested.getMap('m').get('k').insert(0, [1, 2]);
+		const texts = [];
+		for (const order of [[release, remove], [remove, release]]) {
+			const auth = createCrdtAuthority();
+			const viewer = new Y.Doc();
+			const replica = new Y.Doc();
+			try {
+				await auth.acquire('t');
+				for (const update of [Y.encodeStateAsUpdate(nested), waiting, ...order]) {
+					const res = auth.admitUpdate('t', update);
+					expect(res.applied).toBe(true);
+					Y.applyUpdate(viewer, res.bytes);
+				}
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(rawView(viewer)).toBe(rawView(replica));
+				texts.push(replica.getText('x').toString());
+			} finally {
+				auth.destroy();
+				viewer.destroy();
+				replica.destroy();
+			}
+		}
+		nested.destroy();
+		expect(texts[0]).toContain('between');
+		expect(texts[1]).toBe(texts[0]);
 	});
 
 	it.each([0, 1])('puts an item between two lists beside its origin and drops one whose parent is no container (clock %i)', async (clock) => {
