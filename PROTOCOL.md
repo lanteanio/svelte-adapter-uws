@@ -1760,6 +1760,10 @@ topics sees them whether or not it uses a plugin.
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
 | `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>}` |
 
+A client that asked for a topic with one of the two snapshot frames ends it with
+`unsubscribe` for `__cursor:{topic}` or `__presence:{topic}`. The server then also
+removes the connection's cursor from that topic.
+
 A client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)
 for the same topic without waiting a round trip for `subscribed`. An authorized
 server replay handler MUST wait for any in-flight subscribe on that connection

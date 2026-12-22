@@ -13,6 +13,8 @@ registerPluginOwnedPrefix('__builtplug:');
 let next = 0;
 // platform.subscribe outcomes, readable from another socket after the caller closed.
 const subscribeOutcomes = [];
+// Subscribes that wait for a `release`: topic -> resolve with true to go on, false to refuse.
+const holds = new Map();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function upgrade() {
@@ -24,6 +26,12 @@ export const { subscribe } = markSideEffectHooks({
 		// The composed hook never admits what the grant gate decides: it only
 		// denies, or answers for the plugins' own channels.
 		if (topic === 'private') return 'FORBIDDEN';
+		if (holds.get(topic) === null) {
+			const answer = new Promise((resolve) => { holds.set(topic, resolve); });
+			ctx.platform.send(ws, 'rpc', 'waiting', { topic });
+			if (!await answer) return 'FORBIDDEN';
+		}
+		if (topic.startsWith('plain-')) return;
 		if (topic === 'slow') await sleep(300);
 		if (topic.startsWith('__builtplug:')) {
 			if (!ctx.authorizationOnly && topic === '__builtplug:member') trackedSubscribe(ws, topic);
@@ -58,6 +66,9 @@ export function message(ws, ctx) {
 		reply('joined', {});
 		return;
 	}
+	if (request.type === 'presence-leave') presence.hooks.unsubscribe(ws, request.topic, ctx);
+	if (request.type === 'hold') holds.set(request.topic, null);
+	if (request.type === 'release') holds.get(request.topic)(request.answer);
 	if (request.type === 'join') {
 		cursor.attach(ws, request.topic, ctx.platform).then(
 			() => reply('attached', {}),
@@ -70,7 +81,7 @@ export function message(ws, ctx) {
 		reply('detached', {});
 		return;
 	}
-	cursor.hooks.message(ws, ctx);
+	if (!cursor.hooks.message(ws, ctx)) presence.hooks.message(ws, ctx);
 }
 
 export function close(ws, ctx) {

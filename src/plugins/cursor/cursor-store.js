@@ -60,6 +60,7 @@ import {
 } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
+import { keepTap, releaseTap } from '../_shared/tap.js';
 
 // Opt this connection into binary cursor frames: advertise both the full-string
 // and the short-id dictionary capabilities in the `hello` frame and route
@@ -281,6 +282,8 @@ export function cursorStore(topic, options) {
 	let rosterTimer = null;
 	let refCount = 0;
 	let cancelled = false;
+	/** The connection this store asked for the topic on. */
+	let asked = /** @type {any} */ (null);
 
 	// Optional viewport auto-reporting. When a `viewport` source is given, the
 	// store polls it on each animation frame while subscribed and sends
@@ -330,6 +333,7 @@ export function cursorStore(topic, options) {
 
 	function startListening() {
 		cancelled = false;
+		keepTap(cursorTopic);
 		// Hold the self-identity capture for the whole listening window: the
 		// snapshot this store requests below replies with the single-target
 		// `you` event, and it must be captured even when nothing has
@@ -384,11 +388,11 @@ export function cursorStore(topic, options) {
 					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
 						ackUnsub?.();
 						ackUnsub = null;
-						connection.send({ type: 'cursor-snapshot', topic });
+						if (connection.send({ type: 'cursor-snapshot', topic })) asked = connection;
 					}
 				}) ?? null;
 				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					connection.send({ type: 'cursor-snapshot', topic });
+					if (connection.send({ type: 'cursor-snapshot', topic })) asked = connection;
 				}
 				// Re-establish the viewport after a (re)connect so a reconnecting
 				// tab is not culled to an empty slice before its next report.
@@ -423,7 +427,9 @@ export function cursorStore(topic, options) {
 			viewportPending.delete(topic);
 			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
 			releaseMovedTopic(topic);
+			if (asked) releaseTap(cursorTopic, asked);
 		}
+		asked = null;
 		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
@@ -607,7 +613,11 @@ function cancelFrame(handle) {
 export function move(topic, data) {
 	if (typeof window === 'undefined') return;
 	let moved = movedTopics.get(topic);
+	let lost = false;
 	if (!moved) {
+		// The page still moves on a topic whose last store went, and the server
+		// takes a move only from a connection that holds the topic.
+		lost = keepTap(TOPIC_PREFIX + topic);
 		if (movedTopics.size >= MAX_MOVED_TOPICS) {
 			// Only a new topic at the cap looks for the one unused the longest.
 			let oldest = movedTopics.entries().next().value;
@@ -621,6 +631,7 @@ export function move(topic, data) {
 	let queuedConn = null;
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
 	if (queuedConn) {
+		if (lost) queuedConn.send({ type: 'cursor-snapshot', topic });
 		const byTopic = moveBindings.get(queuedConn);
 		if (!byTopic?.has(topic) && isPlainXY(data)) {
 			ensureMoveBinding(queuedConn, topic);

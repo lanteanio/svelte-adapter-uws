@@ -323,12 +323,13 @@ export interface CursorTracker<UserInfo = unknown> {
 	update(ws: WebSocket<any>, topic: string, data: unknown, platform: Platform): void;
 
 	/**
-	 * Remove a connection's cursor state from all topics.
-	 * Broadcasts a `remove` event for each topic.
+	 * Remove a connection's cursor from one topic, or its cursor state from all
+	 * topics when `topic` is omitted. Broadcasts a `remove` event for each topic.
 	 *
-	 * Call this from your `close` hook.
+	 * Call this from your `close` hook. With a topic it hides the cursor and
+	 * keeps the connection in the room: its next move shows the cursor again.
 	 */
-	remove(ws: WebSocket<any>, platform?: Platform): void;
+	remove(ws: WebSocket<any>, platform?: Platform, topic?: string): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -387,7 +388,8 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * membership, so its `cursor` frames for the topic are dropped. Also
 	 * cancels an `attach` or snapshot still waiting on authorization. Safe on
 	 * a closed connection; the socket's close releases taps by itself. The
-	 * connection's own cursor stays in the roster until `remove` or close.
+	 * connection's own cursor leaves the topic with a `remove` event, as it does
+	 * whenever the connection loses `__cursor:{topic}` some other way.
 	 */
 	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
 

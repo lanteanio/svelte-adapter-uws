@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A user who leaves a page while the WebSocket stays open takes their cursor along,
+  and the page's cursor and presence traffic ends. `cursors.detach()` removes the
+  cursor too, and `cursors.remove()` takes a topic.
 - A canvas cursor follows `connect().close()` and the next `connect()`. Its worker
   used to keep a socket open as the user who had signed out.
 - A client reply above 8191 bytes rejects `platform.request()` at once with its size

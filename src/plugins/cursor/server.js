@@ -228,7 +228,8 @@ const EVENTS = Object.freeze({
  *   tap and send the snapshot. Throws TypeError for an invalid name,
  *   SubscribeDeniedError on refusal, WsClosedError on a closed socket.
  * @property {(ws: any, topic: string, platform?: import('../../index.js').Platform) => void} detach -
- *   Stop receiving the topic's tap and end the connection's frame membership.
+ *   Stop receiving the topic's tap, end the connection's frame membership and
+ *   take its cursor off the topic.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
  * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number, viewportsReported: number, perSubscriberFlushes: number, bpSkips: number, culledEntriesDropped: number, jitterDropped: number, moversDeferred: number }} stats -
@@ -662,8 +663,6 @@ export function createCursor(options = {}) {
 			if (byTopic.size) return;
 		}
 		subViewport.delete(state.key);
-		state.stopViewportWatch?.();
-		state.stopViewportWatch = undefined;
 	}
 
 	/**
@@ -773,6 +772,15 @@ export function createCursor(options = {}) {
 				topics: new Set()
 			};
 			wsState.set(ws, state);
+			// A connection that lost the tap can no longer move its cursor there, so
+			// the cursor goes as well, by whatever path the tap went.
+			state.stopWatch = observeSubscriptionRemovals(ws, removed => {
+				if (removed === null) return releaseViewport(state, null);
+				const tap = removed.startsWith(TOPIC_PREFIX);
+				const topic = tap ? removed.slice(TOPIC_PREFIX.length) : removed;
+				releaseViewport(state, topic);
+				if (tap) removeCursor(state, topic);
+			});
 		}
 		return state;
 	}
@@ -1384,32 +1392,28 @@ export function createCursor(options = {}) {
 		if (topics.size) scheduleRoster(delay);
 	}
 
+	/** Take one connection's cursor off one topic and tell the others. */
+	function removeCursor(state, topic, platform) {
+		if (!state?.topics.delete(topic)) return;
+		const topicMap = topics.get(topic);
+		const entry = topicMap?.get(state.key);
+		if (!entry) return;
+		const publisher = platform ?? roomPlatforms.get(topic);
+		if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
+		if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
+		topicMap.delete(state.key);
+		if (topicMap.size === 0) forgetRoom(topic);
+		else topicFlush.get(topic)?.dirty.delete(state.key);
+		publishRemoval(topic, state.key, publisher);
+	}
+
 	function removeConnection(ws, platform = undefined) {
 		snapshots?.close(ws);
 		const state = wsState.get(ws);
 		if (!state) return;
-
-		for (const topic of state.topics) {
-			const topicMap = topics.get(topic);
-			if (!topicMap) continue;
-			const publisher = platform ?? roomPlatforms.get(topic);
-
-			const entry = topicMap.get(state.key);
-			if (entry) {
-				if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
-				if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
-				topicMap.delete(state.key);
-				if (topicMap.size === 0) {
-					forgetRoom(topic);
-				} else {
-					const flushState = topicFlush.get(topic);
-					if (flushState) flushState.dirty.delete(state.key);
-				}
-				publishRemoval(topic, state.key, publisher);
-			}
-		}
-
+		for (const topic of state.topics) removeCursor(state, topic, platform);
 		releaseViewport(state, null);
+		state.stopWatch?.();
 		wsState.delete(ws);
 	}
 
@@ -1547,7 +1551,10 @@ export function createCursor(options = {}) {
 			}
 		},
 
-		remove: removeConnection,
+		remove(ws, platform, topic) {
+			if (topic === undefined) removeConnection(ws, platform);
+			else removeCursor(wsState.get(ws), topic, platform);
+		},
 
 		list(topic) {
 			const topicMap = topics.get(topic);
@@ -1586,13 +1593,17 @@ export function createCursor(options = {}) {
 			sendSnapshot(ws, topic, platform);
 		},
 
-		detach(ws, topic) {
+		detach(ws, topic, platform) {
 			if (typeof topic !== 'string' || topic.length === 0) return;
 			// Tombstones the tap's in-flight record too, so an attach or snapshot
 			// still parked in authorization lands refused (see admitTap). Ends
 			// the frame gate's membership.
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
-			releaseViewport(wsState.get(ws), topic);
+			// Without a tap there was nothing to observe: a cursor that only
+			// `update()` calls placed goes here.
+			const state = wsState.get(ws);
+			releaseViewport(state, topic);
+			removeCursor(state, topic, platform);
 		},
 
 		/**
@@ -1624,10 +1635,6 @@ export function createCursor(options = {}) {
 			if (!byTopic) {
 				byTopic = new Map();
 				subViewport.set(state.key, byTopic);
-				state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {
-					if (removed === null) releaseViewport(state, null);
-					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
-				});
 			}
 			if (!byTopic.has(topic)) {
 				// Direct server-side reports can precede a subscription. Bound
@@ -1668,7 +1675,7 @@ export function createCursor(options = {}) {
 			dirtyTopics.clear();
 			topics.clear();
 			topicFlush.clear();
-			for (const state of wsState.values()) state.stopViewportWatch?.();
+			for (const state of wsState.values()) state.stopWatch?.();
 			subViewport.clear();
 			topicReporters.clear();
 			wsState.clear();

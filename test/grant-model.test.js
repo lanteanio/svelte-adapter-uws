@@ -303,7 +303,7 @@ describe('grant-model wiring - source guards', () => {
 			"if (wait && !await wait) return 'RATE_LIMITED';",
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
-			'});',
+			'}, presenceTopic);',
 			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
 		];
 		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
