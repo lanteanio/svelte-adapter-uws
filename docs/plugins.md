@@ -86,7 +86,7 @@ export function close(ws, ctx) {
 
 ### Middleware
 
-Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain.
+Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain. `next()` returns a promise for the rest of the chain. Awaiting it is optional: `run()` waits for the whole chain and rejects when a later step fails. A middleware that handles the promise itself, with `try`/`catch` or a timeout, decides how long to wait and what an error means.
 
 #### Setup
 
@@ -154,7 +154,8 @@ The context object:
 
 - **Server-side only.** No client component.
 - **No state.** The middleware itself is stateless - it's a pure pipeline. Use `ctx.locals` to pass data between middlewares within a single message.
-- **Double `next()` guard.** Calling `next()` twice in the same middleware is a no-op (the second call does nothing).
+- **Double `next()` guard.** Calling `next()` twice in the same middleware is a no-op (it returns the promise of the first).
+- **`next()` has to be called before the middleware ends.** Once its function has returned, or its promise has settled, the chain is stopped and a later `next()` does nothing.
 
 ### Replay (SSR gap)
 

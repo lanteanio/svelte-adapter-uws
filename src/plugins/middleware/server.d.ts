@@ -22,7 +22,10 @@ export interface MiddlewareContext {
  * A middleware function.
  *
  * Call `next()` to pass control to the next middleware in the chain.
- * Skip calling `next()` to stop the chain (e.g. failed auth).
+ * Skip calling `next()` to stop the chain (e.g. failed auth). `next()` returns
+ * a promise for the rest of the chain. Awaiting it is optional; a middleware that
+ * does decides what an error in it means. Called after the middleware has ended,
+ * `next()` does nothing.
  */
 export type MiddlewareFn = (
 	ctx: MiddlewareContext,
@@ -31,10 +34,11 @@ export type MiddlewareFn = (
 
 export interface Middleware {
 	/**
-	 * Execute the pipeline for a message.
+	 * Execute the pipeline for a message and wait for the whole chain.
 	 *
 	 * Returns the (possibly mutated) context if all middlewares called `next()`,
-	 * or `null` if any middleware stopped the chain.
+	 * or `null` if any middleware stopped the chain. Rejects when a middleware
+	 * fails and no earlier one caught that from its `next()`.
 	 */
 	run(
 		ws: WebSocket<any>,

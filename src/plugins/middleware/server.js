@@ -33,11 +33,52 @@
 /**
  * @typedef {Object} Middleware
  * @property {(ws: any, message: { topic: string, event: string, data?: any }, platform: import('../../index.js').Platform) => Promise<MiddlewareContext | null>} run -
- *   Execute the pipeline. Returns the context if all middlewares called `next()`,
- *   or `null` if any middleware stopped the chain.
+ *   Execute the pipeline and wait for the whole chain. Returns the context if all
+ *   middlewares called `next()`, or `null` if any middleware stopped the chain.
  * @property {(fn: MiddlewareFn) => void} use -
  *   Append a middleware function at runtime.
  */
+
+const DONE = /* @__PURE__ */ Promise.resolve();
+
+/**
+ * What next() returns while later steps run: a promise that knows whether the
+ * step used it. A step that did decides what a failure means. For one that did
+ * not, run() waits and passes the failure on. A class of its own because
+ * `await` takes a native promise without calling its then().
+ */
+class Rest {
+	/** @param {Promise<{ error: unknown } | void>} steps - resolves also after a failure */
+	constructor(steps) {
+		this.steps = steps;
+		this.used = false;
+	}
+	/** @param {any} [onDone] @param {any} [onError] */
+	then(onDone, onError) {
+		this.used = true;
+		return this.steps.then((failure) => {
+			if (failure === undefined) return typeof onDone === 'function' ? onDone() : undefined;
+			if (typeof onError === 'function') return onError(failure.error);
+			throw failure.error;
+		});
+	}
+	/** @param {any} [onError] */
+	catch(onError) { return this.then(undefined, onError); }
+	/** @param {any} [onEnd] */
+	finally(onEnd) { return Promise.resolve(this).finally(onEnd); }
+	get [Symbol.toStringTag]() { return 'Promise'; }
+}
+
+/**
+ * Wait for the later steps if the step left them alone. After a failure it can
+ * still use the promise until all microtasks have run, as with a rejection that
+ * Node reports as unhandled. Then the failure is its own.
+ * @param {Rest} rest
+ */
+function stepsUnlessUsed(rest) {
+	if (!rest.used) return rest.steps.then((failure) => failure === undefined ? undefined
+		: new Promise((resolve) => process.nextTick(() => resolve(rest.used ? undefined : failure))));
+}
 
 /**
  * Create a middleware pipeline.
@@ -108,21 +149,51 @@ export function createMiddleware(...fns) {
 			let index = 0;
 			let completed = false;
 
-			async function dispatch() {
-				if (index >= stack.length) {
-					completed = true;
-					return;
-				}
+			/**
+			 * Run the steps from the next one on. Not an async function: it runs
+			 * per step and message, and a step without async work needs no wait.
+			 * @returns {Promise<{ error: unknown } | void>}
+			 */
+			function dispatch() {
 				const fn = stack[index++];
-				let called = false;
-				await fn(ctx, async () => {
-					if (called) return; // guard against double next()
-					called = true;
-					await dispatch();
+				let over = false;
+				/** @type {Rest | undefined} */
+				let rest;
+				function next() {
+					if (rest !== undefined) return rest;
+					// Too late (the step ended without calling next() and stopped the
+					// chain), or again behind the last step.
+					if (over || completed) return DONE;
+					if (index < stack.length) return rest = new Rest(dispatch());
+					completed = true;
+					return DONE;
+				}
+				let result;
+				try {
+					result = fn(ctx, next);
+				} catch (error) {
+					over = true;
+					return Promise.resolve({ error });
+				}
+				if (result === undefined || result === rest || result === DONE) {
+					over = true;
+					if (rest === undefined) return DONE;
+					if (result === rest) return rest.steps;
+					// `await` and Promise.race() use a promise a microtask after they got it.
+					return DONE.then(() => stepsUnlessUsed(rest));
+				}
+				return Promise.resolve(result).then(() => {
+					over = true;
+					if (rest !== undefined) return stepsUnlessUsed(rest);
+				}, (error) => {
+					over = true;
+					return { error };
 				});
 			}
 
-			await dispatch();
+			if (stack.length === 0) return ctx;
+			const failure = await dispatch();
+			if (failure !== undefined) throw failure.error;
 			return completed ? ctx : null;
 		},
 
