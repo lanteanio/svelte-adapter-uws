@@ -26,8 +26,7 @@
 //   - Relay-received frames charge NOTHING: the origin worker charged its own
 //     local recipients, and each instance owns only its own egress.
 //
-// Enforcement semantics, stated once (the extensions bus mirrors these for
-// cross-instance multiplication):
+// Enforcement semantics, stated once:
 //   - Ceilings are per rotation window (windowMs, default 1000 ms, lazily
 //     rotated - no timer).
 //   - The messages and deliveries ceilings refuse the publish that WOULD

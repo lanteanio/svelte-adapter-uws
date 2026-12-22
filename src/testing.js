@@ -765,7 +765,7 @@ export async function createTestServer(input = {}) {
 				));
 				mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
 					'egress_refused_total',
-					'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
+					'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them',
 					['scope']
 				));
 				mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(

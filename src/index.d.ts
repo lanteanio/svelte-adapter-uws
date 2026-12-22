@@ -898,8 +898,9 @@ export interface WebSocketOptions {
 	 *
 	 * Frames received over the cross-worker relay are never charged and never
 	 * refused: the origin worker charged its own local recipients, and each
-	 * instance owns only its own egress. Cross-instance multiplication is the
-	 * extensions bus's half of the contract (see `docs/tenancy.md`).
+	 * instance owns only its own egress. The Redis buses `createPubSubBus`
+	 * and `createShardedBus` have no limit and can still relay a refused
+	 * publish to other instances (see `docs/tenancy.md`).
 	 *
 	 * The `tenant` ceilings key on the tenant a publish is charged to: the
 	 * SENDER's frozen attribution (`attribution` export) on the client-relay
@@ -1290,10 +1291,9 @@ export interface WebSocketOptions {
 	 *   configured backpressure limit (counter).
 	 * - `ws_dropped_bytes_total` - exact payload bytes in those shed frames
 	 *   (counter, bytes).
-	 * - `egress_refused_total{scope}` - publishes refused pre-hoc by a
-	 *   configured `websocket.egress` ceiling (counter); nothing was
-	 *   delivered, relayed, or sequence-stamped for them. `scope` is `topic`
-	 *   or `tenant`.
+	 * - `egress_refused_total{scope}` - local `websocket.egress` refusals
+	 *   (counter). No local delivery or worker relay. A Redis bus can still
+	 *   relay the publish. `scope` is `topic` or `tenant`.
 	 * - `egress_window_evicted_total{scope}` - live usage windows dropped at
 	 *   the egress ledger's key cap (counter). Each one stops enforcing that
 	 *   key's ceiling for the rest of its window, and the symptom is FEWER
@@ -3264,8 +3264,9 @@ export interface Platform {
 	 * @returns `true` when native local fan-out found subscribers or worker
 	 *   relay was scheduled. Neither confirms delivery to a client. Returns
 	 *   `false` with no local subscribers and no relay, or when a configured
-	 *   `websocket.egress` ceiling refused the publish. An egress refusal
-	 *   delivers, relays, and sequence-stamps nothing.
+	 *   `websocket.egress` ceiling refused the publish. A refusal
+	 *   stamps no sequence. A Redis bus can still relay the publish unless
+	 *   you pass `onCommit`.
 	 */
 	publish(topic: string, event: string, data?: unknown, options?: {
 		relay?: boolean;

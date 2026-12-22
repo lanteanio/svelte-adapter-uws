@@ -99,10 +99,9 @@ in a stable server module if development reloads re-run your registration.
 
 ## The egress charge law
 
-The adapter owns the LOCAL half of the outbound budget, and these are the
-semantics the extensions bus must adopt verbatim for cross-instance
-multiplication - the charge and the ceiling mean the same thing on every
-instance or the cluster budget means nothing:
+`websocket.egress` limits the instance that publishes. It is not a budget for the
+whole cluster: a [Redis bus](#external-bus-egress-configuration) can still relay a
+refused publish to other instances.
 
 - **Charge** = serialized bytes times recipients, at the ORIGIN instance, once
   per logical publish (a batch of N events is N logical publishes under one
@@ -127,8 +126,9 @@ instance or the cluster budget means nothing:
   scope: `topic` and `tenant`, each with `messages`, `bytes`, and `deliveries`
   dimensions, `0` disabling a dimension deliberately.
 - **Refusal is pre-hoc**: the decision lands before the first frame of a
-  logical publish - nothing is sequence-stamped, serialized, delivered, or
-  relayed for a refused publish, and there is no mid-walk shedding. The
+  logical publish - nothing is sequence-stamped, serialized, delivered
+  locally or relayed to other workers for a refused publish, and there is no
+  mid-walk shedding. The
   `messages` and `deliveries` ceilings refuse the publish that would cross
   them; the `bytes` ceiling refuses once the window's charge has reached it
   (byte weight exists only after serialization, which must not precede
@@ -151,8 +151,7 @@ instance or the cluster budget means nothing:
   a second budget the ledger and its tenant fair-share never see. With no
   `deliveries` ceiling configured there is no recipient bound at all.
 - **Relay is exempt**: a frame received from a sibling instance was charged
-  once at its origin and is never re-charged or refused on receipt. The bus
-  multiplying a publish across instances owns the cross-instance sum; each
+  once at its origin and is never re-charged or refused on receipt. Each
   instance owns only its own egress.
 - **The two tenant sources cover different lanes**, so which one an app needs
   follows from how it publishes. The client-relay game lane charges the
@@ -231,14 +230,21 @@ surface the operational event is the whole report.
 
 ## External bus egress configuration
 
-External cross-instance pub/sub buses (such as `createPubSubBus` and
-`createShardedBus` in `svelte-adapter-uws-extensions`) adopt the adapter's
-egress charge law verbatim through one shared configuration surface, ledger,
-commit gate, and receive seam:
+The Redis buses `createPubSubBus` and `createShardedBus` of
+`svelte-adapter-uws-extensions` have no egress limit in 0.6 and ignore `egress` and
+`egressTenantOf`. They relay a publish that the local limit refused, and other
+instances deliver it even if their own budget is spent.
 
-- **Bus configuration surface (`ExternalBusEgressOptions`):** pass
+- With an `onCommit` callback on `publish`, `batch` or a shared `publishWire` they
+  relay only what the local limit accepted. An empty callback is enough.
+- `publishBatched` is relayed even then. Check the budget in your application
+  before you call it.
+
+If you write another bus, build a limit from these parts:
+
+- **Configuration type (`ExternalBusEgressOptions`):** accept
   `{ egress?: EgressOptions, egressTenantOf?: EgressTenantResolver }`
-  to the bus factory. `egress` uses the exact `EgressOptions` and
+  in your bus factory. `egress` uses the exact `EgressOptions` and
   `EgressCeilings` shape, validation (`assertEgressOptions`), and defaults
   (`off` by default - applications that do not opt in are never refused).
   `egressTenantOf` is a pure synchronous resolver that maps a topic to its tenant id or returns `null` or `undefined`
@@ -246,10 +252,10 @@ commit gate, and receive seam:
 - **Shared public ledger (`svelte-adapter-uws/egress`):** import
   `createEgressAccount`, `normalizeEgressOptions`, `assertEgressOptions`,
   `assertEgressTenantResolver`, `envelopeWireBytes`, `binaryFrameChargeBytes`,
-  and `EGRESS_DEFAULT_WINDOW_MS` from `svelte-adapter-uws/egress` so external
-  buses run the exact same windowed ledger, power-of-two `maxKeys` bound,
+  and `EGRESS_DEFAULT_WINDOW_MS` from `svelte-adapter-uws/egress` so your
+  bus runs the exact same windowed ledger, power-of-two `maxKeys` bound,
   least-spent eviction ranking, and byte-charge math as the adapter.
-- **Committed worker-relay admission (`onCommit`):** bus wrappers forward
+- **Committed worker-relay admission (`onCommit`):** forward
   publish-family calls (`publish`, `batch`, `publishBatched`, `publishWire`,
   `publishWireBatch`, `relayCoalesced`) with an `onCommit` callback. `onCommit`
   fires synchronously only when the local call actually committed (never on an

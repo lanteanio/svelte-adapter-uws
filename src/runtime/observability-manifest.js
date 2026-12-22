@@ -237,10 +237,9 @@ const SIGNAL_DEFINITIONS = [
 	{ name: 'ws_backpressure_connections', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Sampled connections holding a backpressured outbound queue' },
 	{ name: 'ws_dropped_frames_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Outbound WebSocket frames dropped under backpressure' },
 	{ name: 'ws_dropped_bytes_total', type: 'counter', labels: [], unit: 'bytes', scope: 'worker', aggregate: 'sum', help: 'Outbound WebSocket payload bytes dropped under backpressure' },
-	// A refusal is decided pre-hoc on the publishing worker: nothing was
-	// delivered locally and nothing was relayed, unlike the backpressure drops
-	// above, which shed frames already accepted for delivery.
-	{ name: 'egress_refused_total', type: 'counter', labels: ['scope'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them' },
+	// A local refusal stops delivery and the worker relay before backpressure
+	// can shed frames. An external bus makes its own relay decision.
+	{ name: 'egress_refused_total', type: 'counter', labels: ['scope'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them' },
 	// Eviction under the ledger cap restarts a live window, so the evicted key
 	// stops being held to its ceiling for the rest of it. The symptom is FEWER
 	// refusals, which is indistinguishable from healthy traffic - this is what

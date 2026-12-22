@@ -1192,7 +1192,7 @@ if (WS_ENABLED) {
 					'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
 				));
 				mEgressRefused = containMetricInstrument(METRICS?.counter(
-					'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
+					'egress_refused_total', 'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them', ['scope']
 				));
 				mEgressEvicted = containMetricInstrument(METRICS?.counter(
 					'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
