@@ -96,11 +96,12 @@ it.each(['cell', 'cell-batch', 'ack'])('delivers typed arrays in %s as JSON does
 it.each(['update', 'update-batch'])('uses each getter once on a JSON retry in %s', event => {
 	let reads = 0;
 	const nested = { get n() { return ++reads; } };
-	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0) } };
+	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0), last: 'x\ud800' } };
 	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	expect(Buffer.from(bytes).includes('"n":1'), 'sent as JSON').toBe(true);
 	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
 	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({
-		n: 1, nested: { n: 2 }, when: new Date(0).toJSON()
+		n: 1, nested: { n: 2 }, when: new Date(0).toJSON(), last: 'x\ud800'
 	});
 	expect(reads).toBe(2);
 });
