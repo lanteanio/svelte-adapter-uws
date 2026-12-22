@@ -71,11 +71,15 @@ export interface Limiter {
  * ```js
  * import { throttle } from 'svelte-adapter-uws/plugins/throttle';
  *
- * const mouse = throttle(50);
+ * const cursors = throttle(50);
+ * const positions = new Map(); // userId -> { x, y }
  *
+ * // One pending value per topic, so publish everybody's position at once.
+ * // Remove the user again in `close`.
  * export function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());
- *   mouse.publish(platform, 'cursors', 'move', msg.pos);
+ *   positions.set(ws.getUserData().id, msg.pos);
+ *   cursors.publish(platform, 'cursors', 'all', Object.fromEntries(positions));
  * }
  * ```
  */
@@ -99,7 +103,8 @@ export function throttle(interval: number, options?: LimiterOptions): Limiter;
  *
  * export function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());
- *   typing.publish(platform, 'search', 'query', { q: msg.q });
+ *   // One topic per user, or one user's query replaces another's.
+ *   typing.publish(platform, 'search:' + ws.getUserData().id, 'query', { q: msg.q });
  * }
  * ```
  */

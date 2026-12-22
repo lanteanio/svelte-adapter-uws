@@ -405,7 +405,8 @@ export function throttle(interval, options) {
  * export function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());
  *   if (msg.type === 'search') {
- *     typing.publish(platform, 'search-results', 'query', { q: msg.q, user: ws.getUserData().id });
+ *     // One topic per user, or one user's query replaces another's.
+ *     typing.publish(platform, 'search:' + ws.getUserData().id, 'query', { q: msg.q });
  *   }
  * }
  * ```

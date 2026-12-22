@@ -492,12 +492,19 @@ export const messages = createDedup({ ttl: 5 * 60 * 1000 });
 // src/hooks.ws.js
 import { messages } from "#lib/server/dedup.js";
 
-export function message(ws, { data }) {
+export async function message(ws, { data }) {
   const msg = JSON.parse(Buffer.from(data).toString());
-  if (!messages.claim(msg.id)) return; // duplicate in this retained process window
-  processMessage(msg); // first sight in this process/window; not durable exactly-once
+  const id = ws.getUserData().userId + ":" + msg.id;
+  if (!messages.claim(id)) return; // duplicate in this retained process window
+  const order = await loadOrder(msg.orderId).catch((err) => {
+    messages.delete(id); // nothing happened yet, so let the retry in
+    throw err;
+  });
+  await sendReceipt(order); // may have been sent when this throws: keep the claim
 }
 ```
+
+Delete the claim only for a failure before the work had any effect. After a timeout of a provider you cannot tell, so keep the claim and settle it with the idempotency key of that provider.
 
 When the client persists one stable id before submission and reuses it on retry,
 the first retained claim in that process/window returns `true` and a retry
@@ -520,11 +527,13 @@ removes that assurance, as the limitations below spell out.
 | ------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ttl`        | _required_ | Deduplication window in milliseconds. Must be positive.                                                                                                                                                                           |
 | `maxEntries` | `10000`    | Soft cap on retained ids. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap (every entry is inside its window), the oldest insertion-order entries are evicted regardless. |
+| `maxIdLength` | `256`     | Longest id in characters. `claim()`, `has()` and `delete()` throw for a longer one. |
 
 #### Limitations
 
 - **In-memory and per-process.** In cluster mode, each worker has its own dedup cache. If a client retry lands on a different worker than the original, it will not see the duplicate. For cluster-coherent dedup, swap to the Redis variant in `svelte-adapter-uws-extensions`.
 - **No persistence.** Restarting the worker forgets all in-flight ids. The window after a restart is effectively zero until clients re-claim. For payment-grade idempotency, back the cache with a durable store.
+- **A claim is not released by itself.** `claim()` records the id before the work starts. If the work fails and you do not `delete(id)`, retries are skipped as duplicates until the `ttl` ends.
 - **Window-bounded, not exactly-once.** A retry that arrives more than `ttl` after the original is treated as a fresh delivery. Choose `ttl` longer than your worst-case retry latency.
 - **Shared capacity under flood.** The pool is one global map across all users, so eviction pressure does not respect key namespaces. A flood of more than 110% of `maxEntries` distinct ids inside one TTL hard-evicts other users' live entries and re-arms their operations: a victim's retry of an already-processed id is treated as first-sight and the side effect double-executes. Key namespacing (e.g. `order:${userId}:${clientRequestId}`) scopes collision resistance, not capacity, so it does NOT mitigate the flood. Size `maxEntries` above your peak claim rate multiplied by `ttl`, and pair with the [rate limiter](#rate-limiting) so a single caller cannot mint distinct ids fast enough to saturate the pool. Hosts handling financial or other one-shot side effects should monitor `dedup.size()` against `maxEntries` and alert on saturation.
 
@@ -896,45 +905,54 @@ Two modes:
 #### Setup
 
 ```js run
+// src/lib/server/rate-limiters.js
 import { throttle, debounce } from "svelte-adapter-uws/plugins/throttle";
 
-const mouse = throttle(50); // at most once per 50ms per topic
-const search = debounce(300); // wait for 300ms of silence
+export const cursors = throttle(50); // at most once per 50ms per topic
+export const search = debounce(300); // wait for 300ms of silence
 
 // Both factories accept an optional second argument with a `maxTopics`
 // cap on the active topic registry (default 1_000_000). When the cap is
 // reached, the oldest insertion-order topic is flushed (its pending
 // value publishes immediately) and dropped before the new topic is
-// inserted. Lower the cap if you want louder feedback when topic
-// cardinality runs away.
-const positions = throttle(50, { maxTopics: 10_000 });
+// inserted. `maxTopicLength` (default 256) is the longest topic name:
+// publish() throws for a longer one.
+export const scores = throttle(50, { maxTopics: 10_000 });
 ```
 
 #### Usage
 
 ```js
-// In hooks.ws.js
-import { mouse, search } from "#lib/server/rate-limiters.js";
+// src/hooks.ws.js
+import { cursors, search } from "#lib/server/rate-limiters.js";
+
+// One snapshot of everybody goes out per interval, so no user's last
+// position is lost to another user's move.
+const positions = new Map(); // userId -> { x, y }
 
 export function message(ws, { data, platform }) {
+  const { id } = ws.getUserData();
   const msg = JSON.parse(Buffer.from(data).toString());
 
   if (msg.type === "cursor") {
-    // 60 mouse moves/sec from 20 users = 1200 publishes/sec
-    // With throttle(50), each topic publishes at most 20/sec
-    mouse.publish(platform, "cursors", "move", {
-      userId: ws.getUserData().id,
-      x: msg.x,
-      y: msg.y,
-    });
+    positions.set(id, { x: msg.x, y: msg.y });
+    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions));
   }
 
   if (msg.type === "search") {
-    // User types fast - only publish when they pause
-    search.publish(platform, "search-results", "query", { q: msg.q });
+    // One topic per user: each user's last query is answered, to that user only.
+    // Let nobody else subscribe to it.
+    search.publish(platform, "search:" + id, "query", { q: msg.q });
   }
 }
+
+export function close(ws, { platform }) {
+  if (positions.delete(ws.getUserData().id))
+    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions));
+}
 ```
+
+For shared cursors the [cursor plugin](#cursor-ephemeral-state) does this for you, per user.
 
 Rate limiting is per-topic. If you call `mouse.publish()` for topics `'room-a'` and `'room-b'`, each topic has its own independent timer.
 
@@ -978,6 +996,7 @@ t=260  [timer fires, 100ms]  --> sends {q:"hel"}
 #### Limitations
 
 - **Server-side only.** No client component - the client receives messages at the throttled rate naturally.
+- **One publisher per topic.** A topic holds one pending value. If several users publish to it, one user's value replaces another's, and a user who stops can stay at an old value on every screen. Publish an aggregate, or give each user a topic.
 - **Latest value only.** Intermediate values within an interval are discarded, not queued. If you need every message delivered, don't throttle.
 - **Timer-based.** Uses `setTimeout` internally. Precision depends on Node.js event loop load (typically < 1ms drift).
 
@@ -2025,7 +2044,7 @@ The third argument to `withLock` is an optional `{ maxWaitMs }`. When set, the c
 try {
   return await locks.withLock("user:" + userId, work, { maxWaitMs: 5000 });
 } catch (err) {
-  if (err.code === "LOCK_TIMEOUT") {
+  if (err.code === "LOCK_TIMEOUT" || err.code === "LOCK_QUEUE_FULL") {
     // Surface a 503, retry elsewhere, fall back to a degraded path...
     return new Response("busy", { status: 503 });
   }
@@ -2053,6 +2072,8 @@ The thrown error carries `code: 'LOCK_TIMEOUT'`, `key` (the contended key), and 
 | Option    | Default     | Description                                                                                                                                                                                                                                                                                             |
 | --------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `maxKeys` | `1_000_000` | Hard cap on the number of distinct keys with any in-flight or queued activity. New-key `withLock` calls reject synchronously with "active key count exceeded" when the registry is at cap; existing keys can still be entered. Protects against unbounded key cardinality on `lock-${userId}` patterns. |
+| `maxKeyLength` | `256` | Longest key in characters. `withLock` rejects a longer one. |
+| `maxWaitersPerKey` | `1000` | Most callers that can wait for one key. `withLock` rejects the next one with `code: 'LOCK_QUEUE_FULL'`, `key` and `maxWaitersPerKey`. |
 
 #### Limitations
 
@@ -2086,7 +2107,7 @@ import { sessions } from "#lib/server/sessions.js";
 
 export const handle = async ({ event, resolve }) => {
   if (event.url.pathname === "/login" && event.request.method === "POST") {
-    const { username, password } = await event.request.formData();
+    const { username, password } = Object.fromEntries(await event.request.formData());
     const user = await db.authenticate(username, password);
     if (user) {
       const token = crypto.randomUUID();
@@ -2099,7 +2120,7 @@ export const handle = async ({ event, resolve }) => {
 ```
 
 ```js
-// src/hooks.ws.js - read on upgrade, refresh on every message.
+// src/hooks.ws.js - read on upgrade, refresh on messages.
 import { sessions } from "#lib/server/sessions.js";
 
 export function upgrade({ cookies }) {
@@ -2111,10 +2132,38 @@ export function upgrade({ cookies }) {
 }
 
 export function message(ws) {
-  // Keep the session alive on any client traffic
+  // Runs for messages your app sends from this socket, nothing else
   sessions.touch(ws.getUserData().token);
 }
 ```
+
+Subscribing and receiving do not run the `message` hook. The session of a user who only reads therefore expires while the socket is open, and the next reconnect is refused. To keep the session of every connected user alive, touch the open sockets on a shared interval that is shorter than the `ttl`:
+
+```js
+// src/hooks.ws.js - instead of the message hook above.
+import { sessions } from "#lib/server/sessions.js";
+
+const connected = new Set();
+let timer;
+
+export function init() {
+  timer = setInterval(() => {
+    for (const ws of connected) sessions.touch(ws.getUserData().token);
+  }, 60_000);
+}
+export function shutdown() {
+  clearInterval(timer);
+}
+
+export function open(ws) {
+  connected.add(ws);
+}
+export function close(ws) {
+  connected.delete(ws);
+}
+```
+
+Page loads need their own refresh: call `sessions.get(token)` or `sessions.touch(token)` in `src/hooks.server.js`.
 
 #### API
 

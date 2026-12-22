@@ -6,7 +6,11 @@
  * after a flaky disconnect don't double-execute:
  *
  *   if (!dedup.claim(messageId)) return; // already processed; skip
- *   await chargeCustomer(...);
+ *   await sendReceipt(...);
+ *
+ * A claim stays when the work fails. Call `dedup.delete(messageId)` if it
+ * failed before it had any effect, so that the retry runs. A payment needs a
+ * durable idempotency store instead.
  *
  * The TTL is the deduplication window: an id is considered "fresh"
  * for `ttl` ms after the first claim. Duplicate claims within the
