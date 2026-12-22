@@ -37,7 +37,7 @@ import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, release
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
@@ -1743,7 +1743,7 @@ export default function uws(options = {}) {
 			set.add(buffer);
 			entries.push({ topic, buffer });
 		}
-		return { ws, entries };
+		return { ws, entries, failed: false };
 	}
 	function unregisterResumeV(entry) {
 		const set = resumeBuffersV.get(entry.topic);
@@ -1762,10 +1762,10 @@ export default function uws(options = {}) {
 		// One scope for the whole flush, as production.
 		const fanout = deliveryAuthorization.begin();
 		try {
-			if (entry.buffer.overflow) {
-				// Overflow: signal truncation FIRST so the resync marker is not lost
+			if (handle.failed || entry.buffer.overflow) {
+				// Signal truncation FIRST so the resync marker is not lost
 				// behind the partial flush (mirror of production).
-				controlAuthorizedV(wsWrappers.get(ws) || ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
+				controlAuthorizedV(wsWrappers.get(ws) || ws, replayTruncatedFrame(topic));
 			}
 			for (const f of entry.buffer.frames) {
 				const frame = f.env;
@@ -6138,7 +6138,7 @@ export default function uws(options = {}) {
 											_cap = beginResumeCaptureV([msg.topic], ws);
 											try {
 												await userHandlers.resume(wrapped, { sessionId: pendingUdV[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUdV[WS_PLATFORM] });
-											} catch (err) { reportRecoverHookError(err); }
+											} catch (err) { _cap.failed = true; reportRecoverHookError(err); }
 											if (stopClosedSubscribe()) return;
 											hasUserHook = hasUserHook && hasUserSubscribeHookV(userHandlers);
 											if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
@@ -6151,7 +6151,11 @@ export default function uws(options = {}) {
 											}
 											if (subs.has(msg.topic)) {
 												const heldVerdictVR = settleHeldSubscribe(pendingUdV, msg.topic, pendingTokenV);
-												if (heldVerdictVR === 'ack') { sendSubscribedV(ws, msg.topic, ref); return; }
+												if (heldVerdictVR === 'ack') {
+													if (_cap.failed) sendControlV(ws, replayTruncatedFrame(msg.topic));
+													sendSubscribedV(ws, msg.topic, ref);
+													return;
+												}
 												// Revoked mid-await; the replay went out, but a grant
 												// installed by the revoked attempt's own hook must not stand.
 												if (heldVerdictVR === 'deny-unwind') {
@@ -6452,7 +6456,7 @@ export default function uws(options = {}) {
 											_batchCap = beginResumeCaptureV(Object.keys(_recoverSeqs), ws);
 											try {
 												await userHandlers.resume(wrapped, { sessionId: batchUdV[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUdV[WS_PLATFORM] });
-											} catch (err) { reportRecoverHookError(err); }
+											} catch (err) { _batchCap.failed = true; reportRecoverHookError(err); }
 											if (stopClosedBatch()) return;
 											_hasUserHookV = _hasUserHookV && hasUserSubscribeHookV(userHandlers);
 										}
@@ -6519,6 +6523,7 @@ export default function uws(options = {}) {
 													// not ack it.
 													const heldVerdictV = settleHeldV();
 													if (heldVerdictV === 'ack') {
+														if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone) sendControlV(ws, replayTruncatedFrame(topic));
 														if (!controlGone && sendSubscribedV(ws, topic, ref) === CONTROL_GONE_V) controlGone = true;
 														continue;
 													}
@@ -6616,6 +6621,8 @@ export default function uws(options = {}) {
 												return;
 											}
 											resumeUdV[WS_PENDING_RESUMES] = (resumeUdV[WS_PENDING_RESUMES] ?? 0) + 1;
+											/** @type {string[]} */
+											let unansweredV = [];
 											try {
 												// Mirror production: await the user hook so
 												// per-topic replay completes before the
@@ -6629,11 +6636,13 @@ export default function uws(options = {}) {
 												});
 											} catch (err) {
 												reportResumeHookError(err);
+												unansweredV = Object.keys(authorizedV.seqs);
 											} finally {
 												const prev = resumeUdV[WS_PENDING_RESUMES];
 												resumeUdV[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 											}
 											if (ws.readyState !== 1) return;
+											for (const topic of unansweredV) sendControlV(ws, replayTruncatedFrame(topic));
 										}
 									}
 									sendControlV(ws, resumedFrame(msg.ref));

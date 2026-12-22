@@ -60,7 +60,7 @@ import { flushWireRetirements, sendWireRetirement } from './utils/wire-retiremen
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
-import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './handler/liveness.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, detachWireStates } from './handler/wire-state.js';
 import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneSharedTopic, releaseSharedJsonCohorts } from './handler/cohort.js';
@@ -3090,7 +3090,7 @@ if (WS_ENABLED) {
 								_cap = beginResumeCapture([msg.topic], ws);
 								try {
 									_covered = await wsModule.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
-								} catch (err) { reportRecoverHookError(err); }
+								} catch (err) { _cap.failed = true; reportRecoverHookError(err); }
 								if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) {
 									abortPending();
 									return;
@@ -3109,7 +3109,11 @@ if (WS_ENABLED) {
 								}
 								if (subs.has(msg.topic)) {
 									const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
-									if (heldVerdictR === 'ack') { sendSubscribed(ws, msg.topic, ref); return; }
+									if (heldVerdictR === 'ack') {
+										if (_cap.failed && sendControl(ws, replayTruncatedFrame(msg.topic)) === CONTROL_GONE) return;
+										sendSubscribed(ws, msg.topic, ref);
+										return;
+									}
 									// Revoked mid-await; the replay went out, but a grant
 									// installed by the revoked attempt's own hook must not stand.
 									if (heldVerdictR === 'deny-unwind') {
@@ -3525,7 +3529,7 @@ if (WS_ENABLED) {
 								_batchCap = beginResumeCapture(Object.keys(_recoverSeqs), ws);
 								try {
 									_batchCovered = await wsModule.resume(ws, { sessionId: userData[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: userData[WS_PLATFORM] });
-								} catch (err) { reportRecoverHookError(err); }
+								} catch (err) { _batchCap.failed = true; reportRecoverHookError(err); }
 								if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
 									abortBatchPending();
 									return;
@@ -3595,6 +3599,7 @@ if (WS_ENABLED) {
 										// not ack it.
 										const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 										if (heldVerdict === 'ack') {
+											if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone && sendControl(ws, replayTruncatedFrame(topic)) === CONTROL_GONE) controlGone = true;
 											if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
 											continue;
 										}
@@ -3812,6 +3817,8 @@ if (WS_ENABLED) {
 						const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 							? msg.lastSeenEpochs
 							: undefined;
+						/** @type {string[]} */
+						let unanswered = [];
 						if (wsModule.resume) {
 							// The resume lane is CLIENT-NAMED and serves message history,
 							// so each key is decided before the hook sees it
@@ -3856,6 +3863,7 @@ if (WS_ENABLED) {
 									});
 								} catch (err) {
 									reportResumeHookError(err);
+									unanswered = Object.keys(authorized.seqs);
 								} finally {
 									const prev = resumeUd[WS_PENDING_RESUMES];
 									resumeUd[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
@@ -3870,6 +3878,9 @@ if (WS_ENABLED) {
 						// orders them by seq. Recovering with `recover` on the subscribe avoids
 						// that, which is why the bundled client does.
 						if (isSettledSubscriptionRegistry(ud[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) return;
+						for (const topic of unanswered) {
+							if (sendControl(ws, replayTruncatedFrame(topic)) === CONTROL_GONE) return;
+						}
 						sendControl(ws, resumedFrame(msg.ref));
 						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
 							} catch (error) {

@@ -473,6 +473,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When the `resume` hook throws, for example because its store is away, the
+  client gets `truncated` for each topic it asked for and can load it again. It
+  used to be subscribed as if it had missed nothing.
 - A device that slept while the connection was down keeps the socket it opens
   afterwards. When that socket was quiet, the client dropped it once more within
   30 seconds.

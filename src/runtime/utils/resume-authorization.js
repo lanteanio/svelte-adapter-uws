@@ -261,6 +261,17 @@ export function replayDeniedFrame(topic, code) {
 }
 
 /**
+ * The `__replay:{topic}` `truncated` event: the client did not get everything
+ * it missed, so it drops the topic's resume offset and loads the topic again.
+ *
+ * @param {string} topic
+ * @returns {string}
+ */
+export function replayTruncatedFrame(topic) {
+	return '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}';
+}
+
+/**
  * Build the `resumed` acknowledgement frame for a recognized `resume`.
  * Echoes `ref` when the client supplied a valid correlation id (a string or
  * finite safe integer); omits it otherwise so unkeyed resumes keep the exact

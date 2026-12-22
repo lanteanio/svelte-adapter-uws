@@ -2849,6 +2849,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * a frame from the narrow window between the buffer opening and your backend
 	 * read may arrive twice (at-least-once) instead of exactly once.
 	 *
+	 * When the hook throws or rejects, the client gets `truncated` on
+	 * `__replay:{topic}` for each topic handed to it, so it can load them again.
+	 *
 	 * @example
 	 * ```js
 	 * import { createReplay } from 'svelte-adapter-uws/plugins/replay';

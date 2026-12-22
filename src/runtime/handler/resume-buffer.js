@@ -4,6 +4,7 @@ import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './pressure-metrics.js';
 import { reportResumeHookReadError } from '../utils/hook-failure-diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { replayTruncatedFrame } from '../utils/resume-authorization.js';
 import { WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { isClosePending } from '../utils/close-frame.js';
 
@@ -23,7 +24,7 @@ import { isClosePending } from '../utils/close-frame.js';
 
 /**
  * @typedef {{ topic: string, buffer: { ws: any, frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }, before: number }} ResumeCaptureEntry
- * @typedef {{ ws: any, entries: ResumeCaptureEntry[] }} ResumeCaptureHandle
+ * @typedef {{ ws: any, entries: ResumeCaptureEntry[], failed: boolean }} ResumeCaptureHandle `failed` is set when the resume hook throws
  */
 
 /**
@@ -45,7 +46,7 @@ export function beginResumeCapture(topics, ws) {
 		const before = maxSeenSeq.get(topic);
 		entries.push({ topic, buffer, before: typeof before === 'number' ? before : 0 });
 	}
-	return { ws, entries };
+	return { ws, entries, failed: false };
 }
 
 /** @param {ResumeCaptureHandle} handle @param {ResumeCaptureEntry} entry */
@@ -89,8 +90,6 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	const entry = handle.entries.find((e) => e.topic === topic);
 	if (entry === undefined) return false;
 	const ws = handle.ws;
-	const truncationMarker = () =>
-		'{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}';
 	// uWS send results, as everywhere else in this runtime: 0 = enqueued behind
 	// backpressure (delivers, in order - NOT a drop), 1 = sent, 2 = dropped past
 	// maxBackpressure. A refusal does not throw, so a flush that only caught
@@ -113,7 +112,8 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 		bumpOut(ws, payload);
 		return true;
 	};
-	// The window overflowed the frame cap: the tail past the cap was never
+	// The hook failed, so nobody knows how much of the history went out, or the
+	// window overflowed the frame cap: the tail past the cap was never
 	// captured, and the client has no gap detection, so trusting a partial flush
 	// would leave a silent hole. Signal a truncation on the replay channel FIRST
 	// - the same marker a replay backend emits for an uncoverable range - so this
@@ -130,8 +130,8 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// held frame runs after the last frame and the marker.
 	const fanout = deliveryAuthorization.begin();
 	try {
-		let needsSignal = entry.buffer.overflow;
-		let signalled = needsSignal && deliver(truncationMarker(), false, true);
+		let needsSignal = handle.failed || entry.buffer.overflow;
+		let signalled = needsSignal && deliver(replayTruncatedFrame(topic), false, true);
 		const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
 		const frames = entry.buffer.frames;
 		let pendingCount = 0;
@@ -166,7 +166,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 			// Either the overflow marker above was itself dropped, or the flush was
 			// refused partway. The client drops its stale offset and cold-resyncs
 			// rather than trusting a window it only partly received.
-			if (!deliver(truncationMarker(), false, true) && !gone) {
+			if (!deliver(replayTruncatedFrame(topic), false, true) && !gone) {
 				// The socket is refusing even this: there is no way to tell the
 				// client it has a hole, and staying connected is the one outcome
 				// that leaves it silently wrong. Closing forces a reconnect, whose

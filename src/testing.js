@@ -43,7 +43,7 @@ import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHE
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
+import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { guardSocketReceiver } from './runtime/utils/socket-receiver.js';
@@ -1831,7 +1831,7 @@ export async function createTestServer(input = {}) {
 			const before = topicSeqs.get(topic);
 			entries.push({ topic, buffer, before: typeof before === 'number' ? before : 0 });
 		}
-		return { ws, entries };
+		return { ws, entries, failed: false };
 	}
 	function unregisterResumeT(entry) {
 		const set = resumeBuffersT.get(entry.topic);
@@ -1848,10 +1848,10 @@ export async function createTestServer(input = {}) {
 		// One scope for the whole flush, as production.
 		const fanout = deliveryAuthorization.begin();
 		try {
-			if (entry.buffer.overflow) {
-				// Overflow: signal truncation FIRST so the resync marker is not lost
+			if (handle.failed || entry.buffer.overflow) {
+				// Signal truncation FIRST so the resync marker is not lost
 				// behind the partial flush (mirror of handler/resume-buffer.js).
-				sendOutboundT(handle.ws, '{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}', true, OUTBOUND_CONTROL);
+				sendOutboundT(handle.ws, replayTruncatedFrame(topic), true, OUTBOUND_CONTROL);
 			}
 			const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
 			for (const f of entry.buffer.frames) {
@@ -4683,7 +4683,7 @@ export async function createTestServer(input = {}) {
 										_cap = beginResumeCaptureT([msg.topic], ws);
 										try {
 											_covered = await handler.resume(ws, { sessionId: pendingUd[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: pendingUd[WS_PLATFORM] });
-										} catch (err) { reportRecoverHookError(err); }
+										} catch (err) { _cap.failed = true; reportRecoverHookError(err); }
 										if (stopClosedSubscribe()) return;
 										hasUserHook = hasUserHook && hasUserSubscribeHookT();
 										if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
@@ -4696,7 +4696,11 @@ export async function createTestServer(input = {}) {
 										}
 										if (subs.has(msg.topic)) {
 											const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
-											if (heldVerdictR === 'ack') { sendSubscribedT(ws, msg.topic, ref); return; }
+											if (heldVerdictR === 'ack') {
+												if (_cap.failed) sendControlT(ws, replayTruncatedFrame(msg.topic));
+												sendSubscribedT(ws, msg.topic, ref);
+												return;
+											}
 											// Revoked mid-await; the replay went out, but a grant
 											// installed by the revoked attempt's own hook must not stand.
 											if (heldVerdictR === 'deny-unwind') {
@@ -5046,7 +5050,7 @@ export async function createTestServer(input = {}) {
 										_batchCap = beginResumeCaptureT(Object.keys(_recoverSeqs), ws);
 										try {
 											_batchCovered = await handler.resume(ws, { sessionId: batchUd[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUd[WS_PLATFORM] });
-										} catch (err) { reportRecoverHookError(err); }
+										} catch (err) { _batchCap.failed = true; reportRecoverHookError(err); }
 										if (stopClosedBatch()) return;
 										_hasUserHookT = _hasUserHookT && hasUserSubscribeHookT();
 									}
@@ -5099,6 +5103,7 @@ export async function createTestServer(input = {}) {
 												// not ack it.
 												const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 												if (heldVerdict === 'ack') {
+													if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone) sendControlT(ws, replayTruncatedFrame(topic));
 													if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
 													continue;
 												}
@@ -5227,6 +5232,8 @@ export async function createTestServer(input = {}) {
 											return;
 										}
 										resumeUdT[WS_PENDING_RESUMES] = (resumeUdT[WS_PENDING_RESUMES] ?? 0) + 1;
+										/** @type {string[]} */
+										let unansweredT = [];
 										try {
 											// Mirror production: await the user hook so
 											// per-topic replay completes before the
@@ -5240,11 +5247,13 @@ export async function createTestServer(input = {}) {
 											});
 										} catch (err) {
 											reportResumeHookError(err);
+											unansweredT = Object.keys(authorizedT.seqs);
 										} finally {
 											const prev = resumeUdT[WS_PENDING_RESUMES];
 											resumeUdT[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 										}
 										if (!wsConnections.has(ws) || isClosePending(ws) || isSettledSubscriptionRegistry(resumeUdT[WS_SUBSCRIPTIONS])) return;
+										for (const topic of unansweredT) sendControlT(ws, replayTruncatedFrame(topic));
 									}
 								}
 								sendControlT(ws, resumedFrame(msg.ref));

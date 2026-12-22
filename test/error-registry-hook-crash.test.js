@@ -195,7 +195,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			const nonce = randomUUID();
 			client.send({ type: 'recover-live', token, topic, nonce });
 			expect(await client.waitFor(frame => frame?.event === 'recover-live' && frame.data?.nonce === nonce, 3000)).toBeTruthy();
-			expect(client.frames.some(raw => { try { const frame = JSON.parse(raw); return frame.topic?.startsWith('__replay:') || frame.event === 'truncated'; } catch { return false; } })).toBe(false);
+			expect(client.frames.map(raw => JSON.parse(raw)).filter(frame => frame.event === 'truncated').map(frame => frame.topic)).toEqual(topics.map(value => '__replay:' + value));
 		} finally { client.close(); }
 	});
 

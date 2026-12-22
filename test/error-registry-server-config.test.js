@@ -189,7 +189,7 @@ describeUWS('ADAPTER-ERR-RECOVER-HOOK', () => {
 			server.platform.publish('room:1', 'tick', { n: 1 });
 			const live = await client.waitFor(frame => frame.parsed?.event === 'tick');
 			expect(live.parsed.data).toEqual({ n: 1 });
-			expect(client.frames.some(frame => frame.parsed?.topic?.startsWith('__replay:') || frame.parsed?.event === 'truncated')).toBe(false);
+			expect(client.frames.filter(frame => frame.parsed?.event === 'truncated').map(frame => frame.parsed.topic)).toEqual(topics.map(topic => '__replay:' + topic));
 		} finally { client.ws.terminate(); }
 	}, 30000);
 });

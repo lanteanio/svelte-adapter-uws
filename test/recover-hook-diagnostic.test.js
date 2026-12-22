@@ -91,7 +91,7 @@ describe('recover-hook operational diagnostics', () => {
 			expect(consoleError).not.toHaveBeenCalled();
 			ws.send('{"type":"publish-live"}');
 			await expect.poll(() => frames.find(frame => frame.event === 'live')?.data).toEqual({ value: 'kept' });
-			expect(frames.some(frame => frame.topic?.startsWith('__replay:') || frame.event === 'truncated')).toBe(false);
+			expect(frames.filter(frame => frame.event === 'truncated').map(frame => frame.topic).sort()).toEqual(topics.map(topic => '__replay:' + topic));
 		} finally {
 			ws?.terminate();
 			await new Promise(resolve => httpServer.close(resolve));
@@ -120,7 +120,7 @@ describe('recover-hook operational diagnostics', () => {
 			expect(consoleError).not.toHaveBeenCalled();
 			server.platform.publish('recover-room', 'live', { value: 'kept' });
 			await expect.poll(() => frames.find(frame => frame.event === 'live')?.data).toEqual({ value: 'kept' });
-			expect(frames.some(frame => frame.topic?.startsWith('__replay:') || frame.event === 'truncated')).toBe(false);
+			expect(frames.filter(frame => frame.event === 'truncated').map(frame => frame.topic).sort()).toEqual(topics.map(topic => '__replay:' + topic));
 		} finally { ws.terminate(); await server.close(); }
 	}, 30000);
 

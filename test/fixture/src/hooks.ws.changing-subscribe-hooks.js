@@ -2,7 +2,8 @@
 // Each client message picks the exported hook, the await during which the exports
 // change ('gate', 'hook' or 'resume') and what is exported from then on.
 // With `answers` the exported hook gives the topic 'x#1' the answer called 'x',
-// or answers a whole batch with the one named in `batch`.
+// or answers a whole batch with the one named in `batch`. With `failResume` the
+// recovery throws, after it took the topic named in `revoke` away.
 
 import { markSideEffectHooks, registerPrefixSubscribeGate } from 'svelte-adapter-uws/subscriptions';
 
@@ -43,6 +44,10 @@ export function open(ws, { platform }) { return platform.subscribe(ws, 'granted'
 
 export async function resume(ws, { lastSeenSeqs, platform }) {
 	platform.send(ws, 'probe', 'recovered', Object.keys(lastSeenSeqs));
+	if (plan.failResume) {
+		if (plan.revoke) platform.unsubscribe(ws, plan.revoke);
+		throw new Error('the store is away');
+	}
 	await during('resume');
 }
 

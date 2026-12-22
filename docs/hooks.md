@@ -445,7 +445,7 @@ A throw or rejection affects only its own connection. Production,
 | `close` | Cleanup still runs. `ADAPTER-ERR-CLOSE-HOOK`. |
 | `subscribe`, `subscribeBatch` | `ADAPTER-ERR-SUBSCRIBE-HOOK`, `ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK` or `ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT`. |
 | `unsubscribe` | `ADAPTER-ERR-UNSUBSCRIBE-HOOK`. |
-| `resume` and subscribe-time recovery | `ADAPTER-ERR-RESUME-HOOK`, `ADAPTER-ERR-RESUME-HOOK-READ` or `ADAPTER-ERR-RECOVER-HOOK`. |
+| `resume` and subscribe-time recovery | The client gets `truncated` for each topic it asked for. `ADAPTER-ERR-RESUME-HOOK`, `ADAPTER-ERR-RESUME-HOOK-READ` or `ADAPTER-ERR-RECOVER-HOOK`. |
 
 The default console prints the [error ID](./errors.md). To receive bounded
 exception details (`name`, `code` and `message`), register
