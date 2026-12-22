@@ -448,6 +448,34 @@ function skipAny(u8, state) {
 }
 
 /**
+ * Skip a JSON text and see how deep it is nested. `JSON.parse` takes any
+ * depth, but `JSON.stringify` runs out of stack on what it returns, and then
+ * nobody can store or join the document.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @returns {number} the levels of arrays and objects, or -1 for bad framing
+ */
+function skipJson(u8, state) {
+	const byteLen = readStrictVarUint(u8, state);
+	if (byteLen < 0 || state.pos + byteLen > u8.length) return -1;
+	const start = state.pos;
+	state.pos += byteLen;
+	let depth = 0;
+	let deepest = 0;
+	let quoted = false;
+	for (let i = start; i < state.pos; i++) {
+		const c = u8[i];
+		if (quoted) {
+			if (c === 0x5c) i++;
+			else if (c === 0x22) quoted = false;
+		} else if (c === 0x22) quoted = true;
+		else if (c === 0x5b || c === 0x7b) deepest = Math.max(deepest, ++depth);
+		else if (c === 0x5d || c === 0x7d) depth--;
+	}
+	return deepest;
+}
+
+/**
  * Validate the `opts` map of a ContentDoc item before `readContentDoc` runs
  * `new Doc({ guid, ...opts })`, preventing crafted keys such as `guid` or
  * `gcFilter` from poisoning the replica and breaking subsequent encoding.
@@ -491,6 +519,8 @@ function scanContentDocOpts(u8, state) {
  * - optional O(frame) enforcement of maxUpdateStructs and maxRootTypes before
  *   Yjs decodes structs
  * - with `spans`, where each struct and an item's anchors or parent info sit in the frame
+ *
+ * `tooDeep` says that a frame is refused for nothing but JSON nested too deep.
  * @param {Uint8Array} u8
  * @param {AdmissionLimits | undefined} limits
  * @param {Y.Doc | null} [doc]
@@ -501,6 +531,7 @@ function scanContentDocOpts(u8, state) {
  *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
  *   limit?: number,
  *   actual?: number,
+ *   tooDeep?: boolean,
  *   newRoots?: Set<string> | null
  * }}
  */
@@ -519,6 +550,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	/** @type {Uint8Array[] | null} */
 	let deferredCoveredRoots = null;
 	let hasUncoveredStruct = false;
+	let tooDeep = false;
 	let totalStructs = 0;
 	/** @type {Set<number> | null} */
 	const seenStructClients = numClients > 1 ? new Set() : null;
@@ -600,6 +632,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 				}
 				const anchorsEnd = state.pos;
 				const startClock = clock;
+				/** How deep the JSON in the item is nested. */
+				let depth = 0;
 				switch (tag) {
 					case 1: { // ContentDeleted
 						const len = readStrictVarUint(u8, state);
@@ -611,14 +645,20 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 						const len = readStrictVarUint(u8, state);
 						if (len <= 0 || len > u8.length - state.pos || !Number.isSafeInteger(clock + len)) return { ok: false };
 						for (let k = 0; k < len; k++) {
-							if (!skipVarBytes(u8, state)) return { ok: false };
+							const levels = skipJson(u8, state);
+							if (levels < 0) return { ok: false };
+							depth = Math.max(depth, levels);
 						}
 						clock += len;
 						break;
 					}
 					case 3: // ContentBinary
-					case 5: // ContentEmbed
 						if (!skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
+						clock += 1;
+						break;
+					case 5: // ContentEmbed
+						depth = skipJson(u8, state);
+						if (depth < 0 || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 					case 4: { // ContentString
@@ -640,7 +680,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 						break;
 					}
 					case 6: // ContentFormat
-						if (!skipVarBytes(u8, state) || !skipVarBytes(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
+						if (!skipVarBytes(u8, state) || (depth = skipJson(u8, state)) < 0 || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
 						break;
 					case 7: { // ContentType
@@ -665,7 +705,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 						clock += 1;
 						break;
 				}
-				spans?.push({ tag, client, clock: startClock, length: clock - startClock, start: infoPos, anchorsEnd, end: state.pos });
+				if (depth > MAX_ANY_DEPTH) tooDeep = true;
+				spans?.push({ tag, client, clock: startClock, length: clock - startClock, start: infoPos, anchorsEnd, end: state.pos, tooDeep: depth > MAX_ANY_DEPTH });
 				// Covered duplicate structs skip eager UTF-8 decoding.
 				// Because Yjs `readClientsStructRefs` calls `doc.get(rootName)` before
 				// checking `localClock`, defer covered root slices and enforce `maxRootTypes`
@@ -729,7 +770,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 			}
 		}
 	}
-	return { ok: true, newRoots };
+	return tooDeep ? { ok: false, tooDeep } : { ok: true, newRoots };
 }
 
 /** @typedef {{ client: number, clock: number }} AnchorId */
@@ -749,7 +790,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
  * The clocks per client between which parked structs integrate after an update.
  * @typedef {{ from: Map<number, number>, to: Map<number, number> }} ReleasedRange
  */
-/** Where a struct sits in a frame. @typedef {{ tag: number, client: number, clock: number, length: number, start: number, anchorsEnd: number, end: number }} StructSpan */
+/** Where a struct sits in a frame. @typedef {{ tag: number, client: number, clock: number, length: number, start: number, anchorsEnd: number, end: number, tooDeep?: boolean }} StructSpan */
 
 /** @param {Uint8Array} out @param {number} pos @param {number} n */
 function writeVarUint(out, pos, n) {
@@ -843,6 +884,21 @@ function rewriteFrame(u8, repairs, ends = null, cut = null) {
 	if (ends === null) copy(spans.length > 0 ? /** @type {StructSpan} */ (spans.at(-1)).end : 1, u8.length);
 	else out[dst++] = 0;
 	return out.slice(0, dst);
+}
+
+/**
+ * A frame with its items that hold JSON nested too deep written as deleted.
+ * What refers to them keeps its place.
+ * @param {Uint8Array} u8
+ */
+function withoutDeepValues(u8) {
+	/** @type {StructSpan[]} */
+	const spans = [];
+	scanUpdateV1(u8, undefined, null, null, spans);
+	/** @type {AnchorRepairs} */
+	const repairs = new Map();
+	for (const at of spans) if (at.tooDeep) repairs.set(at.client + ':' + at.clock, { origin: null, rightOrigin: null, lastOnly: true });
+	return rewriteFrame(u8, repairs);
 }
 
 /**
@@ -2082,6 +2138,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  *   neighbours?: (own: boolean) => FrameRepairs,
  *   released?: ReleasedRange | null,
  *   contradicted?: Map<number, number>,
+ *   tooDeep?: boolean,
  *   shared?: Map<number, number> | null,
  *   noop: boolean,
  *   createsPending: boolean,
@@ -2109,7 +2166,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (scan.refusalCode) {
 			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: scan.refusalCode, limit: scan.limit, actual: scan.actual };
 		}
-		return INVALID_UPDATE_ANALYSIS;
+		return scan.tooDeep ? { ...INVALID_UPDATE_ANALYSIS, tooDeep: true } : INVALID_UPDATE_ANALYSIS;
 	}
 	// Every walk along a list during this admission draws on one step budget,
 	// so the cost of a frame never depends on how long the lists it anchors
@@ -3041,6 +3098,10 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 	const { maxRootTypes, maxSamePositionInserts } = limits;
 	for (;;) {
 		const first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
+		if (first.tooDeep && accepted) {
+			u8 = withoutDeepValues(u8);
+			continue;
+		}
 		if (!first.contradicted) {
 			if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
 			for (const parked of [false, true]) {

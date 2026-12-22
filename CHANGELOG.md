@@ -95,6 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process out of memory. The authority builds no change events for its own
   copy of a document any more and recognizes typing without a second scan of
   writer clocks.
+- A small crafted CRDT update could leave a document that nobody could join or
+  store any more. JSON in it, such as an embed or a format, may be nested 512
+  levels deep, as array and map values may. A stored document opens without
+  what is deeper.
 - Updates and parked updates past `maxDocumentBytes` are refused without
   rebuilding the document each time.
 - A CRDT document holds at most 1,024 root types by default. Encoding one costs

@@ -1116,6 +1116,109 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		});
 	});
 
+	describe('JSON values nested too deep to be written again', () => {
+		/** An array nested that deep, with a flat one behind it. @param {number} levels */
+		const nested = (levels) => '['.repeat(levels) + ']'.repeat(levels - 1) + ',[]]';
+		const varUint = (n) => { const out = []; for (; n > 127; n >>>= 7) out.push((n & 127) | 128); return [...out, n]; };
+		const string = (text) => { const bytes = [...new TextEncoder().encode(text)]; return [...varUint(bytes.length), ...bytes]; };
+		/** One client section holding one item. @param {number} client @param {number[]} item */
+		const section = (client, item) => [1, client, 0, ...item];
+		/** @param {number[][]} sections highest client first */
+		const update = (...sections) => new Uint8Array([sections.length, ...sections.flat(), 0]);
+		/** What an item can hold as JSON: its content tag and the bytes after it. */
+		const kinds = [
+			['a list value', 2, (json) => [3, ...string('1'), ...string(json), ...string('1')]],
+			['an embed', 5, (json) => string(json)],
+			['a format', 6, (json) => [...string('bold'), ...string(json)]]
+		];
+		/** Client 1 writes `text` in root `t`. @param {string} text */
+		const typed = (text) => section(1, [4, 1, ...string('t'), ...string(text)]);
+
+		/** @param {ReturnType<typeof createCrdtAuthority>} auth */
+		const joined = (auth) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, auth.diff('doc'));
+			return doc;
+		};
+
+		it.each(kinds)('refuses %s from a client and keeps the document', async (_, tag, content) => {
+			let stored = null;
+			const auth = createCrdtAuthority({ persist: { load: () => null, store: (_topic, bytes) => { stored = bytes; } } });
+			await auth.acquire('doc');
+			try {
+				const at = (client, json) => update(section(client, [tag, 1, ...string('t'), ...content(json)]));
+				expect(auth.admitUpdate('doc', update(typed('ab')))).toMatchObject({ applied: true });
+				for (const levels of [513, 20_000]) {
+					expect(auth.admitUpdate('doc', at(2, nested(levels)))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+					expect(auth.admitUpdate('doc', at(2, '{"a":'.repeat(levels) + '1' + '}'.repeat(levels)))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+				}
+				expect(auth.admitUpdate('doc', at(2, nested(512)))).toMatchObject({ applied: true });
+				const brackets = JSON.stringify({ '[\\': '"' + '[{'.repeat(1000), list: Array.from({ length: 1000 }, () => [{}]) });
+				expect(auth.admitUpdate('doc', at(3, brackets))).toMatchObject({ applied: true });
+				expect(joined(auth).getText('t').toString()).toBe('ab');
+				expect(await auth.persistNow('doc')).toMatchObject({ ok: true });
+				expect(stored).toEqual(auth.diff('doc'));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it.each(kinds)('opens a stored document that holds %s, and other documents', async (_, tag, content) => {
+			// Client 2 has it between the two characters of client 1, client 3 types behind it.
+			const between = [tag | 0x80 | 0x40, 1, 0, 1, 1, ...content(nested(20_000))];
+			const behind = [4 | 0x80, 2, 0, ...string('c')];
+			const documents = { doc: update(section(3, behind), section(2, between), typed('ab')), other: update(typed('other')) };
+			let stored = null;
+			const auth = createCrdtAuthority({ persist: { load: (topic) => documents[topic], store: (_topic, bytes) => { stored = bytes; } } });
+			try {
+				await auth.acquire('doc');
+				await auth.acquire('other');
+				expect(joined(auth).getText('t').toDelta()).toEqual([{ insert: 'acb' }]);
+				expect(auth.admitUpdate('doc', update(section(4, [4 | 0x80, 1, 1, ...string('d')])))).toMatchObject({ applied: true });
+				expect(await auth.persistNow('doc')).toMatchObject({ ok: true });
+				const reopened = new Y.Doc();
+				Y.applyUpdate(reopened, stored);
+				expect(reopened.getText('t').toDelta()).toEqual([{ insert: 'acbd' }]);
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it.each(kinds)('takes the rest of a relayed update with %s, also while it waits', async (_, tag, content) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			const viewer = new Y.Doc();
+			try {
+				const between = [tag | 0x80 | 0x40, 1, 0, 1, 1, ...content(nested(20_000))];
+				const relayed = auth.admitUpdate('doc', update(section(3, [4 | 0x80, 2, 0, ...string('c')]), section(2, between)), { source: 'cluster' });
+				expect(relayed).toMatchObject({ applied: true });
+				Y.applyUpdate(viewer, relayed.bytes);
+				joined(auth);
+				const released = auth.admitUpdate('doc', update(typed('ab')));
+				expect(released).toMatchObject({ applied: true });
+				Y.applyUpdate(viewer, released.bytes);
+				expect(viewer.getText('t').toDelta()).toEqual([{ insert: 'acb' }]);
+				expect(Y.encodeStateAsUpdate(viewer)).toEqual(auth.diff('doc'));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('refuses a broken relayed update that holds one', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			try {
+				const embed = section(2, [5, 1, ...string('t'), ...string(nested(513))]);
+				// Without the embed, what is left of the last one reads as a delete set.
+				for (const broken of [update(embed).slice(0, -1), [...update(embed), 0], [2, ...embed, 1, 1, 0]]) {
+					expect(auth.admitUpdate('doc', new Uint8Array(broken), { source: 'cluster' })).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+				}
+			} finally {
+				auth.destroy();
+			}
+		});
+	});
+
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');

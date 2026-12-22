@@ -352,7 +352,8 @@ export interface CrdtAuthority {
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
 	 * `maxUpdateStructs` or `maxUpdateCopies` (`UPDATE_TOO_COMPLEX`), payloads that are
-	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
+	 * malformed, nest a value too deep or hold nothing that fits the replica
+	 * (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
 	 * Fan out `bytes` from an applied result, not the input: an item whose
