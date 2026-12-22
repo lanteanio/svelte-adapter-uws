@@ -1942,6 +1942,31 @@ describe('CRDT authority structs the document holds already', () => {
 		}
 	});
 
+	it.each(['client', 'cluster'])('takes the rest of a %s update when an item in it continues units the document has in another order', async (source) => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const viewer = new Y.Doc();
+		const replica = new Y.Doc();
+		try {
+			const typed = anyFrame([[50, 0, [{ str: 'b', parent: 'x' }, { str: 'a', r: [50, 0] }]]]);
+			Y.applyUpdate(viewer, auth.admitUpdate('t', typed).bytes);
+			// To the right of the last unit the document holds is the first one of
+			// the same item.
+			const res = auth.admitUpdate('t', anyFrame([[50, 0, [{ str: 'bac', parent: 'x' }]], [10, 0, [{ str: 'hello', parent: 'y' }]]]), { source });
+			expect(res).toMatchObject({ ok: true, applied: true });
+			Y.applyUpdate(viewer, res.bytes);
+			Y.applyUpdate(replica, auth.diff('t'));
+			for (const doc of [viewer, replica]) {
+				expect(doc.getText('x').toString()).toBe('acb');
+				expect(doc.getText('y').toString()).toBe('hello');
+			}
+		} finally {
+			auth.destroy();
+			viewer.destroy();
+			replica.destroy();
+		}
+	});
+
 	it('passes on the new part of an update that starts with what the document holds', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');

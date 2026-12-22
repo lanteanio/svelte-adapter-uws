@@ -3022,7 +3022,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	if (repairs.own !== null || released !== null || crowded !== null) {
 		if (repaired) return INVALID_UPDATE_ANALYSIS;
-		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released, shared };
+		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released, shared, covered: scan.covered };
 	}
 	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0 ? placed : null, hasComplexDelete);
 	if (splitOff !== null) dels.extraDeletes = splitOff.concat(dels.extraDeletes ?? []);
@@ -3061,9 +3061,13 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
  * @param {Y.Doc} doc
  * @param {FrameRepairs} repairs
  * @param {ReleasedRange | null | undefined} released
+ * @param {Map<number, number> | null | undefined} covered
  */
-function repairFrame(u8, doc, repairs, released) {
-	const frame = rewriteFrame(u8, repairs.own);
+function repairFrame(u8, doc, repairs, released, covered) {
+	let frame = rewriteFrame(u8, repairs.own);
+	// The new units of an item can get one of its first units as a neighbour,
+	// and an item that names itself is malformed.
+	if (covered) frame = Y.diffUpdate(frame, Y.encodeStateVector(covered));
 	if (!released) return frame;
 	const parked = rewriteFrame(Y.convertUpdateFormatV2ToV1(doc.store.pendingStructs.update), repairs.parked, released.to);
 	// Cut off what the update itself covers, so that a merge can never prefer
@@ -3118,11 +3122,11 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 			if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
 			for (const parked of [false, true]) {
 				if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
-				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released);
+				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released, first.covered);
 				const analysis = analyzeUpdate(bytes, doc, { maxRootTypes, maxSamePositionInserts }, knownRoots, true, accepted);
 				if (analysis.valid) return { bytes, analysis };
 			}
-			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
+			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released, first.covered);
 			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted, true);
 			if (analysis.valid || first.shared === null) return { bytes, analysis };
 		}
