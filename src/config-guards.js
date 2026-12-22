@@ -554,7 +554,7 @@ export function assertUpgradeAdmissionCeilings(bag, key = 'upgradeAdmission', su
 }
 
 /** Require an explicitly configured boolean option to be true or false. */
-function assertOptionBoolean(value, surface, behavior) {
+export function assertOptionBoolean(value, surface, behavior) {
 	if (value === undefined || typeof value === 'boolean') return;
 	throw new Error(
 		`${surface} must be true or false - got ${describeValue(value)}. ` +

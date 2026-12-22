@@ -43,6 +43,7 @@ import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
+	assertOptionBoolean,
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
 	assertSharedOptionValues,
@@ -650,6 +651,8 @@ export default function uws(options = {}) {
 	// app working, so the misconfiguration is discovered in production or not
 	// at all.
 	assertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');
+	assertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',
+		'This flag switches off the development Origin and Host checks.');
 	// The dev plugin's numeric options are guarded on the same terms as the
 	// adapter's: a string from process.env does not become a resource bound.
 	assertProtectiveNumber(options, 'maxPayloadLength', 'the uws() dev plugin option maxPayloadLength', {

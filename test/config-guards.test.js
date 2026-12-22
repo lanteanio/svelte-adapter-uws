@@ -159,6 +159,14 @@ describe('the dev plugin does not drop its options in silence', () => {
 		expect(() => uws({ authorizeWireSubscribe: 'true' })).toThrow(/must be true, false, or 'strict'/);
 	});
 
+	it.each(['false', '', 1, null])('refuses devSkipOriginCheck: %j', (value) => {
+		expect(() => uws(/** @type {any} */ ({ devSkipOriginCheck: value }))).toThrow(/devSkipOriginCheck must be true or false/);
+	});
+
+	it('accepts a boolean or absent devSkipOriginCheck', () => {
+		for (const value of [true, false, undefined]) expect(() => uws({ devSkipOriginCheck: value })).not.toThrow();
+	});
+
 	it("accepts strict authorization on the dev surface", () => {
 		expect(() => uws({ authorizeWireSubscribe: 'strict' })).not.toThrow();
 	});

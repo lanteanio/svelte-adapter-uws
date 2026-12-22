@@ -436,6 +436,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `uws({ devSkipOriginCheck: 'false' })` now fails at startup. Any value other
+  than `true` or `false` was read by truthiness, so this string switched the
+  development Origin and Host checks off.
 - `staticHeaders` reserves `transfer-encoding` so static response framing
   remains under server control, and fails the build on non-plain header
   containers such as `Map`, `Headers`, `Set` or arrays instead of silently
