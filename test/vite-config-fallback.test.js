@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import adapter from '../src/index.js';
 import uws from '../src/vite.js';
+import { hasUWS } from './helpers/real-runtime.js';
 
 let httpServer;
 let configRoot;
@@ -177,6 +179,45 @@ describe('adapter configuration fallback', () => {
 
 const adapterEntryUrl = new URL('../src/adapter.js', import.meta.url).href;
 const vitePluginEntryUrl = new URL('../src/vite.js', import.meta.url).href;
+describe.runIf(hasUWS)('$env/static in server modules bundled without the Vite plugin', () => {
+	it('comes from kit.env.dir', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'uws-fallback-env-'));
+		const cwd = process.cwd();
+		try {
+			mkdirSync(join(root, 'config/env'), { recursive: true });
+			writeFileSync(join(root, '.env.production'), 'FALLBACK_ENV_SOURCE=working directory\n');
+			writeFileSync(join(root, 'config/env/.env.production'), 'FALLBACK_ENV_SOURCE=env directory\n');
+			writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+			writeFileSync(join(root, 'hooks.ws.js'), "export { FALLBACK_ENV_SOURCE as source } from '$env/static/private';\n");
+			const instance = adapter({ out: join(root, 'build'), precompress: false, websocket: { handler: join(root, 'hooks.ws.js') } });
+			// Start esbuild's service here: it holds its directory open on Windows.
+			await (await import('esbuild')).transform('');
+			process.chdir(root);
+			await instance.adapt({
+				config: { kit: { paths: { base: '' }, env: { dir: 'config/env' } } },
+				log: { minor() {}, warn() {} },
+				getBuildDirectory: name => join(root, '.svelte-kit', name),
+				rimraf: target => rmSync(target, { recursive: true, force: true }),
+				mkdirp: target => mkdirSync(target, { recursive: true }),
+				writeClient() {},
+				writePrerendered() {},
+				writeServer(dir) { writeFileSync(join(dir, 'index.js'), 'export class Server {}'); },
+				generateManifest: () => '{}',
+				getAppPath: () => '_app',
+				prerendered: { paths: [] },
+				routes: [],
+				copy: (from, to) => cpSync(from, to, { recursive: true })
+			});
+			process.chdir(cwd);
+			const built = await import(pathToFileURL(join(root, 'build/server/ws-handler.js')).href);
+			expect(built.source).toBe('env directory');
+		} finally {
+			process.chdir(cwd);
+			rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		}
+	}, 60000);
+});
+
 const kit3Dir = resolve('test/fixtures/kit3');
 const kit3ViteCli = join(kit3Dir, 'node_modules/vite/bin/vite.js');
 const kit2Dir = resolve('test/fixture');

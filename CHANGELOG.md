@@ -436,6 +436,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Server modules bundled without the Vite plugin read `$env/static/*` from
+  `kit.env.dir`. They always used the working directory.
 - `uws({ devSkipOriginCheck: 'false' })` now fails at startup. Any value other
   than `true` or `false` was read by truthiness, so this string switched the
   development Origin and Host checks off.

@@ -967,8 +967,10 @@ export default function (opts = {}) {
 					const viteMod = await resolveHostModule('vite', hostRoot);
 					const libDir = path.resolve(kitConfig.files?.lib || 'src/lib');
 					const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
+					// Like SvelteKit, resolve env.dir from the working directory.
+					const envDir = path.resolve(kitConfig.env?.dir ?? '');
 					const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
-						? viteMod.loadEnv('production', hostRoot, '')
+						? viteMod.loadEnv('production', envDir, '')
 						: { ...process.env };
 					const version = kitConfig.version?.name ?? '';
 					const aliasMap = { '$lib': libDir };
