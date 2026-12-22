@@ -962,7 +962,7 @@ export async function createTestServer(input = {}) {
 
 	// This server's own, so another test server in the process neither moves its
 	// topics nor counts as having delivered to its clients.
-	const topicEpochs = createTopicEpochs();
+	const topicEpochs = createTopicEpochs(Boolean(options.__app));
 	const topicEpochValue = (/** @type {string} */ topic) => readTopicEpoch(topic, topicEpochs);
 	// Client sockets registered via track(): close() terminates and JOINS
 	// them before the listen socket goes away, so no client-side dial or

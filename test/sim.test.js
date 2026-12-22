@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { runSim, runSimMany, replaySim, FIXED_EPOCH } from '../src/sim.js';
+import { createReplay } from '../src/plugins/replay/server.js';
 import { subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 
 describe('runSim - smoke (zero config)', () => {
@@ -79,6 +80,21 @@ describe('runSim - determinism self-gate', () => {
 		const original = await runSim({ seed: 'replay-2', faults: { drop: 0.3, duplicate: 0.2, reorder: 0.5, maxJitterMs: 30 } });
 		const replay = await replaySim(original);
 		expect(replay.reproduced).toBe(true);
+	});
+});
+
+describe('runSim - a replay buffer in the handler', () => {
+	it.each([1, 2])('gives the same frames and state on every run of one process with %i worker(s)', async (workers) => {
+		const run = async () => {
+			const replay = createReplay();
+			const result = await runSim({ seed: 'same', clients: 3, topics: ['room'], workers, handler: {
+				subscribe(_ws, topic, { platform }) { queueMicrotask(() => replay.publish(platform, topic, 'row', 1)); }
+			} });
+			return JSON.stringify([result.clientFrames, result.finalState]);
+		};
+		const first = await run();
+		expect(first).toContain('"row"');
+		for (let i = 0; i < 3; i++) expect(await run()).toBe(first);
 	});
 });
 

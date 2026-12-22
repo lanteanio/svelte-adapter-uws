@@ -523,6 +523,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `runSim()` with one worker gives the same frames for the same seed on every run in one
+  process, also when the handler publishes through a replay buffer. The second run found
+  the topic used by the first and sent other frames.
 - After `platform.bumpTopicEpoch()`, a replay buffer that publishes through a wrapper
   with only `publish` agrees with the server again at the next publish, as it does
   through the platform. Later subscribers of the topic were sent to a full reload.

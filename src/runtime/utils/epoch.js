@@ -93,10 +93,12 @@ const EVICTED_BUCKETS = 65536;
  * own, because a test file starts many of them in one process and a ring of one
  * must not move the topics of another. It starts with the epochs of the server
  * before it, so a buffer that serves both goes on, and keeps what that one
- * delivered in `earlier` for a new buffer.
+ * delivered in `earlier` for a new buffer. The server of a simulated run takes
+ * nothing over and hands nothing on: the same seed has to give the same run.
+ * @param {boolean} [alone]
  */
-export function createTopicEpochs() {
-	const from = newestEpochs;
+export function createTopicEpochs(alone = false) {
+	const from = alone ? undefined : newestEpochs;
 	const earlier = new Map([...from?.earlier ?? [], ...from?.authority.deliveries ?? []]);
 	const epochs = {
 		earlier,
@@ -114,7 +116,8 @@ export function createTopicEpochs() {
 			forget: (topic) => forgetTopicEpoch(topic, epochs)
 		}, false, earlier)
 	};
-	return newestEpochs = epochs;
+	if (!alone) newestEpochs = epochs;
+	return epochs;
 }
 
 /** @type {{ overrides: Map<string, number>, evicted: Uint32Array | null, spillAt: number, earlier: Map<string, ReplayDelivery>, authority: { deliveries: Map<string, ReplayDelivery> } } | undefined} */
