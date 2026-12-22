@@ -1,5 +1,6 @@
 import { isProxy } from 'node:util/types';
 import { hoistedBatchParts } from '../wire.js';
+import { containRejection } from './callback-result.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
 
 /**
@@ -718,14 +719,16 @@ export function resolveEntrySeq(value, index) {
 /**
  * Read an `onCommit` option once, before a publish or relay call does anything.
  * Absent is undefined; anything else that is not a function is refused here,
- * so a typo cannot silently drop a relay or echo-suppression gate.
+ * so a typo cannot silently drop a relay or echo-suppression gate. The hook may
+ * be async: every caller drops its result, so a rejection is handled here.
  * @param {any} options
  * @param {string} [method]
  * @returns {Function | undefined}
  */
 export function readCommitHook(options, method = 'publish') {
 	const hook = options == null ? undefined : options.onCommit;
-	if (hook === undefined || typeof hook === 'function') return hook;
+	if (hook === undefined) return undefined;
+	if (typeof hook === 'function') return (/** @type {any} */ commit) => containRejection(hook(commit), method + ' onCommit');
 	throw new TypeError(`${method} options.onCommit must be a function`);
 }
 

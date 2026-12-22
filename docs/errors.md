@@ -35,6 +35,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable) | `metrics.primary-unreachable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.metrics event=metrics.primary-unreachable severity=error] The metrics snapshot request could not reach the primary; this scrape answers degraded with the local worker only.` |
 | [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed) | `operational.sink.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.observability event=operational.sink.failed severity=error] The configured operational event sink failed; console fallback was restored for this event.` |
 | [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener) | `pressure.listener-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.` |
+| [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected) | `runtime.callback.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.` |
 | [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener) | `pressure.publish-rate-listener-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.` |
 | [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher) | `pressure.runaway-publisher` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.runaway-publisher severity=warn] A publisher crossed a configured per-topic pressure threshold.` |
 | [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry) | `pressure.topic-registry-high` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.topic-registry-high severity=warn] The topic registry crossed its cardinality warning threshold.` |
@@ -146,6 +147,7 @@ Indexed events:
 - `metrics.primary-unreachable` - [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable)
 - `operational.sink.failed` - [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed)
 - `pressure.listener-failed` - [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener)
+- `runtime.callback.rejected` - [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected)
 - `pressure.publish-rate-listener-failed` - [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener)
 - `pressure.runaway-publisher` - [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher)
 - `pressure.topic-registry-high` - [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry)
@@ -501,19 +503,31 @@ searchable log prefix is:
 
 - **Code/event:** `pressure.listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.`
-- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw.
+- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Pressure accounting itself is unaffected, so shedding and limits still apply.
 - **Automatic recovery:** Yes. A throwing listener stays registered and is called again on the next notification.
 - **Next action:** Fix the listener. Application code that reacts to pressure by shedding load is not running while it throws, so the process can stay under pressure longer than intended.
 - **Runtime help:** `docs/errors.md#adapter-err-pressure-listener`
 - **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
 
+<a id="adapter-err-callback-rejected"></a>
+## `ADAPTER-ERR-CALLBACK-REJECTED`
+
+- **Code/event:** `runtime.callback.rejected`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.`
+- **Cause:** A callback that is only told about something returned a promise that rejected. The callback attribute names it, such as publish onCommit or group onLeave. It is also reported when a function whose value is needed at once, such as presence select, is async and rejects.
+- **Consequence:** The work of that callback is not finished. The publish, the membership change or the limit it was told about stands.
+- **Automatic recovery:** None. The callback runs again the next time.
+- **Next action:** Handle the failure inside the callback. Make a function synchronous when its value is needed at once.
+- **Runtime help:** `docs/errors.md#adapter-err-callback-rejected`
+- **Runtime sources:** [src/runtime/utils/callback-result.js](../src/runtime/utils/callback-result.js)
+
 <a id="adapter-err-pressure-rate-listener"></a>
 ## `ADAPTER-ERR-PRESSURE-RATE-LISTENER`
 
 - **Code/event:** `pressure.publish-rate-listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.`
-- **Cause:** An application listener registered for publish-rate notifications threw.
+- **Cause:** An application listener registered for publish-rate notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Rate accounting is unaffected.
 - **Automatic recovery:** Yes. The listener stays registered and is called again.
 - **Next action:** Fix the listener, and check whether it was the component expected to throttle publishing.

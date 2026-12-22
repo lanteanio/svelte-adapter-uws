@@ -50,6 +50,7 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { brandedInstance } from '../_shared/error-brand.js';
@@ -380,7 +381,10 @@ export function createCursor(options = {}) {
 		let p = null;
 		try { p = position(data); } catch { p = null; }
 		if (p && (typeof p.x !== 'number' || typeof p.y !== 'number'
-			|| !Number.isFinite(p.x) || !Number.isFinite(p.y))) p = null;
+			|| !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+			containRejection(p, 'cursor position');
+			p = null;
+		}
 		return p;
 	};
 
@@ -772,6 +776,7 @@ export function createCursor(options = {}) {
 				user: select(userData),
 				topics: new Set()
 			};
+			containRejection(state.user, 'cursor select');
 			wsState.set(ws, state);
 		}
 		return state;
@@ -924,6 +929,7 @@ export function createCursor(options = {}) {
 					try { pos = position(v.data); } catch { pos = null; }
 					if (pos && (typeof pos.x !== 'number' || typeof pos.y !== 'number'
 						|| !Number.isFinite(pos.x) || !Number.isFinite(pos.y))) {
+						containRejection(pos, 'cursor position');
 						pos = null;
 					}
 					flushPos.push(pos);

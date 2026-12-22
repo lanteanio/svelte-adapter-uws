@@ -54,6 +54,7 @@
  * @module svelte-adapter-uws/plugins/crdt/replica
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
@@ -3463,7 +3464,8 @@ export function createCrdtAuthority(options = {}) {
 	/** Report a persist I/O failure to the host without throwing into the schedule. */
 	function reportError(err, topic, op) {
 		if (onError) {
-			try { onError(err, { topic, op }); } catch { /* the host's handler must not break the schedule */ }
+			// The host's handler must not break the schedule.
+			try { containRejection(onError(err, { topic, op }), () => {}); } catch { /* nothing left to tell */ }
 		}
 	}
 

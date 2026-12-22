@@ -530,6 +530,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `async` callback that rejects no longer ends the server process: `onCommit` of every
+  publish method, `onPressure` and `onPublishRate`, the groups callbacks, `onEvict` of the
+  rate limiter and the smooth authority, `onDrop` of the queue and `onError` of the CRDT
+  authority. It is reported or counted like a throw. So is one from `attribution` or from
+  the filter of `sendTo` or `adviseReconnect`, which must be synchronous. `runSimSwarm()`
+  waits for `onResult`.
 - A client that asks for a topic while `platform.subscribe(ws, topic)` still waits for a
   subscribe hook gets the outcome of that call. It was refused with `FORBIDDEN` for good,
   so a page behind an `upgrade` hook could miss a topic granted in `open`. A presence or

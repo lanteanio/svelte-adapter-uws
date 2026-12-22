@@ -37,6 +37,7 @@ const TOPIC_PREFIX = '__presence:';
 // client subscribed to the channel the revocation was about.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
@@ -1344,6 +1345,7 @@ export function createPresence(options = {}) {
 				if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
 			} catch { return; }
 			const data = select(userData);
+			containRejection(data, 'presence select');
 			if (!data || typeof data !== 'object') {
 				throw new TypeError(
 					`presence select() must return a plain object, got ${data === null ? 'null' : typeof data}`

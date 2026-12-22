@@ -1567,7 +1567,7 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 **Required action:** Read per-entity counts with `authority.stats(key)` in O(1) or through `clientEvicted` and `serverEvicted` on `authority.get(key)`. Read authority-wide totals and per-entity snapshots with `authority.stats()`.
 
-**Required action:** Pass `onEvict(key, count, reason)` to report drops in your application. Callback throws increment `onEvictErrorsTotal`. Pass `metrics`, such as `platform.metrics`, to emit the Prometheus counter `smooth_commands_evicted_total{queue}` with `queue` set to `'client'` or `'server'`.
+**Required action:** Pass `onEvict(key, count, reason)` to report drops in your application. A callback that throws or rejects increments `onEvictErrorsTotal`. Pass `metrics`, such as `platform.metrics`, to emit the Prometheus counter `smooth_commands_evicted_total{queue}` with `queue` set to `'client'` or `'server'`.
 
 **Required action:** Check `features.evictionStats` through a namespace import when targeting multiple adapter versions.
 
@@ -1943,7 +1943,7 @@ export async function message(ws, { data, platform }) {
 | `maxPendingTotal` | `1_000_000` | Max waiting tasks summed across all keys. Rejects with `QUEUE_BACKLOG_FULL` regardless of how much room the selected key still has under `maxSize`. Pass `Infinity` to disable                                                                                                                                        |
 | `maxRunningTotal` | `1_000_000` | Max tasks in flight summed across all keys. A scheduling bound, not an admission bound: work above it waits its turn (and is then subject to `maxPendingTotal`) rather than being rejected. Pass `Infinity` to disable                                                                                                |
 | `maxKeyLength`    | `256`       | Reject keys longer than this at `push()` entry                                                                                                                                                                                                                                                                        |
-| `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
+| `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw or a rejection from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
 
 Different keys are independent - `push('room-a', ...)` and `push('room-b', ...)` run concurrently. Only tasks with the same key are queued.
 

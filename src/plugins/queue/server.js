@@ -34,6 +34,7 @@
  *
  * @module svelte-adapter-uws/plugins/queue
  */
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { readPluginOptions } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
@@ -499,9 +500,9 @@ export function createQueue(options = {}) {
 			// The sink is told about the decision, it does not take part in it.
 			// A throw here used to escape `push()` synchronously, which broke
 			// the documented `Promise` return: a caller's `.catch()` never saw
-			// it. Contain it and count it instead.
+			// it. Contain it and count it instead, a rejection as well.
 			try {
-				onDrop({ key, task, reason });
+				containRejection(onDrop({ key, task, reason }), () => { onDropErrorsTotal++; });
 			} catch {
 				onDropErrorsTotal++;
 			}

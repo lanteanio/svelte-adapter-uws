@@ -13,6 +13,7 @@ import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
+import { containFilterRejection } from '../utils/callback-result.js';
 import { noticeUnheldSnapshot } from '../utils/open-subscribe-notice.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
@@ -2303,6 +2304,7 @@ export const platform = {
 		// side-effect-free reads of userData, so running them ahead of the
 		// sends changes nothing a conforming filter can observe.
 		const targets = [];
+		let asyncAnswers = 0;
 		for (const ws of wsConnections) {
 			// uWS's close event fires synchronously and removes from
 			// wsConnections before any user code runs, so under normal
@@ -2314,6 +2316,7 @@ export const platform = {
 			catch { counters.closedWsAborts++; continue; }
 			const decision = filter(userData);
 			if (decision && typeof decision.then === 'function') {
+				containFilterRejection(decision, 'sendTo filter', asyncAnswers++);
 				if (!counters.sendToAsyncWarned) {
 					counters.sendToAsyncWarned = true;
 					console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SENDTO_ASYNC_FILTER,
@@ -2383,6 +2386,7 @@ export const platform = {
 		// never closes). Mirrors shutdown()'s snapshot. The filter pass runs over
 		// the snapshot first so the advised set is settled before the first frame.
 		const targets = [];
+		let asyncAnswers = 0;
 		for (const ws of [...wsConnections]) {
 			let userData;
 			try { userData = ws.getUserData(); }
@@ -2391,7 +2395,10 @@ export const platform = {
 				const decision = filter(userData);
 				// An async filter cannot be evaluated synchronously; fail-closed (do not
 				// advise), matching sendTo.
-				if (decision && typeof decision.then === 'function') continue;
+				if (decision && typeof decision.then === 'function') {
+					containFilterRejection(decision, 'adviseReconnect filter', asyncAnswers++);
+					continue;
+				}
 				if (!decision) continue;
 			}
 			targets.push(ws);

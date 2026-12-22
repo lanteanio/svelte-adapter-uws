@@ -34,6 +34,7 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
+import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -1598,9 +1599,11 @@ export default function uws(options = {}) {
 		// Filter pass first, sends after: the dev-live egress decision is
 		// pre-hoc over the whole recipient set, as production.
 		const targets = [];
+		let asyncAnswers = 0;
 		for (const [, wrapped] of wsWrappers) {
 			const decision = filter(wrapped.getUserData());
 			if (decision && typeof decision.then === 'function') {
+				containFilterRejection(decision, 'sendTo filter', asyncAnswers++);
 				if (!sendToAsyncWarnedV) {
 					sendToAsyncWarnedV = true;
 					console.error(
@@ -2211,10 +2214,14 @@ export default function uws(options = {}) {
 					? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
 					: '{"type":"reconnect","windowMs":' + windowMs + '}';
 				let count = 0;
+				let asyncAnswers = 0;
 				for (const [, wrapped] of wsWrappers) {
 					if (filter) {
 						const decision = filter(wrapped.getUserData());
-						if (decision && typeof decision.then === 'function') continue;
+						if (decision && typeof decision.then === 'function') {
+							containFilterRejection(decision, 'adviseReconnect filter', asyncAnswers++);
+							continue;
+						}
 						if (!decision) continue;
 					}
 					const result = controlAuthorizedV(wrapped, frame);

@@ -525,7 +525,11 @@ export interface EgressOptions {
 
 export type { ExternalBusEgressOptions } from './egress.d.ts';
 
-/** Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`. */
+/**
+ * Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`.
+ * No `onCommit` is waited for. An async one that rejects is logged as
+ * `runtime.callback.rejected`; a synchronous throw reaches the caller.
+ */
 export interface PublishCommit {
 	/** Whether the native cross-worker relay actually admitted this frame. */
 	relayed: boolean;
@@ -4970,9 +4974,9 @@ export interface Platform {
 	 * Use this for push-style reaction: pause background streams when the
 	 * worker is under load, resume them when it recovers.
 	 *
-	 * Callbacks run synchronously inside the sampler. A throwing listener
-	 * does not break the sampler or other listeners; the error is logged
-	 * and the next listener still runs.
+	 * Callbacks run synchronously inside the sampler. A listener that throws
+	 * or rejects does not break the sampler or other listeners; the error is
+	 * logged and the next listener still runs.
 	 *
 	 * @example
 	 * ```js
@@ -5001,9 +5005,9 @@ export interface Platform {
 	 * default throttled `console.warn` output - the user owns the
 	 * surface at that point.
 	 *
-	 * Callbacks run synchronously inside the sampler. A throwing
-	 * listener does not break the sampler or other listeners; the
-	 * error is logged and the next listener still runs. Returns an
+	 * Callbacks run synchronously inside the sampler. A listener that
+	 * throws or rejects does not break the sampler or other listeners;
+	 * the error is logged and the next listener still runs. Returns an
 	 * unsubscribe function.
 	 *
 	 * @example

@@ -35,6 +35,7 @@ import { versionByte } from './runtime/utils/codec-version.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
@@ -3200,12 +3201,14 @@ export async function createTestServer(input = {}) {
 			// Filter pass first, sends after: the egress decision is pre-hoc
 			// over the whole recipient set - as production.
 			const targets = [];
+			let asyncAnswers = 0;
 			for (const ws of wsConnections) {
 				let userData;
 				try { userData = ws.getUserData(); }
 				catch { closedWsAbortsT++; continue; }
 				const decision = filter(userData);
 				if (decision && typeof decision.then === 'function') {
+					containFilterRejection(decision, 'sendTo filter', asyncAnswers++);
 					if (!sendToAsyncWarnedT) {
 						sendToAsyncWarnedT = true;
 						console.error(
@@ -3252,13 +3255,17 @@ export async function createTestServer(input = {}) {
 				: '{"type":"reconnect","windowMs":' + windowMs + '}';
 			// Filter pass over the snapshot first, sends after - as production.
 			const targets = [];
+			let asyncAnswers = 0;
 			for (const ws of [...wsConnections]) {
 				let userData;
 				try { userData = ws.getUserData(); }
 				catch { closedWsAbortsT++; continue; }
 				if (filter) {
 					const decision = filter(userData);
-					if (decision && typeof decision.then === 'function') continue;
+					if (decision && typeof decision.then === 'function') {
+						containFilterRejection(decision, 'adviseReconnect filter', asyncAnswers++);
+						continue;
+					}
 					if (!decision) continue;
 				}
 				targets.push(ws);

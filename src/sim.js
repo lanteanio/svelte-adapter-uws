@@ -989,7 +989,7 @@ function runFailed(result) {
  *   faultProbability?: number,
  *   checkRatio?: number,
  *   gitCommit?: string,
- *   onResult?: (run: any, index: number) => void
+ *   onResult?: (run: any, index: number) => void | Promise<void>
  * }} [config]
  * @returns {Promise<{ summary: any, runs: any[] }>}
  */
@@ -1051,7 +1051,7 @@ export async function runSimSwarm(config = {}) {
 		};
 		runs.push(run);
 		if (failed) failingSeeds.push(seed);
-		if (config.onResult) config.onResult(run, i);
+		if (config.onResult) await config.onResult(run, i);
 	}
 
 	const determinismFailures = determinismFailingSeeds.length;
