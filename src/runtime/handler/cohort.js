@@ -226,6 +226,20 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 }
 
 /**
+ * Move the binary cohorts a connection holds for a capability to JSON, once
+ * `poisonWireState` has retired the capability there.
+ * @param {import('uWebSockets.js').WebSocket<any>} ws
+ * @param {any} ud - ws.getUserData()
+ * @param {string} capability
+ */
+export function demoteSharedCohorts(ws, ud, capability) {
+	for (const topic of [...(ud[WS_SHARED_COHORTS] ?? [])]) {
+		const entry = sharedTopics.get(topic);
+		if (entry?.capability === capability) joinSharedCohort(ws, ud, topic, entry);
+	}
+}
+
+/**
  * Subscribe a connection to multiple shared cohorts at once, coalescing new
  * binary wire-id announcements (and any LRU retirements) into prefix-compressed
  * `wire-id-batch` control frames for `wire.id.batch:1` peers. Legacy peers

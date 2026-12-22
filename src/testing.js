@@ -1364,6 +1364,10 @@ export async function createTestServer(input = {}) {
 		const prevState = entry ? entry.state : undefined;
 		m.set(capability, { state: null, detach: undefined, poisoned: true });
 		poisonedCapCountsT.set(capability, (poisonedCapCountsT.get(capability) || 0) + 1);
+		for (const topic of [...(ud[WS_SHARED_COHORTS] ?? [])]) {
+			const shared = sharedTopicsT.get(topic);
+			if (shared?.capability === capability) joinCohortT(ws, ud, topic, shared);
+		}
 		if (detach !== null) {
 			try { detach(ws, prevState); } catch {}
 		}

@@ -3,6 +3,7 @@ import { gameAnnouncementReceipt } from './game-ingress.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
+import { demoteSharedCohorts } from './cohort.js';
 import { flushWireRetirements, retirementsFull } from '../utils/wire-retirement.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
@@ -127,7 +128,8 @@ export function wireStatePoisoned(ud, capability) {
  * Disposes the codec's state via its onDetach (exactly once - the sentinel
  * left behind carries no detach, so the close-time sweep skips it), then
  * installs a poisoned entry so ensureWireState returns null and every
- * publish/send path routes the capability to the JSON envelope.
+ * publish/send path routes the capability to the JSON envelope. Shared topics
+ * the connection already reads in binary move to JSON first.
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} capability
@@ -148,6 +150,7 @@ export function poisonWireState(ws, ud, capability) {
 	// cleanly without double-detaching or leaking poisonedCapCounts.
 	m.set(capability, { state: null, detach: undefined, poisoned: true });
 	poisonedCapCounts.set(capability, (poisonedCapCounts.get(capability) || 0) + 1);
+	demoteSharedCohorts(ws, ud, capability);
 	if (detach !== null) {
 		try { detach(ws, prevState); } catch (err) {
 			if (wsDebug) console.error('[ws] wire.state.onDetach threw', err);
