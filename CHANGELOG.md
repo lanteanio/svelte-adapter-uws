@@ -519,6 +519,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `open` or `message` hook that freezes, seals or locks `ws.getUserData()`
+  gets its connection closed with 1011 and an error that names the cause. It
+  used to end the process when that connection closed. Shared topic ids are
+  released in any case. See [the socket methods](./docs/hooks.md).
 - A `shared: true` codec registered for the prefix of another one no longer
   sends its frames to clients that asked for the earlier capability. A topic
   with readers stays with their codec, and other capabilities get JSON there.

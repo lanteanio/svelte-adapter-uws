@@ -4077,7 +4077,7 @@ if (WS_ENABLED) {
 						counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);
 						leaseSlot.saturation = 0;
 					}
-					userData[WS_LEASE] = undefined;
+					Reflect.set(userData, WS_LEASE, undefined);
 				}
 				gameFanoutSockets.delete(ws);
 				// Release this connection's advertised capabilities from the
@@ -4093,7 +4093,7 @@ if (WS_ENABLED) {
 				// Dispose any per-connection wire-codec state (e.g. the cursor
 				// short-id dictionary) so a long-lived server frees it promptly.
 				detachWireStates(ws, userData);
-				userData[WS_TOPIC_IDS] = undefined;
+				Reflect.set(userData, WS_TOPIC_IDS, undefined);
 				// Release each shared-topic wire-id and JSON-cohort reference this
 				// connection held so the server-wide table reclaims a topic on its
 				// last cohort leave. uWS drops the cohort subscriptions natively on close.
@@ -4109,7 +4109,7 @@ if (WS_ENABLED) {
 				}
 				if (userData[WS_ANNOUNCED_SHARED_IDS]) {
 					userData[WS_ANNOUNCED_SHARED_IDS].clear();
-					userData[WS_ANNOUNCED_SHARED_IDS] = undefined;
+					Reflect.set(userData, WS_ANNOUNCED_SHARED_IDS, undefined);
 				}
 				releaseSharedJsonCohorts(userData);
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);

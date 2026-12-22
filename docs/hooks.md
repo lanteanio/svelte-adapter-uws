@@ -464,7 +464,7 @@ Log inside the hook if you need a full stack trace.
 
 The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js WebSocket](https://github.com/uNetworking/uWebSockets.js). Key methods:
 
-- `ws.getUserData()` - returns whatever `upgrade` returned
+- `ws.getUserData()` - returns whatever `upgrade` returned. The adapter keeps its own records on this object, so leave it writable: freezing, sealing or locking it in `open` or `message` closes the connection with 1011 and names the cause in the log. Freeze a value inside it instead
 - `ws.subscribe(topic)` - receive everything published on the topic. Unlike `platform.subscribe(ws, topic)` it runs no `subscribe` hook, counts toward no subscription cap, grants the client nothing and is missing from `subscriptions` in the `close` hook
 - `ws.unsubscribe(topic)` - leave the topic, however the connection joined it, together with the client's permission to publish or observe there. It runs no `unsubscribe` hook, and the topic is then missing from `subscriptions` in the `close` hook. `platform.unsubscribe(ws, topic)` also ends any kind of join, cancels a subscribe that still waits for its hook, and runs the `unsubscribe` hook unless the connection joined with `ws.subscribe` alone
 - `ws.send(data)` - send a message to this connection

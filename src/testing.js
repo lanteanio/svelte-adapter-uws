@@ -35,7 +35,7 @@ import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWire
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { openSharedRecords, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -1379,7 +1379,7 @@ export async function createTestServer(input = {}) {
 	/** @param {import('uWebSockets.js').WebSocket<any>} ws @param {any} ud */
 	function detachWireStatesT(ws, ud) {
 		const m = ud[WS_WIRE_STATE];
-		ud[WS_WIRE_STATE] = null;
+		Reflect.set(ud, WS_WIRE_STATE, null);
 		if (!m) return;
 		for (const [capability, entry] of m) {
 			if (entry && entry.poisoned === true) {
@@ -1578,13 +1578,10 @@ export async function createTestServer(input = {}) {
 		return { topics, ids };
 	}
 	function commitBinaryCohortT(ws, ud, topic, id, names) {
-		let announced = ud[WS_ANNOUNCED_SHARED_IDS];
-		if (!announced) { announced = new Map(); ud[WS_ANNOUNCED_SHARED_IDS] = announced; }
+		const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 		announced.delete(topic);
 		announced.set(topic, id);
-		let cohorts = ud[WS_SHARED_COHORTS];
-		if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
-		cohorts.add(topic);
+		ud[WS_SHARED_COHORTS].add(topic);
 		leaveJsonCohortRefT(ud, topic);
 		try { ws.unsubscribe(names.json); } catch { closedWsAbortsT++; }
 		try { subscribeToCohort(ws, names.bin); } catch { closedWsAbortsT++; }
@@ -1599,6 +1596,7 @@ export async function createTestServer(input = {}) {
 		const names = isEntry ? entryOrCap : cohortTopicsT(topic);
 		const { bin, json } = names;
 		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
+			openSharedRecords(ud);
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.has(topic)) {
 				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
@@ -1699,6 +1697,7 @@ export async function createTestServer(input = {}) {
 				}
 				continue;
 			}
+			openSharedRecords(ud);
 			const liveId = sharedWireIds.get(topic);
 			if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 				const id = sharedWireIds.acquire(topic);
@@ -5388,7 +5387,8 @@ export async function createTestServer(input = {}) {
 					gConnectionHeadroomT?.set(admission.connectionHeadroom);
 				}
 				detachWireStatesT(ws, ud);
-				ud[WS_TOPIC_IDS] = undefined;
+				// Without a throw, so an object the application froze costs no cleanup.
+				Reflect.set(ud, WS_TOPIC_IDS, undefined);
 				// Emptied once released: the simulator's socket still answers
 				// getUserData after close, so a late tracked leave would otherwise
 				// find the topic here and release its reference a second time.
@@ -5402,10 +5402,10 @@ export async function createTestServer(input = {}) {
 				}
 				if (ud[WS_ANNOUNCED_SHARED_IDS]) {
 					ud[WS_ANNOUNCED_SHARED_IDS].clear();
-					ud[WS_ANNOUNCED_SHARED_IDS] = undefined;
+					Reflect.set(ud, WS_ANNOUNCED_SHARED_IDS, undefined);
 				}
 				releaseSharedJsonCohortsT(ud);
-				if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
+				if (ud[WS_LEASE]) Reflect.set(ud, WS_LEASE, undefined);
 			}
 		}
 	});

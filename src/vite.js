@@ -6786,7 +6786,7 @@ export default function uws(options = {}) {
 					// closed socket receives nothing whatever a check answers.
 					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
-					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
+					if (ud[WS_LEASE]) Reflect.set(ud, WS_LEASE, undefined);
 					connections.delete(ws);
 					subscriptions.delete(ws);
 					wsWrappers.delete(ws);

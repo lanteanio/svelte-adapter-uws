@@ -307,6 +307,7 @@ describe('built runtime bumpInUserData and synchronous handler.js message path',
 		const configMod = await import(pathToFileURL(path.join(builtDir, 'handler/config.js')).href);
 		const ingressMod = await import(pathToFileURL(path.join(builtDir, 'handler/ingress.js')).href);
 		const hookBoundaryMod = await import(pathToFileURL(path.join(builtDir, 'utils/hook-boundary.js')).href);
+		const { guardSocketReceiver } = await import(pathToFileURL(path.join(builtDir, 'utils/socket-receiver.js')).href);
 
 		let capturedBehavior = null;
 		const origWs = configMod.app.ws.bind(configMod.app);
@@ -342,6 +343,8 @@ describe('built runtime bumpInUserData and synchronous handler.js message path',
 			end() {},
 			close() {}
 		};
+		// As the open handler does with every socket.
+		guardSocketReceiver(ws);
 		expect(ingressMod.bindIngress(ud, ws, 9, kind)).toBe(true);
 
 		// 1. Binary 0x03 ingress frame with sync route returns synchronously (no Promise).

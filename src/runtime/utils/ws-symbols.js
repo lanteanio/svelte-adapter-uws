@@ -1183,6 +1183,17 @@ export function trackedUnsubscribe(ws, topic) {
 	return ok;
 }
 
+/**
+ * Create the records of the shared ids a connection holds. This comes before an
+ * id is acquired: on user data the application froze it throws, and an id
+ * acquired by then would never be released.
+ * @param {any} ud
+ */
+export function openSharedRecords(ud) {
+	ud[WS_ANNOUNCED_SHARED_IDS] ??= new Map();
+	ud[WS_SHARED_COHORTS] ??= new Set();
+}
+
 /** What a topic leaves behind once its native membership is gone. @param {any} ws @param {any} ud @param {string} topic */
 function forgetMembership(ws, ud, topic) {
 	const subs = ud[WS_SUBSCRIPTIONS];

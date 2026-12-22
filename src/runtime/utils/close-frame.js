@@ -351,7 +351,8 @@ function guardedEnd(code, reason) {
 		catch { /* socket already gone; let nativeEnd surface the transport error */ }
 		if (buffered > 0) {
 			const neededBytes = closeFrameWireBytes(normalizedCode, sent) + (cfg.isTls ? TLS_CLOSE_FRAME_HEADROOM_BYTES : 0);
-			if (buffered + neededBytes >= cfg.maxBackpressure) {
+			// A frozen socket takes no methods that would hold it back.
+			if (buffered + neededBytes >= cfg.maxBackpressure && Object.isExtensible(this)) {
 				deferClose(this, proto, cfg, normalizedCode, sent, neededBytes);
 				return;
 			}

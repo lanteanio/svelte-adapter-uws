@@ -171,7 +171,8 @@ export function poisonWireState(ws, ud, capability) {
  */
 export function detachWireStates(ws, ud) {
 	const m = ud[WS_WIRE_STATE];
-	ud[WS_WIRE_STATE] = null;
+	// Without a throw, so an object the application froze costs no cleanup.
+	Reflect.set(ud, WS_WIRE_STATE, null);
 	if (!m) return;
 	for (const [capability, entry] of m) {
 		if (entry && entry.poisoned === true) {

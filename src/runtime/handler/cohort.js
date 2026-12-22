@@ -12,7 +12,7 @@
 import { subscribeToCohort } from '../utils/subscription-topics.js';
 import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isClosePending } from '../utils/close-frame.js';
-import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
+import { WS_ANNOUNCED_SHARED_IDS, WS_CAPS, WS_SHARED_COHORTS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, openSharedRecords } from '../utils.js';
 import { MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CAP, WIRE_ID_BATCH_CHUNK_SIZE, wireIdAnnounce } from '../wire.js';
 import { counters, sharedTopics, topicSubscribers, MAX_SHARED_TOPIC_PREFIXES, registerSharedTopicPrefix, registerSharedCodecPrefixes, matchSharedTopicPrefix } from './state.js';
 
@@ -103,13 +103,10 @@ function planAnnouncedEvictions(announced, cohorts, newEntries, excludeTopics) {
  * @param {{ bin: string, json: string }} names
  */
 function commitBinaryCohort(ws, ud, topic, id, names) {
-	let announced = ud[WS_ANNOUNCED_SHARED_IDS];
-	if (!announced) { announced = new Map(); ud[WS_ANNOUNCED_SHARED_IDS] = announced; }
+	const announced = ud[WS_ANNOUNCED_SHARED_IDS];
 	announced.delete(topic);
 	announced.set(topic, id);
-	let cohorts = ud[WS_SHARED_COHORTS];
-	if (!cohorts) { cohorts = new Set(); ud[WS_SHARED_COHORTS] = cohorts; }
-	cohorts.add(topic);
+	ud[WS_SHARED_COHORTS].add(topic);
 	leaveJsonCohortRef(ud, topic);
 	try { ws.unsubscribe(names.json); } catch { counters.closedWsAborts++; }
 	try { subscribeToCohort(ws, names.bin); } catch { counters.closedWsAborts++; }
@@ -160,6 +157,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 	const { bin, json } = names;
 	const caps = ud[WS_CAPS];
 	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability)) {
+		openSharedRecords(ud);
 		const held = ud[WS_SHARED_COHORTS];
 		if (held && held.has(topic)) {
 			const announced = ud[WS_ANNOUNCED_SHARED_IDS];
@@ -290,6 +288,7 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 			}
 			continue;
 		}
+		openSharedRecords(ud);
 		const liveId = getSharedWireId(topic);
 		if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 			const id = acquireSharedWireId(topic);

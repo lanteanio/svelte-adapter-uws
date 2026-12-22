@@ -1,6 +1,7 @@
 import { isArrayBuffer } from 'node:util/types';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { openUserData } from './socket-receiver.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
 export const knownWsExports = new Set([
@@ -14,6 +15,17 @@ const MESSAGE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.MESSAGE_HOOK);
 const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
 const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
 const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
+
+/**
+ * The adapter keeps what it knows about a connection on the socket's user data,
+ * and uWS hands out one object for both. A hook that froze it has to learn that
+ * now: later writes would fail in the middle of somebody else's publish.
+ * @param {any} ws
+ */
+function requireWritableUserData(ws) {
+	if (Object.isExtensible(openUserData(ws) ?? ws.getUserData?.() ?? ws)) return;
+	throw new TypeError('The hook froze, sealed or prevented extensions of ws.getUserData(). The adapter needs it writable; freeze a value inside it instead.');
+}
 
 function handleMessageHookError(ws, err, span) {
 	recordTraceException(span, err);
@@ -48,7 +60,9 @@ function containMessageHookThenable(ws, result, then) {
 
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
-		await hook(ws, context);
+		const result = hook(ws, context);
+		requireWritableUserData(ws);
+		await result;
 	} catch (err) {
 		handleMessageHookError(ws, err, span);
 	}
@@ -76,6 +90,7 @@ export function runMessageHook(hook, ws, context) {
 	if (!tracingEnabled) {
 		try {
 			const result = hook(ws, context);
+			requireWritableUserData(ws);
 			if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
 				const then = /** @type {any} */ (result).then;
 				if (typeof then === 'function') {
@@ -235,6 +250,7 @@ export function copyTransientArrayBuffer(value) {
 function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
 		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
+		if (closeReason !== null) requireWritableUserData(ws);
 		if (result != null && typeof result.then === 'function') {
 			result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
 		}
