@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `onReplay()` delivers a message that is published while the server's replay runs,
+  and emits `truncated` when its last message came from `platform.publish()`, which
+  numbers apart from the buffer. Custom handlers pass `msg.event` as the last argument.
 - The WebTransport client sends `hello` as soon as its stream is open. It used to
   wait for `welcome`, which never came where the browser announces a stream only
   with its first data, as Safari does. PROTOCOL.md 15.3 now requires it.

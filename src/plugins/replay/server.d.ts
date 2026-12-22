@@ -425,12 +425,19 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * `truncated` event. A request without an epoch is replayed as before.
 	 * On a topic numbered by the caller a stale epoch is answered the same
 	 * way. Otherwise, while the topic holds messages, the end marker is
-	 * truncated when the cursor is below the floor `read()` uses or past
-	 * `seq`, with or without a matching epoch, so holes in the numbering are
-	 * never reported as lost messages. A malformed cursor, and a topic that
-	 * holds none (unless the epoch is stale), get a plain end marker.
+	 * truncated when the cursor is below the floor `read()` uses, with or
+	 * without a matching epoch, so holes in the numbering are
+	 * never reported as lost messages.
+	 *
+	 * On every topic that holds messages the end marker is also truncated when
+	 * the cursor is past `seq`. Pass `msg.event` as the seventh argument, the
+	 * name of the last message the client saw, and it is truncated as well
+	 * when the buffer holds no message of that name at the cursor: the client
+	 * then took its number from a `platform.publish()` on the same topic. A
+	 * malformed cursor, and a topic that holds none (unless the epoch is
+	 * stale), get a plain end marker.
 	 */
-	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): void;
 
 	/**
 	 * Authorize a client-initiated replay request fail-closed and serve buffered
@@ -449,13 +456,13 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * export async function message(ws, { data, msg, platform }) {
 	 *   const frame = msg ?? JSON.parse(Buffer.from(data).toString());
 	 *   if (frame.type === 'replay') {
-	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch);
+	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch, frame.event);
 	 *     return;
 	 *   }
 	 * }
 	 * ```
 	 */
-	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
+	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): Promise<string | null>;
 
 	/**
 	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.

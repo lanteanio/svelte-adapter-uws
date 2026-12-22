@@ -1758,11 +1758,16 @@ topics sees them whether or not it uses a plugin.
 | `cursor-viewport` | c->s | `{"type":"cursor-viewport","topic":"<string>","rect":{"x":<num>,"y":<num>,"w":<num>,"h":<num>,"zoom":<num>}}` |
 | `presence-update` | c->s | `{"type":"presence-update","topic":"<string>","fields":{ ... }}` |
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
-| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>}` |
+| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>,"event"?:"<string>"}` |
 
 A client that asked for a topic with one of the two snapshot frames ends it with
 `unsubscribe` for `__cursor:{topic}` or `__presence:{topic}`. The server then also
 removes the connection's cursor from that topic.
+
+`event` in `replay` is the event name of the message the client saw at `since`. A
+topic can carry messages that were numbered apart from its replay buffer. A server
+whose buffer holds no message of that name at `since`, or whose newest sequence is
+below `since`, MUST NOT report the recovery as whole: it answers `truncated`.
 
 A client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)
 for the same topic without waiting a round trip for `subscribed`. An authorized
@@ -1792,7 +1797,7 @@ described below.
 | Event | Payload | Meaning |
 |---|---|---|
 | `msg` | `{reqId?, seq, event, data}` | One recovered message. |
-| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
+| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), the requested point is not one of the buffer's, or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
 | `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{reqId?, epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |

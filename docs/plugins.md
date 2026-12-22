@@ -213,7 +213,7 @@ import { replay } from "#lib/server/replay.js";
 export const { message } = replay.hooks;
 ```
 
-`replay.hooks.message` (and `await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)` inside a custom `message` hook) waits for any in-flight subscribe on `(ws, topic)` to settle, requires confirmed topic membership before and after authorization, and verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+`replay.hooks.message` (and `await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event)` inside a custom `message` hook) waits for any in-flight subscribe on `(ws, topic)` to settle, requires confirmed topic membership before and after authorization, and verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
 On refusal it replies with a terminal `__replay:{topic}` `denied` event (`{ code, reqId? }`) and zero history frames rather than dropping the request silently.
 Do not guard `replay.replay()` with a synchronous `if (!ws.isSubscribed(msg.topic)) return;`: `onReplay()` sends `replay` right behind `subscribe`, so an async subscribe hook has not yet installed membership when `replay` arrives and a silent drop leaves the client waiting for `end`.
 If you already export a `message` hook, delegate via `if (replay.hooks.message(ws, ctx)) return;` and reserve direct `replay.replay()` calls for trusted server code (such as a `resume` hook) that already established access.
@@ -264,11 +264,11 @@ Replay options follow the [option rules](#option-rules).
 
 #### Reconnects
 
-After every reconnect, `onReplay()` asks for what followed the last message it delivered and leaves live messages out until that replay ends. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
+After every reconnect, `onReplay()` asks for what followed the last message it delivered. Live messages that arrive while that replay runs follow it, up to 1000 of them. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
 
 A `.scan()` store that is released and read again, for example in an `{#if}`, keeps what it has and continues after the last message it delivered. Every `.scan()` call makes a list of its own, which starts at `since`, and so do other readers of the store when nobody else reads it.
 
-The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`.
+The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`. Without that, `platform.publish()` numbers them apart from the buffer, and when the last message a client saw is one of them, the next outage ends in `truncated`. The buffer recognizes them by their event name, so do not use the names of its own messages. A handler of your own passes the client's `msg.event` on for this check: `replay.handleReplay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch, msg.event)`.
 
 #### Server API
 
@@ -288,8 +288,8 @@ replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
 replay.since(topic, seq, epoch); // the same, or null when epoch is stale
 replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
-replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // trusted send of missed messages to one client
-await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch); // authorize (waiting for in-flight subscribe) + replay or send denied
+replay.replay(ws, topic, sinceSeq, platform, reqId, epoch, event); // trusted send of missed messages to one client
+await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event); // authorize (waiting for in-flight subscribe) + replay or send denied
 await authorizeReplay(ws, topic, platform, reqId, replayFromExternalStore); // the same admission check for another store
 replay.hooks; // { message } hook delegating `{ type: 'replay' }` frames to handleReplay()
 replay.clear(); // reset everything
