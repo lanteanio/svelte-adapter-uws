@@ -20,8 +20,9 @@ export { connectCore, sessionGeneration };
  *   gap notice (see `WSEvent.sourceGap`).
  * - `resolveUrl`: `connect()` accepts a per-attempt async `resolveUrl` provider
  *   and `refreshOnUnauthorized` for single-use URL credentials.
+ * - `oversized`: the `oversized` store reports a message dropped for its size.
  */
-export const features = /* @__PURE__ */ Object.freeze({ sourceGap: true, resolveUrl: true });
+export const features = /* @__PURE__ */ Object.freeze({ sourceGap: true, resolveUrl: true, oversized: true });
 
 /**
  * Mark `topic` as server-managed (see {@link managedTopics}). A framework that
@@ -268,6 +269,17 @@ export const failure = {
 export const overloads = {
 	subscribe(fn) {
 		return followStore(conn => conn.overloads).subscribe(fn);
+	}
+};
+
+/**
+ * The latest message from the server that was dropped because it is too large.
+ *
+ * @type {import('svelte/store').Readable<import('./client.js').OversizedMessage | null>}
+ */
+export const oversized = {
+	subscribe(fn) {
+		return followStore(conn => conn.oversized).subscribe(fn);
 	}
 };
 

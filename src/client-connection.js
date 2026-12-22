@@ -99,6 +99,12 @@ export function setWireCodec(prefix, codec) {
 	wireCodecsVersion++;
 }
 
+// The largest message the client reads (PROTOCOL.md section 1.3). A larger one
+// would block the main thread while it is parsed.
+const MESSAGE_LIMIT = 1048576;
+// The server writes both names first, so a message that is too large still names them.
+const ENVELOPE_HEAD = /^\{"topic":"([^"\\]|\\.)*","event":"([^"\\]|\\.)*"/;
+
 /**
  * UTF-8 byte length of a string, allocation-free (no TextEncoder buffer).
  * Shared by the inbound size guard and outbound subscribe chunking.
@@ -567,6 +573,10 @@ function createFrameState(debug) {
 			}
 			frames.latest = wsEvent;
 		},
+		/** @param {ArrayBuffer} data @returns {string | undefined} */
+		topicOf(data) {
+			return frames.wireIds.get(parseBinaryFrame(new Uint8Array(data))?.topicId)?.topic;
+		},
 		/** @param {ArrayBuffer} data */
 		binary(data) {
 			// No codec is registered before a plane attaches: registering one
@@ -914,6 +924,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const denialsStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').MessageOverload | null>} */
 	const overloadsStore = writable(null);
+	/** @type {import('svelte/store').Writable<import('./client.js').OversizedMessage | null>} */
+	const oversizedStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').ConnectionRevocation | null>} */
 	const revokedStore = writable(null);
 
@@ -1241,8 +1253,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// 0x01/0x02, or a malformed frame) is dropped. Binary frames
 				// never fall through to JSON.parse.
 				if (rawEvent.data instanceof ArrayBuffer) {
-					if (rawEvent.data.byteLength > 1048576) {
-						warn('binary too large:', rawEvent.data.byteLength);
+					if (rawEvent.data.byteLength > MESSAGE_LIMIT) {
+						dropOversized(rawEvent.data.byteLength, frames?.topicOf(rawEvent.data));
 						return;
 					}
 					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
@@ -1264,8 +1276,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				if (typeof rawEvent.data === 'string') {
 					const units = rawEvent.data.length;
 					let bytes;
-					if (units > 1048576 || (units * 3 > 1048576 && (bytes = utf8ByteLength(rawEvent.data)) > 1048576)) {
-						if (debug) warn('message too large:', bytes ?? utf8ByteLength(rawEvent.data));
+					if (units > MESSAGE_LIMIT || (units * 3 > MESSAGE_LIMIT && (bytes = utf8ByteLength(rawEvent.data)) > MESSAGE_LIMIT)) {
+						const { topic, event } = JSON.parse((ENVELOPE_HEAD.exec(rawEvent.data.slice(0, 4096))?.[0] ?? '{') + '}');
+						dropOversized(bytes ?? utf8ByteLength(rawEvent.data), topic, event);
 						return;
 					}
 				}
@@ -1761,6 +1774,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function log(m, ...a) { if (debug) console.log('[ws] ' + m, ...a); }
 	function warn(m, ...a) { if (debug) console.warn('[ws] ' + m, ...a); }
 
+	/** When the console may name a topic again. */
+	const oversizedNamed = new Map();
+	function dropOversized(bytes, topic = null, event = null) {
+		const at = monotonicNow();
+		if (!(at < oversizedNamed.get(topic))) {
+			oversizedNamed.set(topic, at + 60000);
+			console.warn(`[ws] dropped a message of ${bytes} bytes (limit ${MESSAGE_LIMIT}), topic:`, topic);
+		}
+		oversizedStore.set({ topic, event, bytes, limit: MESSAGE_LIMIT });
+	}
+
 	function paused() {
 		return intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended;
 	}
@@ -2183,6 +2207,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		status: { subscribe: statusStore.subscribe },
 		denials: { subscribe: denialsStore.subscribe },
 		overloads: { subscribe: overloadsStore.subscribe },
+		oversized: { subscribe: oversizedStore.subscribe },
 		revoked: { subscribe: revokedStore.subscribe },
 		failure: { subscribe: failureStore.subscribe },
 		_permaClosed: { subscribe: permaClosedStore.subscribe },

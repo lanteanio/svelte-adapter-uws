@@ -170,8 +170,9 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
   protocol-level connection close. A server MUST NOT assume application frames
   larger than its configured limit ever arrive intact.
 - **Outbound frame size (the client's own inbound cap).** The reference client
-  SILENTLY DROPS any server-to-client text or binary WebSocket message larger
-  than 1 MiB, in either encoding, with no wire signal. A server therefore
+  drops any server-to-client text or binary WebSocket message larger than 1 MiB,
+  in either encoding, and tells only the page, in the console and its `oversized`
+  store. The server gets no wire signal. It therefore
   SHOULD NOT publish a single envelope larger than 1 MiB to a browser client;
   oversized state SHOULD be chunked or moved to a binary codec.
 - **Liveness.** The server relies on the WebSocket transport's own keepalive: it

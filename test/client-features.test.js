@@ -8,7 +8,7 @@ import * as adapterClient from '../src/client.js';
 
 describe('client features', () => {
 	it('declares exactly the shipped capabilities', () => {
-		expect(adapterClient.features).toEqual({ sourceGap: true, resolveUrl: true });
+		expect(adapterClient.features).toEqual({ sourceGap: true, resolveUrl: true, oversized: true });
 		for (const value of Object.values(adapterClient.features)) expect(value).toBe(true);
 	});
 

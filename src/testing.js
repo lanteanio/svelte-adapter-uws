@@ -5805,6 +5805,7 @@ export async function createTestServer(input = {}) {
 				// A closed server never reports again: cancel the relay codec
 				// and unsent JSON fallback summaries still pending.
 				reportRelayCodecFailureOnceT.dispose();
+				deliveryAuthorization.checkSize.dispose();
 				reportUnsentJsonFallbackT.dispose();
 				// Enter the draining state at the start of graceful shutdown,
 				// mirroring production's `beginDrain()` - the readiness route now

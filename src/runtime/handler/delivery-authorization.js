@@ -41,6 +41,7 @@ export function sendBorrowedFrame(ws, frame, compress, topic) {
 	const send = ws.send;
 	const shouldCompress = shouldCompressFrame(compress, frame, true);
 	if (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, shouldCompress, topic);
+	deliveryAuthorization.checkSize(frame, topic);
 	if (send === transportSend) return send.call(ws, frame, true, shouldCompress);
 	return Reflect.apply(send, ws, [frame.slice(), true, shouldCompress]);
 }

@@ -408,7 +408,13 @@ if the replacement reuses the same request reference.
 
 After `welcome`, read `maxPayloadLength` and `serverCaps` for the server's
 inbound limit and capabilities. Both are `null` before `welcome` and after
-a disconnect. The server limit leaves the client's 1 MiB inbound guard intact.
+a disconnect. That is the limit for what the page sends.
+
+The other way, the client reads messages up to 1 MiB (1,048,576 bytes), and no
+option changes that. It drops a larger one, names its size and topic in the
+console and reports `{ topic, event, bytes, limit }` in the `oversized` store.
+The stores of that topic keep the value they have. Load long lists in pages
+instead of sending them in one message.
 
 ### Send a message
 

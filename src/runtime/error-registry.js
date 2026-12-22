@@ -121,6 +121,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WORKER_EXIT_SIGKILL: 'ADAPTER-ERR-WORKER-EXIT-SIGKILL',
 	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
 	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
+	WIRE_MESSAGE_OVERSIZED: 'ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED',
 	WIRE_SCHEMA_VERSION: 'ADAPTER-ERR-WIRE-SCHEMA-VERSION',
 	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN',
 	THROTTLE_PUBLISH: 'ADAPTER-ERR-THROTTLE-PUBLISH'
@@ -1829,6 +1830,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
 		anchor: 'adapter-err-wire-fallback-unserializable',
 		help: 'docs/errors.md#adapter-err-wire-fallback-unserializable'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.WIRE_MESSAGE_OVERSIZED,
+		code: null,
+		event: 'wire.message.oversized',
+		component: 'runtime.wire',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A message is larger than the browser client reads; it was sent, and that client drops it.',
+		messagePrefix: direct('runtime.wire', 'wire.message.oversized', 'warn', 'A message is larger than the browser client reads; it was sent, and that client drops it.'),
+		cause: 'One event or answer takes more than 1 MiB (1048576 bytes) on the wire. The limit is fixed in the browser client, where a larger text would block the page while it is parsed. `websocket.maxPayloadLength` does not change it: that option limits what the server accepts.',
+		consequence: 'The bundled client drops the message and says so in the browser console and in its `oversized` store. The readers of the topic keep the value they have. A client of your own may take the message.',
+		automaticRecovery: 'None. The message is not sent again.',
+		nextAction: 'Send less at once: load long lists in pages, publish the changed rows instead of the whole list, and serve exports over HTTP. The topic attribute is a hash; the browser console names the topic. The event is emitted once a minute; a later event with a repeated count above zero counts the sends in that minute that were not reported on their own, and its topic and bytes are null.',
+		sources: Object.freeze(['src/runtime/utils/oversized-report.js']),
+		anchor: 'adapter-err-wire-message-oversized',
+		help: 'docs/errors.md#adapter-err-wire-message-oversized'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.WIRE_SCHEMA_VERSION,

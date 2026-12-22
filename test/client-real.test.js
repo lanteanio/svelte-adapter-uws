@@ -659,25 +659,59 @@ describe('client.js (real module)', () => {
 		});
 	});
 
-	describe('oversized message rejection', () => {
-		it('drops messages larger than 1MB', async () => {
-			const conn = clientModule.connect();
-			await flush();
-			const ws = MockWebSocket._last;
+	describe('oversized messages', () => {
+		let conn, ws, warnings, seen, dropped;
+		const big = 'x'.repeat(1048577);
+		const drop = (topic, event = 'set') => ws.onmessage({ data: JSON.stringify({ topic, event, data: big }) });
+		const named = () => warnings.mock.calls.map(([, topic]) => topic);
 
-			const store = clientModule.on('big-topic');
-			const events = [];
-			const unsub = store.subscribe((v) => { if (v) events.push(v); });
-			await flush();
-
-			// Simulate a >1MB message
-			const bigData = 'x'.repeat(1048577);
-			ws.onmessage?.({ data: bigData });
-
-			expect(events).toHaveLength(0);
-
-			unsub();
+		beforeEach(async () => {
+			vi.useFakeTimers();
+			installFakeRuntimeClock();
+			warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			conn = clientModule.connect();
+			await vi.advanceTimersByTimeAsync(0);
+			ws = MockWebSocket._last;
+			seen = []; dropped = [];
+			clientModule.on('list').subscribe(event => { if (event) seen.push(event); });
+			clientModule.oversized.subscribe(value => { if (value) dropped.push(value); });
+		});
+		afterEach(() => {
 			conn.close();
+			warnings.mockRestore();
+			releaseRuntimeClock();
+			vi.useRealTimers();
+		});
+
+		it('reports every one in the store and names its topic in the console once a minute', async () => {
+			drop('list');
+			await vi.advanceTimersByTimeAsync(59999);
+			drop('list');
+			expect([dropped.length, named()]).toEqual([2, ['list']]);
+			await vi.advanceTimersByTimeAsync(1);
+			drop('list');
+			expect([dropped.length, named()]).toEqual([3, ['list', 'list']]);
+			expect(seen).toEqual([]);
+		});
+
+		it('reports a reserved topic, a binary message and unreadable text without the names it lacks', () => {
+			const events = [];
+			for (const topic of ['__rpc', 'board']) clientModule.on(topic).subscribe(event => { if (event) events.push(event); });
+			ws._receive({ type: 'wire-id', topic: 'board', id: 7 });
+			const frame = new Uint8Array(1048577);
+			frame.set([3, 1, 7, 1]);
+			drop('__rpc', 'call-1');
+			ws.onmessage({ data: frame.buffer });
+			ws.onmessage({ data: big });
+			ws.onmessage({ data: '{"topic":"' + big });
+			expect(events).toEqual([]);
+			expect(dropped).toEqual([
+				{ topic: '__rpc', event: 'call-1', bytes: 1048621, limit: 1048576 },
+				{ topic: 'board', event: null, bytes: 1048577, limit: 1048576 },
+				{ topic: null, event: null, bytes: 1048577, limit: 1048576 },
+				{ topic: null, event: null, bytes: 1048587, limit: 1048576 }
+			]);
+			expect(named()).toEqual(['__rpc', 'board', null]);
 		});
 	});
 

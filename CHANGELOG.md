@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The browser client no longer drops a message above 1 MiB in silence. The console
+  names size and topic and the new `oversized` store reports it. The server logs
+  `wire.message.oversized`.
 - `group()` from `plugins/groups/client` joins its group and leaves it with the
   last reader. A group that server code joined stays joined. `group.join()` with
   another role changes the member's role, `trackedSubscribe()` takes a `platform`.

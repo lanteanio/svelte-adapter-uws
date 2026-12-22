@@ -113,6 +113,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[primary] worker ` |
 | [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
 | [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
+| [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized) | `wire.message.oversized` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.` |
 | [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version) | `wire.schema-version.truncated` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 | [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
@@ -191,6 +192,7 @@ Indexed events:
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
 - `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
 - `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
+- `wire.message.oversized` - [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized)
 - `wire.schema-version.truncated` - [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 - `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
@@ -1448,6 +1450,18 @@ searchable log prefix is:
 - **Next action:** Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-wire-fallback-unserializable`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-wire-message-oversized"></a>
+## `ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED`
+
+- **Code/event:** `wire.message.oversized`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.`
+- **Cause:** One event or answer takes more than 1 MiB (1048576 bytes) on the wire. The limit is fixed in the browser client, where a larger text would block the page while it is parsed. `websocket.maxPayloadLength` does not change it: that option limits what the server accepts.
+- **Consequence:** The bundled client drops the message and says so in the browser console and in its `oversized` store. The readers of the topic keep the value they have. A client of your own may take the message.
+- **Automatic recovery:** None. The message is not sent again.
+- **Next action:** Send less at once: load long lists in pages, publish the changed rows instead of the whole list, and serve exports over HTTP. The topic attribute is a hash; the browser console names the topic. The event is emitted once a minute; a later event with a repeated count above zero counts the sends in that minute that were not reported on their own, and its topic and bytes are null.
+- **Runtime help:** `docs/errors.md#adapter-err-wire-message-oversized`
+- **Runtime sources:** [src/runtime/utils/oversized-report.js](../src/runtime/utils/oversized-report.js)
 
 <a id="adapter-err-wire-schema-version"></a>
 ## `ADAPTER-ERR-WIRE-SCHEMA-VERSION`

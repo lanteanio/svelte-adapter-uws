@@ -1966,6 +1966,8 @@ const GATE_PARSE_CACHE = Object.freeze({ owner: 'messagesOf', binding: 'cache', 
 const GATE_HOLDER_METHODS = new Set(['push', 'splice', 'get', 'set', 'has', 'delete']);
 const GATE_HOLDER_STORES = new Set(['push', 'splice', 'set']);
 const GATE_HOLDER_READS = new Set(['get', 'splice', 'set']);
+// The size check every frame passes (oversized-report.js).
+const GATE_SIZE_CHECK = 'checkSize';
 // Parameters carrying the caller's transport objects, never otherwise bound.
 const GATE_SOCKET_PARAMETERS = new Set(['ws', 'app', 'connections']);
 // The binding a connection loop iterates sockets as.
@@ -2600,6 +2602,8 @@ function assertDeliveryGateCopyAuthority(source) {
 			if (parent?.type === 'Property' && entryProperties.has(parent)) return;
 			if (parent?.type === 'CallExpression' && parent.arguments.includes(node)) {
 				const callee = parent.callee;
+				// Reads the length, and the head of a text above the client's limit.
+				if (callee.type === 'Identifier' && callee.name === GATE_SIZE_CHECK && parent.arguments[0] === node) return;
 				if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier') {
 					const object = callee.object.name;
 					const property = callee.property.name;
@@ -3148,6 +3152,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
 		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
+			'\t\t\tcheckSize(payload, topic);\n' +
 			'\t\t\tif (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));';
 		expect(GATE_SOURCE).toContain(entryLine);
 		expect(GATE_SOURCE).toContain(sendHead);

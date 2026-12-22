@@ -4,6 +4,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 import { isClosePending } from './close-frame.js';
 import { createBatchDelivery } from './received-batch.js';
+import { createOversizedCheck } from './oversized-report.js';
 import { MIN_COMPRESS_TEXT_BYTES, MIN_COMPRESS_BINARY_BYTES } from './ws-compress.js';
 import { activeTraceContext, runWithTraceContext } from '../tracing.js';
 
@@ -231,6 +232,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		: DEFAULT_DELIVERY_PENDING_BYTES;
 	const closeOnOverflow = surface.closeOnOverflow === true;
 	const onDrop = typeof surface.onDrop === 'function' ? surface.onDrop : null;
+	const checkSize = createOversizedCheck();
 	let onIdle = typeof surface.onIdle === 'function' ? surface.onIdle : null;
 	let authorize = null;
 	let maxPendingBytes = defaultMaxPendingBytes;
@@ -827,6 +829,9 @@ export function createDeliveryAuthorization(surface = {}) {
 			timeoutMs = DEFAULT_DELIVERY_TIMEOUT_MS;
 		},
 
+		/** The size check every send makes, for a caller that writes to the socket itself. */
+		checkSize,
+
 		/** Called when a socket's held frames have all reached the transport. */
 		setIdleHandler(handler) {
 			onIdle = typeof handler === 'function' ? handler : null;
@@ -887,6 +892,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * the frame is handed over; without a policy the caller has the status.
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
+			checkSize(payload, topic);
 			if (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
@@ -909,6 +915,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * newest value until the idle handler runs.
 		 */
 		sendReplaceable(ws, payload, compress = false) {
+			checkSize(payload, null);
 			if (authorize === null) return ws.send(payload, false, compressFrame(compress, payload, false));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return 2;
@@ -960,6 +967,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * operation being decided.
 		 */
 		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null) {
+			checkSize(payload, logicalTopic);
 			if (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary));
 			if (app.numSubscribers(topic) === 0) return false;
 			if (inPolicy > 0) {

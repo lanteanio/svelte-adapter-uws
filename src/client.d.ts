@@ -277,6 +277,8 @@ export const features: Readonly<{
 	sourceGap: true;
 	/** `connect()` accepts `resolveUrl` and `refreshOnUnauthorized` for single-use URL credentials. */
 	resolveUrl: true;
+	/** The {@link oversized} store reports a message dropped for its size. */
+	oversized: true;
 }>;
 
 // - Scannable store ----------------------------------------------------------
@@ -441,6 +443,24 @@ export interface MessageOverload {
 
 /** Latest established-message overload response. The socket remains open. */
 export const overloads: Readable<MessageOverload | null>;
+
+/** A message from the server that was dropped because it is too large. */
+export interface OversizedMessage {
+	/** `null` when the start of the message does not name it. */
+	topic: string | null;
+	/** `null` for a binary message, or when the start of the message does not name it. */
+	event: string | null;
+	/** Size of the message in bytes. */
+	bytes: number;
+	/** The largest size the client reads: 1048576 bytes. */
+	limit: number;
+}
+
+/**
+ * Latest message that was dropped because it is above the client's fixed limit
+ * of 1 MiB. The stores of its topic keep the value they have.
+ */
+export const oversized: Readable<OversizedMessage | null>;
 
 /**
  * Registered reasons a server gives when it revokes a connection: the same
@@ -808,6 +828,9 @@ export interface WSConnection {
 	/** Latest established-message overload response. */
 	overloads: Readable<MessageOverload | null>;
 
+	/** Latest message that was dropped because it is too large. See the top-level `oversized`. */
+	oversized: Readable<OversizedMessage | null>;
+
 	/** The latest revocation of this connection, or `null`. See the top-level `revoked`. */
 	revoked: Readable<ConnectionRevocation | null>;
 
@@ -975,7 +998,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 
 /** The shared connection surface for applications that only send or answer requests. */
 export type WSCoreConnection = Pick<WSConnection,
-	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
+	| 'status' | 'failure' | 'overloads' | 'oversized' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
 	| 'maxPayloadLength' | 'serverCaps' | 'baseEpochMs'
 	| 'simulateOffline' | 'resumeOnline' | 'close'
