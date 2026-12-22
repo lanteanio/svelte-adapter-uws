@@ -438,6 +438,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cursor updates made while another cursor frame is being published are no
+  longer dropped by `topicThrottle`, and `minMove` compares with the newest
+  position that was sent, also when a send fails.
 - `platform.checkSubscribe(ws, topic, { requireGrant: true })` answers
   `FORBIDDEN` for a socket that has closed, before the `subscribe` hook runs
   and again after it, and counts it in `platform.closedWsAborts`. A closed

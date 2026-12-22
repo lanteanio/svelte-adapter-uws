@@ -2447,6 +2447,132 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		// ...but list() reflects the latest stored data immediately (SSR / late-joiner snapshot).
 		expect(c.list('board')[0].data).toEqual({ x: 2, y: 0 });
 	});
+
+	it.each([
+		['leading', 0, [0, 10, 0]],
+		['settled', 1, [0, 1, 10, 0]]
+	])('filters against the position a nested update sent during a %s broadcast', (_kind, outer, expected) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 0, minMove: 3, binary: false });
+		const ws = mockWs({ id: 'mover' });
+		const seen = [];
+		const move = (x) => c.update(ws, 'board', { x, y: 0 }, p);
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (event !== 'update') return;
+				seen.push(frame.data.x);
+				if (frame.data.x === outer && seen.length < 3) move(10);
+			}
+		};
+		move(0);
+		if (outer) move(outer);
+		vi.advanceTimersByTime(60);
+		move(10);
+		vi.advanceTimersByTime(60);
+		move(0);
+		vi.advanceTimersByTime(60);
+		expect(seen).toEqual(expected);
+		c.clear();
+	});
+
+	it('takes the position of a failed send back, but not one a nested update sent', () => {
+		const shared = {};
+		const c = createCursor({ throttle: 0, topicThrottle: 0, minMove: 3, binary: false, position: (data) => Object.assign(shared, data) });
+		const ws = mockWs({ id: 'mover' });
+		const seen = [];
+		const move = (x) => c.update(ws, 'board', { x, y: 0 }, p);
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (event !== 'update') return;
+				const x = frame.data.x;
+				if (x === 20) move(10);
+				if (x === 5 || x === 20) throw new Error('publish failed');
+				seen.push(x);
+			}
+		};
+		move(0);
+		expect(() => move(5)).toThrow('publish failed');
+		move(0); // still where the last delivered frame was
+		expect(() => move(20)).toThrow('publish failed');
+		move(10); // delivered from inside the failed send
+		vi.advanceTimersByTime(40);
+		expect(seen).toEqual([0, 10]);
+		c.clear();
+	});
+
+	it.each([Infinity, 1])('sends a position again after its tick failed (maxMovers: %s)', (maxMovers) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, minMove: 3, maxMovers, binary: false });
+		const movers = [mockWs({ id: 'a' }), mockWs({ id: 'b' })];
+		const seen = [];
+		let fail = false;
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (fail) throw new Error('publish failed');
+				if (event === 'update') seen.push(frame.data.x);
+				if (event === 'bulk') seen.push(...frame.map((mover) => mover.data.x));
+			}
+		};
+		const move = (x) => { movers.forEach((ws, i) => c.update(ws, 'board', { x: x + i, y: 0 }, p)); vi.advanceTimersByTime(40); };
+		move(0);
+		fail = true;
+		move(50);
+		fail = false;
+		seen.length = 0;
+		move(50);
+		expect(seen.sort()).toEqual([50, 51]);
+		c.clear();
+	});
+
+	it('keeps an update made while a tick publishes, on one timer', () => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, binary: false });
+		const ws = mockWs({ id: 'mover' });
+		const other = mockWs({ id: 'other' });
+		const seen = [];
+		const p = {
+			...mockPlatform(),
+			publish(topic, event, frame) {
+				if (event !== 'update') return;
+				seen.push(topic.slice('__cursor:'.length) + frame.data.x);
+				if (frame.data.x === 0) c.update(ws, 'board', { x: 10, y: 0 }, p);
+			}
+		};
+		c.update(other, 'later', { x: 1, y: 0 }, p);
+		vi.advanceTimersByTime(40);
+		const idle = vi.getTimerCount();
+		c.update(ws, 'board', { x: 0, y: 0 }, p);
+		c.update(other, 'later', { x: 2, y: 0 }, p);
+		vi.advanceTimersByTime(0);
+		expect(seen).toEqual(['later1', 'board0', 'later2']);
+		expect(vi.getTimerCount()).toBe(idle + 1);
+		vi.advanceTimersByTime(16);
+		expect(seen).toEqual(['later1', 'board0', 'later2', 'board10']);
+		expect(vi.getTimerCount()).toBe(idle);
+		c.clear();
+	});
+
+	it.each([false, true])('leaves no timer behind when a publish clears the tracker (then updates: %s)', (updates) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, maxMovers: 1, binary: false });
+		const ws = mockWs({ id: 'a' });
+		let cleared = false;
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event) {
+				if (event !== 'update' || cleared) return;
+				cleared = true;
+				c.clear();
+				if (updates) c.update(ws, 'board', { x: 5, y: 0 }, p);
+			}
+		};
+		c.update(ws, 'board', { x: 0, y: 0 }, p);
+		c.update(mockWs({ id: 'b' }), 'board', { x: 10, y: 0 }, p);
+		vi.advanceTimersByTime(0);
+		expect(cleared).toBe(true);
+		expect(vi.getTimerCount()).toBe(updates ? 1 : 0);
+		c.clear();
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });
 
 describe('cursor roster renewal slicing', () => {

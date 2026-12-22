@@ -538,6 +538,30 @@ export function createCursor(options = {}) {
 	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
+
+	/**
+	 * Broadcast an entry and record `pos` for the jitter filter. Recorded first,
+	 * because a publish can run a nested update that records a newer position,
+	 * and taken back when the send throws.
+	 * @param {any} entry
+	 * @param {string} topic
+	 * @param {string} key
+	 * @param {any} platform
+	 * @param {{ x: number, y: number } | null} pos - null leaves the record alone
+	 */
+	function broadcastPosition(entry, topic, key, platform, pos) {
+		if (pos === null) { broadcast(topic, key, entry.data, platform); return; }
+		const before = entry.lastSentPos;
+		// Copied, a custom position() may reuse its object.
+		const sent = { x: pos.x, y: pos.y };
+		entry.lastSentPos = sent;
+		try { broadcast(topic, key, entry.data, platform); }
+		catch (error) {
+			if (entry.lastSentPos === sent) entry.lastSentPos = before;
+			throw error;
+		}
+	}
+
 	const settleQueue = minMove > 0
 		? createFixedDelayQueue(settleMs, (entry, meta) => {
 			const e = meta.topicMap.get(meta.key);
@@ -546,10 +570,8 @@ export function createCursor(options = {}) {
 			const p = finitePosition(e.data);
 			if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
 				e.lastBroadcast = monotonicNow();
-				try {
-					broadcast(meta.topic, meta.key, e.data, meta.platform);
-					e.lastSentPos = p;
-				} catch { /* A failed ephemeral frame must not terminate the process. */ }
+				try { broadcastPosition(e, meta.topic, meta.key, meta.platform, p); }
+				catch { /* A failed ephemeral frame must not terminate the process. */ }
 			}
 		})
 		: null;
@@ -562,10 +584,8 @@ export function createCursor(options = {}) {
 		// data, which may be newer than this call's), never a dropped or
 		// failed one.
 		const p = minMove > 0 ? finitePosition(e.data) : null;
-		try {
-			broadcast(meta.topic, meta.key, e.data, meta.platform);
-			if (p) e.lastSentPos = p;
-		} catch { /* A failed ephemeral frame must not terminate the process. */ }
+		try { broadcastPosition(e, meta.topic, meta.key, meta.platform, p); }
+		catch { /* A failed ephemeral frame must not terminate the process. */ }
 	});
 
 	/**
@@ -697,6 +717,11 @@ export function createCursor(options = {}) {
 	 * @type {Map<string, { data: any, platform: any }>}
 	 */
 	const moverBatch = new Map();
+	/**
+	 * The empty map a flushed topic collects into while its pending one is sent.
+	 * @type {Map<string, { data: any, platform: any }>}
+	 */
+	let spareDirty = new Map();
 
 	/**
 	 * Per-flush scratch and spatial culler, reused every flush so the
@@ -972,6 +997,19 @@ export function createCursor(options = {}) {
 		emit(TOPIC_PREFIX + topic, EVENTS.BULK, entries, platform);
 	}
 
+	/** A failed ephemeral frame must not stop other topics or the timer. */
+	function flushMovers(topic, batch) {
+		try { flushDirty(topic, batch); }
+		catch {
+			// Nobody saw these positions, so minMove must not measure from them.
+			const entries = topics.get(topic);
+			for (const key of batch.keys()) {
+				const entry = entries?.get(key);
+				if (entry) entry.lastSentPos = undefined;
+			}
+		}
+	}
+
 	/**
 	 * Scheduler tick. Walks `dirtyTopics`, flushes any topic whose deadline
 	 * (`lastFlush + topicThrottleMs`) has passed, and re-arms `tickTimer`
@@ -985,10 +1023,11 @@ export function createCursor(options = {}) {
 	 * `now` to avoid queueing phantom catch-up fires.
 	 */
 	function tick() {
-		tickTimer = null;
 		const now = monotonicNow();
 		let nextDeadline = Infinity;
 
+		// tickTimer stays set meanwhile, so an update made during a publish arms
+		// no second timer. It puts its topic back in dirtyTopics, behind this loop.
 		for (const topic of dirtyTopics) {
 			const state = topicFlush.get(topic);
 			if (!state) { dirtyTopics.delete(topic); continue; }
@@ -1005,10 +1044,12 @@ export function createCursor(options = {}) {
 
 				state.lastFlush = drift < topicThrottleMs ? deadline : now;
 				if (state.dirty.size <= maxMovers) {
-					try { flushDirty(topic, state.dirty); }
-					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
-					state.dirty.clear();
+					const batch = state.dirty;
+					state.dirty = spareDirty;
 					dirtyTopics.delete(topic);
+					flushMovers(topic, batch);
+					batch.clear();
+					spareDirty = batch;
 				} else {
 					// Deliver the movers that have waited longest. A pending
 					// mover keeps its place when it moves again (Map set on an
@@ -1019,8 +1060,7 @@ export function createCursor(options = {}) {
 					}
 					for (const k of moverBatch.keys()) state.dirty.delete(k);
 					moversDeferred += state.dirty.size;
-					try { flushDirty(topic, moverBatch); }
-					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
+					flushMovers(topic, moverBatch);
 					moverBatch.clear();
 					const next = state.lastFlush + topicThrottleMs;
 					if (next < nextDeadline) nextDeadline = next;
@@ -1030,10 +1070,11 @@ export function createCursor(options = {}) {
 			}
 		}
 
-		if (nextDeadline !== Infinity) {
-			tickTimer = setTimer(tick, Math.max(0, nextDeadline - monotonicNow()));
-		}
-		// else: scheduler idle until next `broadcast()` call.
+		// A clear() followed by an update during a publish armed one of its own.
+		if (tickTimer !== null) clearTimer(tickTimer);
+		tickTimer = dirtyTopics.size > 0 && nextDeadline !== Infinity
+			? setTimer(tick, Math.max(0, nextDeadline - monotonicNow()))
+			: null; // idle until the next broadcast()
 	}
 
 	function armTick(delay) {
@@ -1488,8 +1529,7 @@ export function createCursor(options = {}) {
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
-				broadcast(topic, state.key, data, platform);
-				if (pos) entry.lastSentPos = pos;
+				broadcastPosition(entry, topic, state.key, platform, pos);
 				return;
 			}
 
