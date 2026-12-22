@@ -337,14 +337,16 @@ dropped. If a buffer is garbage-collected without calling `clear()`, the
 epochs of its remaining rings are retired from the platform so a later buffer
 cannot reuse them.
 
-A worker keeps up to 4,096 per-topic epoch overrides before spilling older
-overrides into 65,536 shared bucket counters. A single buffer can read any
+A worker keeps up to 4,096 per-topic epoch overrides, then spills the oldest
+1,024 into 65,536 shared bucket counters. A topic with a live ring or a
+subscriber on the worker keeps its epoch, with an override of its own beyond
+that limit where it needs one. A single buffer can read any
 number of topics on a fresh worker before startup without using override
 slots. If several buffers read topics before startup, the worker remembers
 up to 4,096 distinct topics and uses overrides for those whose generation
-differs from the worker's. When an override spills, other topics in the
-same bucket can need a fresh snapshot on reconnect. Size `maxTopics` above
-your working set to avoid unnecessary evictions.
+differs from the worker's. When an override spills, other topics in the same
+bucket that nobody on the worker holds can need a fresh snapshot on reconnect.
+Size `maxTopics` above your working set to avoid unnecessary evictions.
 
 When a buffer runs without a coordinating platform (for example in a
 standalone unit test), empty topics share a per-instance token generated from

@@ -4006,4 +4006,4 @@ export function relayPublishWire(topic, event, data, capability, seq, compress, 
 	return true;
 }
 
-advertiseReplayAuthority(platform);
+advertiseReplayAuthority(platform, topicSubscribers.topics);

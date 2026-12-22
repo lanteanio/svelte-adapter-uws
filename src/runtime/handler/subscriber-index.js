@@ -228,6 +228,9 @@ export function createSubscriberIndex(connections) {
 			return Array.isArray(room) ? 1 : room.set.size;
 		},
 
-		get size() { return rooms.size; }
+		get size() { return rooms.size; },
+
+		/** Every topic a socket holds, as the keys of the live index. */
+		topics() { return rooms; }
 	};
 }

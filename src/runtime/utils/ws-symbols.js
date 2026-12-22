@@ -810,6 +810,19 @@ export function observableSubscriptions(ws, topic) {
 }
 
 /**
+ * Every topic the given sockets hold, for a server without a topic index.
+ * @param {Iterable<any>} sockets
+ * @returns {Set<string>}
+ */
+export function subscribedTopics(sockets) {
+	const topics = new Set();
+	for (const ws of sockets) {
+		for (const topic of ws.getUserData()[WS_SUBSCRIPTIONS] ?? []) topics.add(topic);
+	}
+	return topics;
+}
+
+/**
  * Observe actual subscription removals for one connection. `listener` runs
  * after logical membership and accounting are updated: with the removed
  * `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`,

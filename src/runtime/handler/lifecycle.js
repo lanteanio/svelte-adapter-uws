@@ -581,7 +581,7 @@ export async function start(host, port, opts) {
 
 	// Make the served TLS host(s) hot-reloadable and (single-process) start
 	// watching the cert directory, now that the listen socket is bound.
-	advertiseReplayAuthority(platform);
+	advertiseReplayAuthority(platform, topicSubscribers.topics);
 	initTlsReload();
 
 	// Fire the user's `init` hook (if exported) once per worker, after the

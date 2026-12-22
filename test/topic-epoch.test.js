@@ -6,7 +6,9 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import {
+	advertiseReplayAuthority,
 	processEpoch,
+	releaseAdvertisedReplayAuthority,
 	topicEpochValue,
 	overrideTopicEpoch,
 	replayAuthority,
@@ -56,29 +58,58 @@ describe('topic epoch overrides', () => {
 		expect(topicEpochValue(neighbor)).not.toBe(before);
 	});
 
-	it('bounds the map by evicting the longest-undisturbed override', () => {
-		// Fill to the cap, refresh a MIDDLE entry, add one more, then keep
-		// inserting until the evictions would reach the refreshed entry's
-		// ORIGINAL position. A single over-cap insert cannot tell a proper
-		// recency refresh from an implementation whose refresh spuriously
-		// evicts (or never moves the entry): their end states coincide. Five
-		// more inserts separate them - a correct refresh moved cap-5 to the
-		// newest end, so the evictions march past its old neighbourhood and
-		// take cap-6, while either broken shape loses cap-5 at its original
-		// turn.
+	it('drops the 1,024 longest-undisturbed overrides at the cap', () => {
 		for (let i = 0; i < 4096; i++) overrideTopicEpoch('cap-' + i, i);
 		overrideTopicEpoch('cap-5', 555555);
+		expect(topicEpochValue('cap-0'), 'a full map and a refresh drop nothing').toBe(0);
 		overrideTopicEpoch('cap-one-more', 4096);
-		expect(dropped('cap-0', 0), 'the longest-undisturbed override is the one evicted').toBe(true);
-		// cap-1 present pins the EXACT cap: one entry under it, the fill loop
-		// itself would already have evicted cap-0 and this insert would take
-		// cap-1; one entry over it, nothing would be evicted at all.
-		expect(topicEpochValue('cap-1'), 'exactly one eviction for exactly one over-cap insert').toBe(1);
-		for (let i = 0; i < 5; i++) overrideTopicEpoch('cap-extra-' + i, 5000 + i);
-		expect(topicEpochValue('cap-5'), 'the refreshed override outlives its original eviction turn').toBe(555555);
-		expect(dropped('cap-6', 6), 'the evictions marched past the refreshed entry to its neighbour').toBe(true);
+		expect(dropped('cap-0', 0)).toBe(true);
+		expect(dropped('cap-1024', 1024), 'the refreshed override gave its turn to the next one').toBe(true);
+		expect(topicEpochValue('cap-1025')).toBe(1025);
+		expect(topicEpochValue('cap-5')).toBe(555555);
 		expect(topicEpochValue('cap-one-more')).toBe(4096);
-		expect(topicEpochValue('cap-4095'), 'entries inside the cap are untouched').toBe(4095);
+		// The next drop waits until the map is full again.
+		for (let i = 0; i < 1023; i++) overrideTopicEpoch('refill-' + i, i);
+		expect(topicEpochValue('cap-1025')).toBe(1025);
+		overrideTopicEpoch('refill-1023', 1023);
+		expect(dropped('cap-1025', 1025)).toBe(true);
+	});
+
+	it('keeps the epoch of a topic a connection holds until the connection lets go', () => {
+		// In the bucket of room:1283, whose override is the first one dropped.
+		const held = 'room:2400';
+		const owner = {};
+		const topics = new Set([held, 'overridden']);
+		advertiseReplayAuthority(owner, () => topics);
+		try {
+			const before = topicEpochValue(held);
+			overrideTopicEpoch('room:1283', 1);
+			overrideTopicEpoch('overridden', 2);
+			for (let round = 0; round < 3; round++) {
+				for (let i = 0; i < 4096; i++) overrideTopicEpoch('churn-' + round + '-' + i, i);
+				expect(topicEpochValue(held)).toBe(before);
+				expect(topicEpochValue('overridden')).toBe(2);
+			}
+			expect(dropped('room:1283', 1)).toBe(true);
+			topics.clear();
+			for (let i = 0; i < 4097; i++) overrideTopicEpoch('later-' + i, i);
+			expect(topicEpochValue(held)).not.toBe(before);
+			expect(dropped('overridden', 2)).toBe(true);
+		} finally {
+			releaseAdvertisedReplayAuthority(owner);
+		}
+	});
+
+	it('keeps the epoch of a live ring, and of the neighbours of an abandoned one', () => {
+		const topic = 'room:2400';
+		const before = topicEpochValue(topic);
+		const abandoned = replayAuthority.record('room:1283', before, 1, before);
+		replayAuthority.abandon('room:1283', abandoned, before);
+		expect(topicEpochValue('room:1283')).not.toBe(before);
+		expect(topicEpochValue(topic), 'abandoning a ring moves only its own topic').toBe(before);
+		replayAuthority.record(topic, before, 1, before);
+		for (let i = 0; i < 4096; i++) overrideTopicEpoch('churn-' + i, i);
+		expect(topicEpochValue(topic)).toBe(before);
 	});
 
 	it('never lets a dropped override fall back to an earlier generation, however many follow', () => {

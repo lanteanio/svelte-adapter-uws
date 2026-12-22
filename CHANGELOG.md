@@ -450,6 +450,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restarting many topics no longer changes the epoch of a topic that has
+  subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
+  such a topic could stop recording its offset and lose the messages of its
+  next disconnect without a notice.
 - A flow-control window refused because an `authorizeDelivery` policy holds
   frames is sent again once those frames have gone out. Without a drain event
   the client could keep its queued sends indefinitely. The Vite dev server now

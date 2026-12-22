@@ -62,9 +62,9 @@ export function resetProcessEpoch() {
  *
  * The map is bounded: nothing should grow without a ceiling, and an app or a
  * replay buffer that restarts many topics mints many overrides. At the cap the
- * oldest override is dropped, and a dropped override must never let the topic
- * answer the process generation again: that is the value subscribe acks
- * carried before the mint, so a pre-mint offset would match and gap-fill. The
+ * oldest are dropped, and a dropped override must never let the topic answer
+ * the process generation again: that is the value subscribe acks carried before
+ * the mint, so a pre-mint offset would match and gap-fill. The
  * drop therefore advances a counter in a fixed table of buckets the topic
  * hashes into, and a topic whose bucket has advanced answers a value derived
  * from the process generation, the bucket and its counter. Counters only
@@ -74,8 +74,16 @@ export function resetProcessEpoch() {
  * would have done, never the reverse. With N buckets, k drops send about
  * 1 - e^(-k/N) of all other topics' next resume to a cold rehydrate, so the
  * table is wide (N = 65536) and costs nothing until the first drop.
+ *
+ * That holds for topics nobody holds right now. A subscriber compares numbered
+ * frames with the epoch its ack carried and records no offset from another one,
+ * so a subscribed topic, or one with a live ring, keeps its epoch through a
+ * drop (see spillTopicEpochs).
  */
 const TOPIC_EPOCH_OVERRIDE_MAX = 4096;
+// The fewest overrides added between two drops.
+const TOPIC_EPOCH_SPILL = 1024;
+let _spillAt = TOPIC_EPOCH_OVERRIDE_MAX;
 /** @type {Map<string, number>} */
 const _topicEpochs = new Map();
 // 65536 counters, 256 KB, allocated on the first dropped override only.
@@ -141,6 +149,37 @@ function forgetTopicEpoch(topic) {
 	const bucket = evictedBucket(topic);
 	// Skip 0 on wrap: 0 means "never dropped".
 	_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
+}
+
+/**
+ * Drop all but the newest overrides. A live topic keeps its override, and one
+ * whose bucket is about to advance gets its current epoch as an override first.
+ * The map is therefore bounded by the cap and the live topics, and the entries
+ * of topics that ended go with a later pass. A pass walks every live topic, so
+ * the next one waits for a share of their number in new overrides.
+ */
+function spillTopicEpochs() {
+	/** @type {TopicSet[]} */
+	const live = [replayAuthority.deliveries];
+	for (const topics of _advertisedOwners.values()) live.push(topics());
+	const dropped = [];
+	const buckets = new Uint8Array(EVICTED_BUCKETS);
+	let older = _topicEpochs.size - (TOPIC_EPOCH_OVERRIDE_MAX - TOPIC_EPOCH_SPILL);
+	for (const topic of _topicEpochs.keys()) {
+		if (older-- === 0) break;
+		if (live.some((topics) => topics.has(topic))) continue;
+		dropped.push(topic);
+		buckets[evictedBucket(topic)] = 1;
+	}
+	let held = 0;
+	for (const topics of live) {
+		for (const topic of topics.keys()) {
+			held++;
+			if (buckets[evictedBucket(topic)] === 1 && !_topicEpochs.has(topic)) _topicEpochs.set(topic, fallbackEpoch(topic));
+		}
+	}
+	for (const topic of dropped) forgetTopicEpoch(topic);
+	_spillAt = Math.max(TOPIC_EPOCH_OVERRIDE_MAX, _topicEpochs.size + Math.max(TOPIC_EPOCH_SPILL, held >> 3));
 }
 
 /**
@@ -298,7 +337,7 @@ export function createReplayAuthority(source, borrowed = false) {
 			if (!delivery.active) return;
 			if (delivery.refs > 0) delivery.refs--;
 			if (delivery.refs === 0 && source !== null && source.topicEpoch(topic) === epoch) {
-				source.forget(topic);
+				(source.bump ?? source.forget)(topic);
 			}
 			if (!deliveries.has(topic)) return;
 			finishPrune(topic, source !== null ? source.topicEpoch(topic) : epoch);
@@ -322,7 +361,13 @@ export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
 	forget: forgetTopicEpoch
 });
 
-const _advertisedOwners = /* @__PURE__ */ new Set();
+/** @typedef {{ has(topic: string): boolean, keys(): Iterable<string> }} TopicSet */
+
+/**
+ * The servers running in this process, each with the topics its connections hold.
+ * @type {Map<any, () => TopicSet>}
+ */
+const _advertisedOwners = /* @__PURE__ */ new Map();
 
 // A load can run before the handler module has even been imported. The
 // handler may be a separate copy of the runtime, so leave it the empty
@@ -346,8 +391,11 @@ export function reserveStartupEpoch(topic, token) {
 	if (pending.size > TOPIC_EPOCH_OVERRIDE_MAX) pending.delete(/** @type {string} */ (pending.keys().next().value));
 }
 
-/** Let a replay buffer that has not published yet read the platform's epochs. */
-export function advertiseReplayAuthority(owner = replayAuthority) {
+/**
+ * Let a replay buffer that has not published yet read the platform's epochs.
+ * @param {any} [owner] @param {() => TopicSet} [topics] the topics its connections hold
+ */
+export function advertiseReplayAuthority(owner = replayAuthority, topics = () => replayAuthority.deliveries) {
 	/** @type {Map<string, StartupEpoch> | undefined} */
 	const pending = /** @type {any} */ (globalThis)[startupEpochs];
 	if (pending !== undefined) {
@@ -365,7 +413,7 @@ export function advertiseReplayAuthority(owner = replayAuthority) {
 			token.authority = replayAuthority;
 		}
 	}
-	_advertisedOwners.add(owner);
+	_advertisedOwners.set(owner, topics);
 	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
 }
 
@@ -386,16 +434,13 @@ export function clearAdvertisedReplayAuthority() {
 
 /**
  * Install a topic's minted epoch. Re-installing refreshes the entry's
- * recency, so the cap always evicts the longest-undisturbed override.
+ * recency, so the cap always drops the longest-undisturbed overrides.
  * @param {string} topic
  * @param {number} epoch
  * @returns {void}
  */
 export function overrideTopicEpoch(topic, epoch) {
-	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= TOPIC_EPOCH_OVERRIDE_MAX) {
-		const oldest = _topicEpochs.keys().next().value;
-		if (oldest !== undefined) forgetTopicEpoch(oldest);
-	}
+	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= _spillAt) spillTopicEpochs();
 	_topicEpochs.set(topic, epoch);
 }
 
@@ -403,6 +448,7 @@ export function overrideTopicEpoch(topic, epoch) {
 export function resetTopicEpochs() {
 	_topicEpochs.clear();
 	_evicted = null;
+	_spillAt = TOPIC_EPOCH_OVERRIDE_MAX;
 	replayAuthority.reset();
 }
 
