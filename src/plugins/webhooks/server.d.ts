@@ -67,7 +67,7 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 		attempts?: number;
 		/** First backoff ceiling in ms (default 100). */
 		initialDelayMs?: number;
-		/** Backoff ceiling cap in ms (default 5000). */
+		/** Backoff ceiling cap in ms (default 5000). No wait is longer than 2147483647 ms. */
 		maxDelayMs?: number;
 		/** Exponential multiplier (default 2). */
 		backoffMultiplier?: number;
@@ -94,9 +94,9 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	pinCacheMs?: number;
 	/** Max redirect hops, each re-gated (default 5). */
 	maxRedirects?: number;
-	/** Per-attempt absolute deadline in ms covering DNS+connect+TTFB+body (default 10000). */
+	/** Per-attempt absolute deadline in ms covering DNS+connect+TTFB+body (default 10000, from 1 to 2147483647). */
 	timeoutMs?: number;
-	/** Bound on each user callback (transform/url/validateUrl/resolve/idempotencyKey) in ms (default 10000). */
+	/** Bound on each user callback (transform/url/validateUrl/resolve/idempotencyKey) in ms (default 10000, from 1 to 2147483647). */
 	callbackTimeoutMs?: number;
 	/** Override the idempotency-key header value (default a stable content hash,
 	 * HMAC-keyed when `secret` is set). Must be <=256 chars, no CR/LF/NUL. */

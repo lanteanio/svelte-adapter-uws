@@ -7,6 +7,7 @@ import { checkUrl, classifyAddress, createPinnedLookup, validateRedirectHop } fr
 import { randomFloat, setTimer, clearTimer, now, wallEpoch } from '../../runtime/runtime.js';
 import { injectTraceContext } from '../../trace-context.js';
 
+import { MAX_TIMER_INTERVAL_MS } from '../_shared/options.js';
 import { WebhookAdmissionDeniedError } from './controls.js';
 
 export {
@@ -306,6 +307,19 @@ function destinationsOf(url, pinned) {
 		keys.add((address.includes(':') ? '[' + address + ']' : address) + ':' + port);
 	}
 	return [...keys].sort();
+}
+
+/**
+ * Read a deadline from the config. Node runs a timer with 0, NaN, Infinity or
+ * a delay above its ceiling after 1 ms, which would fail every delivery.
+ * @param {any} config @param {'timeoutMs' | 'callbackTimeoutMs'} name
+ */
+function readDeadline(config, name) {
+	const ms = config[name] ?? 10000;
+	if (!(ms >= 1 && ms <= MAX_TIMER_INTERVAL_MS)) {
+		throw new Error('outbound webhook: ' + name + ' must be from 1 to ' + MAX_TIMER_INTERVAL_MS + ' milliseconds');
+	}
+	return ms;
 }
 
 /** Backoff sleep through the runtime timer seam; unref'd so it never holds the loop. */
@@ -687,7 +701,7 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
 	const initialDelayMs = retry.initialDelayMs ?? 100;
 	const maxDelayMs = Math.max(1, retry.maxDelayMs ?? 5000);
 	const backoff = retry.backoffMultiplier ?? 2;
-	const timeoutMs = config.timeoutMs ?? 10000;
+	const timeoutMs = readDeadline(config, 'timeoutMs');
 	const budget = hooks && hooks.budget;
 
 	let lastErr;
@@ -721,7 +735,7 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
 			}
 			// Equal-jitter backoff (through the runtime RNG seam) so many
 			// deliveries failing at once do not retry in lockstep.
-			const ceiling = Math.min(initialDelayMs * Math.pow(backoff, attempt), maxDelayMs);
+			const ceiling = Math.min(initialDelayMs * Math.pow(backoff, attempt), maxDelayMs, MAX_TIMER_INTERVAL_MS);
 			await sleep(ceiling / 2 + randomFloat() * (ceiling / 2));
 		}
 	}
@@ -877,8 +891,9 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
  * @returns {Promise<{ ok: true } | { ok: false, err: Error, attempts: number }>}
  */
 export async function deliverWebhook(config, topic, event, data, hooks) {
-	const cbMs = config.callbackTimeoutMs ?? 10000;
 	try {
+		const cbMs = readDeadline(config, 'callbackTimeoutMs');
+		readDeadline(config, 'timeoutMs');
 		const payload = config.transform
 			? await callWithTimeout(() => config.transform(event, data), cbMs, 'transform')
 			: { event, data };

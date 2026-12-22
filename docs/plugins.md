@@ -2018,6 +2018,8 @@ try {
 
 The thrown error carries `code: 'LOCK_TIMEOUT'`, `key` (the contended key), and `maxWaitMs` (the configured wait), so error-handler code can render a useful response without parsing the message string.
 
+`maxWaitMs` can be at most 2147483647 (about 24 days). A larger value rejects; leave the option out to wait without a limit.
+
 `maxWaitMs: 0` fails immediately if any other caller currently holds or is queued ahead of you. Useful for "try-lock" patterns where you want to fall back instead of wait.
 
 #### API

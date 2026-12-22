@@ -443,6 +443,18 @@ describe('createLock', () => {
 				.rejects.toThrow('non-negative finite number');
 		});
 
+		it('refuses a wait Node cannot time and takes the longest it can', async () => {
+			const locks = createLock();
+			const hold = deferred();
+			const holder = locks.withLock('k', () => hold.promise);
+			await expect(locks.withLock('k', () => 1, { maxWaitMs: 2147483648 })).rejects.toThrow('must be no greater than 2147483647');
+			const waiter = locks.withLock('k', () => 'waited', { maxWaitMs: 2147483647 });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			hold.resolve();
+			await holder;
+			expect(await waiter).toBe('waited');
+		});
+
 		it('does not fire when caller acquires immediately', async () => {
 			const locks = createLock();
 			// No prior holder; acquisition is synchronous-ish.

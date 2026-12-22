@@ -29,6 +29,9 @@ export interface WithLockOptions {
 	 *   throw err;
 	 * }
 	 * ```
+	 *
+	 * At most 2147483647 (about 24 days); a larger value rejects. Leave it out
+	 * to wait without a limit.
 	 */
 	maxWaitMs?: number;
 }

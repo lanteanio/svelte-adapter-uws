@@ -967,6 +967,8 @@ if (!outcome.ok) {
 }
 ```
 
+`timeoutMs` (one attempt) and `callbackTimeoutMs` (one of your callbacks) default to 10000 and go from 1 to 2147483647 milliseconds. With any other value, `Infinity` included, nothing is sent and the outcome is `ok: false` with `attempts: 0`.
+
 Three controls, three different questions, and the scoping differs on purpose:
 
 | Hook              | Rations                              | Keyed by                                                                                             | Denial                                                                                     |

@@ -20,7 +20,7 @@
 import { describeKind } from './value-kind.js';
 import { suggestOptionKey } from '../../config-guards.js';
 
-const MAX_TIMER_INTERVAL_MS = 0x7fffffff;
+export const MAX_TIMER_INTERVAL_MS = 0x7fffffff;
 
 /**
  * Distinct unknown-key sets already reported. A per-room factory is built many
