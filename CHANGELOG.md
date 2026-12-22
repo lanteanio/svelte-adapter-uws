@@ -115,8 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the rest of the update or stored document stays.
 - Updates and parked updates past `maxDocumentBytes` are refused without
   rebuilding the document each time.
-- A CRDT document holds at most 1,024 root types by default. Encoding one costs
-  their number squared. Larger updates and stored documents are refused with
+- A CRDT document holds at most 1,024 root types by default. Encoding one took
+  a step for every root and item, 0.6 s for 1,023 small texts and a map of
+  60,000 keys. Now it is one step for each item, and that document takes
+  13 ms. Larger updates and stored documents are refused with
   `ROOT_TYPES_LIMIT_EXCEEDED`. Set `maxRootTypes` on `createCrdtAuthority` if
   your app keeps one root type per record.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`

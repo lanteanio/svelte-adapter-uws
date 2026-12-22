@@ -366,9 +366,9 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		expect(steps400.parked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps200.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps400.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
-		// Retry stages once (2 Yjs encodes, independent of R) and adds 0 doc.share walks in replica.js itself.
-		expect(steps200.retry.own).toBe(0);
-		expect(steps400.retry.own).toBe(0);
+		// Retry stages once (2 Yjs encodes, independent of R). replica.js walks doc.share only before and after an encode.
+		expect(steps200.retry.own).toBe(2 * 200 * steps200.retry.enc);
+		expect(steps400.retry.own).toBe(2 * 400 * steps400.retry.enc);
 		expect(steps200.retry.enc).toBeLessThanOrEqual(2);
 		expect(steps400.retry.enc).toBe(steps200.retry.enc);
 	});

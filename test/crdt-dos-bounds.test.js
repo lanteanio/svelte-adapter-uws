@@ -735,12 +735,20 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('bounds the root lookups of a sync and a save at the default root limit', async () => {
+	it('looks up the root of each item in one step for a sync, a save and an update that is tried on a copy', async () => {
 		const roots = 1024;
-		const update = buildRootTypesUpdate(roots);
+		const keys = 60_000;
+		const editor = Object.assign(new Y.Doc(), { clientID: 7 });
+		// The editor has the large map first, so its own Yjs finds it at once. The authority gets it last.
+		const large = editor.getMap('large');
+		const updates = [];
+		editor.on('update', (u) => updates.push(u));
+		editor.transact(() => { for (let i = 1; i < roots; i++) editor.getText('small' + i).insert(0, '.'); });
+		for (let i = 0; i < keys; i += 4000) editor.transact(() => { for (let k = i; k < i + 4000; k++) large.set(k.toString(36), 1); });
+		const built = updates.splice(0);
 		const saved = [];
 		const auth = createCrdtAuthority({
-			persist: { load: async () => null, store: async (_topic, bytes) => { saved.push(bytes.byteLength); } }
+			persist: { load: async () => null, store: async (_topic, bytes) => { saved.push(bytes); } }
 		});
 		// Yjs finds the name of a root by walking the root types with Map.entries().
 		let lookups = 0;
@@ -756,25 +764,28 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			try { await work(); } finally { Map.prototype.entries = entries; }
 			return lookups;
 		};
-		const encode = roots * (roots + 1) / 2;
+		const encode = keys + 4 * roots;
+		const sameAsEditor = (bytes) => Buffer.compare(bytes, Y.encodeStateAsUpdate(editor)) === 0;
 		await auth.acquire('bounded');
 		try {
-			expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThan(roots);
-			expect(await count(() => expect(auth.admitUpdate('bounded', update.slice()).code).toBe('DUPLICATE'))).toBe(0);
+			for (const update of built) expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			expect(await count(() => expect(auth.admitUpdate('bounded', built[1].slice()).code).toBe('DUPLICATE'))).toBe(0);
 			let full;
-			const sync = await count(() => { auth.stateVector('bounded'); full = auth.diff('bounded', new Uint8Array([0])); });
-			expect(sync).toBeGreaterThanOrEqual(encode);
-			expect(sync).toBeLessThanOrEqual(2 * encode + roots);
-			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode + roots);
-			expect(saved).toEqual([update.byteLength]);
-			const replica = new Y.Doc();
-			Y.applyUpdate(replica, full);
-			expect(replica.share.size).toBe(roots);
-			replica.destroy();
+			const sync = await count(() => { full = auth.diff('bounded', new Uint8Array([0])); });
+			expect(sameAsEditor(full)).toBe(true);
+			// The first sync also measures the whole document, and an update near the size limit can do that twice.
+			expect(sync).toBeGreaterThanOrEqual(keys);
+			expect(sync).toBeLessThanOrEqual(2 * encode);
+			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode);
+			expect(saved.map(sameAsEditor)).toEqual([true]);
+			large.set('sub', new Y.Doc({ guid: 'sub' }));
+			expect(await count(() => expect(auth.admitUpdate('bounded', updates[0]).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			expect(sameAsEditor(auth.diff('bounded'))).toBe(true);
 		} finally {
 			auth.destroy();
+			editor.destroy();
 		}
-	});
+	}, 20_000);
 
 	it('blocks covered-struct root-type injection combined with an uncovered struct', async () => {
 		const auth = createCrdtAuthority({ maxRootTypes: 4 });

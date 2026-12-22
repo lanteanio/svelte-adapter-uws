@@ -212,8 +212,8 @@ export interface CrdtAuthorityOptions {
 	maxClusterUpdateBytes?: number;
 	/**
 	 * Maximum distinct root types (`doc.share` keys, including pending updates)
-	 * allowed per document. Bounds Yjs's O(R^2) root-type lookup during full
-	 * document encodes. An update past it is refused with
+	 * allowed per document. Yjs in a browser walks all of them for every item
+	 * without neighbours, such as a map key. An update past it is refused with
 	 * `ROOT_TYPES_LIMIT_EXCEEDED`, and so is a stored document. Positive safe
 	 * integer, or `Infinity` to opt out. Default 1024.
 	 */

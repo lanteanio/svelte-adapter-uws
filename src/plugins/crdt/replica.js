@@ -72,7 +72,7 @@ const APPLY_OPTION_KEYS = new Set(['source']);
 const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
 /** Default ceiling on a topic's retained + pending CRDT state (1 MiB). */
 const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
-/** Default ceiling on distinct root types per CRDT document (bounds Yjs O(R^2) encode). */
+/** Default ceiling on distinct root types per CRDT document. */
 const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
@@ -182,6 +182,22 @@ function pendingBytesOf(doc) {
 }
 
 /**
+ * `Y.encodeStateAsUpdate` with one step per root lookup. Yjs asks the document
+ * of a root for its name, for every item without neighbours such as a map key,
+ * and walks all roots for it. Meanwhile each root has a document with only itself.
+ * @param {Y.Doc} doc
+ * @param {Uint8Array} [stateVector]
+ */
+function encodeState(doc, stateVector = undefined) {
+	try {
+		for (const root of doc.share) root[1].doc = /** @type {any} */ ({ share: new Map([root]) });
+		return Y.encodeStateAsUpdate(doc, stateVector);
+	} finally {
+		for (const root of doc.share) root[1].doc = doc;
+	}
+}
+
+/**
  * Encode the integrated history without merging the retained V2 buffers.
  * @param {Y.Doc} doc
  * @param {Uint8Array} [stateVector] only what this one lacks
@@ -190,11 +206,11 @@ function pendingBytesOf(doc) {
 function encodeIntegrated(doc, stateVector = undefined, deletes = false) {
 	const store = doc.store;
 	const { pendingStructs, pendingDs } = store;
-	if (!pendingStructs && !pendingDs) return Y.encodeStateAsUpdate(doc, stateVector);
+	if (!pendingStructs && !pendingDs) return encodeState(doc, stateVector);
 	store.pendingStructs = null;
 	if (!deletes) store.pendingDs = null;
 	try {
-		return Y.encodeStateAsUpdate(doc, stateVector);
+		return encodeState(doc, stateVector);
 	} finally {
 		store.pendingStructs = pendingStructs;
 		store.pendingDs = pendingDs;
@@ -3902,7 +3918,7 @@ export function createCrdtAuthority(options = {}) {
 			blob = preencoded;
 		} else {
 			try {
-				blob = Y.encodeStateAsUpdate(rec.doc);
+				blob = encodeState(rec.doc);
 			} catch (err) {
 				rec.dirty = true;
 				if (!destroyed) reportError(err, topic, 'store');
@@ -4817,7 +4833,7 @@ export function createCrdtAuthority(options = {}) {
 				if (norm.ok && norm.bytes.length > 0 && scanStateVector(norm.bytes)) {
 					try {
 						if (withheld) return encodeIntegrated(rec.doc, norm.bytes, true);
-						const delta = Y.encodeStateAsUpdate(rec.doc, norm.bytes);
+						const delta = encodeState(rec.doc, norm.bytes);
 						if (delta.byteLength <= EMPTY_DOC_ENCODED_BYTES) return delta;
 						if (rec.docBytesExact) {
 							if (delta.byteLength <= rec.encodedBytes && delta.byteLength <= maxDocumentBytes) {
