@@ -14,7 +14,7 @@ Where those bytes are cut, a cookie named U+00A0 followed by `__Host-sid`, which
 
 Use your account service in `src/lib/server/auth.js`. Here `authenticate`
 checks credentials, `createSession` stores a session and returns its ID, and
-`getSession` returns a user with `id`, `name` and `role` or a falsy value
+`deleteSession` removes it and `getSession` returns a user with `id`, `name` and `role` or a falsy value
 for an invalid session. Use string IDs suitable for [topic names](./hooks.md#topic-validation).
 
 This example uses HTTPS and a secure session cookie. The browser sends the
@@ -174,6 +174,66 @@ export async function POST({ cookies, request, platform }) {
   return json({ sent: true });
 }
 ```
+
+## Step 5: Sign out and switch accounts
+
+The user is fixed when the socket opens. Deleting the session or its cookie
+neither closes nor changes an open socket, and `crud()`, `latest()` and
+`count()` keep their contents over a reconnect. Load a new page after a
+sign-out and after a sign-in. A form without `use:enhance` does that.
+
+**src/routes/dashboard/+page.server.js** (add)
+
+```js
+import { deleteSession } from '#lib/server/auth.js';
+
+export const actions = {
+  logout: async ({ cookies }) => {
+    const sessionId = cookies.get('session');
+    if (sessionId) await deleteSession(sessionId);
+    cookies.delete('session', { path: '/' });
+    redirect(303, '/login');
+  }
+};
+```
+
+**src/routes/dashboard/+page.svelte** (add)
+
+```svelte
+<form method="POST" action="?/logout">
+  <button>Sign out</button>
+</form>
+```
+
+With `use:enhance` SvelteKit follows the redirect without loading a page.
+Close the connection and load the page yourself.
+
+```svelte
+<script>
+  import { enhance } from '$app/forms';
+  import { connect } from 'svelte-adapter-uws/client';
+</script>
+
+<form method="POST" action="?/logout" use:enhance={() => ({ result, update }) => {
+  if (result.type !== 'redirect') return update();
+  connect().close({ leave: true });
+  location.replace(result.location);
+}}>
+  <button>Sign out</button>
+</form>
+```
+
+An enhanced sign-in form calls `location.replace('/dashboard')` once the action
+has succeeded. With `leave: true` the presence plugin removes the user at once.
+That needs an open connection, during a reconnect the grace period applies. See
+[what follows `close()` and `connect()`](./client.md#connectoptions---power-user-api).
+
+Other tabs keep their sockets. To close them, delete the session and then call
+`registry.revoke()` of the [revocation plugin](./plugins.md#identity-revocation).
+They close with 4403 `session_revoked` and do not reconnect. A new sign-in
+connects at once. The call closes every socket of the registry key, so a key
+per account also ends the account's other devices. With `CLUSTER_WORKERS` above
+1 it reaches only the sockets of the calling worker.
 
 ## Why this works
 

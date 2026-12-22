@@ -3532,11 +3532,11 @@ export const platform = {
 	/**
 	 * Live snapshot of worker-local backpressure signals.
 	 *
-	 * `reason` is one of `'NONE'`, `'PUBLISH_RATE'`, `'SUBSCRIBERS'`,
-	 * `'MEMORY'`, `'CAPACITY'`. Precedence is fixed
-	 * (MEMORY > CAPACITY > PUBLISH_RATE > SUBSCRIBERS), so a worker under
-	 * multiple stresses reports the most urgent one. `'CAPACITY'` appears only
-	 * when the protection posture is engaged (`elevated`/`siege`).
+	 * `reason` follows a fixed precedence (MEMORY > CAPACITY > CPU_QUOTA > PSI >
+	 * PUBLISH_RATE > SUBSCRIBERS > NONE), so a worker under multiple stresses
+	 * reports the most urgent one. `'CAPACITY'` appears only when the protection
+	 * posture is engaged (`elevated`/`siege`), `'CPU_QUOTA'` and `'PSI'` only on
+	 * hosts that expose them.
 	 *
 	 * Sampled by a coarse 1 Hz timer. Reading the snapshot is a property
 	 * access; no I/O or computation per read. Use `onPressure` for
