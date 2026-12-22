@@ -105,4 +105,12 @@ describe('topic epoch overrides', () => {
 		expect(topicEpochValue('a')).toBe(processEpoch());
 		expect(topicEpochValue('b')).toBe(processEpoch());
 	});
+
+	it('forgets the overrides dropped at the cap on reset', () => {
+		overrideTopicEpoch('dropped', 7);
+		for (let i = 0; i < 4096; i++) overrideTopicEpoch('fill-' + i, i);
+		expect(dropped('dropped', 7)).toBe(true);
+		resetTopicEpochs();
+		for (const topic of ['dropped', 'fill-0', 'fill-4095']) expect(topicEpochValue(topic)).toBe(processEpoch());
+	});
 });
