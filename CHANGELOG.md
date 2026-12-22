@@ -517,6 +517,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The answer to a request with `Connection: close` now carries that header too.
+  Clients that pool connections used to put the closed one back and lose the
+  next request.
 - Static files with 31 more endings are sent with their own type instead of
   `application/octet-stream`, among them `.mov`, `.m4a`, `.mpg`, `.jxl`, `.rss`,
   `.atom`, `.geojson`, `.gpx`, `.tsv` and `.log`. A link to a
