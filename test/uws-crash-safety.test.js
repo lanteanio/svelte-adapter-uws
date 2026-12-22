@@ -13,7 +13,9 @@
 //      Live relay delivery with a closed peer is in batch-membership.test.js.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
-import { cpSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeChunkWithBackpressure } from '../src/runtime/utils/backpressure.js';
@@ -368,6 +370,32 @@ describeUWS('built production runtime crash-safety invariants', () => {
 		expect(beforeDrain).toEqual([['hello ', 12]]);
 		expect(wire).toBe('hello world!');
 		expect(res.close).not.toHaveBeenCalled();
+	});
+
+	// uWS keeps a write under 16 KiB in its cork buffer and reports it as sent.
+	it('never ends a file from disk with a piece that small', async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'uws-disk-static-'));
+		try {
+			const bytes = randomBytes(5 * 65536 + 6000);
+			const filePath = path.join(dir, 'file.bin');
+			writeFileSync(filePath, bytes);
+			const pieces = [];
+			let sent = 0;
+			await new Promise((resolve) => serveStatic({
+				cork(fn) { fn(); return this; },
+				writeStatus() { return this; },
+				writeHeader() { return this; },
+				onAborted() { return this; },
+				tryEnd(piece, total) {
+					pieces.push(Buffer.from(piece));
+					sent += piece.byteLength;
+					if (sent === total) resolve(undefined);
+					return [true, sent === total];
+				}
+			}, { buffer: null, filePath, byteLength: bytes.length, contentType: 'application/octet-stream', etag: 'W/"3"', headers: [], revalidationHeaders: [] }, '', ''));
+			expect(Buffer.concat(pieces).equals(bytes)).toBe(true);
+			expect(pieces.at(-1).length).toBeGreaterThan(16384);
+		} finally { rmSync(dir, { recursive: true, force: true }); }
 	});
 
 	describe('1. synchronous onAborted inside res.write / res.tryEnd never calls res.onWritable', () => {

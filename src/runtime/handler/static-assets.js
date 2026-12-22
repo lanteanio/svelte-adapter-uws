@@ -933,12 +933,15 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 		if (aborted || done || fd === null) return;
 		const ownedFd = fd;
 		fd = null;
+		// Pieces of one size: uWS reports a last one under 16 KiB as sent even
+		// when the socket is full, and then closes a slow client before it is out.
+		const rest = total - firstRead;
 		stream = fs.createReadStream(filePath, {
 			fd: ownedFd,
 			start: start + firstRead,
 			end,
 			autoClose: true,
-			highWaterMark: STATIC_BACKPRESSURE_THRESHOLD
+			highWaterMark: Math.ceil(rest / Math.ceil(rest / STATIC_BACKPRESSURE_THRESHOLD))
 		});
 
 		stream.on('data', (chunk) => {
