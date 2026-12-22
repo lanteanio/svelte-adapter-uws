@@ -34,7 +34,7 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
-import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
+import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -2415,6 +2415,7 @@ export default function uws(options = {}) {
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
 					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+						noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_V);
 						return 'FORBIDDEN';
 					}
 				}
@@ -2890,6 +2891,8 @@ export default function uws(options = {}) {
 	 * @returns {0 | 1 | 2}
 	 */
 	function sendDenied(ws, topic, ref, reason) {
+		const wrapped = wsWrappers.get(ws);
+		if (wrapped) noteRefusedSubscribe(wrapped);
 		if (ref === null) return CONTROL_DELIVERED_V;
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		return sendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
@@ -6729,7 +6732,9 @@ export default function uws(options = {}) {
 						// Delegate to user handler. `msg` is the JSON-parsed envelope
 						// when the prefix matched + parsed to an object + no control
 						// type matched; otherwise undefined.
-						await (handlersSettled ? handlerReady : waitForHandlers());
+						// Settled, no turn is given up: an unsubscribe sent after this frame
+						// would run before it, which it does not in production.
+						if (!handlersSettled) await waitForHandlers();
 						if (ws.readyState !== 1) return;
 						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV, true);
 					} catch (error) {

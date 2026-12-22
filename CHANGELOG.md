@@ -124,6 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The server says once per process why a page with `presence()` or `cursor()` alone stays
+  empty: its connection asked for the snapshot of a topic it does not hold. The
+  [upgrade guide](./docs/migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room)
+  names the ways out for apps that come from 0.5.
 - `getCoreConnection()` and `onReservedEvent()` in `svelte-adapter-uws/client/core`
   let an [RPC-only client](./docs/client.md#rpc-only-clients) receive reserved
   JSON events such as `__rpc` without the topic runtime or the option code.
@@ -523,6 +527,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `vite dev` handles an application message before an unsubscribe that was sent after it,
+  as the built server does.
 - `latest()`, the `.scan()` of a whole topic and of `onReplay()`, and `once(topic)` leave
   out source-gap notices. After a short Redis interruption a chat list showed an empty
   row. A reducer on a 0.6 prerelease that read `event.sourceGap` moves that to `on(topic)`.

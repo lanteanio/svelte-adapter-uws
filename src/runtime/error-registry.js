@@ -71,6 +71,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
 	SUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',
+	SNAPSHOT_UNHELD: 'ADAPTER-ERR-SNAPSHOT-UNHELD',
 	CONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
@@ -819,6 +820,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
 		anchor: 'adapter-err-subscribe-ungranted',
 		help: 'docs/errors.md#adapter-err-subscribe-ungranted'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SNAPSHOT_UNHELD,
+		code: null,
+		event: 'runtime.subscription.snapshot-unheld',
+		component: 'runtime.subscription',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).',
+		messagePrefix: direct('runtime.subscription', 'runtime.subscription.snapshot-unheld', 'warn', 'A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).'),
+		cause: 'A page that only watches, for example with presence(topic) or cursor(topic) alone, asks for a snapshot without subscribing to the topic. Such a request needs the topic itself on the connection when the application exports a subscription hook of its own, when it exports upgrade and websocket.authorizeWireSubscribe is not false, or when a prefix gate guards the topic. ws.subscribe(topic) does not count, and neither does ws.subscribe of the __cursor: or __presence: topic.',
+		consequence: 'That connection gets no snapshot and no updates for the topic. Nothing is sent to the client and nothing else changes.',
+		automaticRecovery: 'None. The line is printed once per process, one second after such a refusal, if the connection still does not hold the topic, waits for no hook about it and was refused no subscription.',
+		nextAction: 'Read the topic on the page with on(topic), or grant it with platform.subscribe(ws, topic). To watch without appearing in the list, call trackedSubscribe(ws, topic) from svelte-adapter-uws/subscriptions on the server. If every room is public and the subscribe hook only records, export it through markSideEffectHooks(hooks, names, { observerCheck: true }); behind an upgrade hook, also set websocket.authorizeWireSubscribe to false.',
+		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
+		anchor: 'adapter-err-snapshot-unheld',
+		help: 'docs/errors.md#adapter-err-snapshot-unheld'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CONNECTION_UNBOUNDED,

@@ -667,6 +667,9 @@ Use it on the client:
     <span>{user.name}</span>
   {/each}
 </aside>
+
+<!-- Reading $messages is what joins the room. -->
+{#if $messages}<p>{$messages.data.text}</p>{/if}
 ```
 
 Use `presence.list()` in load functions for SSR:
@@ -804,7 +807,7 @@ The wire stays additive: a deployment that never calls `update()` sends the exac
 
 - **In-memory only.** Same as replay - server restart clears presence. On restart, clients reconnect and re-subscribe, so the list rebuilds within seconds.
 - **Single-worker only.** Each worker tracks its own presence and publishes presence diffs and heartbeats locally (`relay: false`), never relaying them across workers. In clustered mode, each client sees only the members connected to its own worker, and one worker's heartbeats or leaves do not overwrite or remove members on another worker. Use Redis-backed presence in `svelte-adapter-uws-extensions` for cluster-wide presence.
-- **Requires subscription.** The client must subscribe to the topic (via `on()`, `crud()`, etc.) for the server's `subscribe` hook to fire. `presence('room')` alone shows you the list but doesn't register you as present unless you're also subscribed to `room`.
+- **Requires subscription.** A page must read the topic itself (`$messages` from `on()`, `crud()`, etc.) to be registered as present: that runs the server's `subscribe` hook. A page with `presence('room')` alone never appears in the list, and gets the list only where rooms are public. Once your app exports its own subscribe hook, or `upgrade` without `authorizeWireSubscribe: false`, the connection has to hold `room`. The [upgrade guide](./migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room) lists the ways.
 
 ### Typed channels
 
@@ -1283,8 +1286,11 @@ Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM ele
 
 ```svelte
 <script>
+  import { crud } from 'svelte-adapter-uws/client';
   import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/store';
 
+  // Cursors reach a page that also reads the topic, here the shapes on it.
+  const shapes = crud('canvas');
   const positions = cursor('canvas');
 
   function onmousemove(e) {
@@ -1293,6 +1299,9 @@ Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM ele
 </script>
 
 <div on:mousemove={onmousemove}>
+  {#each $shapes as shape (shape.id)}
+    <div class="shape" style="left: {shape.x}px; top: {shape.y}px"></div>
+  {/each}
   {#each [...$positions] as [key, { user, data }] (key)}
     <div
       class="cursor-dot"

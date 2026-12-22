@@ -35,7 +35,7 @@ import { versionByte } from './runtime/utils/codec-version.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
+import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
@@ -928,6 +928,7 @@ export async function createTestServer(input = {}) {
 	}
 	/** @param {any} ws @param {unknown} topic @param {number | string | null} ref @param {string} reason */
 	function sendDeniedT(ws, topic, ref, reason) {
+		noteRefusedSubscribe(ws);
 		if (ref === null) return CONTROL_DELIVERED_T;
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		const payload = JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason });
@@ -3448,6 +3449,8 @@ export async function createTestServer(input = {}) {
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
 				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+					// A simulated run must not depend on what an earlier one reported.
+					if (!options.__app) noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_T);
 					return 'FORBIDDEN';
 				}
 			}

@@ -407,7 +407,7 @@ if (is_primary) {
 	// primary lifetime, a new one when the process restarts. Not a secret.
 	const processId = randomUuid();
 	// Each of these warnings is emitted by the first worker that reports it.
-	const startupNotices = new Int32Array(new SharedArrayBuffer(12));
+	const startupNotices = new Int32Array(new SharedArrayBuffer(16));
 	/** @type {Map<string, { epoch: number, observedAt: number, expectedThreadIds: number[], minorityThreadIds: number[], reports: Map<number, any>, timer: any }>} */
 	const divergenceCollections = new Map();
 	/** @type {Map<string, any>} */

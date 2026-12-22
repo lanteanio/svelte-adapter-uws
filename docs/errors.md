@@ -54,6 +54,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
+| [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
@@ -164,6 +165,7 @@ Indexed events:
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
+- `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
@@ -732,6 +734,18 @@ searchable log prefix is:
 - **Automatic recovery:** None. The line is printed once per process at the first such refusal; later refusals are only reported to the client.
 - **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-ungranted`
+- **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-snapshot-unheld"></a>
+## `ADAPTER-ERR-SNAPSHOT-UNHELD`
+
+- **Code/event:** `runtime.subscription.snapshot-unheld`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).`
+- **Cause:** A page that only watches, for example with presence(topic) or cursor(topic) alone, asks for a snapshot without subscribing to the topic. Such a request needs the topic itself on the connection when the application exports a subscription hook of its own, when it exports upgrade and websocket.authorizeWireSubscribe is not false, or when a prefix gate guards the topic. ws.subscribe(topic) does not count, and neither does ws.subscribe of the __cursor: or __presence: topic.
+- **Consequence:** That connection gets no snapshot and no updates for the topic. Nothing is sent to the client and nothing else changes.
+- **Automatic recovery:** None. The line is printed once per process, one second after such a refusal, if the connection still does not hold the topic, waits for no hook about it and was refused no subscription.
+- **Next action:** Read the topic on the page with on(topic), or grant it with platform.subscribe(ws, topic). To watch without appearing in the list, call trackedSubscribe(ws, topic) from svelte-adapter-uws/subscriptions on the server. If every room is public and the subscribe hook only records, export it through markSideEffectHooks(hooks, names, { observerCheck: true }); behind an upgrade hook, also set websocket.authorizeWireSubscribe to false.
+- **Runtime help:** `docs/errors.md#adapter-err-snapshot-unheld`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
 
 <a id="adapter-err-connection-unbounded"></a>

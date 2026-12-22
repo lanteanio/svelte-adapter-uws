@@ -125,6 +125,41 @@ export function membershipUnconfirmed(ud, topic) {
 }
 
 /**
+ * Whether the topic was given up while an attempt for it was in flight, one
+ * that still is.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function leftWhilePending(ws, topic) {
+	try { return ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(topic)?.epoch > 0; } catch { return true; }
+}
+
+/** The topic that {@link watchTopicGivenUp} waits for. @type {{ ud: any, topic: string, left: boolean } | null} */
+let watched = null;
+
+/**
+ * Watch whether a connection gives up a topic from now on, one at a time. An
+ * unsubscribe counts for a topic it does not hold as well: a page can be left
+ * before its subscribe was sent.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {(() => boolean) | null} ends the watch and answers, or null for a closed socket
+ */
+export function watchTopicGivenUp(ws, topic) {
+	/** @type {{ ud: any, topic: string, left: boolean }} */
+	let watch;
+	const stop = observeSubscriptionRemovals(ws, (removed) => { if (removed === topic) watch.left = true; });
+	if (stop === null) return null;
+	watched = watch = { ud: ws.getUserData(), topic, left: false };
+	return () => {
+		stop();
+		watched = null;
+		return watch.left;
+	};
+}
+
+/**
  * Read the held landing's verdict without settling the attempt. Recovery must
  * establish this authority before handing message history to the resume hook.
  * @param {any} ud
@@ -589,6 +624,7 @@ function closeEnrolment(ws, ud, topic, token, allowed, granted) {
  * @returns {boolean}
  */
 export function tombstonePendingSubscribe(ud, topic) {
+	if (watched !== null && watched.topic === topic && watched.ud === ud) watched.left = true;
 	const pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) return false;
 	const entry = pending.get(topic);
