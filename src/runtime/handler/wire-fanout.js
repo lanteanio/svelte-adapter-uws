@@ -105,7 +105,8 @@ export function createWireWalkJsonCheck({ connections, members, capCounts, share
  * Without an `envelope`, `getEnvelope` is asked for the JSON form whenever a
  * recipient needs it and none is held yet. It returns null when the value has
  * no JSON form; that recipient is skipped, and the caller, which counts those
- * answers, reports them.
+ * answers, reports them. `charge` learns what the walk sent: only here is it
+ * known which form each recipient got.
  *
  * @param {{ capability: string, schemaVersion: number }} wire
  * @param {Uint8Array | null} payload
@@ -125,7 +126,8 @@ export function createWireWalkJsonCheck({ connections, members, capCounts, share
  *   buildFrame?: typeof buildBinaryFrame,
  *   buildGenerationFrame?: typeof buildBinaryGenerationFrame,
  *   epoch?: number | null,
- *   cache?: object | null
+ *   cache?: object | null,
+ *   charge?: (binaryBytes: number, jsonReaders: number) => void
  * }} io
  */
 export function deliverStatelessWireFanout(wire, payload, io) {
@@ -136,6 +138,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
 	let envelope = io.envelope;
 	let delivered = false;
+	let binaryBytes = 0;
+	let jsonReaders = 0;
 	for (const ws of io.connections) {
 		if (ws === io.excludeWs) continue;
 		let ud;
@@ -149,7 +153,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) { delivered = true; jsonReaders++; }
 			continue;
 		}
 
@@ -160,7 +164,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) { delivered = true; jsonReaders++; }
 			continue;
 		}
 
@@ -175,8 +179,9 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				: buildFrame(versionByte(wire.schemaVersion, noSeq), id, io.seq, payload);
 			frames.set(key, frame);
 		}
-		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
+		if (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }
 	}
+	io.charge?.(binaryBytes, jsonReaders);
 	return delivered;
 }
 

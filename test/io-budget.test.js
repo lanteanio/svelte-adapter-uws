@@ -1572,7 +1572,7 @@ function isAllowedFanoutCall(node, helpers = []) {
 	if (object.name === 'subscriptions' || object.name === 'caps') return property === 'has';
 	if (object.name === 'frames') return property === 'get' || property === 'set';
 	if (object.name === 'io') {
-		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' ||
+		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' || property === 'charge' ||
 			(property === 'getEnvelope' && node.arguments.length === 0);
 	}
 	return false;
@@ -3391,7 +3391,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('forbids backing-buffer copies while delivering a shared frame', () => {
 		expect(() => assertFanoutCopyAuthority(FANOUT_SOURCE, 'deliverStatelessWireFanout')).not.toThrow();
-		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
+		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }';
 		for (const bypass of [
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
 			'const payloadBox = { value: payload }; structuredClone(payloadBox.value);',
@@ -3509,7 +3509,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\tcloneDefault();');
 		expect(() => assertFanoutCopyAuthority(platformClean, 'publishWire')).not.toThrow();
 
-		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
+		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }';
 		const fanoutClean = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), fanoutMarker,
 			'\t\t{ const payload = 1; const [...scalarCopy] = [payload]; void scalarCopy; }\n' +
 			'\t\tconst frameView = frame.subarray(0); void frameView;\n' +

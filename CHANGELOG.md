@@ -606,6 +606,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Excluding a closed socket from `publishWire`, `publishWireBatch` or
   `publishGame` no longer lets the topic pass its `egress` delivery ceiling.
   `createTestServer` did the same for a socket excluded in its own close hook.
+- The `egress` byte ceilings charge `publishWire` with a codec for the frames
+  each reader is sent, JSON or binary.
 - Clients joined with `ws.subscribe` now count against the `egress` ceilings of
   the built server, as they did in `createTestServer` and `vite dev`.
 - When the network drops before the server's `welcome` arrives, the client

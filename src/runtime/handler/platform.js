@@ -1335,16 +1335,12 @@ export const platform = {
 				return isRelay ? (binaryResult || jsonResult) : true;
 			}
 
-			if (!isRelay) {
-				// One charge for the whole walk: the short layout only when every
-				// connection negotiated it, else at most a byte over per recipient.
-				const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, 1, epoch);
-				const wireBytes = capCounts.has(wire.capability) || envelope === null
-					? frameBytes * recipients
-					: chargeableBytes(envelope, recipients);
-				chargePublishEgress(topic, egressTenant, 1, recipients, envelope !== null ? envelope.length : frameBytes, wireBytes);
-			}
+			const charge = isRelay ? undefined : (/** @type {number} */ binaryBytes, /** @type {number} */ jsonReaders) =>
+				chargePublishEgress(topic, egressTenant, 1, recipients,
+					envelope !== null ? envelope.length : binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, 1, epoch),
+					binaryBytes + chargeableBytes(envelope, jsonReaders));
 			const delivered = deliverStatelessWireFanout(wire, payload, {
+				charge,
 				topic, envelope,
 				getEnvelope: envelope !== null ? undefined : fallbackEnvelope,
 				epoch,

@@ -2597,15 +2597,10 @@ export async function createTestServer(input = {}) {
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return isRelay ? delivered : true;
 				}
-				if (!isRelay) {
-					// One charge for the whole walk: the short layout only when every
-					// connection negotiated it, else at most a byte over per recipient.
-					const wireBytes = capCountsT.has(wire.capability) || env === null
-						? binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, undefined, epoch) * recipients
-						: chargeableBytes(env, recipients);
-					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
-				}
+				const charge = isRelay ? undefined : (binaryBytes, jsonReaders) =>
+					chargeEgressT(topic, egressTenant, 1, recipients, binaryBytes + chargeableBytes(env, jsonReaders));
 				const delivered = deliverStatelessWireFanout(wire, payload, {
+					charge,
 					topic, envelope: env,
 					getEnvelope: env !== null ? undefined : fallbackEnv,
 					epoch,
