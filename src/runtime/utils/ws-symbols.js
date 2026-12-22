@@ -36,7 +36,7 @@ import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
-import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
+import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, subscribeRecorded, unsubscribeRecorded, isValidSubscriptionTopic, receivedTopics, receivesTopic } from './subscription-topics.js';
 import { isValidWireTopic } from './topic.js';
 import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
@@ -812,14 +812,14 @@ export function observableSubscriptions(ws, topic) {
 }
 
 /**
- * Every topic the given sockets hold, for a server without a topic index.
+ * Every topic the given sockets receive, for a server without a topic index.
  * @param {Iterable<any>} sockets
  * @returns {Set<string>}
  */
 export function subscribedTopics(sockets) {
 	const topics = new Set();
 	for (const ws of sockets) {
-		for (const topic of ws.getUserData()[WS_SUBSCRIPTIONS] ?? []) topics.add(topic);
+		for (const topic of receivedTopics(ws.getUserData()[WS_SUBSCRIPTIONS] ?? [])) topics.add(topic);
 	}
 	return topics;
 }
@@ -1049,15 +1049,56 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 }
 
 /**
+ * A socket joined a topic with `ws.subscribe()`. Every publish has to reach it,
+ * and a codec publish cannot read who is on a native topic, so note the join.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+export function joinedDirectly(ws, ud, topic) {
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (!subs || subs.recording === topic || !subs.addDirect(topic)) return;
+	ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
+}
+
+/**
+ * A socket left a topic with `ws.unsubscribe()`, however it had joined: withdraw
+ * what the adapter still holds for it, as `platform.unsubscribe` does. A call
+ * for a topic the socket did not hold changes nothing, so it leaves a subscribe
+ * that still waits for its hook alone. A close that waits for the send buffer
+ * takes the socket off its topics but keeps them for the close hook.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+export function leftDirectly(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (!subs || subs.recording === topic || !receivesTopic(subs, topic) || isClosePending(ws)) return;
+	tombstonePendingSubscribe(ud, topic);
+	forgetMembership(ws, ud, topic);
+	releaseDerivedSubscriptions(ws, topic);
+}
+
+/**
+ * Take a socket off a topic it joined with `ws.subscribe()` alone. No subscribe
+ * hook ran for that join, so no unsubscribe hook runs either.
+ * @param {any} ws
+ * @param {any} subs
+ * @param {string} topic
+ * @returns {boolean} whether the socket was on it
+ */
+export function leaveDirect(ws, subs, topic) {
+	if (!subs?.direct?.has(topic)) return false;
+	try { return ws.unsubscribe(topic) !== false; } catch { return false; }
+}
+
+/**
  * Subscribe a socket the way the wire-level subscribe path does: the uWS
  * native call PLUS the connection's subscription registry and its exactly-once
- * accounting delta. The registry is
- * what `platform.publishWire`'s per-subscriber walk delivers by (native
- * membership is not enumerable from JS), so a plugin that subscribes a
- * socket natively but skips the registry silently excludes that socket from
- * every stateful-codec binary publish on the topic. Plugins establishing
- * server-side membership (a snapshot handshake, a presence join) must use
- * this instead of raw `ws.subscribe`.
+ * accounting delta. A raw `ws.subscribe` receives the same messages, but it
+ * counts toward no cap, grants nothing and is missing from the close hook, so
+ * plugins establishing server-side membership (a snapshot handshake, a presence
+ * join) must use this instead.
  *
  * Returns false when the socket is already closed (uWS throws on access) or
  * settled, when the connection's subscription registry is already at
@@ -1096,7 +1137,7 @@ export function attemptTrackedSubscribe(ws, topic) {
 		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'subscription-cap' };
 	}
 	let subscribed;
-	try { subscribed = ws.subscribe(topic); } catch {
+	try { subscribed = subscribeRecorded(ws, subs, topic); } catch {
 		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
 	}
 	if (subscribed === false) {
@@ -1115,8 +1156,7 @@ export function attemptTrackedSubscribe(ws, topic) {
 
 /**
  * Unsubscribe counterpart of {@link trackedSubscribe}: native unsubscribe
- * plus registry removal, so the per-subscriber binary walk stops delivering
- * the moment native membership ends.
+ * plus registry removal.
  *
  * @param {any} ws
  * @param {string} topic
@@ -1130,24 +1170,30 @@ export function trackedUnsubscribe(ws, topic) {
 	// land afterwards and re-install the membership this call just removed,
 	// leaving the socket subscribed to a topic it was evicted from. A no-op
 	// (returning false) when nothing is in flight, which is the ordinary case.
-	try { tombstonePendingSubscribe(ws.getUserData(), topic); }
-	catch { /* socket already closed - nothing in flight to cancel */ }
-	try { ws.unsubscribe(topic); } catch { ok = false; }
+	let ud;
 	try {
-		const ud = ws.getUserData();
-		const subs = ud[WS_SUBSCRIPTIONS];
-		if (subs instanceof Set) removeLogicalSubscription(subs, topic);
-		// Withdraw WRITE access with read access, as platform.unsubscribe does.
-		// The client-driven `game` lane carries no topic and publishes to
-		// whatever binding it holds, so a plugin evict that took the
-		// subscription away otherwise left the sender still bound to the room
-		// and still publishing into it - silently, to everyone who remained.
-		if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-		// Leave the shared fan-out cohort (drop both cohort subs + release the wire-id
-		// ref) if the topic is shared, so the socket stops receiving cohort publishes.
-		ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic);
-	} catch { /* socket died; close cleanup owns the registry */ }
+		ud = ws.getUserData();
+		tombstonePendingSubscribe(ud, topic);
+	} catch { /* socket already closed - nothing in flight to cancel */ }
+	try { unsubscribeRecorded(ws, ud?.[WS_SUBSCRIPTIONS], topic); } catch { ok = false; }
+	try { forgetMembership(ws, ud, topic); }
+	catch { /* socket died; close cleanup owns the registry */ }
 	return ok;
+}
+
+/** What a topic leaves behind once its native membership is gone. @param {any} ws @param {any} ud @param {string} topic */
+function forgetMembership(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs instanceof Set) removeLogicalSubscription(subs, topic);
+	// Withdraw WRITE access with read access, as platform.unsubscribe does.
+	// The client-driven `game` lane carries no topic and publishes to
+	// whatever binding it holds, so a plugin evict that took the
+	// subscription away otherwise left the sender still bound to the room
+	// and still publishing into it - silently, to everyone who remained.
+	if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
+	// Leave the shared fan-out cohort (drop both cohort subs + release the wire-id
+	// ref) if the topic is shared, so the socket stops receiving cohort publishes.
+	ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic);
 }
 
 /**
@@ -1268,7 +1314,7 @@ function releaseMembership(ws, ud, topic) {
 		removed = release(ws, ud, topic);
 		if (removed === null) return false;
 	} else {
-		try { ws.unsubscribe(topic); } catch { return false; }
+		try { unsubscribeRecorded(ws, ud[WS_SUBSCRIPTIONS], topic); } catch { return false; }
 		removed = removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 	}
 	if (ud[WS_PUBLISH_GRANT] === topic) {

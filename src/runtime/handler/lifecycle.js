@@ -8,6 +8,7 @@ import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch } from '../utils.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
@@ -1106,10 +1107,9 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 		const caps = ud[WS_CAPS];
 		if (caps === undefined || !caps.has(RELAY_RESYNC_CAP)) continue;
 		const subs = ud[WS_SUBSCRIPTIONS];
-		if (!subs || subs.size === 0) continue;
 		let gone = false;
 		for (const [topic, entry] of byTopic) {
-			if (gone || !subs.has(topic)) continue;
+			if (gone || !receivesTopic(subs, topic)) continue;
 			let result;
 			// Payload-free adapter marker: the control lane, ordered behind held frames.
 			try { result = deliveryAuthorization.control(ws, entry.marker); }

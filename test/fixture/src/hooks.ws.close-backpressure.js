@@ -105,11 +105,14 @@ export async function message(ws, { data, platform }) {
 		// and topic fan-out must not queue onto the closing socket.
 		const sendAfterEnd = target.send(JSON.stringify({ topic: 'bp:' + msg.id, event: 'after-end', data: null }), false, false);
 		const subscribeAfterEnd = target.subscribe('bp:extra:' + msg.id);
-		platform.publish('bp:' + msg.id, 'post-close-publish', { dropped: true });
+		for (let i = 0; i < (msg.publishes ?? 1); i++) platform.publish('bp:' + msg.id, 'post-close-publish', { dropped: true });
+		let visited = 0;
+		platform.forEachSubscriber('bp:' + msg.id, () => { visited++; });
 		reply('closing', {
 			id: msg.id,
 			bufferedBeforeEnd,
 			probeSendBeforeEnd,
+			visited,
 			sendAfterEnd,
 			subscribeAfterEnd,
 			liveConnections: platform.connections

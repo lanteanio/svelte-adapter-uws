@@ -4,6 +4,7 @@ import { hasSendMethod, checkSendFilter, snapshotBatchEntries } from '../utils/p
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
+import { subscribeRecorded, unsubscribeRecorded, receivesTopic } from '../utils/subscription-topics.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, assertMetricsReady, replaceBuiltInMetrics } from '../utils/metrics.js';
@@ -14,7 +15,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
@@ -173,7 +174,7 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 		for (const ws of topicSubscribers.members(topic)) {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
-			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) connections++;
+			if (receivesTopic(ud[WS_SUBSCRIPTIONS], topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) connections++;
 		}
 		return connections;
 	});
@@ -322,7 +323,7 @@ function admitBatchEgress(messages) {
  */
 export function publishJsonFanout(topic, envelope, compress, cache = null) {
 	const targets = deliveryAuthorization.armed
-		? topicSubscribers.candidates(app, topic)
+		? topicSubscribers.members(topic)
 		: wsConnections;
 	return deliveryAuthorization.publish(
 		app, targets, topic, envelope, false, compress, topic, cache
@@ -436,7 +437,7 @@ function promoteSharedTopic(topic, capability) {
 		let ud;
 		try { ud = ws.getUserData(); } catch { continue; }
 		const subs = ud[WS_SUBSCRIPTIONS];
-		if (!subs || !subs.has(topic)) continue;
+		if (!receivesTopic(subs, topic)) continue;
 		joinSharedCohort(ws, ud, topic, entry);
 	}
 	return entry;
@@ -491,16 +492,7 @@ export const batchDelivery = deliveryAuthorization.batchDelivery({
 		if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
 		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress, epoch);
 	},
-	candidates(first, topics) {
-		if (!wsConnections.size) return wsConnections;
-		if (!topics) return topicSubscribers.candidates(app, first);
-		const peers = new Set();
-		for (const topic of topics) {
-			if (!app.numSubscribers(topic)) continue;
-			for (const ws of topicSubscribers.candidates(app, topic)) peers.add(ws);
-		}
-		return peers;
-	},
+	candidates(first, topics) { return topics ? topicSubscribers.any(topics) : topicSubscribers.members(first); },
 	publish(topic, frame, compress) {
 		return publishJsonFanout(topic, frame, WS_COMPRESSION_ON && compress);
 	},
@@ -548,7 +540,7 @@ export const platform = {
 	// cohorts through these slots, so a plugin's server-side membership on a
 	// shared topic is served the cohort-split publish. See WS_COHORT_JOIN.
 	[WS_RELEASE_MEMBERSHIP](ws, ud, topic) {
-		try { ws.unsubscribe(topic); } catch { return null; }
+		try { unsubscribeRecorded(ws, ud[WS_SUBSCRIPTIONS], topic); } catch { return null; }
 		return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 	},
 	[WS_COHORT_JOIN](ws, ud, topic) {
@@ -1109,7 +1101,7 @@ export const platform = {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					const caps = ud[WS_CAPS];
 					if (!caps || !caps.has(wire.capability)) {
 						sendJsonFallback(ws);
@@ -1308,7 +1300,7 @@ export const platform = {
 						? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, payload)
 						: buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload);
 					const binTargets = deliveryAuthorization.armed
-						? topicSubscribers.candidates(app, bin, topic)
+						? topicSubscribers.members(topic)
 						: wsConnections;
 					binaryResult = deliveryAuthorization.publish(app, binTargets, bin, binFrame, true, compress, topic, null);
 					counters.publishOutcomeHook?.(binaryResult);
@@ -1317,7 +1309,7 @@ export const platform = {
 					? deliveryAuthorization.cache(envelope, topic, event, authSnap)
 					: null;
 				const jsonTargets = deliveryAuthorization.armed
-					? topicSubscribers.candidates(app, json, topic)
+					? topicSubscribers.members(topic)
 					: wsConnections;
 				const jsonResult = hasJsonCohort && envelope !== null
 					&& deliveryAuthorization.publish(app, jsonTargets, json, envelope, false, compress, topic, jsonCache);
@@ -1875,7 +1867,7 @@ export const platform = {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					let excluded = false;
 					let includedCount = count;
 					if (anyExclude) {
@@ -2623,7 +2615,7 @@ export const platform = {
 			if (!wsConnections.has(ws)) continue;
 			const ud = ws.getUserData();
 			const subs = ud[WS_SUBSCRIPTIONS];
-			if (subs && subs.has(topic)) fn(ws, ud);
+			if (receivesTopic(subs, topic)) fn(ws, ud);
 		}
 	},
 
@@ -2814,7 +2806,7 @@ export const platform = {
 		// dominant abort mode (10-15% of connections close mid-setup).
 		// Swallow, count, and return success-shaped null so callers can
 		// fire-and-forget without per-site try/catch.
-		try { ws.subscribe(topic); }
+		try { subscribeRecorded(ws, subs, topic); }
 		catch { counters.closedWsAborts++; return null; }
 		confirmServerGrant(subs, topic);
 		addLogicalSubscription(subs, topic, true);
@@ -3124,7 +3116,7 @@ export const platform = {
 				let ud;
 				try { ud = ws.getUserData(); } catch { continue; }
 				const subs = ud[WS_SUBSCRIPTIONS];
-				if (!subs || !subs.has(topic)) continue;
+				if (!receivesTopic(subs, topic)) continue;
 				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 				catch { counters.closedWsAborts++; }
 			}
@@ -3195,8 +3187,8 @@ export const platform = {
 		// granted together and must be revoked together. Scoped to this topic:
 		// a connection bound to some OTHER room keeps that binding.
 		if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-		if (!subs.has(topic)) return cancelledPending;
-		try { ws.unsubscribe(topic); }
+		if (!subs.has(topic)) return leaveDirect(ws, subs, topic) || cancelledPending;
+		try { unsubscribeRecorded(ws, subs, topic); }
 		catch { counters.closedWsAborts++; return false; }
 		removeLogicalSubscription(subs, topic);
 		platform[WS_COHORT_LEAVE](ws, ud, topic);
@@ -3519,7 +3511,7 @@ export const platform = {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
 			const subs = ud[WS_SUBSCRIPTIONS];
-			if (subs && subs.has(topic)) targets.push(ws);
+			if (receivesTopic(subs, topic)) targets.push(ws);
 		}
 		const fanout = deliveryAuthorization.begin();
 		try {
@@ -3828,7 +3820,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					const caps = ud[WS_CAPS];
 					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						hasCompact = true;
@@ -3880,7 +3872,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					const subs = jsonSubs[i];
 					jsonTargets[i] = null;
 					jsonSubs[i] = null;
-					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
+					if (!wsConnections.has(ws) || !receivesTopic(subs, topic)) continue;
 					try {
 						const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache);
 						if (result !== 2) { bumpOut(ws, envelope); delivered++; }
@@ -3894,7 +3886,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					try {
 						const result = deliveryAuthorization.armed
 							? deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache)
@@ -3909,7 +3901,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 					catch { counters.closedWsAborts++; }
 				}
@@ -3919,7 +3911,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					const caps = ud[WS_CAPS];
 					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						const wid = ensureWireId(ws, ud, topic);

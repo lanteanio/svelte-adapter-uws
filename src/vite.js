@@ -5,7 +5,7 @@ import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
-import { assertPublishTopic, assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
+import { assertPublishTopic, assertSubscriptionTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
 import { guardDevSocketReceiver } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
@@ -35,7 +35,7 @@ import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js'
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -1095,9 +1095,13 @@ export default function uws(options = {}) {
 				assertSubscriptionTopic(topic);
 				if (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');
 				topics.add(topic);
+				joinedDirectly(this, userData, topic);
 				return true;
 			},
-			unsubscribe(topic) { topics.delete(topic); return true; },
+			unsubscribe(topic) {
+				if (topics.delete(topic) && rawWs.readyState === 1) leftDirectly(this, userData, topic);
+				return true;
+			},
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
@@ -2385,7 +2389,7 @@ export default function uws(options = {}) {
 				}
 				// The socket can close during the hook await. As in production, that
 				// is a counted abort with the success-shaped null, not a rejection.
-				try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
+				try { subscribeRecorded(ws, subs, topic); } catch { closedWsAbortsV++; return null; }
 				confirmServerGrant(subs, topic);
 				addLogicalSubscription(subs, topic, true);
 				return null;
@@ -2481,8 +2485,8 @@ export default function uws(options = {}) {
 				// Cancelling an in-flight subscribe IS a removal, so it answers
 				// truthfully even when no established membership was present - the
 				// same contract production reports.
-				if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
-				ws.unsubscribe(topic);
+				if (!(subs instanceof Set) || !subs.has(topic)) return leaveDirect(ws, subs, topic) || cancelledPendingV;
+				unsubscribeRecorded(ws, subs, topic);
 				removeLogicalSubscription(subs, topic);
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				return true;
@@ -2591,7 +2595,7 @@ export default function uws(options = {}) {
 			// cached adapter wrappers and the same user data they expose.
 			forEachSubscriber(topic, fn) {
 				for (const [ws, topics] of subscriptions) {
-					if (!topics.has(topic)) continue;
+					if (!topics.has(topic) || ws.readyState !== 1) continue;
 					const wrapped = wsWrappers.get(ws);
 					if (wrapped) fn(wrapped, wrapped.getUserData());
 				}

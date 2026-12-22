@@ -274,21 +274,6 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 	Object.defineProperty(ws, 'subscribe', BLOCKED_SUBSCRIBE);
 	if (typeof proto.close === 'function') Object.defineProperty(ws, 'close', GUARDED_CLOSE);
 
-	// Unsubscribe from native uWS topics so C++ TopicTree fan-out (`app.publish`)
-	// stops queueing frames onto this closing socket. Logical subscriptions in
-	// `userData[WS_SUBSCRIPTIONS]` stay intact so the close hook and accounting
-	// observe the exact memberships the connection held.
-	if (typeof proto.getTopics === 'function' && typeof proto.unsubscribe === 'function') {
-		try {
-			const topics = proto.getTopics.call(ws);
-			if (Array.isArray(topics)) {
-				for (let i = 0; i < topics.length; i++) {
-					try { proto.unsubscribe.call(ws, topics[i]); } catch { /* already unsubscribed or gone */ }
-				}
-			}
-		} catch { /* socket already gone */ }
-	}
-
 	// Snapshot mutable binary reasons into an immutable UTF-8 string on this cold
 	// path so caller buffer reuse after `ws.end(code, buf)` cannot mutate the
 	// close frame delivered once the socket drains.
@@ -310,6 +295,23 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 	if (!pendingCloses.has(ws)) pendingClosesState.count++;
 	pendingCloses.set(ws, entry);
 	queue.schedule(ws, entry);
+
+	// Unsubscribe from native uWS topics so C++ TopicTree fan-out (`app.publish`)
+	// stops queueing frames onto this closing socket. Logical subscriptions in
+	// `userData[WS_SUBSCRIPTIONS]` stay intact, because the close is pending by
+	// now, so the close hook and accounting observe the exact memberships the
+	// connection held.
+	if (typeof proto.getTopics === 'function' && typeof proto.unsubscribe === 'function') {
+		try {
+			const topics = proto.getTopics.call(ws);
+			if (Array.isArray(topics)) {
+				for (let i = 0; i < topics.length; i++) {
+					try { proto.unsubscribe.call(ws, topics[i]); } catch { /* already unsubscribed or gone */ }
+				}
+			}
+		} catch { /* socket already gone */ }
+	}
+
 	if (typeof cfg.onDeferClose === 'function') {
 		try { cfg.onDeferClose(ws); } catch { /* best-effort backlog cancel */ }
 	}

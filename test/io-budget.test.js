@@ -1558,11 +1558,11 @@ function containsDynamicProducer(node) {
 		node.callee.object?.type === 'Identifier' && node.callee.object.name === 'Reflect';
 }
 
-function isAllowedFanoutCall(node, codecVersionBinding = false) {
+function isAllowedFanoutCall(node, helpers = []) {
 	if (node.callee.type === 'Identifier') {
 		return node.callee.name === 'send' || node.callee.name === 'buildFrame' ||
 			node.callee.name === 'buildGenFrame' ||
-			(codecVersionBinding && node.callee.name === 'versionByte');
+			helpers.includes(node.callee.name);
 	}
 	if (node.callee.type !== 'MemberExpression') return false;
 	const object = node.callee.object;
@@ -1770,28 +1770,13 @@ function hasNativeUint8ArrayBrandBinding(ast, fn) {
 	return !localBindings.has('isUint8Array');
 }
 
-function hasCodecVersionBinding(ast, fn) {
-	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === '../utils/codec-version.js' && node.specifiers.some(specifier =>
-			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'versionByte' &&
-			specifier.local.name === 'versionByte'));
-	if (!imported) return false;
-	const localBindings = new Set();
-	walkAst(fn, node => {
-		if (node.type === 'VariableDeclarator' || node.type === 'ClassDeclaration' || isFunctionNode(node)) {
-			collectBindingNames(node.id, localBindings);
-		}
-		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
-		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
-	});
-	return !localBindings.has('versionByte');
-}
-
 function assertFanoutCopyAuthority(source, functionName) {
 	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
 	const fn = namedFunction(ast, functionName);
 	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(ast, fn);
-	const codecVersionBinding = hasCodecVersionBinding(ast, fn);
+	const helpers = [];
+	if (hasImportBinding(ast, fn, '../utils/codec-version.js', 'versionByte')) helpers.push('versionByte');
+	if (hasImportBinding(ast, fn, '../utils/subscription-topics.js', 'receivesTopic')) helpers.push('receivesTopic');
 	const gateBinding = hasDeliveryGateBinding(ast, fn);
 	const borrowedBinding = hasDeliveryGateBinding(ast, fn, 'sendBorrowedFrame');
 	const binaryValues = new Set(['payload', 'sharedPayload', 'frame']);
@@ -1831,7 +1816,7 @@ function assertFanoutCopyAuthority(source, functionName) {
 			throw new Error(`${functionName} invokes a dynamic producer outside its copy authority`);
 		}
 		if (functionName === 'deliverStatelessWireFanout' && node.type === 'CallExpression' &&
-			!isZeroCopyViewCall(node, flow) && !isAllowedFanoutCall(node, codecVersionBinding)) {
+			!isZeroCopyViewCall(node, flow) && !isAllowedFanoutCall(node, helpers)) {
 			throw new Error(`${functionName} contains a call outside its frame-delivery allowlist`);
 		}
 		if (node.type === 'CallExpression' &&
@@ -1860,8 +1845,12 @@ function assertFanoutCopyAuthority(source, functionName) {
 // The delivery boundary is a counted consumer only under the name its module
 // imports: a local rebinding could route the bytes anywhere.
 function hasDeliveryGateBinding(ast, fn, name = 'deliveryAuthorization') {
+	return hasImportBinding(ast, fn, './delivery-authorization.js', name);
+}
+
+function hasImportBinding(ast, fn, source, name) {
 	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === './delivery-authorization.js' && node.specifiers.some(specifier =>
+		node.source.value === source && node.specifiers.some(specifier =>
 			specifier.type === 'ImportSpecifier' && specifier.imported.name === name &&
 			specifier.local.name === name));
 	if (!imported) return false;

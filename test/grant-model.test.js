@@ -274,7 +274,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('platform.unsubscribe tombstones the pending subscribe and returns it truthfully', () => {
 		expectStatement(platformSrc, 'const cancelledPending = tombstonePendingSubscribe(ud, topic);', 'platform.unsubscribe tombstones the pending subscribe');
-		expect(platformSrc).toContain('if (!subs.has(topic)) return cancelledPending;');
+		expect(platformSrc).toContain('if (!subs.has(topic)) return leaveDirect(ws, subs, topic) || cancelledPending;');
 	});
 
 	it('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {

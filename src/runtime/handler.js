@@ -54,7 +54,7 @@ import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sen
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketTopics } from './utils/subscription-topics.js';
+import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
 import { guardSocketReceiver } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
@@ -920,7 +920,7 @@ if (WS_ENABLED) {
 		closeDrainTimeoutMs: wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
 		isTls: is_tls,
 		isRecoveryClose: (ws) => deliveryAuthorization.isRecoveryClose(ws),
-		onDeferClose: (ws) => deliveryAuthorization.cancelPending(ws)
+		onDeferClose: (ws) => { topicSubscribers.mute(ws); deliveryAuthorization.cancelPending(ws); }
 	});
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
@@ -3152,7 +3152,7 @@ if (WS_ENABLED) {
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
 							}
-							try { ws.subscribe(msg.topic); }
+							try { subscribeRecorded(ws, subs, msg.topic); }
 							catch { counters.closedWsAborts++; return; }
 							addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
 							// Live membership is installed: flush any frames held during the resume
@@ -3221,10 +3221,10 @@ if (WS_ENABLED) {
 							// delivering private fan-out (and cursor keeps accepting writes).
 							releaseDerivedSubscriptions(ws, topic);
 							if (isBatch) {
-								try { ws.unsubscribe(topic); }
+								try { unsubscribeRecorded(ws, udSubs, topic); }
 								catch { counters.closedWsAborts++; break; }
 							} else {
-								ws.unsubscribe(topic);
+								unsubscribeRecorded(ws, udSubs, topic);
 							}
 							removeLogicalSubscription(udSubs, topic);
 							// Read and write are granted together and are dropped together,
@@ -3633,7 +3633,7 @@ if (WS_ENABLED) {
 										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE) controlGone = true;
 										continue;
 									}
-									try { ws.subscribe(topic); }
+									try { subscribeRecorded(ws, subs, topic); }
 									catch { counters.closedWsAborts++; controlGone = true; continue; }
 									addWireSubscription(subs, topic, ref, subscribeAuth.enabled);
 									subscribed++;
@@ -3741,13 +3741,13 @@ if (WS_ENABLED) {
 							if (subs) {
 								if (caps.has(WIRE_ID_BATCH_CAP)) {
 									const joins = [];
-									for (const topic of subs) {
+									for (const topic of receivedTopics(subs)) {
 										const sharedEntry = sharedTopics.get(topic);
 										if (sharedEntry !== undefined) joins.push({ topic, entry: sharedEntry });
 									}
 									if (joins.length > 0) joinSharedCohortsBatch(ws, ud, joins);
 								} else {
-									for (const topic of subs) {
+									for (const topic of receivedTopics(subs)) {
 										const sharedEntry = sharedTopics.get(topic);
 										if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
 									}
