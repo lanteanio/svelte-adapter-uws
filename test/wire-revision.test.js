@@ -238,6 +238,107 @@ it('keeps backoff when consecutive incompatible welcomes arrive after grace', as
 	expect(received).toEqual([]);
 });
 
+it('exhausts the retry budget when each incompatible welcome arrives after grace', async () => {
+	const { statuses, failures, received } = start({ maxReconnectAttempts: 1 });
+	for (let i = 0; i < 2; i++) {
+		sockets[i].onopen();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(statuses.at(-1)).toBe('open');
+		sockets[i].welcome(undefined);
+		await vi.advanceTimersByTimeAsync(100);
+	}
+	expect(sockets).toHaveLength(2);
+	expect(statuses.at(-1)).toBe('failed');
+	expect(failures.at(-1)).toMatchObject({
+		class: 'EXHAUSTED', wireMismatch: { clientRevision: WIRE_REVISION, serverRevision: null }
+	});
+	expect(received).toEqual([]);
+});
+
+/** A window whose events the test fires. */
+function stubWindow() {
+	const target = new EventTarget();
+	vi.stubGlobal('window', target);
+	return type => target.dispatchEvent(new Event(type));
+}
+
+it.each([0, 1000])('redials on online %i ms into a pending close before welcome', async delay => {
+	const fire = stubWindow();
+	const { statuses, received } = start();
+	const [first] = sockets;
+	connection.sendQueued({ type: 'queued' });
+	first.close = () => { first.readyState = 2; };
+	first.onopen();
+	fire('offline');
+	expect(statuses.at(-1)).toBe('disconnected');
+	first.welcome(WIRE_REVISION + 1);
+	first.deliver({ topic: 'news', event: 'add', data: 99 });
+	expect(location.reload).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(delay);
+	expect(statuses).not.toContain('open');
+	expect(sockets).toHaveLength(1);
+	fire('online');
+	expect(sockets).toHaveLength(2);
+	first.onclose({ code: 1000 });
+	sockets[1].welcome(WIRE_REVISION);
+	expect(statuses.at(-1)).toBe('open');
+	expect(first.sent).toEqual([]);
+	expect(received).toEqual([]);
+	expect(sockets[1].sent).toContainEqual({ type: 'queued' });
+});
+
+it('keeps the handshake timeout when a socket opens while closing', async () => {
+	const fire = stubWindow();
+	const { failures } = start();
+	const [first] = sockets;
+	first.readyState = 0;
+	first.close = () => { first.readyState = 2; };
+	fire('offline');
+	first.onopen();
+	await vi.advanceTimersByTimeAsync(15000);
+	expect(failures.at(-1)).toMatchObject({ kind: 'ws-close', class: 'RETRY', code: 1006 });
+});
+
+it('does not redial on online while an open socket waits for welcome', () => {
+	const fire = stubWindow();
+	const { statuses } = start();
+	sockets[0].onopen();
+	fire('online');
+	expect(sockets).toHaveLength(1);
+	expect(statuses.at(-1)).toBe('connecting');
+	sockets[0].welcome(WIRE_REVISION);
+	expect(statuses.at(-1)).toBe('open');
+});
+
+it.each([0, 1100])('redials over a real socket when online fires %i ms into a pending close', async delay => {
+	const fire = stubWindow();
+	const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+	const peers = [], sent = [], statuses = [];
+	server.on('connection', socket => {
+		const number = peers.push(socket);
+		socket.on('message', data => sent.push([number, JSON.parse(data.toString()).type]));
+		// The first peer reads nothing more, so it never answers the close.
+		if (number === 1) socket.once('pong', () => { socket.pause(); fire('offline'); }).ping();
+		else socket.send(JSON.stringify({ type: 'welcome', sessionId: 'live', wireRevision: WIRE_REVISION }));
+	});
+	try {
+		await once(server, 'listening');
+		connection = connect({ url: 'ws://127.0.0.1:' + server.address().port, reconnectInterval: 30000 });
+		connection.status.subscribe(status => statuses.push(status));
+		connection.sendQueued({ type: 'queued' });
+		await expect.poll(() => statuses.at(-1), { timeout: 3000 }).toBe('disconnected');
+		if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+		expect(statuses).not.toContain('open');
+		fire('online');
+		await expect.poll(() => sent, { timeout: 3000 }).toEqual([[2, 'hello'], [2, 'queued']]);
+		expect(statuses.at(-1)).toBe('open');
+		expect(peers).toHaveLength(2);
+	} finally {
+		for (const socket of server.clients) socket.terminate();
+		await new Promise(resolve => server.close(resolve));
+	}
+});
+
 it.runIf(hasUWS).each([
 	{ type: 'hello', caps: ['batch', 'seq.epoch:1'] },
 	{ type: 'hello', caps: ['batch', 'lease', 'presence.protocol:1', 'presence.protocol:2'] },
