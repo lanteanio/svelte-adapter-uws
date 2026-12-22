@@ -223,6 +223,42 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		}
 	}, 35000);
 
+	it.each(['SSL_CERT', 'SSL_KEY'])('never repeats key text pasted into %s', (name) => {
+		const body = 'MIGH' + 'c2VjcmV0'.repeat(20);
+		const pem = '-----BEGIN PRIVATE KEY-----\n' + body + '\n-----END PRIVATE KEY-----\n';
+		for (const value of [
+			pem, pem.repeat(30), body, body + '\n-----END PRIVATE KEY-----', pem.replaceAll('\n', '\\n'),
+			Buffer.from(pem).toString('base64'), 'data:application/x-pem-file;base64,' + body
+		]) {
+			const result = spawnSync(process.execPath, [builtEntry], {
+				cwd: fixtureDir, windowsHide: true, timeout: 15000, encoding: 'utf8',
+				env: childEnv({ HOST: '127.0.0.1', PORT: '0', SSL_CERT: certs.A.crt, SSL_KEY: certs.A.key, [name]: value })
+			});
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain('[ADAPTER-ERR-TLS-FILES]');
+			expect(result.stderr).toMatch(new RegExp(name + ' cannot read the file it names \\(\\w+\\)\\. Set it to the path of a PEM file, not to the text\\.'));
+			expect(result.stdout + result.stderr).not.toMatch(/c2VjcmV0|LS0tLS1CRUdJTi|BEGIN PRIVATE/);
+		}
+	}, 60000);
+
+	// A pipe gives its bytes once, so the check must leave them to the listener.
+	it.skipIf(process.platform === 'win32')('starts from a certificate and key handed over as pipes', async () => {
+		const port = await freePort();
+		let out = '';
+		child = spawn('bash', ['-c', 'SSL_CERT=<(cat "$CRT") SSL_KEY=<(cat "$KEY") exec "$NODE_BIN" "$ENTRY"'], {
+			cwd: fixtureDir, stdio: ['ignore', 'pipe', 'pipe'],
+			env: childEnv({ HOST: '127.0.0.1', PORT: String(port), CRT: certs.A.crt, KEY: certs.A.key, NODE_BIN: process.execPath, ENTRY: builtEntry })
+		});
+		await new Promise((resolve) => {
+			const scan = (chunk) => { out += chunk; if (out.includes('Listening on https://')) resolve(); };
+			child.stdout.on('data', scan);
+			child.stderr.on('data', scan);
+			child.on('exit', resolve);
+		});
+		expect(out).toContain('Listening on https://');
+		expect(await servedFingerprint(port, true)).toBe(certs.A.fingerprint);
+	}, 20000);
+
 	it('serves SNI-matched clients at boot, hot-swaps a renewed cert, and keeps routes + WS through the swap', async () => {
 		expect(built, 'fixture build must succeed for this integration test').toBe(true);
 

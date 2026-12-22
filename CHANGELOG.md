@@ -509,6 +509,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
+  substitution. The startup check used to read the pipe empty.
+- A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
+  file path is no longer printed when startup refuses it. If this happened to
+  you, treat the key in the deploy log as leaked and replace it.
 - After `registry.revoke()` a user can connect again at once with a new session. So
   can a session that your `upgrade` hook still accepts: end it in your store first. The
   registry refused every connection of the identity for a minute with a final 4403,
