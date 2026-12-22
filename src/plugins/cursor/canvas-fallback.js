@@ -1,6 +1,6 @@
 import { monotonicNow, setIntervalTimer, clearIntervalTimer } from '../../client-runtime.js';
 import { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';
-import { cancelFrame, resolveViewportRect, scheduleFrame } from './cursor-store.js';
+import { resolveViewportRect, watchViewport } from './cursor-store.js';
 import { selectRenderer, hashColor } from './render/index.js';
 
 /** Start the main-thread paint and feed loops after the fallback module arrives. */
@@ -14,10 +14,7 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 	let fbCompactCountdown = 512;
 
 	const visible = [];
-	const frame = () => {
-		fb.raf = scheduleFrame(frame);
-		const rect = resolveViewportRect(readViewport() ?? canvas);
-		if (!rect) return;
+	const endFrames = watchViewport(() => readViewport() ?? canvas, (rect) => {
 		const zoom = rect.zoom || 1;
 		// dpr is read every frame: monitor moves and browser zoom change it
 		// mid-session, and the signature catches the change like any other
@@ -68,8 +65,7 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 			fbCompactCountdown = 512;
 			smoother.compact(fb.merged);
 		}
-	};
-	fb.raf = scheduleFrame(frame);
+	});
 
 	if (feedStore && feedRate > 0) {
 		fb.feedTimer = setIntervalTimer(() => {
@@ -100,7 +96,7 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 
 	return () => {
 		smoother?.reset();
-		cancelFrame(fb.raf);
+		endFrames();
 		if (fb.feedTimer !== null) clearIntervalTimer(fb.feedTimer);
 		fb.renderer?.dispose();
 		fb.renderer = null;

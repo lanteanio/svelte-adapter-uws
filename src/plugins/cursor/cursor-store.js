@@ -290,14 +290,11 @@ export function cursorStore(topic, options) {
 	// subscribe / reconnect are all covered with no per-app wiring and no
 	// redundant sends. Plain `cursor(topic)` usage never starts the poll.
 	let viewportSource = options?.viewport ?? null;
-	/** @type {ReturnType<typeof scheduleFrame> | null} */
-	let viewportRaf = null;
+	/** @type {(() => void) | null} */
+	let stopViewportWatch = null;
 	let viewportLastSig = '';
 
-	function sendViewportIfChanged() {
-		if (typeof window === 'undefined' || !viewportSource) return;
-		const rect = resolveViewportRect(viewportSource);
-		if (!rect) return;
+	function sendViewportIfChanged(rect) {
 		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
 		if (sig === viewportLastSig) return;
 		// The poll IS the rAF cadence, so send the frame directly rather
@@ -313,19 +310,13 @@ export function cursorStore(topic, options) {
 	}
 
 	function startViewportPoll() {
-		if (typeof window === 'undefined' || !viewportSource || viewportRaf !== null) return;
-		const tick = () => {
-			sendViewportIfChanged();
-			// Keep polling even when unresolved (a getter whose element is not yet
-			// bound) so a late mount starts reporting automatically.
-			viewportRaf = scheduleFrame(tick);
-		};
-		viewportRaf = scheduleFrame(tick);
+		if (typeof window === 'undefined' || !viewportSource) return;
+		stopViewportWatch ??= watchViewport(() => viewportSource, sendViewportIfChanged);
 	}
 
 	function stopViewportPoll() {
-		cancelFrame(viewportRaf);
-		viewportRaf = null;
+		stopViewportWatch?.();
+		stopViewportWatch = null;
 		viewportLastSig = '';
 	}
 
@@ -356,7 +347,8 @@ export function cursorStore(topic, options) {
 				// the current viewport now.
 				viewportLastSig = '';
 				if (viewportSource) {
-					sendViewportIfChanged();
+					const rect = resolveViewportRect(viewportSource);
+					if (rect && !cancelled) sendViewportIfChanged(rect);
 				} else {
 					try {
 						const conn = clientConnection.get();
@@ -576,12 +568,12 @@ function ensureMoveBinding(conn, topic) {
 
 // Resolve `requestAnimationFrame` at call time so a polyfill installed
 // after this module imports (or a test harness substitution) is honored.
-export function scheduleFrame(cb) {
+function scheduleFrame(cb) {
 	if (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);
 	return setTimer(cb, 16);
 }
 
-export function cancelFrame(handle) {
+function cancelFrame(handle) {
 	if (handle == null) return;
 	if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
 	else clearTimer(handle);
@@ -737,6 +729,34 @@ export function resolveViewportRect(source) {
 	if (![x, y, w, h, zoom].every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
 	if (w <= 0 || h <= 0 || zoom <= 0) return null;
 	return { x, y, w, h, zoom };
+}
+
+/**
+ * Resolve a viewport source on every animation frame and pass its rect on. A
+ * source that does not resolve yet (a getter whose element is not bound) is
+ * asked again on the next frame. The returned function ends it for good, also
+ * when the source itself calls it and where a frame cannot be cancelled.
+ * @param {() => any} readSource
+ * @param {(rect: { x: number, y: number, w: number, h: number, zoom: number }) => void} onRect
+ * @returns {() => void}
+ */
+export function watchViewport(readSource, onRect) {
+	let stopped = false;
+	let handle;
+	const tick = () => {
+		if (stopped) return;
+		try {
+			const rect = resolveViewportRect(readSource());
+			if (rect && !stopped) onRect(rect);
+		} finally {
+			if (!stopped) handle = scheduleFrame(tick);
+		}
+	};
+	handle = scheduleFrame(tick);
+	return () => {
+		stopped = true;
+		cancelFrame(handle);
+	};
 }
 
 /**

@@ -7,8 +7,7 @@ import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
 import {
-	TOPIC_PREFIX, advertiseTimeCap, cancelFrame, cursorStore, releaseMovedTopic, resolveViewportRect,
-	scheduleFrame, selfChannels, selfReadable
+	TOPIC_PREFIX, advertiseTimeCap, cursorStore, releaseMovedTopic, selfChannels, selfReadable, watchViewport
 } from './cursor-store.js';
 
 export { move, reportViewport } from './cursor-store.js';
@@ -229,7 +228,7 @@ function cursorOnCanvas(topic, options) {
 	let initSent = false;
 	let statusUnsub = null;
 	let workerAckUnsub = null;
-	let pumpHandle = null;
+	let endPump = null;
 	let pumpSig = '';
 
 	// Fallback internals.
@@ -421,27 +420,21 @@ function cursorOnCanvas(topic, options) {
 	}
 
 	function startPump() {
-		if (pumpHandle !== null) return;
-		const tick = () => {
-			const rect = resolveViewportRect(viewportSource ?? canvas);
-			if (rect && host.worker && initSent) {
-				const dpr = window.devicePixelRatio || 1;
-				const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom + ',' + dpr;
-				if (sig !== pumpSig) {
-					pumpSig = sig;
-					// dpr rides along so a monitor move / browser zoom rescales
-					// the worker's renderer, not just this signature.
-					host.worker.postMessage({ type: 'viewport', rect, dpr });
-				}
-			}
-			pumpHandle = scheduleFrame(tick);
-		};
-		pumpHandle = scheduleFrame(tick);
+		endPump ??= watchViewport(() => viewportSource ?? canvas, (rect) => {
+			if (!host.worker || !initSent) return;
+			const dpr = window.devicePixelRatio || 1;
+			const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom + ',' + dpr;
+			if (sig === pumpSig) return;
+			pumpSig = sig;
+			// dpr rides along so a monitor move / browser zoom rescales
+			// the worker's renderer, not just this signature.
+			host.worker.postMessage({ type: 'viewport', rect, dpr });
+		});
 	}
 
 	function stopPump() {
-		cancelFrame(pumpHandle);
-		pumpHandle = null;
+		endPump?.();
+		endPump = null;
 		pumpSig = '';
 	}
 
@@ -583,7 +576,6 @@ function cursorOnCanvas(topic, options) {
 			hidden: new Set(),
 			renderer: null,
 			lastCount: 0,
-			raf: null,
 			feedTimer: null,
 			smoother: null,
 			reducedMotion,

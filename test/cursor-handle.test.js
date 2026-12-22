@@ -7,7 +7,7 @@
 // Browser globals are patched before the module import, mirroring
 // cursor-viewport-client.test.js. Each vitest vmForks file owns its globals.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 
@@ -706,5 +706,51 @@ describe('main-thread fallback', () => {
 			globalThis.Worker = savedWorker;
 			globalThis.OffscreenCanvas = savedOff;
 		}
+	});
+});
+
+describe('the viewport loop', () => {
+	/** Every way to start one, with the number of loops it runs. */
+	const consumers = {
+		store: [1, (topic, canvas, viewport) => cursorClient.cursor(topic, { viewport }).subscribe(() => {})],
+		worker: [1, (topic, canvas, viewport) => cursorClient.cursor(topic, { canvas, viewport }).mount()],
+		main: [2, (topic, canvas, viewport) => cursorClient.cursor(topic, { canvas, viewport, rendering: 'main' }).mount()]
+	};
+
+	it.each([
+		['store', true], ['store', false], ['worker', true], ['worker', false], ['main', true], ['main', false]
+	])('ends with its %s, also from inside the source (cancelAnimationFrame: %s)', async (consumer, canCancel) => {
+		await flush();
+		const frames = new Map();
+		let nextId = 0;
+		vi.stubGlobal('requestAnimationFrame', (cb) => { frames.set(++nextId, cb); return nextId; });
+		vi.stubGlobal('cancelAnimationFrame', canCancel ? (id) => frames.delete(id) : undefined);
+		onTestFinished(() => { vi.unstubAllGlobals(); });
+		const runFrame = () => {
+			const due = [...frames.values()];
+			frames.clear();
+			for (const cb of due) cb();
+		};
+		const [loops, start] = consumers[consumer];
+		const canvas = makeCanvas();
+		const getContext = vi.spyOn(canvas, 'getContext');
+		const rect = { x: 1, y: 0, w: 10, h: 10 };
+		const before = MockWebSocket._last._sent.length;
+		let reads = 0;
+
+		// Torn down while the next frame is already scheduled.
+		start(freshTopic(), canvas, () => { reads++; return rect; })();
+		runFrame();
+		expect([reads, frames.size]).toEqual([0, 0]);
+
+		// Torn down by the source, which still answers with a rect.
+		const end = start(freshTopic(), canvas, () => { reads++; end(); return rect; });
+		await vi.waitFor(() => expect(frames.size).toBe(loops));
+		runFrame();
+		expect([reads, frames.size]).toEqual([1, 0]);
+
+		expect(MockWebSocket._last._sent.slice(before).filter((m) => String(m).includes('cursor-viewport'))).toEqual([]);
+		expect(MockWorker.instances.flatMap((worker) => ofType(worker, 'viewport'))).toEqual([]);
+		expect(getContext).not.toHaveBeenCalled();
 	});
 });
