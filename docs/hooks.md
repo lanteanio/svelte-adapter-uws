@@ -147,6 +147,11 @@ Replay missed events using the offsets in `lastSeenSeqs`. A matching
 integer epoch may also appear in `lastSeenEpochs`. Missing epochs leave
 their offsets intact.
 
+`replay.replay()` sends these events on `__replay:{topic}`. A plain `on(topic)`
+store and the stores built on it do not apply them. Read them from
+`on('__replay:' + topic)`, or use [`onReplay()`](./plugins.md#reconnects), which
+asks for its own gap.
+
 ### Whole-session recovery
 
 Older or third-party clients can send one

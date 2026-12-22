@@ -1,13 +1,15 @@
 /**
  * Client-side replay helper for svelte-adapter-uws.
  *
- * Wraps the existing client `on()` store to handle the SSR-to-WebSocket
- * handoff gap. Pass the sequence number from your load() function and
- * this module requests a replay of missed messages from the server.
+ * Wraps the existing client `on()` store to handle the gap between SSR and
+ * the first connection, and every later gap between two connections. Pass the
+ * sequence number from your load() function and this module requests a replay
+ * of missed messages from the server.
  *
- * How it works:
+ * How it works, on every new connection:
  * 1. Subscribes to the real topic for live messages
- * 2. Sends a replay request to the server with the SSR sequence number
+ * 2. Sends a replay request to the server with the sequence number of the last
+ *    message it delivered, at first the one from SSR
  * 3. Server sends missed messages on `__replay:{topic}`, then an end marker
  * 4. During replay, live messages on the real topic are dropped (the replay
  *    covers them - the replay function on the server is synchronous, so no
@@ -40,11 +42,12 @@ let _reqIdCounter = 0;
 
 /**
  * Subscribe to a topic with replay support.
- * Unanswered replays resume after reconnection from the last delivered replay
- * sequence. After close(), only an explicit connect() starts a new connection.
+ * After close(), only an explicit connect() starts a new connection.
  *
  * Works exactly like `on(topic)` but also requests a replay of messages
- * the client missed between SSR and WebSocket connect. Until the server
+ * the client missed between SSR and WebSocket connect, and again after every
+ * reconnect for what it missed since the last message it delivered. A store
+ * that is released and read again continues from there too. Until the server
  * signals the replay is done, live messages are dropped, since the replay
  * carries them; an external-source gap notice (`sourceGap: true`) is held
  * instead, the latest one, and delivered right after the replayed messages.
@@ -102,11 +105,19 @@ export function onReplay(topic, options) {
 		throw new Error('onReplay: options.epoch must be a number (the generation from your load function)');
 	}
 
-	const since = options.since;
-	// The generation `since` was read in. Sent with every request, including
-	// the ones a reconnect reissues, so a server whose sequence restarted in
+	// The last delivered sequence and the generation it was read in. The
+	// generation goes with every request, so a server whose sequence restarted in
 	// between answers with a rehydrate marker instead of a foreign history.
-	const epoch = options.epoch;
+	let { since, epoch } = options;
+	// False until a live message says where the store is in its generation: before
+	// the first one when no epoch was given, and after a rehydrate, which names a
+	// new generation but no position. Until then a request keeps the old pair, so
+	// another outage is answered with a rehydrate again.
+	let anchored = epoch !== undefined;
+	/** @type {number | undefined} */
+	let nextEpoch;
+	// Whether this server puts the reqId on its answers.
+	let echoed = false;
 
 	// Unique ID for this request, used to correlate responses on the shared
 	// __replay:{topic} channel when multiple onReplay() instances exist for the
@@ -118,7 +129,6 @@ export function onReplay(topic, options) {
 	/** @type {import('svelte/store').Writable<import('../../client.js').WSEvent | null>} */
 	const output = writable(null);
 
-	let replayDone = false;
 	let storeUnsub = /** @type {(() => void) | null} */ (null);
 	let replayUnsub = /** @type {(() => void) | null} */ (null);
 	let ackUnsub = /** @type {(() => void) | null} */ (null);
@@ -129,19 +139,23 @@ export function onReplay(topic, options) {
 
 	function startListening() {
 		const ownGeneration = ++generation;
-		let replayPending = false;
-		let replayScheduled = false;
+		let replayDone, replayPending, replayScheduled, initialReplayScheduled;
+		let topicSubscribed, subscribeDenied, awaitingSubscribeRetry, retriedAfterSubscribe, subscribedWhilePending;
+		let awaitingRecovery;
 		let requestGeneration = 0;
-		let replaySince = since;
 		let truncated = false;
-		let topicSubscribed = false;
-		let subscribeDenied = false;
-		let awaitingSubscribeRetry = false;
-		let retriedAfterSubscribe = false;
-		let initialReplayScheduled = false;
-		let subscribedWhilePending = false;
 		const liveStore = on(topic);
 		const replayStore = on(TOPIC_PREFIX + topic);
+
+		// Every connection starts over: its replay, then live.
+		function reset() {
+			requestGeneration++;
+			replayDone = replayPending = replayScheduled = initialReplayScheduled = false;
+			topicSubscribed = subscribeDenied = awaitingSubscribeRetry = retriedAfterSubscribe = subscribedWhilePending = false;
+			awaitingRecovery = false;
+			ackUnsub?.();
+			ackUnsub = ackConnection = null;
+		}
 
 		/** @param {any} connection */
 		function scheduleReplay(connection) {
@@ -157,8 +171,8 @@ export function onReplay(topic, options) {
 				truncated = false;
 				replayPending = true;
 				const frame = epoch === undefined
-					? { type: 'replay', topic, since: replaySince, reqId }
-					: { type: 'replay', topic, since: replaySince, reqId, epoch };
+					? { type: 'replay', topic, since, reqId }
+					: { type: 'replay', topic, since, reqId, epoch };
 				if (!connection.send(frame)) replayPending = false;
 			});
 		}
@@ -179,6 +193,13 @@ export function onReplay(topic, options) {
 				if (event.sourceGap === true) heldNotice = event;
 				return;
 			}
+			if (event.seq !== undefined) {
+				if (!anchored && event.epoch === (nextEpoch ?? event.epoch)) {
+					anchored = true;
+					epoch = event.epoch;
+					since = event.seq;
+				} else if (event.epoch === epoch) since = Math.max(since, event.seq);
+			}
 			output.set(event);
 		});
 
@@ -188,9 +209,14 @@ export function onReplay(topic, options) {
 
 			// If the server embedded a reqId, ignore responses for other requests.
 			// Servers that don't embed reqId (old deployments) omit the field and
-			// pass through unfiltered, preserving backwards compatibility.
+			// pass through unfiltered, preserving backwards compatibility. Once this
+			// server has embedded one, an event without it comes from its resume
+			// hook. Only a standalone truncation never has one.
 			const d = /** @type {any} */ (event.data);
-			if (d != null && 'reqId' in d && d.reqId !== reqId) return;
+			if (d != null && 'reqId' in d) {
+				if (d.reqId !== reqId) return;
+				echoed = true;
+			} else if (echoed && event.event !== 'truncated') return;
 
 			if (event.event === 'denied') {
 				replayPending = false;
@@ -227,25 +253,12 @@ export function onReplay(topic, options) {
 					truncated = true;
 					output.set({ topic, event: 'truncated', data: null });
 				}
+				if (event.event === 'rehydrate') {
+					anchored = false;
+					nextEpoch = d?.epoch;
+				}
 				if (generation !== ownGeneration) return;
 				replayDone = true;
-				awaitingSubscribeRetry = false;
-				subscribedWhilePending = false;
-				// Clean up the replay subscription - no longer needed
-				// Only while it is still the live subscription: a stop in between
-				// (a consumer unsubscribing from inside the delivery below) already
-				// ended it.
-				const cleanup = replayUnsub;
-				if (cleanup) microtask(() => {
-					if (replayUnsub !== cleanup) return;
-					cleanup();
-					replayUnsub = null;
-				});
-				if (ackUnsub) {
-					ackUnsub();
-					ackUnsub = null;
-					ackConnection = null;
-				}
 				if (heldNotice !== null) {
 					const notice = heldNotice;
 					heldNotice = null;
@@ -255,7 +268,10 @@ export function onReplay(topic, options) {
 			}
 
 			if (event.event === 'msg' && d != null) {
-				if (Number.isSafeInteger(d.seq) && d.seq > replaySince) replaySince = d.seq;
+				if (Number.isSafeInteger(d.seq)) {
+					if (d.seq <= since) return;
+					since = d.seq;
+				}
 				output.set({
 					topic,
 					event: d.event,
@@ -264,30 +280,13 @@ export function onReplay(topic, options) {
 			}
 		});
 
-		// A replacement connection must answer an outstanding replay too. Read
-		// the implicit connection so plugin activity never reopens a closed one.
+		// Read the implicit connection so plugin activity never reopens a closed one.
 		statusUnsub = status.subscribe(value => {
 			if (generation !== ownGeneration) return;
-			if (value !== 'open' && value !== 'suspended') {
-				requestGeneration++;
-				replayPending = replayScheduled = false;
-				topicSubscribed = subscribeDenied = awaitingSubscribeRetry = retriedAfterSubscribe = false;
-				initialReplayScheduled = subscribedWhilePending = false;
-				if (ackUnsub) {
-					ackUnsub();
-					ackUnsub = null;
-					ackConnection = null;
-				}
-				return;
-			}
-			if (replayDone) return;
+			if (value !== 'open' && value !== 'suspended') return reset();
 			const connection = clientConnection.get();
 			if (connection !== ackConnection) {
-				if (ackUnsub) ackUnsub();
-				requestGeneration++;
-				replayPending = replayScheduled = false;
-				topicSubscribed = subscribeDenied = awaitingSubscribeRetry = retriedAfterSubscribe = false;
-				initialReplayScheduled = subscribedWhilePending = false;
+				reset();
 				ackConnection = connection;
 				ackUnsub = typeof connection._onSubscribeAck === 'function'
 					? connection._onSubscribeAck((ack) => {
@@ -307,12 +306,21 @@ export function onReplay(topic, options) {
 							awaitingSubscribeRetry = false;
 							subscribedWhilePending = false;
 						}
+						if (awaitingRecovery && !ack.retrying) {
+							awaitingRecovery = false;
+							scheduleReplay(connection);
+						}
 					})
 					: null;
 			}
 			if (!initialReplayScheduled) {
 				initialReplayScheduled = true;
-				scheduleReplay(connection);
+				// The subscribe of a reconnect makes a resume hook answer on this
+				// channel too, from the offset of the reader that is furthest and
+				// without a reqId, ahead of the ack. Until the server has shown that
+				// its replays carry one, ask after that ack.
+				if (!echoed && connection._recovering?.(topic)) awaitingRecovery = true;
+				else scheduleReplay(connection);
 			}
 		});
 	}
@@ -324,7 +332,6 @@ export function onReplay(topic, options) {
 		ackConnection = null;
 		if (storeUnsub) { storeUnsub(); storeUnsub = null; }
 		if (replayUnsub) { replayUnsub(); replayUnsub = null; }
-		replayDone = false;
 		output.set(null);
 	}
 

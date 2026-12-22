@@ -19,8 +19,8 @@ export interface OnReplayOptions {
 }
 
 /**
- * Emitted by `onReplay()` when the ring buffer was overwritten before the client
- * connected and some messages are permanently lost. Handle it to reload data from
+ * Emitted by `onReplay()` when the ring buffer was overwritten while the client
+ * was not connected and some messages are permanently lost. Handle it to reload data from
  * the server or show a warning.
  */
 export interface TruncatedEvent {
@@ -49,19 +49,20 @@ export interface DeniedEvent {
 
 /**
  * Subscribe to a topic with replay support.
- * Unanswered replays resume after reconnection from the last delivered replay
- * sequence. After close(), only an explicit connect() starts a new connection.
+ * After close(), only an explicit connect() starts a new connection.
  *
  * Works exactly like `on(topic)` from `svelte-adapter-uws/client` but also
  * requests a replay of messages the client missed between SSR and WebSocket
- * connect. Until the server signals the replay is done, live messages are
+ * connect, and again after every reconnect for what it missed since the last
+ * message it delivered. A store that is released and read again continues from
+ * there too. Until the server signals the replay is done, live messages are
  * dropped, since the replay carries them; an external-source gap notice
  * (`sourceGap: true`) is held instead, the latest one, and delivered right
  * after the replayed messages. Then the store switches to live mode with no
  * gaps.
  *
- * **Buffer overflow:** If the ring buffer was overwritten before the client
- * connected, or the topic's sequence restarted since `since` was read (with
+ * **Buffer overflow:** If the ring buffer was overwritten while the client was
+ * not connected, or the topic's sequence restarted since `since` was read (with
  * `epoch` passed), the store emits a `TruncatedEvent`
  * (`{ event: 'truncated', data: null }`) so your app can react (e.g. reload
  * all data from the server).

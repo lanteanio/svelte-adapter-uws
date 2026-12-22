@@ -168,7 +168,7 @@ The replay plugin solves this without touching the adapter core. It's opt-in - i
 
 1. **Server:** publish through a replay buffer instead of `platform.publish()` directly - messages get a sequence number and are stored in a ring buffer
 2. **SSR:** pass the current sequence number and its generation to the client via your `load()` function
-3. **Client:** `onReplay()` connects, requests missed messages, and switches to live mode once caught up
+3. **Client:** `onReplay()` connects, requests missed messages, and switches to live mode once caught up, on every new connection
 
 #### Setup
 
@@ -261,6 +261,14 @@ Subscribe on the client with gap-free delivery:
 ```
 
 Replay options follow the [option rules](#option-rules).
+
+#### Reconnects
+
+After every reconnect, `onReplay()` asks for what followed the last message it delivered and leaves live messages out until that replay ends. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
+
+A store that is released and read again, for example in an `{#if}`, also continues after the last message it delivered, and its `.scan()` keeps what it has.
+
+The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`.
 
 #### Server API
 
@@ -434,7 +442,7 @@ const messages = onReplay("chat", { since: data.seq, epoch: data.epoch }).scan([
 
 Each `onReplay()` call generates a unique request ID that is sent with the replay request and matched against the server's responses. This means multiple `onReplay('chat', ...)` instances on the same page (e.g. two components subscribing to the same topic) each receive only their own replay stream and don't see each other's events. Wire `replay.hooks.message` (or pass `msg.reqId` to `replay.handleReplay()` / `replay.replay()`) for this to work. If the server refuses the replay with `__replay:{topic}` `denied`, the store emits `{ topic, event: 'denied', data: { code } }` and stays fail-closed (does not switch to live mode); if a `subscribed` acknowledgement for that topic lands afterward on the same connection (for example after a rate-limited subscribe retry), `onReplay()` reissues the replay request once with a fresh request ID.
 
-**Buffer overflow:** If more than `size` messages were published before the client connected and the ring buffer wrapped around, the store emits a synthetic `{ event: 'truncated', data: null }` event after the replayed messages. Check for it in your reducer or subscriber to decide whether to reload all data from the server:
+**Buffer overflow:** If more than `size` messages were published while the client was not connected and the ring buffer wrapped around, the store emits a synthetic `{ event: 'truncated', data: null }` event after the replayed messages. Check for it in your reducer or subscriber to decide whether to reload all data from the server:
 
 ```js
 const messages = onReplay("chat", { since: data.seq, epoch: data.epoch }).scan(

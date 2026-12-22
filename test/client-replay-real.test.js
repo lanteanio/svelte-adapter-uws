@@ -251,7 +251,7 @@ describe('replay truncation through the actual client socket', () => {
 		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
 	});
 
-	it('does not resend replay on open -> suspended -> open visibility transitions after permanent denied', async () => {
+	it.each(['permanent denied', 'end'])('does not resend replay on open -> suspended -> open visibility transitions after %s', async outcome => {
 		const listeners = new Map();
 		const fakeDocument = {
 			hidden: false,
@@ -272,9 +272,13 @@ describe('replay truncation through the actual client socket', () => {
 		unsubscribers.push(client.status.subscribe(v => statuses.push(v)));
 		unsubscribers.push(onReplay('chat', { since: 1 }).subscribe(value => { if (value) events.push(value); }));
 		await waitFor(() => requests.length === 1);
-		peer.send(JSON.stringify({ type: 'subscribe-denied', topic: 'chat', ref: 1, reason: 'FORBIDDEN' }));
-		send('denied', { code: 'FORBIDDEN', reqId: requests[0].reqId });
-		await waitFor(() => events.some(event => event.event === 'denied'));
+		const { reqId } = requests[0];
+		if (outcome === 'end') send('end', { reqId, truncated: true });
+		else {
+			peer.send(JSON.stringify({ type: 'subscribe-denied', topic: 'chat', ref: 1, reason: 'FORBIDDEN' }));
+			send('denied', { code: 'FORBIDDEN', reqId });
+		}
+		await waitFor(() => events.length === 1);
 
 		fakeDocument.hidden = true;
 		for (const fn of listeners.get('visibilitychange') || []) fn();
@@ -286,7 +290,7 @@ describe('replay truncation through the actual client socket', () => {
 
 		await pause(50);
 		expect(requests).toHaveLength(1);
-		expect(events).toEqual([{ topic: 'chat', event: 'denied', data: { code: 'FORBIDDEN' } }]);
+		expect(events).toHaveLength(1);
 	});
 
 	it('retries once when subscribed arrives while an early replay is in flight and that replay answers denied', async () => {

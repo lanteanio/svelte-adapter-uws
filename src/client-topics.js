@@ -854,6 +854,8 @@ function createTopicPlane(connection, link) {
 		subscribe,
 		unsubscribe,
 		_hasWireTopic: (topic) => subscribedTopics.has(topic),
+		// Whether a subscribe that asks for missed messages is unanswered.
+		_recovering: (topic) => pendingRecoveries.has(topic),
 		// Internal-only subscription to the connection's flow-control health.
 		// A boolean (degraded yes/no) is the only thing that crosses this
 		// accessor - no window count, deadline, or any internal accounting

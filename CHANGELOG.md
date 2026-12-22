@@ -509,6 +509,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `onReplay()` fills the gap of [every reconnect](./docs/plugins.md#reconnects),
+  or emits `truncated`. After its first replay it used to lose what was
+  published while the connection was down. A store that is released and read
+  again continues after its last message instead of replaying from `since`.
 - An app that imports `src/runtime/utils/upgrade-admission.js` by path and
   type-checks with `checkJs` no longer sees type errors from the adapter.
 - The delivery queue model in `svelte-adapter-uws/sim` reported close code 1011
