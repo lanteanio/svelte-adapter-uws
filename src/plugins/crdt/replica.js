@@ -2058,8 +2058,6 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
-	const textMinGrowth = isAnchoredTextInsert(u8, doc);
-	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
 	const deleteOnly = analyzeDeleteOnly(u8, doc, !accepted && !repaired);
 	if (deleteOnly !== null) return deleteOnly;
 	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
@@ -4002,9 +4000,15 @@ export function createCrdtAuthority(options = {}) {
 		const limits = source === 'client' ? clientLimits : clusterLimits;
 		// Another instance accepted a cluster update before relaying it, parked
 		// structs included, so it is repaired like a stored document.
-		const repaired = analyzeAndRepair(u8, rec.doc, limits, rec.knownRootTypes, source === 'cluster');
-		const { analysis } = repaired;
-		u8 = analysis.extraDeletes ? withDeletes(repaired.bytes, analysis.extraDeletes) : repaired.bytes;
+		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc);
+		let analysis;
+		if (minGrowthBytes > 0) {
+			analysis = textInsertAnalysis(minGrowthBytes);
+		} else {
+			const repaired = analyzeAndRepair(u8, rec.doc, limits, rec.knownRootTypes, source === 'cluster');
+			({ analysis } = repaired);
+			u8 = analysis.extraDeletes ? withDeletes(repaired.bytes, analysis.extraDeletes) : repaired.bytes;
+		}
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
 				return {
