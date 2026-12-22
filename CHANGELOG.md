@@ -517,6 +517,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Static files with 31 more endings are sent with their own type instead of
+  `application/octet-stream`, among them `.mov`, `.m4a`, `.mpg`, `.jxl`, `.rss`,
+  `.atom`, `.geojson`, `.gpx`, `.tsv` and `.log`. A link to a
+  log or an audio file opens it now; browsers used to download it.
 - The 500 for a `Response` that was already sent or read now carries
   `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
 - The build error for a `staticHeaders` value with a character above U+00FF, such
