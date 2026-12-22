@@ -380,7 +380,10 @@ function withoutArrayId(list, id, keyOf) {
 }
 
 const arrayCrudStorage = {
-	create(list, item, { prepend }) {
+	create(list, item, options) {
+		const { keyOf, prepend, known } = options;
+		const id = keyOf(item);
+		if (id != null && (!known || known.has(id)) && list.some((x) => keyOf(x) === id)) return arrayCrudStorage.update(list, item, options);
 		return prepend ? [item, ...list] : [...list, item];
 	},
 	update(list, item, { keyOf }) {
@@ -445,6 +448,27 @@ function applyCrudReducer(state, event, data, storage, options) {
 }
 
 /**
+ * `on(topic)` for a store that starts from data of its own. While anything else
+ * reads the topic, the client keeps its last event and hands it to each new
+ * reader. The starting data wins over that event: the store's first read skips
+ * it when `outdated` says so, and later reads keep skipping the same one.
+ * @param {string} topic
+ * @param {(event: import('./client.js').WSEvent) => boolean} outdated
+ */
+function seededTopic(topic, outdated) {
+	const store = on(topic);
+	let first = true, skipped;
+	const source = {
+		subscribe: (/** @type {(value: any) => void} */ fn) => store.subscribe((/** @type {any} */ value) => {
+			if (first && value !== null && outdated(value)) skipped = value;
+			first = false;
+			if (value !== skipped) fn(value);
+		})
+	};
+	return { subscribe: source.subscribe, scan: makeScan(source) };
+}
+
+/**
  * Keep track of update times and the subscription lifetime for either shape
  * of collection. The seed recreates the initial snapshot and timestamps when
  * the last reader leaves.
@@ -459,6 +483,8 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 	const source = on(topic);
 	const timestamps = new Map();
 	const { keyOf } = options;
+	// Lets a `created` row skip the search for its key while the key is new.
+	options = { ...options, known: timestamps };
 	let state = seed(timestamps);
 	const output = writable(state, start);
 	let sourceUnsub;
@@ -484,9 +510,9 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 			if (data == null || typeof data !== 'object') return;
 			const id = keyOf(data);
 			if (id === undefined) return;
+			const next = applyCrudReducer(state, evt, data, storage, options);
 			if (evt === 'deleted') timestamps.delete(id);
 			else timestamps.set(id, now());
-			const next = applyCrudReducer(state, evt, data, storage, options);
 			if (next !== state) output.set(state = next);
 		});
 		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
@@ -591,7 +617,7 @@ export function lookup(topic, initial = [], options = {}) {
  * @returns {import('svelte/store').Readable<import('./client.js').WSEvent<T>[]>}
  */
 export function latest(topic, max = 50, initial = []) {
-	return on(topic).scan(/** @type {any[]} */ (initial), (buffer, event) => {
+	return seededTopic(topic, () => initial.length > 0).scan(/** @type {any[]} */ (initial), (buffer, event) => {
 		const next = [...buffer, event];
 		return next.length > max ? next.slice(next.length - max) : next;
 	});
@@ -605,7 +631,7 @@ export function latest(topic, max = 50, initial = []) {
  * @returns {import('svelte/store').Readable<number>}
  */
 export function count(topic, initial = 0) {
-	return on(topic).scan(initial, (n, { event, data }) => {
+	return seededTopic(topic, ({ event }) => event !== 'set').scan(initial, (n, { event, data }) => {
 		if (event === 'set') return typeof data === 'number' ? data : n;
 		if (event === 'increment') return n + (typeof data === 'number' ? data : 1);
 		if (event === 'decrement') return n - (typeof data === 'number' ? data : 1);

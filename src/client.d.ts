@@ -589,7 +589,8 @@ export function onRequest(
  * Live CRUD list - one line for real-time collections.
  *
  * Subscribes to a topic and automatically handles `created`, `updated`,
- * and `deleted` events. Pair with `platform.topic('...').created(item)`
+ * and `deleted` events. A `created` row whose key is already in the list
+ * replaces that row. Pair with `platform.topic('...').created(item)`
  * on the server for zero-boilerplate real-time lists.
  *
  * @param topic - Topic to subscribe to
@@ -670,7 +671,8 @@ export function lookup<T extends Record<string, any>>(
  *
  * @param topic - Topic to subscribe to
  * @param max - Maximum number of events to keep (default: 50)
- * @param initial - Starting data
+ * @param initial - Starting data. Unless it is empty, an event that arrived
+ *   before the first read is skipped.
  *
  * @example
  * ```svelte
@@ -697,7 +699,8 @@ export function latest<T = unknown>(
  * Pair with `platform.topic('metric').publish('increment', 1)` on the server.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting value (default: 0)
+ * @param initial - Starting value (default: 0). An `increment` or `decrement`
+ *   that arrived before the first read is skipped, a `set` is taken.
  *
  * @example
  * ```svelte

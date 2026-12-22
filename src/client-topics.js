@@ -31,7 +31,9 @@ import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame,
 export const managedTopics = new Set();
 
 /**
- * Create a .scan() method bound to a source store.
+ * Create a .scan() method bound to a source store. A store that is read again
+ * after its last reader left gets the topic's kept event once more; an event it
+ * has already applied is passed over.
  * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
  */
 export function makeScan(source) {
@@ -42,10 +44,10 @@ export function makeScan(source) {
 	 * @returns {import('svelte/store').Readable<A>}
 	 */
 	return function scan(initial, reducer) {
-		let acc = initial;
+		let acc = initial, last;
 		// The writable owns one source subscription until its last reader leaves.
 		const accumulated = writable(initial, set => source.subscribe(value => {
-			if (value !== null) set(acc = reducer(acc, value));
+			if (value !== null && value !== last) set(acc = reducer(acc, last = value));
 		}));
 		return { subscribe: accumulated.subscribe };
 	};

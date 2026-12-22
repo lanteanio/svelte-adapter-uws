@@ -67,6 +67,13 @@ Like `Array.reduce` but reactive. Each new event feeds through the reducer:
 {/each}
 ```
 
+### The topic's last event
+
+While anything on the page reads a whole topic, the client keeps the topic's last event and hands it to every new reader. A `.scan()` store applies it like a new event, but never the same event twice. Two of the stores below treat their starting data as newer:
+
+- `latest()` skips an event that arrived before its first read when you pass it starting data. Without any, it begins with that event.
+- `count()` skips an `increment` or `decrement` that arrived before its first read, and takes a `set`.
+
 ## `onDerived(topicFn, store)` - reactive topic subscription
 
 Subscribes to a topic derived from a reactive value. When the source store changes, the old topic is released and the new one is subscribed automatically.
@@ -94,7 +101,7 @@ Without `onDerived`, you'd need to manually watch the source store and call `con
 When load data changes, `$derived` seeds a new store. The `lookup` example
 below uses the same pattern.
 
-Subscribes to a topic and handles `created`, `updated`, and `deleted` events automatically:
+Subscribes to a topic and handles `created`, `updated`, and `deleted` events automatically. A `created` row whose key is already in the list replaces that row:
 
 ```svelte
 <script>
