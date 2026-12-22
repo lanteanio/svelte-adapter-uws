@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ByteWriter } from '../src/runtime/wire.js';
 import { BitWriter, BitReader, f64ToWords, wordsToF64, clz64, ctz64 } from '../src/runtime/wire-bits.js';
 import {
@@ -472,4 +472,33 @@ describe('wire-stream v2 (f32 Gorilla XOR lane)', () => {
 			for (let i = 0; i < 4; i++) readSmoothValue(br, ds);
 		}).toThrow(RangeError);
 	});
+});
+
+it('splits every double into one reused pair', async () => {
+	const outputs = new Set();
+	vi.resetModules();
+	vi.doMock('../src/runtime/wire-bits.js', async (load) => {
+		const bits = await load();
+		return { ...bits, f64ToWords(v, out) { outputs.add(out); return bits.f64ToWords(v, out); } };
+	});
+	try {
+		const stream = await import('../src/runtime/wire-stream.js');
+		for (const [write, read] of [
+			[stream.writeStreamValue, stream.readStreamValue],
+			[stream.writeSmoothValue, stream.readSmoothValue]
+		]) {
+			const values = [0.1, 0.2, -Math.PI, 1e300];
+			const bw = new BitWriter();
+			let slot = stream.createStreamSlot();
+			for (const v of values) write(bw, slot, v);
+			const br = new BitReader(bw.finish());
+			slot = stream.createStreamSlot();
+			expect(values.map(() => read(br, slot))).toEqual(values);
+		}
+	} finally {
+		vi.doUnmock('../src/runtime/wire-bits.js');
+		vi.resetModules();
+	}
+	expect(outputs.size).toBe(1);
+	expect(outputs).not.toContain(undefined);
 });
