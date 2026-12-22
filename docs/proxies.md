@@ -30,6 +30,13 @@ server's ping, which comes after about two minutes with the default
 that gives up after 60 seconds closes it first, so the blocks allow more time.
 Responses that stream need a proxy that passes each piece on at once.
 
+SvelteKit 2 names the scripts and styles of a page rendered on request in the
+`Link` header of the response. SvelteKit 3 does so when `output.linkHeaderPreload`
+is on. A proxy or CDN that supports `103 Early Hints` can remember that header and
+send it ahead of the next answer for the same page, so the browser starts loading
+before the page arrives. The header can grow long, so check the header limits of
+the proxy. The server sends no 103 itself.
+
 ## nginx
 
 ```nginx
