@@ -513,6 +513,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cookie or header with a character above U+00FF, such as a euro sign or a
+  Polish letter, no longer makes every page answer `400`. `cookies.get()` returns
+  the [text of such a cookie](./docs/authentication.md).
 - Stack traces of a deployed build name the files and lines of the app. They
   used to end at intermediate files that exist only where the app was built.
   The maps in the build now contain the source text of your server code. Do not

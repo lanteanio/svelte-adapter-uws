@@ -14,6 +14,7 @@ const GZ_OPTIONS = { level: 6 };
 import { responseChunkBytes } from './response-body.js';
 import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
+import { createRequest } from '../utils/request-headers.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
@@ -745,7 +746,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// never touches the response after this answer.
 		let request;
 		try {
-			request = new Request(base_origin + url, {
+			request = createRequest(base_origin + url, {
 				method,
 				headers,
 				body,

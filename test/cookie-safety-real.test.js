@@ -19,7 +19,16 @@ function decodeChunkedBody(buf) {
 	return Buffer.concat(chunks).toString('utf8');
 }
 
-function rawHttp(port, method, path, extraHeaders, encoding = 'utf8') {
+/** Send `text` and resolve with everything the server answers before it closes. */
+async function rawExchange(port, text) {
+	const socket = net.connect(port, '127.0.0.1', () => socket.write(text));
+	socket.setTimeout(5000, () => socket.destroy(new Error('raw HTTP response deadline')));
+	let answer = '';
+	for await (const chunk of socket) answer += chunk;
+	return answer;
+}
+
+function rawHttp(port, method, path, extraHeaders, encoding = 'utf8', body = '') {
 	return new Promise((resolve, reject) => {
 		let bytes = Buffer.alloc(0);
 		let settled = false;
@@ -27,9 +36,9 @@ function rawHttp(port, method, path, extraHeaders, encoding = 'utf8') {
 			method + ' ' + path + ' HTTP/1.1',
 			'Host: 127.0.0.1:' + port,
 			'Connection: close',
-			...(method === 'POST' ? ['Content-Length: 0'] : []),
+			...(method === 'POST' ? ['Content-Length: ' + Buffer.byteLength(body, encoding)] : []),
 			...extraHeaders,
-			'', ''
+			'', body
 		];
 		const socket = net.connect(port, '127.0.0.1', () => {
 			socket.write(Buffer.from(lines.join('\r\n'), encoding));
@@ -172,6 +181,18 @@ function request(port, mode) {
 		socket.setTimeout(3000, () => { socket.destroy(); if (!settled) { settled = true; reject(new Error('cookie response deadline')); } });
 	});
 }
+const lanes = [['a page', '/cookie-choice'], ['authenticate', '/__ws/auth'], ['the admin route', '/__realtime/echo']];
+
+async function expectEcho(port, path) {
+	const headers = ['Content-Type: application/json', 'X-Requested-With: XMLHttpRequest', 'X-Cookie-Case: echo'];
+	const body = 'posted \u20ac';
+	for (const [city, seen] of [['J\u00fclich', 'J\u00fclich'], ['L\u00f3d\u017a!', Buffer.from('L\u00f3d\u017a!').toString('latin1')]]) {
+		const answer = await rawHttp(port, 'POST', path, [...headers, 'X-City: ' + city, 'Cookie: a=J\u00fcrgen; b=1 \u20ac; c=50%'], 'utf8', body);
+		expect(answer.status).toBe(200);
+		expect(JSON.parse(answer.body)).toEqual({ cookie: 'a=J\u00fcrgen; b=1 %E2%82%AC; c=50%', city: seen, body });
+	}
+}
+
 const invalid = [
 	...['name', 'raw', 'path', 'relative', 'domain'].flatMap(field => ['high', 'low'].map(part => field + '-' + part)),
 	'expires-duck', 'expires-control', 'expires-invalid', 'expires-proxy', 'expires-null'
@@ -246,7 +267,6 @@ for (const surface of ['built', 'vite']) {
 			if (surface === 'built') {
 				const enQuadCookie = 'other=1; \u2000__Host-sid=evil; __Host-sid=real';
 				expect(await rawUpgradeChoice(server.port, enQuadCookie, '__Host-sid', 'utf8')).toBe('real');
-				// Fetch Request/Headers rejects >0xFF code points with 400 on SSR and authenticate.
 				const routeEnQuad = await rawHttp(
 					server.port,
 					'GET',
@@ -254,7 +274,7 @@ for (const surface of ['built', 'vite']) {
 					['Cookie: ' + enQuadCookie],
 					'utf8'
 				);
-				expect(routeEnQuad.status).toBe(400);
+				expect([routeEnQuad.status, routeEnQuad.body]).toEqual([200, 'real']);
 				const authEnQuad = await rawHttp(
 					server.port,
 					'POST',
@@ -267,7 +287,7 @@ for (const surface of ['built', 'vite']) {
 					],
 					'utf8'
 				);
-				expect(authEnQuad.status).toBe(400);
+				expect([authEnQuad.status, authEnQuad.body]).toEqual([200, 'real']);
 			}
 		});
 		it('trims ASCII space and tab but keeps lone U+00A0-padded names untrimmed through authenticate and upgrade', async () => {
@@ -342,7 +362,7 @@ for (const surface of ['built', 'vite']) {
 		if (surface === 'built') it('never reads a look-alike that opens the Cookie header as __Host-sid', async () => {
 			const kept = await keepsPadding(server.port);
 			for (const lookAlike of lookAlikes) {
-				const { pad, cookie } = lookAlike;
+				const { cookie } = lookAlike;
 				const bag = lookAlikeBag(lookAlike, kept);
 				const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=__Host-sid', ['Cookie: ' + cookie]);
 				const auth = await rawHttp(server.port, 'POST', '/__ws/auth', [
@@ -350,15 +370,42 @@ for (const surface of ['built', 'vite']) {
 					'X-Cookie-Case: read-all',
 					'Cookie: ' + cookie
 				]);
-				// Fetch headers take no character above U+00FF.
-				if (kept && pad > '\u00ff') expect([route.status, auth.status], cookie).toEqual([400, 400]);
-				else {
-					expect([route.status, route.body], cookie).toEqual([200, bag['__Host-sid'] ?? '']);
-					expect(JSON.parse(auth.body), cookie).toEqual(bag);
-				}
+				expect([route.status, route.body], cookie).toEqual([200, bag['__Host-sid'] ?? '']);
+				expect(JSON.parse(auth.body), cookie).toEqual(bag);
 				expect(await rawUpgradeChoice(server.port, cookie, '*'), cookie).toEqual(bag);
 			}
 		});
+		if (surface === 'built') it.each([
+			['a=1; name=\u0141ukasz; theme=dark', '\u0141ukasz'],
+			['name=a\u2013b; theme=dark', 'a\u2013b'],
+			['theme=dark; name=5 \u20ac left', '5 \u20ac left'],
+			['a=1; name=50% \u20ac; theme=dark', '50% \u20ac'],
+			['a=1; name=caf%C3%A9 \ud83d\ude42; theme=dark', 'caf\u00e9 \ud83d\ude42'],
+			['a=1; name=%E2%82\u20ac; theme=dark', '%E2%82\u20ac'],
+			['a=\u20ac; name=J\u00fcrgen; name=\u20ac', 'J\u00fcrgen'],
+			['a=1; __Host-sid=real; \u2000__Host-sid=evil; name=\u3000x', '\u3000x'],
+			['a=1; name=x\ufffdy; theme=dark', 'x\ufffdy']
+		])('serves Cookie: %s and reads the same text on every lane', async (cookie, expected) => {
+			const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=name', ['Cookie: ' + cookie]);
+			expect([route.status, route.body]).toEqual([200, expected]);
+			const auth = await rawHttp(server.port, 'POST', '/__ws/auth', [
+				'X-Requested-With: XMLHttpRequest', 'X-Cookie-Case: read', 'X-Cookie-Name: name', 'Cookie: ' + cookie
+			]);
+			expect([auth.status, auth.body]).toEqual([200, expected]);
+			expect(await rawUpgradeChoice(server.port, cookie, 'name')).toBe(expected);
+		});
+		if (surface === 'built') it('does not read a padded name as __Host-sid', async () => {
+			const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=__Host-sid', ['Cookie: other=1; \u2000__Host-sid=evil']);
+			expect([route.status, route.body]).toEqual([200, '']);
+		});
+		if (surface === 'built') it('serves a header with bytes that are not UTF-8, and still refuses a bad Host', async () => {
+			const cookie = 'Cookie: a=1; name=x\u00ffy; theme=dark';
+			const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=name', [cookie], 'latin1');
+			expect([route.status, route.body]).toEqual([200, 'x\ufffdy']);
+			const bad = await rawExchange(server.port, 'GET /cookie-choice HTTP/1.1\r\nHost: 127.0.0.1:99999\r\nConnection: close\r\n' + cookie + '\r\n\r\n');
+			expect(bad).toMatch(/^HTTP\/1\.1 400 /);
+		});
+		if (surface === 'built') it.each(lanes)('hands the request to %s with its headers and body', (_lane, path) => expectEcho(server.port, path));
 		it.each(invalid)('refuses %s before it reaches response headers', async mode => {
 			const answer = await request(server.port, mode);
 			expect(answer.status).toBe(500);
@@ -393,6 +440,8 @@ for (const surface of ['built', 'vite']) {
 		testServer = await createTestServer({ handler });
 	});
 	afterAll(async () => { await testServer?.close(); });
+
+	it('hands the request to the admin route with its headers and body', () => expectEcho(testServer.port, '/__realtime/echo'));
 
 	it('does not alias U+00A0 or U+2000 prefixed cookie names onto __Host-sid during upgrade', async () => {
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u00a0__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');

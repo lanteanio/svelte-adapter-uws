@@ -72,7 +72,7 @@ import { startPostureExport } from './utils/posture-export.js';
 import { noticeUngrantedSubscribe } from './utils/open-subscribe-notice.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
-import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
+import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
@@ -1817,7 +1817,7 @@ if (WS_ENABLED) {
 			let request;
 			let cookies;
 			try {
-				request = new Request(base_origin + url, {
+				request = createRequest(base_origin + url, {
 					method,
 					headers: authHeaders,
 					body,

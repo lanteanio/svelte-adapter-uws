@@ -17,8 +17,8 @@
 // Both are needed: a policy nothing calls is dead, and a call site with the
 // wrong policy is a new bug.
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { collectRequestHeaders, declareSingleValuedProxyHeaders } from '../src/runtime/utils/request-headers.js';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders } from '../src/runtime/utils/request-headers.js';
 import { createClientIpResolver, createTrustedProxyMatcher } from '../src/runtime/utils/trusted-proxies.js';
 
 // The declared names are process state (the runtime declares them once at boot),
@@ -534,5 +534,39 @@ describe('the collected chain is what the client-IP resolver counts hops in', ()
 		expect(resolve('10.0.0.1', listedHeaders, '10.0.0.1')).toBe('10.0.0.1');
 		const unguarded = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: null });
 		expect(unguarded('10.0.0.1', unlistedHeaders, '10.0.0.1')).toBe('10.0.0.1');
+	});
+});
+
+describe('createRequest', () => {
+	const url = 'http://localhost/';
+
+	it('never lets a padded cookie name become a __Host- name', () => {
+		for (const pad of ['\u1680', '\u2000', '\u2028', '\u202f', '\u3000', '\ufeff']) {
+			for (const name of [pad + '__Host-sid', '__Host-sid' + pad]) {
+				const cookie = createRequest(url, { headers: { cookie: `a=1; ${name}=evil` } }).headers.get('cookie');
+				// SvelteKit 2 trims names with String.trim(), SvelteKit 3 only space and tab.
+				expect(cookie.split(';').map((pair) => pair.split('=')[0].trim()), name).not.toContain('__Host-sid');
+			}
+		}
+	});
+
+	it('looks at no header value unless the constructor refused the request', () => {
+		const original = Request;
+		const seen = [];
+		vi.stubGlobal('Request', class extends original { constructor(input, init) { seen.push(init.headers); super(input, init); } });
+		try {
+			const headers = { cookie: 'a=J\u00fcrgen', 'x-city': 'K\u00f6ln' };
+			expect(createRequest(url, { headers }).headers.get('x-city')).toBe('K\u00f6ln');
+			expect(seen).toEqual([headers]);
+			expect(seen[0]).toBe(headers);
+			// A request refused for another reason is not tried twice.
+			seen.length = 0;
+			expect(() => createRequest(url, { method: 'TRACE', headers })).toThrow('TRACE');
+			expect(seen).toHaveLength(1);
+			// The collected headers stay as they are.
+			headers['x-city'] = '\u0141\u00f3d\u017a';
+			createRequest(url, { headers });
+			expect(headers['x-city']).toBe('\u0141\u00f3d\u017a');
+		} finally { vi.unstubAllGlobals(); }
 	});
 });

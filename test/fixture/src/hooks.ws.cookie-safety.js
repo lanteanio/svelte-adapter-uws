@@ -1,7 +1,15 @@
-export function authenticate({ headers, cookies }) {
+/** What a Request built by the adapter holds: a cookie header, another header and the body. */
+export async function echo(request) {
+	return Response.json({ cookie: request.headers.get('cookie'), city: request.headers.get('x-city'), body: await request.text() });
+}
+
+export const admin = echo;
+
+export function authenticate({ request, headers, cookies }) {
 	const mode = headers['x-cookie-case'] || 'valid';
 	if (mode === 'read') return new Response(cookies.get(headers['x-cookie-name'] || 'sample_choice'));
 	if (mode === 'read-all') return new Response(JSON.stringify(cookies.getAll()), { headers: { 'content-type': 'application/json' } });
+	if (mode === 'echo') return echo(request);
 	const surrogate = mode.endsWith('low') ? '\udc00' : '\ud800';
 	let name = 'safe', value = 'ok';
 	const options = { path: '/' };

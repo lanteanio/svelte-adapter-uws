@@ -3,7 +3,7 @@ import { origin, get_origin, resolveTransportAddress, isTrustedProxyPeer, bodyLi
 import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
-import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
+import { collectRequestHeaders, createRequest, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
@@ -316,7 +316,7 @@ export function handleAdminRequest(res, req) {
 	controller = openRequestSignal();
 	let request;
 	try {
-		request = new Request(parsed, {
+		request = createRequest(parsed, {
 			method: METHOD,
 			headers,
 			body,
