@@ -815,6 +815,112 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	describe('runs of plain array values', () => {
+		// Yjs copies all of a run whenever it splits one or merges a value into it.
+		const limit = 2 ** 25;
+		/** A run of values in one item. @param {number} length */
+		const runOf = (length) => {
+			const doc = new Y.Doc();
+			doc.clientID = 5;
+			doc.getArray('a').insert(0, Array.from({ length }, (_, i) => i % 100));
+			return doc;
+		};
+		/** @param {Uint8Array} base @param {number} clientID @param {(a: Y.Array<any>) => void} fn */
+		const editOf = (base, clientID, fn) => {
+			const doc = new Y.Doc();
+			doc.clientID = clientID;
+			Y.applyUpdate(doc, base);
+			return captureUpdate(doc, () => fn(doc.getArray('a')));
+		};
+		/** Values pushed one by one, each in an update of its own. @param {number} count */
+		const pushes = (count) => {
+			const doc = new Y.Doc();
+			doc.clientID = 6;
+			const updates = [];
+			doc.on('update', (u) => updates.push(u));
+			for (let i = 0; i < count; i++) doc.getArray('a').push([i % 100]);
+			return updates;
+		};
+		const run = Y.encodeStateAsUpdate(runOf(12000));
+		const deletes = editOf(run, 7, (a) => { for (let i = 11997; i >= 0; i -= 4) a.delete(i); });
+		const inserts = editOf(run, 7, (a) => { for (let i = 11997; i >= 0; i -= 4) a.insert(i, [new Y.Map()]); });
+
+		it.each([
+			['deletes that split a run everywhere', [run], deletes],
+			['inserts that split a run everywhere', [run], inserts],
+			['a run together with such deletes', [], Y.mergeUpdates([run, deletes])],
+			['a run whose deletes came first', [deletes], run],
+			['thousands of single values that make up a run', [], Y.mergeUpdates(pushes(9000))]
+		])('refuses %s from a client only', async (_, before, update) => {
+			const auth = createCrdtAuthority();
+			try {
+				for (const topic of ['client', 'cluster']) {
+					await auth.acquire(topic);
+					for (const u of before) expect(auth.admitUpdate(topic, u)).toMatchObject({ applied: true });
+				}
+				const state = auth.diff('client');
+				const refused = auth.admitUpdate('client', update);
+				expect(refused).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit });
+				expect(refused.actual).toBeGreaterThan(limit);
+				expect(auth.diff('client')).toEqual(state);
+				expect(auth.admitUpdate('cluster', update, { source: 'cluster' })).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('takes the same edits of a shorter run, and any number of inserts at one place in a long one', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('short');
+			await auth.acquire('long');
+			await auth.acquire('pushed');
+			try {
+				const short = Y.encodeStateAsUpdate(runOf(5000));
+				expect(auth.admitUpdate('short', short)).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('short', editOf(short, 7, (a) => { for (let i = 4998; i >= 0; i -= 2) a.delete(i); }))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('long', run)).toMatchObject({ applied: true });
+				const atOnePlace = editOf(run, 7, (a) => { for (let i = 0; i < 4000; i++) a.insert(6000 + i, [new Y.Map()]); });
+				expect(auth.admitUpdate('long', atOnePlace)).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('pushed', Y.mergeUpdates(pushes(8000)))).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('drops waiting values that would cost too much, not the update that releases them or what others typed', async () => {
+			const [first, ...rest] = pushes(20000);
+			// Somebody else added a text behind the first value and wrote in it.
+			const added = editOf(first, 4, (a) => { a.push([new Y.Text('typed by another editor')]); });
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			const viewer = new Y.Doc();
+			try {
+				for (let i = 0; i < rest.length; i += 4000) {
+					const parked = auth.admitUpdate('doc', Y.mergeUpdates(rest.slice(i, i + 4000)));
+					expect(parked).toMatchObject({ applied: true });
+					Y.applyUpdate(viewer, parked.bytes);
+				}
+				const waiting = auth.admitUpdate('doc', added);
+				expect(waiting).toMatchObject({ applied: true });
+				Y.applyUpdate(viewer, waiting.bytes);
+				const released = auth.admitUpdate('doc', first);
+				expect(released).toMatchObject({ applied: true });
+				Y.applyUpdate(viewer, released.bytes);
+				const loaded = new Y.Doc();
+				Y.applyUpdate(loaded, auth.diff('doc'));
+				const all = loaded.getArray('a').toArray();
+				const kept = all.filter((value) => typeof value === 'number');
+				expect(all.filter((value) => typeof value !== 'number').map(String)).toEqual(['typed by another editor']);
+				expect(kept.length).toBeGreaterThan(8000);
+				expect(kept.length).toBeLessThan(8400);
+				expect(kept).toEqual(Array.from(kept, (_, i) => i % 100));
+				expect(viewer.getArray('a').toJSON()).toEqual(loaded.getArray('a').toJSON());
+			} finally {
+				auth.destroy();
+			}
+		});
+	});
+
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');

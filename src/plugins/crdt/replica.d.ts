@@ -341,7 +341,9 @@ export interface CrdtAuthority {
 	/**
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
-	 * document budget refusals (`DOCUMENT_TOO_LARGE`), payloads that are
+	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates that
+	 * split long runs of array values at too many places or are past
+	 * `maxUpdateStructs` (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.

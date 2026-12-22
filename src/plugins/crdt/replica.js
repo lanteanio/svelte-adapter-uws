@@ -76,6 +76,14 @@ const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
+/**
+ * How many array values Yjs may copy for one client update. It copies all of a
+ * run whenever it splits one or merges values into it, which takes gigabytes
+ * for thousands of them. Runs of fewer than 5,793 values never get there.
+ */
+const MAX_VALUE_COPIES = 2 ** 25;
+/** Delete ranges in one update that are not worth counting copies for. */
+const MAX_UNCOUNTED_DELETES = 16;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -892,6 +900,7 @@ function resolveDocItemParent(item) {
  *   isDeletedContent: boolean,
  *   minBytes: number,
  *   mergeableContent: boolean,
+ *   isValues?: boolean,
  * }} NormalizedStruct
  */
 
@@ -934,6 +943,11 @@ function itemMinContentBytes(item) {
 	return 0;
 }
 
+/** Whether an item holds plain array values. @param {Y.Item} item */
+function isValues(item) {
+	return item.content instanceof Y.ContentAny || item.content instanceof Y.ContentJSON;
+}
+
 /**
  * Look up an already-integrated Y.Item at `(id.client, id.clock)` in `doc.store`.
  * @param {Y.Doc} doc
@@ -958,7 +972,8 @@ function getDocItem(doc, id) {
  * A struct the dry run has integrated, or the document's own at some clock
  * (`docItem`). `isItem` is false for what Yjs holds as a GC struct. `struct` is
  * what the entry was read from, `left` and `right` the units it was placed
- * between; document items have neither.
+ * between; document items have neither. `values` counts the array values of the
+ * run up to here.
  * @typedef {{
  *   client: number,
  *   clock: number,
@@ -972,7 +987,8 @@ function getDocItem(doc, id) {
  *   docItem: Y.Item | null,
  *   struct: NormalizedStruct | null,
  *   left: AnchorId | null,
- *   right: AnchorId | null
+ *   right: AnchorId | null,
+ *   values: number
  * }} StructEntry
  */
 
@@ -1412,6 +1428,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 				s.content instanceof Y.ContentAny ||
 				s.content instanceof Y.ContentJSON
 			) && s.parentSub === null,
+			isValues: isValues(s)
 		});
 	}
 	return byClient;
@@ -1574,6 +1591,11 @@ const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	numDeleteRanges: 0,
 	minGrowthBytes: 0
 });
+
+/** @param {number} copies */
+function tooManyCopies(copies) {
+	return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: MAX_VALUE_COPIES, actual: copies };
+}
 
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	valid: true,
@@ -1885,6 +1907,27 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDe
 }
 
 /**
+ * How many array values Yjs copies to delete these ranges: all of a run for
+ * each range that starts or ends inside it.
+ * @param {Map<number, Array<{ clock: number, len: number }>>} dsClients
+ * @param {Y.Doc} doc
+ * @param {((client: number, clock: number) => StructEntry | null) | null} frameEntry
+ */
+function copiesForDeletes(dsClients, doc, frameEntry) {
+	let copies = 0;
+	for (const [client, ranges] of dsClients) {
+		const known = Y.getState(doc.store, client);
+		for (const { clock, len } of ranges) {
+			const item = clock < known ? getDocItem(doc, { client, clock }) : null;
+			const entry = clock < known || frameEntry === null ? null : frameEntry(client, clock);
+			if (item !== null && isValues(item) && (clock > item.id.clock || len < item.length)) copies += item.length;
+			else if (entry !== null && (clock > entry.clock || clock + len < entry.end)) copies += entry.values;
+		}
+	}
+	return copies;
+}
+
+/**
  * Analyze a frame that carries only deletes, the shape of an honest delete,
  * without decoding it through Yjs or dry-running structs. Only while the
  * replica holds no pending structs or deletes, and only for a delete set the
@@ -1892,8 +1935,9 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDe
  * general analysis runs. The answer is the one the general analysis gives.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
+ * @param {boolean} limited whether the values it copies are limited
  */
-function analyzeDeleteOnly(u8, doc) {
+function analyzeDeleteOnly(u8, doc, limited) {
 	if (u8[0] !== 0 || doc.store.pendingStructs || doc.store.pendingDs) return null;
 	const state = { pos: 1 };
 	const numDsClients = readStrictVarUint(u8, state);
@@ -1920,6 +1964,10 @@ function analyzeDeleteOnly(u8, doc) {
 		numDeleteRanges += numDels;
 	}
 	if (state.pos !== u8.length) return null;
+	if (limited && numDeleteRanges > MAX_UNCOUNTED_DELETES) {
+		const copies = copiesForDeletes(dsClients, doc, null);
+		if (copies > MAX_VALUE_COPIES) return tooManyCopies(copies);
+	}
 	const dels = classifyDeleteRanges(dsClients, doc, (client) => Y.getState(doc.store, client), null, false);
 	// A single map delete can only gain the contiguous tombstone on its
 	// left. Write that one wider range directly, without merging two frames.
@@ -2011,7 +2059,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const checkSamePos = Number.isFinite(maxSamePos);
 	const textMinGrowth = isAnchoredTextInsert(u8, doc);
 	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
-	const deleteOnly = analyzeDeleteOnly(u8, doc);
+	const deleteOnly = analyzeDeleteOnly(u8, doc, !accepted && !repaired);
 	if (deleteOnly !== null) return deleteOnly;
 	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
@@ -2102,6 +2150,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	let shared = null;
 	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
 	let splitOff = null;
+	/** How many array values Yjs copies for the structs so far. */
+	let copies = 0;
+	/** Where the structs so far split a run of values. @type {Set<string> | null} */
+	let splits = null;
 	let hasComplexDelete = hasContentDoc;
 	let implicitOverwriteCount = 0;
 	let minGrowthBytes = 0;
@@ -2145,7 +2197,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 					docItem: st,
 					struct: null,
 					left: null,
-					right: null
+					right: null,
+					values: isValues(st) ? st.length : 0
 				};
 			}
 			return {
@@ -2161,7 +2214,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				docItem: null,
 				struct: null,
 				left: null,
-				right: null
+				right: null,
+				values: 0
 			};
 		}
 		return frameEntry(client, clock);
@@ -2329,8 +2383,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	/** @type {Map<number, Array<{ clock: number, len: number }>> | null | undefined} */
 	let pendingDsClients = undefined;
-	/** @param {number} client @param {number} start @param {number} end */
-	function isClockRangeDeleted(client, start, end) {
+	function pendingDeletes() {
 		if (pendingDsClients === undefined) {
 			if (doc.store.pendingDs) {
 				try {
@@ -2342,12 +2395,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				pendingDsClients = null;
 			}
 		}
-		return isRangeCoveredByDeletes(
-			decoded.ds.clients.get(client),
-			pendingDsClients ? pendingDsClients.get(client) : undefined,
-			start,
-			end
-		);
+		return pendingDsClients;
+	}
+	/** @param {number} client @param {number} start @param {number} end */
+	function isClockRangeDeleted(client, start, end) {
+		return isRangeCoveredByDeletes(decoded.ds.clients.get(client), pendingDeletes()?.get(client), start, end);
 	}
 
 	/**
@@ -2394,11 +2446,20 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		return all;
 	}
 
+	/** Charge the split of a run of values at a clock, once. @param {StructEntry} entry @param {number} clock */
+	function chargeSplit(entry, clock) {
+		if (entry.values === 0 || clock <= entry.clock || clock >= entry.end) return;
+		const at = entry.client + ':' + clock;
+		if (splits?.has(at)) return;
+		(splits ??= new Set()).add(at);
+		copies += entry.values;
+	}
+
 	/** @param {number} client @param {number} clock @param {number} end @returns {StructEntry} */
 	function gcEntry(client, clock, end) {
 		return {
 			client, clock, end, isItem: false, isContentType: false, isDeletedContent: false,
-			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null
+			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null, values: 0
 		};
 	}
 
@@ -2436,6 +2497,19 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			return gcEntry(client, clock, end);
 		}
 		if (res.ok) usable = true;
+		let values = 0;
+		if (parentInfo.parentSub === null) {
+			const before = copies;
+			if (offset === 0 && left !== null) chargeSplit(left, st.origin.clock + 1);
+			if (right !== null) chargeSplit(right, st.rightOrigin.clock);
+			if (st.isValues) {
+				values = end - clock + (left !== null && left.docItem === null && left.client === client && left.end === clock ? left.values : 0);
+				copies += values;
+			}
+			// A parked item that costs too much is dropped: the update that
+			// released it can be somebody else's.
+			if (copies > before && copies > MAX_VALUE_COPIES && ownPlaced !== Infinity && !accepted && !repaired) return null;
+		}
 		// A map shows the last value of an item that has several for one key.
 		// Y.UndoManager restores such items, and Yjs breaks on one that another
 		// item splits, so the other values go out as deleted.
@@ -2455,7 +2529,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			docItem: null,
 			struct: st,
 			left: null,
-			right: null
+			right: null,
+			values
 		};
 		let origin = st.origin;
 		let changed = lastOnly;
@@ -2682,6 +2757,12 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				}
 			}
 		}
+	}
+	if (!accepted && !repaired) {
+		if (numDeleteRanges > MAX_UNCOUNTED_DELETES) copies += copiesForDeletes(decoded.ds.clients, doc, frameEntry);
+		if (touchesPending) copies += copiesForDeletes(pendingDeletes() ?? new Map(), doc, frameEntry);
+		if (copies > MAX_VALUE_COPIES) return tooManyCopies(copies);
+		copies = 0;
 	}
 	const pending = doc.store.pendingStructs;
 	let overlapsPending = false;
