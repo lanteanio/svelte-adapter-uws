@@ -149,11 +149,11 @@ describe('sync lifecycle', () => {
 		expect(ch.self).toBe('me');
 		expect(ch.topic).toBe(wire(t));
 		expect(ch.predicted).toEqual({ x: 0, y: 0 });
-		// now() applies the sync round trip's seed even with no render loop
+		// now() reads the sync round trip's seed even with no render loop
 		// (a headless channel still stamps with the synced clock).
 		const est = ch.now();
 		expect(Math.abs(est - Date.now())).toBeLessThan(1000);
-		expect(ch.clockOffset).not.toBe(null);
+		expect(ch.stats().clockSynced).toBe(true);
 		ch.destroy();
 	});
 
@@ -168,8 +168,6 @@ describe('sync lifecycle', () => {
 		//
 		// `self` is assigned BEFORE that line and the clock is seeded AFTER it,
 		// so the pair distinguishes "the handler ran" from "the handler started".
-		// (`now()` is what applies a seeded sample, exactly as the plain
-		// sync-on-open test above does it.)
 		const t = makeTransport({ cells: 1 });
 		const ch = makeChannel(t);
 		await flush();
@@ -178,7 +176,7 @@ describe('sync lifecycle', () => {
 		expect(ch.self).toBe('me');
 		const est = ch.now();
 		expect(Math.abs(est - Date.now()), 'sync aborted before seeding the clock').toBeLessThan(1000);
-		expect(ch.clockOffset).not.toBe(null);
+		expect(ch.stats().clockSynced).toBe(true);
 		expect(ch.topic).toBe(wire(t));
 		ch.destroy();
 	});
@@ -1029,6 +1027,29 @@ describe('binary stamp ingestion', () => {
 		const est = ch.now();
 		expect(est).toBeGreaterThan(Date.now() + 50000);
 		ch.destroy();
+	});
+});
+
+describe('now()', () => {
+	it.each([
+		['holds while the estimate falls a little', 60, 50_060],
+		['follows a server clock that was set back', 5000, 50_000]
+	])('%s', async (_name, ahead, expected) => {
+		setRuntimeEnv({ clock: { monotonic: () => 100 } });
+		onTestFinished(() => resetRuntimeEnv());
+		const reply = { t: undefined };
+		const t = makeTransport(reply);
+		const ch = makeChannel(t);
+		onTestFinished(() => ch.destroy());
+		await flush();
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 6, y: 5 } }, t: 50_000 + ahead });
+		expect(ch.now()).toBe(50_000 + ahead);
+		// The round trip proves the earlier stamp was ahead of the server's clock.
+		reply.t = 50_000;
+		ch.resync();
+		await flush();
+		expect(t.syncs).toBe(2);
+		expect(ch.now()).toBe(expected);
 	});
 });
 

@@ -420,7 +420,10 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			expect(frames[0].offset).toBe(40_100);
 		});
 
-		it('keeps pull-mode first sample bit-for-bit identical with vs without pre-sample stats() reads', async () => {
+		it.each([
+			['stats()', (ch) => expect(ch.stats(mono).clockSynced).toBe(true)],
+			['now()', (ch) => expect(ch.now()).toBe(50_000)]
+		])('keeps pull-mode first sample bit-for-bit identical with vs without pre-sample %s reads', async (_name, read) => {
 			const pendingSyncs = [];
 			setupEchoServer((socket, msg) => {
 				pendingSyncs.push({ socket, msg });
@@ -469,8 +472,8 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			}
 			await waitFor(() => plain.self === 'me' && inspected.self === 'me');
 
-			// Passive telemetry read before first pull-mode sample() must not lock the old offset.
-			expect(inspected.stats(mono).clockSynced).toBe(true);
+			// A read before the first pull-mode sample() must not lock the old offset.
+			read(inspected);
 			expect(inspected.clockOffset).toBe(null);
 
 			mono = 10_010;

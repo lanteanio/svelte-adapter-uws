@@ -341,7 +341,9 @@ export interface SmoothChannel<State = any, Command = any> {
 	/** Re-request the authoritative catalog (also runs on every 'open'). */
 	resync(): void;
 	/** The estimated server wall-clock time - the stamp source for commands
-	 * and compensated actions. */
+	 * and compensated actions. Reading it does not change the painted motion.
+	 * Once synced it does not run backwards, unless the server's clock was
+	 * moved back by more than a second. */
 	now(): number;
 	/** The caller's own entity key, once the sync reply announced it. */
 	readonly self: string | null;
@@ -357,8 +359,8 @@ export interface SmoothChannel<State = any, Command = any> {
 	readonly stalled: boolean;
 	/** The applied interpolation delay (ms) - diagnostics. */
 	readonly delay: number;
-	/** The applied clock offset (ms), or null until a painted frame or `now()`
-	 * applies one - diagnostics. */
+	/** The applied clock offset (ms), or null until a painted frame applies
+	 * one - diagnostics. */
 	readonly clockOffset: number | null;
 	/** The resolved wire topic, or null before the first sync reply. */
 	readonly topic: string | null;

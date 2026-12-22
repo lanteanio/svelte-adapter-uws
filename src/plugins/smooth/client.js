@@ -468,6 +468,7 @@ export function createSmoothChannel(options) {
 		snapSpeedPerSec: options.snapSpeedPerSec === undefined ? 'auto' : options.snapSpeedPerSec
 	});
 	const peekServerNow = (mono = monotonicNow()) => smoother.clock.estServerNow(mono, true);
+	let lastNow = -Infinity; // the last estimate the public now() returned
 
 	/** Latest merged remote states (positions interpolate, other fields are
 	 * latest-value). The local entity never lives here. */
@@ -1294,14 +1295,18 @@ export function createSmoothChannel(options) {
 		/**
 		 * The estimated server wall-clock time, for stamping commands and
 		 * compensated actions with the same clock the smoothing runs on.
-		 * Falls back to the local wall clock before the first sample. Safe
-		 * alongside the render loop: every estimator reading here and in the
-		 * loop is a fresh monotonic sample, so the slew limiter only ever
-		 * advances.
+		 * Falls back to the local wall clock before the first sample. Only
+		 * reads the clock, so the painted motion is the same with or without
+		 * calls to it. An estimate that falls a little is held at the last
+		 * returned value; past a second the server's clock itself was moved,
+		 * and holding would freeze the stamps.
 		 * @returns {number}
 		 */
 		now() {
-			return smoother.clock.estServerNow(monotonicNow()) ?? now();
+			const est = peekServerNow();
+			if (est === null) return now();
+			if (est >= lastNow || lastNow - est > 1000) lastNow = est;
+			return lastNow;
 		},
 
 		/** The caller's own entity key, once the sync reply announced it. */

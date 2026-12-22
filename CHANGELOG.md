@@ -508,11 +508,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   during setup keep their close code and can no longer send.
 - Opening a WebSocket or handling an HTTP request no longer adds a read-only
   trace property to the shared platform. Each socket keeps its own trace context.
-- Reading a Smooth channel through `sample()`, `stats()`, `shoot()`, or
+- Reading a Smooth channel through `sample()`, `stats()`, `shoot()`, `now()`, or
   short-timestamp cell decoding before the first paint no longer initializes
   or advances the server-clock estimator, so passive observers leave first
   paint and subsequent interpolation identical to an unobserved channel.
-  `clockOffset` stays `null` until a painted frame or `now()` applies one.
+  `clockOffset` stays `null` until a painted frame applies one, and `now()`
+  does not run backwards when the estimate falls a little.
 - An explicit Smooth `resync()` interrupted by page hide/show or requested
   while a soft refocus sync is in flight now stays on the fresh rebuild path
   and drops removed entities once the fresh catalog arrives, instead of
