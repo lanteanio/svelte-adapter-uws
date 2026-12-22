@@ -3136,7 +3136,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
-		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
+		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null, audience = null) {\n' +
 			'\t\t\tif (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));';
 		expect(GATE_SOURCE).toContain(entryLine);
 		expect(GATE_SOURCE).toContain(sendHead);
@@ -3151,8 +3151,8 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// Every other way out of the tracker, each refused by the rule named.
 		const holdHead = '\tfunction hold(backlog, entry) {\n';
-		const admitHead = '\tfunction admit(ws, kind, payload, binary, compress, topic, cache, receipt) {\n';
-		const decideLine = '\t\t\t\tconst verdict = decideFrame(ws, payload, binary, topic, cache);\n';
+		const admitHead = '\tfunction admit(ws, kind, payload, binary, compress, topic, cache, receipt, audience = null) {\n';
+		const decideLine = '\t\t\t\tconst verdict = decideFrame(ws, payload, binary, topic, cache, audience);\n';
 		for (const [anchor, line, message] of [
 			[sendHead, 'stash(arguments[1]);', 'reads arguments'],
 			[entryLine, "stash(entry['payload']);", 'uncounted consumer'],
@@ -3226,7 +3226,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// A parameter default binds neither a holder nor a socket to anything else.
 		for (const [from, to, message] of [
-			['topic = null, cache = null, receipt = null) {', 'topic = null, cache = globalThis, receipt = null) {', 'outside a declared holder'],
+			['topic = null, cache = null, receipt = null, audience', 'topic = null, cache = globalThis, receipt = null, audience', 'outside a declared holder'],
 			['control(ws, payload, compress = false, receipt = null, binary = false) {', 'control(ws = { send: onDrop }, payload, compress = false, receipt = null, binary = false) {',
 				'ws parameter outside its checked functions']
 		]) {

@@ -767,6 +767,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
   `RangeError`. Its frames reached the client decoder as another version, 128
   as 0. [Pick a free number](./docs/plugins.md#binary-wire-mode-1) for both sides.
+- A grouped delivery no longer includes an event of a topic the recipient left
+  while `authorizeDelivery` was deciding.
 - A connection that falls back to JSON for a codec now also gets JSON on the
   `shared` topics it was already reading in binary.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`

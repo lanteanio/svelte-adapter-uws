@@ -1118,7 +1118,7 @@ export async function createTestServer(input = {}) {
 	 * @param {string | Uint8Array} payload
 	 * @param {boolean} [countStats] - false for topic broadcasts
 	 */
-	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null, binary = false) {
+	function sendOutboundT(ws, payload, countStats = true, kind = OUTBOUND_APPLICATION, cache = null, receipt = null, binary = false, audience = null) {
 		if (chaos.shouldDropOutbound()) {
 			if (!receipt) return 0;
 			receipt.onDrop?.();
@@ -1129,7 +1129,7 @@ export async function createTestServer(input = {}) {
 			if (receipt?.immediate) return 2;
 			setTimer(() => {
 				let result;
-				try { result = gateSendT(ws, payload, kind, cache, receipt, binary); }
+				try { result = gateSendT(ws, payload, kind, cache, receipt, binary, audience); }
 				catch { closedWsAbortsT++; return; }
 				if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
 				else if (countStats && result !== 2) bumpOutT(ws, payload);
@@ -1137,7 +1137,7 @@ export async function createTestServer(input = {}) {
 			return 1;
 		}
 		let result;
-		try { result = gateSendT(ws, payload, kind, cache, receipt, binary); }
+		try { result = gateSendT(ws, payload, kind, cache, receipt, binary, audience); }
 		catch { closedWsAbortsT++; return 2; }
 		if (countStats && result !== 2) bumpOutT(ws, payload);
 		return result;
@@ -1146,10 +1146,10 @@ export async function createTestServer(input = {}) {
 	// The delivery boundary's three text lanes: an application frame the
 	// policy checks, a control frame it only orders, and a latest-value frame
 	// it refuses while it holds earlier frames.
-	function gateSendT(ws, payload, kind, cache, receipt = null, binary = false) {
+	function gateSendT(ws, payload, kind, cache, receipt, binary, audience) {
 		if (kind === OUTBOUND_CONTROL) return deliveryAuthorization.control(ws, payload, false, receipt, binary);
 		if (kind === OUTBOUND_REPLACEABLE) return deliveryAuthorization.sendReplaceable(ws, payload);
-		return deliveryAuthorization.send(ws, payload, false, false, null, cache);
+		return deliveryAuthorization.send(ws, payload, false, false, null, cache, null, audience);
 	}
 
 	/**
@@ -2085,8 +2085,8 @@ export async function createTestServer(input = {}) {
 		},
 		candidates() { return wsConnections; },
 		publish(topic, frame) { return publishJsonFanoutT(topic, frame); },
-		send(ws, _userData, frame, _compress, cache) {
-			return sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+		send(ws, _userData, frame, _compress, cache, _countDirect, audience) {
+			return sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache, null, false, audience);
 		},
 		subscribers(topic) { return app.numSubscribers(topic); },
 		individual() { return chaos.scenario !== null; }

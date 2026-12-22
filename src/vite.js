@@ -1033,8 +1033,8 @@ export default function uws(options = {}) {
 	/** @type {Map<string, number>} */
 	const gameTopicSeqs = new Map();
 
-	function sendAuthorizedV(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
-		try { return deliveryAuthorization.send(ws, payload, binary, compress, topic, cache, receipt); }
+	function sendAuthorizedV(ws, payload, binary = false, compress = false, topic = null, cache = null, audience = null) {
+		try { return deliveryAuthorization.send(ws, payload, binary, compress, topic, cache, null, audience); }
 		catch { closedWsAbortsV++; return 2; }
 	}
 
@@ -1317,8 +1317,8 @@ export default function uws(options = {}) {
 		*candidates() {
 			for (const [ws, wrapped] of wsWrappers) if (ws.readyState === 1) yield wrapped;
 		},
-		send(ws, _userData, frame, _compress, cache) {
-			return sendAuthorizedV(ws, frame, false, false, null, cache);
+		send(ws, _userData, frame, _compress, cache, _countDirect, audience) {
+			return sendAuthorizedV(ws, frame, false, false, null, cache, audience);
 		}
 	});
 	const deliverReceivedBatch = batchDelivery.receive;

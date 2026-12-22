@@ -70,6 +70,21 @@ function closedSocketError() {
 // A decision abandoned because its connection closed: nothing to report.
 const CLOSED = Object.freeze(refusal('closed'));
 
+// The recipient left a topic of the frame before it was decided.
+const LEFT = Object.freeze(refusal('left'));
+
+// A fan-out names its audience: the topic of a single event, or the events of a
+// grouped frame. Whether the recipient is still on every topic of the frame.
+function holds(ws, audience) {
+	if (audience === null) return true;
+	if (typeof audience === 'string') return ws.isSubscribed(audience);
+	let last = null;
+	for (const { topic } of audience) {
+		if (topic !== last && !ws.isSubscribed(last = topic)) return false;
+	}
+	return true;
+}
+
 function isThenable(value) {
 	return value !== null && (typeof value === 'object' || typeof value === 'function') &&
 		typeof value.then === 'function';
@@ -287,11 +302,13 @@ export function createDeliveryAuthorization(surface = {}) {
 	}
 
 	// true, a refusal, or a promise of one. Messages are checked in order and
-	// the first refusal ends the walk.
-	function decide(ws, messages, from) {
+	// the first refusal ends the walk. An event of a topic the recipient left is
+	// not asked about.
+	function decide(ws, messages, from, audience) {
 		for (let i = from; i < messages.length; i++) {
 			// A synchronous policy can close its socket on an earlier event.
 			if (i && (released.has(ws) || isClosePending(ws))) return CLOSED;
+			if (Array.isArray(audience) && !ws.isSubscribed(audience[i].topic)) return LEFT;
 			let verdict;
 			inPolicy++;
 			const priorSocket = policySocket;
@@ -300,7 +317,7 @@ export function createDeliveryAuthorization(surface = {}) {
 				verdict = authorize(ws, messages[i]);
 				if (verdict === true) continue;
 				if (verdict === false) return refusal('denied');
-				if (isThenable(verdict)) return settle(ws, messages, i + 1, verdict);
+				if (isThenable(verdict)) return settle(ws, messages, i + 1, verdict, audience);
 			} catch (error) {
 				return refusal('error', error);
 			} finally {
@@ -312,7 +329,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		return true;
 	}
 
-	async function settle(ws, messages, from, pending) {
+	async function settle(ws, messages, from, pending, audience) {
 		let verdict;
 		try { verdict = await pending; }
 		catch (error) { return refusal('error', error); }
@@ -320,7 +337,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		if (verdict !== true) return refusal('invalid-result');
 		// A socket that closed meanwhile is not asked about again.
 		if (from < messages.length && !alive(ws)) return CLOSED;
-		return decide(ws, messages, from);
+		return decide(ws, messages, from, audience);
 	}
 
 	// One parse per frame: a caller sending the same payload to many sockets
@@ -334,14 +351,14 @@ export function createDeliveryAuthorization(surface = {}) {
 		return messages;
 	}
 
-	function decideFrame(ws, payload, binary, topic, cache) {
+	function decideFrame(ws, payload, binary, topic, cache, audience) {
 		let messages;
 		try {
 			messages = messagesOf(payload, binary, topic, cache);
 		} catch (error) {
 			return refusal('unattributed', error);
 		}
-		return decide(ws, messages, 0);
+		return decide(ws, messages, 0, audience);
 	}
 
 	// `bytes` is what the bound counts, `held` the payload bytes the socket
@@ -382,7 +399,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	// the connection was already closed when the decision landed - by the
 	// policy, the application or the client - its closeCode is null.
 	function report(ws, outcome, closeCode) {
-		if (outcome === CLOSED) return;
+		if (outcome === CLOSED || outcome === LEFT) return;
 		try {
 			if (outcome.reason === 'denied') reportDenied(ws, closeCode);
 			else reportFailed(ws, outcome.reason, outcome.error, closeCode);
@@ -427,7 +444,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		});
 	}
 
-	function entryOf(kind, payload, binary, compress, topic, cache, receipt) {
+	function entryOf(kind, payload, binary, compress, topic, cache, receipt, audience) {
 		// An application text frame retains its parse, so it is charged twice;
 		// a control or binary frame once. Every held frame adds its entry.
 		const parsed = !binary && kind === APPLICATION;
@@ -437,7 +454,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		const fallbackBytes = binary && receipt?.gameEnvelope !== undefined ? 2 * Buffer.byteLength(receipt.gameEnvelope) : 0;
 		const bytes = (parsed ? 2 : 1) * size + ENTRY_OVERHEAD_BYTES + fallbackBytes;
 		const kept = parsed ? cache ?? { payload: undefined, messages: null } : null;
-		return { kind, payload, binary, compress, topic, size, bytes, verdict: undefined, cache: kept, receipt };
+		return { kind, payload, binary, compress, topic, size, bytes, verdict: undefined, cache: kept, receipt, audience };
 	}
 
 	function hold(backlog, entry) {
@@ -445,6 +462,32 @@ export function createDeliveryAuthorization(surface = {}) {
 		backlog.bytes += entry.bytes;
 		backlog.held += entry.size;
 		if (entry.receipt !== null) entry.receipt.held = true;
+	}
+
+	function shift(backlog, entry) {
+		backlog.queue[backlog.head++] = undefined;
+		backlog.bytes -= entry.bytes;
+		backlog.held -= entry.size;
+		if (backlog.head > COMPACT_AFTER) {
+			backlog.queue.splice(0, backlog.head);
+			backlog.head = 0;
+		}
+	}
+
+	// The recipient left a topic of the frame at the head of the queue. A single
+	// event is dropped. A grouped frame makes way for its events, each decided
+	// on its own and with its own compression.
+	function takeApart(backlog, entry) {
+		shift(backlog, entry);
+		if (typeof entry.audience === 'string') {
+			dropPendingReceipt(entry.receipt);
+			return;
+		}
+		const later = backlog.queue.splice(backlog.head);
+		for (const { env, compress, topic } of entry.audience) {
+			hold(backlog, entryOf(APPLICATION, env, false, compress, null, null, null, topic));
+		}
+		for (const waiting of later) backlog.queue.push(waiting);
 	}
 
 	// A receipt is the caller's record of one frame: `held` while the gate keeps
@@ -496,8 +539,8 @@ export function createDeliveryAuthorization(surface = {}) {
 				clearTimer(backlog.timer);
 				backlog.timer = null;
 				backlog.waiting = false;
-				if (verdict !== true) { fail(ws, backlog, verdict); return; }
-				entry.verdict = true;
+				if (verdict !== true && verdict !== LEFT) { fail(ws, backlog, verdict); return; }
+				entry.verdict = verdict;
 				pump(ws, backlog);
 			} finally {
 				leave();
@@ -556,7 +599,11 @@ export function createDeliveryAuthorization(surface = {}) {
 			if (entry.kind === APPLICATION) {
 				let verdict = entry.verdict;
 				entry.verdict = undefined;
-				if (verdict === undefined) verdict = decideFrame(ws, entry.payload, entry.binary, entry.topic, entry.cache);
+				if (verdict === undefined) {
+					verdict = typeof entry.audience === 'string' && !holds(ws, entry.audience)
+						? LEFT
+						: decideFrame(ws, entry.payload, entry.binary, entry.topic, entry.cache, entry.audience);
+				}
 				if (backlog.closed || isClosePending(ws)) {
 					// The policy closed (or deferred-closed) the connection itself while deciding.
 					if (!backlog.closed) {
@@ -568,6 +615,10 @@ export function createDeliveryAuthorization(surface = {}) {
 					else if (verdict !== true) fail(ws, backlog, verdict);
 					return false;
 				}
+				if (verdict === LEFT || (verdict === true && !holds(ws, entry.audience))) {
+					takeApart(backlog, entry);
+					continue;
+				}
 				if (verdict !== true) {
 					if (isThenable(verdict)) wait(ws, backlog, entry, verdict);
 					else fail(ws, backlog, verdict);
@@ -575,13 +626,7 @@ export function createDeliveryAuthorization(surface = {}) {
 				}
 				if (entry.binary && entry.receipt?.useGameEnvelope?.()) continue;
 			}
-			queue[backlog.head++] = undefined;
-			backlog.bytes -= entry.bytes;
-			backlog.held -= entry.size;
-			if (backlog.head > COMPACT_AFTER) {
-				queue.splice(0, backlog.head);
-				backlog.head = 0;
-			}
+			shift(backlog, entry);
 			const status = transmit(ws, entry.payload, entry.binary, entry.compress, entry.receipt);
 			if (backlog.closed || isClosePending(ws)) return false;
 			// A refusal with unflushed transport bytes waits for the next drain;
@@ -629,7 +674,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		return 2;
 	}
 
-	function admit(ws, kind, payload, binary, compress, topic, cache, receipt) {
+	function admit(ws, kind, payload, binary, compress, topic, cache, receipt, audience = null) {
 		// A queued operation that runs after the policy was removed is the native
 		// send; a socket whose close event arrived never receives a `ws.send()`.
 		if (released.has(ws)) throw closedSocketError();
@@ -646,7 +691,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			if (ws.getBufferedAmount() === 0) {
 				// A parse that may be held with the frame is kept for its re-decision.
 				if (cache == null && !binary && kind === APPLICATION) cache = { payload: undefined, messages: null };
-				const verdict = decideFrame(ws, payload, binary, topic, cache);
+				const verdict = decideFrame(ws, payload, binary, topic, cache, audience);
 				if (released.has(ws) || isClosePending(ws)) {
 					// The policy closed (or deferred-closed) the connection itself while deciding:
 					// report the decision under the one rule, then throw as a closed socket or
@@ -656,17 +701,22 @@ export function createDeliveryAuthorization(surface = {}) {
 					if (released.has(ws)) throw closedSocketError();
 					return dropPendingReceipt(receipt);
 				}
-				if (verdict === true) {
+				const left = verdict === LEFT || (verdict === true && !holds(ws, audience));
+				if (left && typeof audience === 'string') return dropPendingReceipt(receipt);
+				if (verdict === true && !left) {
 					if (binary && receipt?.useGameEnvelope?.()) {
-						return admit(ws, kind, receipt.gameEnvelope, false, compress, topic, null, receipt);
+						return admit(ws, kind, receipt.gameEnvelope, false, compress, topic, null, receipt, audience);
 					}
 					return transmit(ws, payload, binary, compress, receipt);
 				}
 				backlog = open(ws);
-				if (isThenable(verdict)) {
-					const entry = entryOf(kind, payload, binary, compress, topic, cache, receipt);
+				if (left || isThenable(verdict)) {
+					const entry = entryOf(kind, payload, binary, compress, topic, cache, receipt, audience);
 					hold(backlog, entry);
-					wait(ws, backlog, entry, verdict);
+					if (left) {
+						entry.verdict = LEFT;
+						pump(ws, backlog);
+					} else wait(ws, backlog, entry, verdict);
 					return 0;
 				}
 				fail(ws, backlog, verdict);
@@ -688,7 +738,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			if (closeOnOverflow) defer(() => { if (!isClosePending(ws)) { try { ws.close(); } catch {} } });
 			return dropPendingReceipt(receipt);
 		}
-		hold(backlog, entryOf(kind, payload, binary, compress, topic, cache, receipt));
+		hold(backlog, entryOf(kind, payload, binary, compress, topic, cache, receipt, audience));
 		return 0;
 	}
 
@@ -885,8 +935,11 @@ export function createDeliveryAuthorization(surface = {}) {
 		 * object is marked `held` while the frame is kept back and given the
 		 * transport's `status` once
 		 * the frame is handed over; without a policy the caller has the status.
+		 * A fan-out passes the `audience` it reached the socket through: the
+		 * topic, or the events of a grouped frame as `{ topic, env, compress }`.
+		 * What the socket has left by the time the frame goes out is left out.
 		 */
-		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
+		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null, audience = null) {
 			if (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));
 			if (released.has(ws)) throw closedSocketError();
 			if (isClosePending(ws)) return dropPendingReceipt(receipt);
@@ -894,12 +947,12 @@ export function createDeliveryAuthorization(surface = {}) {
 				if (receipt !== null) receipt.held = true;
 				defer(() => {
 					if (released.has(ws)) return;
-					admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt);
+					admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt, audience);
 				});
 				return 0;
 			}
 			enter();
-			try { return admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt); }
+			try { return admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt, audience); }
 			finally { leave(); }
 		},
 
