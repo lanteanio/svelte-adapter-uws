@@ -20,6 +20,7 @@ ones on Node's thread pool, so a large page does not delay WebSocket messages.
 A response that sets a cookie still qualifies for compression from 1 KiB
 through 1 MiB. `Set-Cookie` prevents sharing a render between callers.
 Requests carrying `Cookie` or `Authorization` skip compression by default.
+A 206 and any response with a `Content-Range` header are sent as they are.
 Set `Cache-Control: no-transform` on a response to disable compression
 even for a request without credentials.
 

@@ -1761,12 +1761,12 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				}
 				let body = firstBytes;
 				let encoding = '';
-				// A partial answer stays as it is: its Content-Range counts the
-				// bytes of the uncompressed representation. Bodies above
+				// A partial answer and any other with a Content-Range stay as
+				// they are: the range counts the bytes the app wrote. Bodies above
 				// MAX_DYNAMIC_COMPRESS_BYTES skip synchronous compression so a
 				// multi-megabyte dynamic response cannot stall the event loop.
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && body.byteLength <= MAX_DYNAMIC_COMPRESS_BYTES &&
-					response.status !== 206 && !response.headers.has('content-encoding') && !declaresOtherLength(response, body) &&
+					response.status !== 206 && !response.headers.has('content-encoding') && !response.headers.has('content-range') && !declaresOtherLength(response, body) &&
 					responseMayBeCompressed(response.headers)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');

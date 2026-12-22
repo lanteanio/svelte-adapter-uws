@@ -517,6 +517,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A route's response with a `Content-Range` header is no longer compressed,
+  whatever its status, so the range still counts the bytes that are sent.
 - A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
   waiting for the `upgrade` hook then, now gets `503` with a varying
   `Retry-After`. The server used to open it and close it again with 1001.
