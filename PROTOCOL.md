@@ -1902,6 +1902,10 @@ What the protocol PROMISES (a client MAY rely on these):
   either unsequenced, or its positive seq and ordered fan-out come from one
   external authority. Independent worker counters and numeric seqs sent through
   the built-in multi-origin relay are refused rather than weakening this promise.
+  One case is excepted: when the connection gets a topic in another way while it
+  recovers that topic, from server code or by a `subscribe` without `recover`,
+  the frames from before that come right before the `subscribed` ack of the
+  recovery, behind the live ones that followed it. `seq` gives their order.
 - A `wire-id` for an id arrives at or before the first binary topic frame that uses
   that id (section 6.2).
 - On resume, a topic's gap-fill frames precede its `subscribed` ack (or the

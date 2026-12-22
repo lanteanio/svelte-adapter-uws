@@ -7,6 +7,7 @@ import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { replayTruncatedFrame } from '../utils/resume-authorization.js';
 import { WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry } from '../utils.js';
 import { isClosePending } from '../utils/close-frame.js';
+import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from '../utils/resume-buffers.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
 // gap-fills a topic on subscribe (a recover offset), the server reads the
@@ -16,7 +17,9 @@ import { isClosePending } from '../utils/close-frame.js';
 // see it, a silent gap. The barrier here holds those live frames: a buffer is
 // opened BEFORE the resume await, every fan-out site appends to it during the
 // window, and once live membership is installed the held frames are flushed in
-// order (deduped against what the resume already covered) before the ack.
+// order (deduped against what the resume already covered) before the ack. When
+// server code installs the membership inside the window, frames from then on
+// arrive live and are not held; the ones from before it are flushed all the same.
 //
 // A synchronous (in-memory) resume never yields a macrotask, so nothing is
 // captured and the flush is a no-op - identical to the pre-barrier behavior. The
@@ -39,32 +42,20 @@ export function beginResumeCapture(topics, ws) {
 	/** @type {ResumeCaptureEntry[]} */
 	const entries = [];
 	for (const topic of topics) {
-		const buffer = { ws, frames: [], overflow: false };
-		let set = resumeBuffers.get(topic);
-		if (set === undefined) { set = new Set(); resumeBuffers.set(topic, set); }
-		set.add(buffer);
+		const buffer = openResumeBuffer(resumeBuffers, topic, ws);
 		const before = maxSeenSeq.get(topic);
 		entries.push({ topic, buffer, before: typeof before === 'number' ? before : 0 });
 	}
 	return { ws, entries, failed: false };
 }
 
-/** @param {ResumeCaptureHandle} handle @param {ResumeCaptureEntry} entry */
-function unregister(handle, entry) {
-	const set = resumeBuffers.get(entry.topic);
-	if (set === undefined) return;
-	set.delete(entry.buffer);
-	if (set.size === 0) resumeBuffers.delete(entry.topic);
-}
-
 /**
- * Close every buffer in the handle WITHOUT delivering anything. Used on the
- * early-return race path (a concurrent subscribe already installed the topic, so
- * the client is live and the buffered frames would be duplicates).
+ * Close every buffer in the handle WITHOUT delivering anything. Used for a topic
+ * that was refused and when the connection is gone.
  * @param {ResumeCaptureHandle} handle
  */
 export function discardResumeCapture(handle) {
-	for (const entry of handle.entries) unregister(handle, entry);
+	for (const entry of handle.entries) closeResumeBuffer(resumeBuffers, entry);
 }
 
 /**
@@ -180,11 +171,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	} finally {
 		deliveryAuthorization.finish(fanout);
 	}
-	unregister(handle, entry);
-	// Drop the entry from the handle too, so a repeat flush for this topic is a
-	// no-op and the batch final-sweep discard only touches un-flushed topics.
-	const ei = handle.entries.indexOf(entry);
-	if (ei !== -1) handle.entries.splice(ei, 1);
+	settleResumeBuffer(resumeBuffers, handle, entry);
 	if (closed || gone || isClosePending(ws)) return true;
 	let subs;
 	try { subs = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return true; }

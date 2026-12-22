@@ -3103,8 +3103,7 @@ if (WS_ENABLED) {
 								}
 								hasUserHook = hasUserHook && hasUserSubscribeHook();
 								// Re-check after the await: a concurrent subscribe may have added
-								// it, so the client is already live and the buffered frames would
-								// be duplicates - discard them.
+								// it. The buffer then holds only the frames from before that.
 								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
@@ -3116,7 +3115,7 @@ if (WS_ENABLED) {
 								if (subs.has(msg.topic)) {
 									const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
 									if (heldVerdictR === 'ack') {
-										if (_cap.failed && sendControl(ws, replayTruncatedFrame(msg.topic)) === CONTROL_GONE) return;
+										if (flushResumeTopic(_cap, msg.topic, coveredSeqFor(_covered, msg.topic))) return;
 										sendSubscribed(ws, msg.topic, ref);
 										return;
 									}
@@ -3539,6 +3538,9 @@ if (WS_ENABLED) {
 								try {
 									_batchCovered = await wsModule.resume(ws, { sessionId: userData[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: userData[WS_PLATFORM] });
 								} catch (err) { _batchCap.failed = true; reportRecoverHookError(err); }
+								// Honor only a per-topic map: a bare number would apply one floor to
+								// every topic and could skip a lagging one.
+								if (typeof _batchCovered !== 'object') _batchCovered = undefined;
 								if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
 									abortBatchPending();
 									return;
@@ -3608,7 +3610,10 @@ if (WS_ENABLED) {
 										// not ack it.
 										const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 										if (heldVerdict === 'ack') {
-											if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone && sendControl(ws, replayTruncatedFrame(topic)) === CONTROL_GONE) controlGone = true;
+											if (_batchCap && !controlGone && flushResumeTopic(_batchCap, topic, coveredSeqFor(_batchCovered, topic))) {
+												abortBatchPending(i + 1);
+												break;
+											}
 											if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;
 											continue;
 										}
@@ -3643,14 +3648,10 @@ if (WS_ENABLED) {
 									// Flush frames held for this topic during the resume window, in
 									// order, before it starts receiving live frames.
 									if (_batchCap) {
-										// Batch: honor only a per-topic map watermark; a bare number is ambiguous
-										// across topics (it would apply one floor to all and could wrongly skip a
-										// lagging topic), so ignore it here - the pre-window floor covers that topic.
-										const _cov = (_batchCovered !== null && typeof _batchCovered === 'object') ? coveredSeqFor(_batchCovered, topic) : undefined;
 										// A close here ends the connection, so the topics after this one
 										// have nobody to ack and nothing to flush to. Stop the loop; the
 										// sweep below still closes their buffers, and it reads no socket.
-										if (flushResumeTopic(_batchCap, topic, _cov)) {
+										if (flushResumeTopic(_batchCap, topic, coveredSeqFor(_batchCovered, topic))) {
 											abortBatchPending(i + 1);
 											break;
 										}

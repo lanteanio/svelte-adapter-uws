@@ -75,7 +75,7 @@ export async function message(ws, { data, platform }) {
 			return;
 		}
 		if (msg.command === 'capture') {
-			state.resumeBuffers.set(msg.topic, new Set([{ frames: [], overflow: false }]));
+			state.resumeBuffers.set(msg.topic, new Set([{ ws: {}, frames: [], overflow: false }]));
 			reply({ ok: true, ...identity });
 			return;
 		}

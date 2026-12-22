@@ -43,6 +43,7 @@ import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHE
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
+import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
@@ -1817,6 +1818,8 @@ export async function createTestServer(input = {}) {
 		if (set === undefined) return;
 		for (const b of set) {
 			if (excludeWs !== null && b.ws === excludeWs) continue;
+			// A connection that holds the topic gets the live frame itself.
+			if (b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS]?.has(topic)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_T) { b.overflow = true; continue; }
 			b.frames.push({ seq, epoch, env });
 		}
@@ -1824,24 +1827,15 @@ export async function createTestServer(input = {}) {
 	function beginResumeCaptureT(topics, ws) {
 		const entries = [];
 		for (const topic of topics) {
-			const buffer = { ws, frames: [], overflow: false };
-			let set = resumeBuffersT.get(topic);
-			if (set === undefined) { set = new Set(); resumeBuffersT.set(topic, set); }
-			set.add(buffer);
+			const buffer = openResumeBuffer(resumeBuffersT, topic, ws);
 			// Fallback floor: topicSeqs is this single-process harness twin of production maxSeenSeq (equivalent with no cross-worker relay).
 			const before = topicSeqs.get(topic);
 			entries.push({ topic, buffer, before: typeof before === 'number' ? before : 0 });
 		}
 		return { ws, entries, failed: false };
 	}
-	function unregisterResumeT(entry) {
-		const set = resumeBuffersT.get(entry.topic);
-		if (set === undefined) return;
-		set.delete(entry.buffer);
-		if (set.size === 0) resumeBuffersT.delete(entry.topic);
-	}
 	function discardResumeCaptureT(handle) {
-		for (const entry of handle.entries) unregisterResumeT(entry);
+		for (const entry of handle.entries) closeResumeBuffer(resumeBuffersT, entry);
 	}
 	function flushResumeTopicT(handle, topic, coveredSeq) {
 		const entry = handle.entries.find((e) => e.topic === topic);
@@ -1862,11 +1856,7 @@ export async function createTestServer(input = {}) {
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
-		unregisterResumeT(entry);
-		// Drop the entry from the handle too, so a repeat flush for this topic is a
-		// no-op and the batch final-sweep discard only touches un-flushed topics.
-		const ei = handle.entries.indexOf(entry);
-		if (ei !== -1) handle.entries.splice(ei, 1);
+		settleResumeBuffer(resumeBuffersT, handle, entry);
 		if (isClosePending(handle.ws) || !wsConnections.has(handle.ws)) return true;
 		let subs;
 		try { subs = handle.ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return true; }
@@ -4701,7 +4691,7 @@ export async function createTestServer(input = {}) {
 										if (subs.has(msg.topic)) {
 											const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);
 											if (heldVerdictR === 'ack') {
-												if (_cap.failed) sendControlT(ws, replayTruncatedFrame(msg.topic));
+												if (flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic))) return;
 												sendSubscribedT(ws, msg.topic, ref);
 												return;
 											}
@@ -5058,6 +5048,8 @@ export async function createTestServer(input = {}) {
 										try {
 											_batchCovered = await handler.resume(ws, { sessionId: batchUd[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: batchUd[WS_PLATFORM] });
 										} catch (err) { _batchCap.failed = true; reportRecoverHookError(err); }
+										// Only a per-topic map counts, as in production.
+										if (typeof _batchCovered !== 'object') _batchCovered = undefined;
 										if (stopClosedBatch()) return;
 										_hasUserHookT = _hasUserHookT && hasUserSubscribeHookT();
 									}
@@ -5110,7 +5102,7 @@ export async function createTestServer(input = {}) {
 												// not ack it.
 												const heldVerdict = settleHeldSubscribe(batchUd, topic, batchTokens[i]);
 												if (heldVerdict === 'ack') {
-													if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone) sendControlT(ws, replayTruncatedFrame(topic));
+													if (_batchCap && !controlGone && flushResumeTopicT(_batchCap, topic, coveredSeqForT(_batchCovered, topic))) break;
 													if (!controlGone && sendSubscribedT(ws, topic, ref) === CONTROL_GONE_T) controlGone = true;
 													continue;
 												}
@@ -5141,13 +5133,7 @@ export async function createTestServer(input = {}) {
 											try { ws.subscribe(topic); }
 											catch { closedWsAbortsT++; controlGone = true; continue; }
 											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_T);
-											if (_batchCap) {
-												// Batch: honor only a per-topic map watermark; a bare number is ambiguous
-												// across topics (it would apply one floor to all and could wrongly skip a
-												// lagging topic), so ignore it here - the pre-window floor covers that topic.
-												const _cov = (_batchCovered !== null && typeof _batchCovered === 'object') ? coveredSeqForT(_batchCovered, topic) : undefined;
-												if (flushResumeTopicT(_batchCap, topic, _cov)) break;
-											}
+											if (_batchCap && flushResumeTopicT(_batchCap, topic, coveredSeqForT(_batchCovered, topic))) break;
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic)) {
 												const sharedEntry = resolveSharedTopicOnSubscribeT(topic);

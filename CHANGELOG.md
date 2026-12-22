@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An event published while an async `resume` hook runs reaches the client also when
+  server code subscribes the connection to the topic in the meantime.
 - `onReplay()` delivers a message that is published while the server's replay runs,
   and emits `truncated` when its last message came from `platform.publish()`, which
   numbers apart from the buffer. Custom handlers pass `msg.event` as the last argument.

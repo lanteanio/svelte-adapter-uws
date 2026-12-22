@@ -288,7 +288,7 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 			// 1. Fresh topic: call deliverReceived 5 times -> NEVER charges egress,
 			//    so a subsequent local publish STILL has its full 1-message budget!
 			const beforePublishCount = state.counters.publishCountWindow;
-			const resumeBuf = { frames: [], overflow: false };
+			const resumeBuf = { ws: {}, frames: [], overflow: false };
 			state.resumeBuffers.set('t1:fresh', new Set([resumeBuf]));
 			for (let i = 1; i <= 5; i++) {
 				platform.deliverReceived('t1:fresh', 'sync', { i }, { seq: 100 + i, jitterMs: 250 });
