@@ -3171,7 +3171,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -3306,6 +3306,24 @@ export default function uws(options = {}) {
 		ssrGraph.invalidateAll();
 		if (useEnvironmentRunner && state.runnerReloadConnected) sendRepairReload(state);
 		else void reloadHandlers(state);
+	}
+
+	// Vite 6 drops a transform that starts in the millisecond its module was
+	// invalidated in, and the runner evaluates a module whose transform was
+	// dropped again on its next import. A framework that invalidates a module
+	// and imports it right away would hold another instance than HTTP routes
+	// do. Later majors never give two events one timestamp.
+	function keepSsrTransforms(environment, state) {
+		const { transformRequest, moduleGraph } = environment;
+		async function transformAfterInvalidation(url, ...args) {
+			const node = await moduleGraph.getModuleByUrl(url);
+			while (node && Date.now() === node.lastInvalidationTimestamp) await new Promise(resolve => setTimeout(resolve, 1));
+			return transformRequest.call(this, url, ...args);
+		}
+		environment.transformRequest = transformAfterInvalidation;
+		state.closeTransformWatch = () => {
+			if (environment.transformRequest === transformAfterInvalidation) environment.transformRequest = transformRequest;
+		};
 	}
 
 	function waitLegacyUpdatesIdle(state) {
@@ -4096,14 +4114,15 @@ export default function uws(options = {}) {
 			const affected = (forwarded && affectsLegacyHandler(state.server, state, file)) || pending.some(entry =>
 				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
 			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
-			if (affected && state.active && !forwarded) {
-				// A reload of the loaded handler is in flight and the edit reaches
-				// its graph. Vite has invalidated the edited module and its
+			const fetches = environment.runner?.concurrentModuleNodePromises;
+			if (affected && !forwarded && (state.active || (!initial && !fetches?.size))) {
+				// A load of the handler is in flight and the edit reaches its
+				// graph. Vite has invalidated the edited module and its
 				// importers, so a new reload re-evaluates only those; it imports
 				// once the fetches started so far settle, so it cannot join a
 				// stale one. Rebuilding the whole graph would give every other
-				// module, and the state it holds, a new instance.
-				const fetches = environment.runner?.concurrentModuleNodePromises;
+				// module, and the state it holds, a new instance. A first load
+				// with fetches in flight is rebuilt below, which repairs them.
 				void reloadHandlers(state, Promise.allSettled(fetches instanceof Map ? [...fetches.values()] : []));
 				return;
 			}
@@ -5015,6 +5034,7 @@ export default function uws(options = {}) {
 			};
 
 			if (state.vite5) watchLegacySsrUrls(server, state);
+			else if (!this?.meta?.viteVersion) keepSsrTransforms(server.environments.ssr, state);
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
 			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
