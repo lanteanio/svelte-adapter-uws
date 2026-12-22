@@ -412,36 +412,27 @@ describe('presence plugin - server', () => {
 			expect(platform.published).toHaveLength(0);
 		});
 
-		it('does not throw when selected data contains non-serializable values', () => {
-			const bigintPresence = createPresence({
-				key: 'id',
-				select: (userData) => userData
-			});
-			const ws1 = mockWs({ id: '1', score: BigInt(42) });
-			const ws2 = mockWs({ id: '1', score: BigInt(42) });
-			bigintPresence.join(ws1, 'room', platform);
-			bigintPresence.flushDiffs();
-			platform.published.length = 0;
-			expect(() => bigintPresence.join(ws2, 'room', platform)).not.toThrow();
-			bigintPresence.flushDiffs();
-			expect(platform.published).toHaveLength(0); // same BigInt value, no update
-		});
-
-		it('does not blow the stack on cyclic data', () => {
-			const p = createPresence({
-				key: 'id',
-				select: (userData) => userData
-			});
-			const cyclic = { id: '1', name: 'Alice' };
-			cyclic.self = cyclic;
-			const ws1 = mockWs(cyclic);
-			p.join(ws1, 'room', platform);
-			platform.published.length = 0;
-
-			const cyclic2 = { id: '1', name: 'Alice' };
-			cyclic2.self = cyclic2;
-			const ws2 = mockWs(cyclic2);
-			expect(() => p.join(ws2, 'room', platform)).not.toThrow();
+		const cycle = { name: 'secret' };
+		cycle.self = cycle;
+		it.each([
+			['a BigInt', { rows: [{ dbId: 77n }] }, 'rows[0].dbId is a BigInt'],
+			['a cycle', { boss: cycle }, 'boss.self refers back to an object that contains it'],
+			['a throwing toJSON', { at: { toJSON() { throw new Error('secret'); } } }, 'at has a toJSON() that throws']
+		])('refuses selected data with %s and keeps the room as it was', (_name, bad, reason) => {
+			const p = createPresence({ key: 'id', heartbeat: 0, select: (userData) => userData });
+			const refused = { name: 'TypeError', message: 'presence select() must return data with a JSON form: ' + reason };
+			p.join(mockWs({ id: '1', name: 'Alice' }), 'room', platform);
+			p.flushDiffs();
+			platform.reset();
+			// A second tab, a new member, and a new room.
+			expect(() => p.join(mockWs({ id: '1', ...bad }), 'room', platform)).toThrow(expect.objectContaining(refused));
+			expect(() => p.join(mockWs({ id: '2', ...bad }), 'room', platform)).toThrow(expect.objectContaining(refused));
+			expect(() => p.join(mockWs({ id: '2', ...bad }), 'other', platform)).toThrow(expect.objectContaining(refused));
+			p.flushDiffs();
+			expect(platform.published).toEqual([]);
+			expect(platform.sent).toEqual([]);
+			expect(p.list('room')).toEqual([{ id: '1', name: 'Alice' }]);
+			expect(p.count('other')).toBe(0);
 		});
 
 		it('does not false-positive when equal data reuses the same subobject', () => {
@@ -1343,20 +1334,20 @@ describe('presence plugin - server', () => {
 			expect(platform.published.filter(e => e.event === 'diff')).toHaveLength(1);
 		});
 
-		it('handles circular references without infinite loop', () => {
+		it('compares circular references that JSON cannot see without an infinite loop', () => {
 			const p = createPresence({ key: 'id', select: (ud) => ({ id: ud.id, ...ud.obj }) });
 			const platform = mockPlatform();
 
-			const a = { x: 1 };
-			a.self = a;
-			const ws1 = mockWs({ id: '1', obj: a });
+			const a = new Map([['x', 1]]);
+			a.set('self', a);
+			const ws1 = mockWs({ id: '1', obj: { a } });
 			p.join(ws1, 'room', platform);
 			p.flushDiffs();
 			platform.reset();
 
-			const b = { x: 1 };
-			b.self = b;
-			const ws2 = mockWs({ id: '1', obj: b });
+			const b = new Map([['x', 1]]);
+			b.set('self', b);
+			const ws2 = mockWs({ id: '1', obj: { a: b } });
 			p.join(ws2, 'room', platform);
 			p.flushDiffs();
 			expect(platform.published.filter(e => e.event === 'diff')).toHaveLength(0);

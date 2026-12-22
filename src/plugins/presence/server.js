@@ -84,8 +84,9 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   return value is used as-is. Prefer an allowlist such as
  *   `select: (ud) => ({ id: ud.id, name: ud.name })`.
  *
- *   Should return JSON-serializable data (plain objects, arrays, strings, numbers,
- *   booleans, null) since the result is sent over WebSocket.
+ *   Must return data with a JSON form (plain objects, arrays, strings, numbers,
+ *   booleans, null) since the result is sent over WebSocket. `join()` throws a
+ *   TypeError otherwise.
  * @property {number} [heartbeat=30000] - Interval in milliseconds between heartbeat broadcasts.
  *   The server periodically publishes a `heartbeat` event to all presence topics carrying a
  *   `{userKey: data}` map of every active user. This refreshes each entry's `maxAge` timer on
@@ -149,6 +150,40 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   server calls to `update()` retain the reserved-name guard; when this option
  *   is set, the same allowlist also applies to direct calls.
  */
+
+/**
+ * Where a value that JSON.stringify refused has no JSON form, and why. Never
+ * the value itself.
+ * @param {any} root
+ * @returns {string}
+ */
+function findNonJson(root) {
+	const parents = new Set();
+	/** @param {any} value @param {string} path @param {string} key @returns {string | null} */
+	const visit = (value, path, key) => {
+		const at = path || 'the result';
+		if (typeof value === 'bigint') return at + ' is a BigInt';
+		if (value === null || typeof value !== 'object') return null;
+		if (parents.has(value)) return at + ' refers back to an object that contains it';
+		if (parents.size >= MAX_PROJECTION_DEPTH) return at + ' is nested too deeply';
+		if (typeof value.toJSON === 'function') {
+			let json;
+			try { json = value.toJSON(key); } catch { return at + ' has a toJSON() that throws'; }
+			if (json !== value) return visit(json, path, key);
+		}
+		parents.add(value);
+		for (const k of Object.keys(value)) {
+			const childPath = Array.isArray(value) ? `${path}[${k}]` : path ? `${path}.${k}` : k;
+			let child;
+			try { child = value[k]; } catch { return childPath + ' has a getter that throws'; }
+			const found = visit(child, childPath, k);
+			if (found) return found;
+		}
+		parents.delete(value);
+		return null;
+	};
+	return visit(root, '', '') ?? 'a value in it cannot be serialized';
+}
 
 /**
  * @typedef {Object} PresenceTracker
@@ -1392,6 +1427,12 @@ export function createPresence(options = {}) {
 				throw new TypeError(
 					`presence select() must return a plain object, got ${data === null ? 'null' : typeof data}`
 				);
+			}
+			// Stored, this would fail every later snapshot, diff and heartbeat of
+			// the topic, so the join is refused before any state is touched. The
+			// original error is not attached: a toJSON may quote the value.
+			try { JSON.stringify(data); } catch {
+				throw new TypeError('presence select() must return data with a JSON form: ' + findNonJson(data));
 			}
 			const selectedKey = resolveKey(data);
 			const matchable = selectedKey !== null;

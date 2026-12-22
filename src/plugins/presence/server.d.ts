@@ -51,8 +51,11 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * return value is used as-is. Prefer an allowlist such as
 	 * `select: (ud) => ({ id: ud.id, name: ud.name })`.
 	 *
-	 * Should return JSON-serializable data (plain objects, arrays, strings,
-	 * numbers, booleans, null) since the result is sent over WebSocket.
+	 * Must return data with a JSON form (plain objects, arrays, strings,
+	 * numbers, booleans, null) since the result is sent over WebSocket. For
+	 * a BigInt, a cycle or a `toJSON` that throws, `join()` throws a TypeError
+	 * that names the field, and the bundled subscribe hook refuses that
+	 * connection's room with `'INTERNAL_ERROR'`.
 	 *
 	 * @example
 	 * ```js
