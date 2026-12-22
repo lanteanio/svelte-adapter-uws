@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import * as enc from 'lib0/encoding';
@@ -1094,6 +1095,86 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			auth.destroy();
 			reopened.destroy();
 		}
+	});
+
+	it.each([
+		// They name the next two units of the editor, which end up in two lists.
+		['between units of an editor that are still to come', [[2, 0, [{ o: [4, 9], any: ['x'] }, { o: [6, 0], r: [6, 1], any: ['x'] }]]]],
+		['behind the next unit of an editor and before one that is there', [[2, 0, [{ o: [6, 0], r: [1, 0], any: ['x'] }]]]],
+		['for each other in a circle', [
+			[16, 0, [{ o: [15, 1], r: [15, 1], any: ['x'] }, { o: [16, 0], any: ['x'] }]],
+			[15, 0, [{ o: [12, 0], any: ['x'] }, { gc: 1 }]],
+			[12, 0, [{ o: [16, 0], r: [16, 0], any: ['x'] }]]
+		]]
+	])('keeps an editor working, viewers in sync and the document open when items wait %s', async (_name, waiting) => {
+		let stored = anyFrame([[1, 0, [{ any: [0] }]]]);
+		const persist = { load: () => stored, store: (_topic, bytes) => { stored = bytes; } };
+		const auth = createCrdtAuthority({ persist });
+		const reopened = createCrdtAuthority({ persist });
+		await auth.acquire('t');
+		const docs = Array.from({ length: 4 }, () => new Y.Doc());
+		const [editor, before, after, replica] = docs;
+		editor.clientID = 6;
+		const send = (u) => {
+			const res = auth.admitUpdate('t', u);
+			expect(res.applied).toBe(true);
+			Y.applyUpdate(before, res.bytes);
+		};
+		const own = (doc) => ['arr', 'other'].map((name) => doc.getArray(name).toJSON().filter((v) => v !== 'x'));
+		try {
+			for (const doc of [editor, before]) Y.applyUpdate(doc, stored);
+			editor.on('update', send);
+			send(anyFrame(waiting));
+			Y.applyUpdate(after, auth.diff('t'));
+			editor.transact(() => {
+				editor.getArray('arr').push(['a']);
+				editor.getArray('other').push(['b']);
+			});
+			editor.getArray('arr').push(['c']);
+			Y.applyUpdate(after, auth.diff('t', Y.encodeStateVector(after)));
+			// What a viewer sends when it comes back holds the waiting items too.
+			for (const viewer of [before, after]) {
+				viewer.getArray('other').push(['v']);
+				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(viewer))).toMatchObject({ ok: true, applied: true });
+			}
+			expect(await auth.persistNow('t')).toMatchObject({ ok: true });
+			await reopened.acquire('t');
+			Y.applyUpdate(replica, reopened.diff('t'));
+			expect(own(replica)).toEqual([[0, 'a', 'c'], ['b', 'v', 'v']]);
+		} finally {
+			auth.destroy();
+			reopened.destroy();
+			for (const doc of docs) doc.destroy();
+		}
+	});
+
+	it.each([
+		['on the next one of the same client', 'MALFORMED_UPDATE', [[7, 0, Array.from({ length: 4096 }, (_, i) => {
+			const next = [7, (i + 1) % 4096];
+			return { o: next, r: next, str: 'x' };
+		})]]],
+		['on one of the next client', 'applied', Array.from({ length: 4096 }, (_, i) => {
+			const next = [4095 - i, 0];
+			return [4096 - i, 0, [i === 4095 ? { any: [1] } : { o: next, r: next, any: [1] }]];
+		})]
+	])('answers thousands of items that each anchor %s, in a new process', (_name, answer, sections) => {
+		// Compiled code needs less stack, so only the first call of a process shows it.
+		const run = (call) => execFileSync(process.execPath, ['--input-type=module', '-e', `
+			import { readFileSync } from 'node:fs';
+			import { createCrdtAuthority } from ${JSON.stringify(new URL('../src/plugins/crdt/replica.js', import.meta.url).href)};
+			const bytes = new Uint8Array(readFileSync(0));
+			const answer = await (${call})().catch((err) => err.code ?? err.message);
+			process.stdout.write(answer);
+		`], { input: anyFrame(sections), encoding: 'utf8' });
+		expect(run(`async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			return auth.admitUpdate('t', bytes).code ?? 'applied';
+		}`)).toBe(answer);
+		expect(run(`async () => {
+			await createCrdtAuthority({ persist: { load: () => bytes } }).acquire('t');
+			return 'applied';
+		}`)).toBe(answer);
 	});
 
 	it('admits and loads an update whose items each anchor on the next one in it, however long the chain', async () => {
