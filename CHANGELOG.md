@@ -602,6 +602,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- Saving a file while the Vite dev server loads the WebSocket handler for the
+  first time no longer leaves HTTP routes and a framework that had already
+  imported the module on two instances of the same modules. On Vite 6 this also
+  happened when a plugin invalidated a module and imported it right away.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

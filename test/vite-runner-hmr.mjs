@@ -697,10 +697,14 @@ export function authenticate() { return Response.json(state); }
 	// the previous module when the new one fails, and handles the update.
 	function liveRegistry(key) {
 		let vite;
-		return {
+		return [{
 			name: 'test-live-registry',
 			enforce: 'pre',
-			configureServer(server) { vite = server; },
+			// The registry's import of the live module must find its file.
+			async configureServer(server) {
+				vite = server;
+				await writeFile(path.join(server.config.root, 'live.js'), liveSource(1));
+			},
 			resolveId(id) { if (id === '/@test-registry') return '\0test-registry'; },
 			load(id) {
 				if (id !== '\0test-registry') return;
@@ -709,6 +713,8 @@ export function authenticate() { return Response.json(state); }
 			async hotUpdate({ file }) {
 				if (this.environment.name !== 'ssr' || path.basename(file) !== 'live.js') return;
 				const graph = vite.environments.ssr.moduleGraph;
+				// At the start of a millisecond, so the import below begins in the same one.
+				for (const now = Date.now(); Date.now() === now;);
 				for (const mod of graph.getModulesByFile(file) ?? []) graph.invalidateModule(mod);
 				const registry = graph.getModuleById('\0test-registry');
 				if (registry) graph.invalidateModule(registry);
@@ -725,14 +731,21 @@ export function authenticate() { return Response.json(state); }
 				await delay(50);
 				return [];
 			}
-		};
+		}, {
+			// The adapter has seen the update by the time this hook runs.
+			name: 'test-live-registry:updated',
+			enforce: 'post',
+			hotUpdate({ file }) {
+				if (this.environment.name === 'ssr' && path.basename(file) === 'live.js') globalThis[key].updates++;
+			}
+		}];
 	}
 	const liveSource = version => `import { state } from './shared.js';\nexport { state };\nexport const version = ${version};\n`;
 	const registryHandler = key => `
 import '/@test-registry';
 const box = globalThis[${JSON.stringify(key)}];
 box.handlerLoads++;
-await new Promise(resolve => setTimeout(resolve, 300));
+await (box.gate ?? new Promise(resolve => setTimeout(resolve, 300)));
 const current = async () => box.live ??= await box.loadLive();
 export async function open(ws) { const live = await current(); ws.send(JSON.stringify({ state: live.state, version: live.version })); }
 export async function message(ws, { data }) {
@@ -741,12 +754,11 @@ export async function message(ws, { data }) {
 	ws.send(JSON.stringify({ state: live.state, version: live.version }));
 }
 `;
-	async function liveRegistryFixture() {
+	async function liveRegistryFixture(gate) {
 		const key = 'uws-live-registry:' + crypto.randomUUID();
-		const box = globalThis[key] = { handlerLoads: 0, saves: 0 };
+		const box = globalThis[key] = { handlerLoads: 0, saves: 0, updates: 0, gate };
 		const fixture = await createFixture(true, registryHandler(key), undefined, [liveRegistry(key)]);
 		const writeLive = source => saveSource(path.join(fixture.server.config.root, 'live.js'), source);
-		await writeLive(liveSource(1));
 		return { fixture, box, writeLive, close: async () => { try { await fixture.close(); } finally { delete globalThis[key]; } } };
 	}
 	async function read(client, command = 'read') {
@@ -799,6 +811,24 @@ export async function message(ws, { data }) {
 			assert.deepEqual((await read(kept)).state, { id: shared, count: 1 });
 			assert.deepEqual((await fixture.http()).state, { id: shared, count: 1 });
 		} finally { await close(); }
+	});
+
+	for (const event of ['add', 'change']) it(`keeps a framework-loaded module and HTTP on one shared instance when its file fires ${event} during the first handler load`, async () => {
+		const { promise: gate, resolve: open } = Promise.withResolvers();
+		const { fixture, box, close } = await liveRegistryFixture(gate);
+		try {
+			await waitFor(() => assert.equal(box.handlerLoads, 1));
+			const updates = box.updates;
+			fixture.server.watcher.emit(event, path.join(fixture.server.config.root, 'live.js'));
+			await waitFor(() => assert.ok(box.updates > updates));
+			open();
+			const client = await fixture.connect();
+			assert.equal((await read(client, 'increment')).state.count, 1);
+			assert.deepEqual((await fixture.http()).state, { id: client.initial.state.id, count: 1 });
+		} finally {
+			open();
+			await close();
+		}
 	});
 
 	it('follows an edit during a pending handler reload without rebuilding the module graph', async () => {
