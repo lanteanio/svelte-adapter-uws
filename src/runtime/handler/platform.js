@@ -1079,7 +1079,7 @@ export const platform = {
 				const sendJsonFallback = (ws) => {
 					if (envelope === null && fallbackEnvelope() === null) return;
 					const jsonCache = envelopeCache ??= deliveryAuthorization.cache(envelope, topic, event, authSnap);
-					try { deliveryAuthorization.send(ws, envelope, false, compress, null, jsonCache); delivered = true; } catch { counters.closedWsAborts++; }
+					try { deliveryAuthorization.send(ws, envelope, false, compress, null, jsonCache, null, topic); delivered = true; } catch { counters.closedWsAborts++; }
 				};
 				for (const ws of topicSubscribers.members(topic)) {
 					if (ws === excludeWs) continue;
@@ -1126,7 +1126,7 @@ export const platform = {
 							sharedFrameById.set(key, frame);
 						}
 						const abortsBefore = counters.closedWsAborts;
-						try { deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }
+						try { deliveryAuthorization.send(ws, frame, true, compress, topic, null, null, topic); } catch { counters.closedWsAborts++; }
 						if (counters.closedWsAborts === abortsBefore) delivered = true;
 					} else {
 						// Native send consumes the frame synchronously. A shared, relayed,
@@ -1822,7 +1822,7 @@ export const platform = {
 					if (excluded && excludes[i] === ws) continue;
 					const env = envelopeAt ? envelopeAt(i) : envs[i];
 					const cache = cacheAt(i);
-					try { deliveryAuthorization.send(ws, env, false, compress, null, cache); } catch { counters.closedWsAborts++; return; }
+					try { deliveryAuthorization.send(ws, env, false, compress, null, cache, null, topic); } catch { counters.closedWsAborts++; return; }
 				}
 			};
 
@@ -3100,7 +3100,7 @@ export const platform = {
 				try { ud = ws.getUserData(); } catch { continue; }
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (!receivesTopic(subs, topic)) continue;
-				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
+				try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 				catch { counters.closedWsAborts++; }
 			}
 		} finally {
@@ -3857,7 +3857,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					jsonSubs[i] = null;
 					if (!wsConnections.has(ws) || !receivesTopic(subs, topic)) continue;
 					try {
-						const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache);
+						const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic);
 						if (result !== 2) { bumpOut(ws, envelope); delivered++; }
 					}
 					catch { counters.closedWsAborts++; }
@@ -3872,7 +3872,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					if (!receivesTopic(subs, topic)) continue;
 					try {
 						const result = deliveryAuthorization.armed
-							? deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache)
+							? deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic)
 							: ws.send(envelope, false, false);
 						if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; }
 					}
@@ -3885,7 +3885,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!receivesTopic(subs, topic)) continue;
-					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 					catch { counters.closedWsAborts++; }
 				}
 			} else {
@@ -3900,7 +3900,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						const wid = ensureWireId(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
+							try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 							catch { counters.closedWsAborts++; }
 							continue;
 						}
@@ -3924,14 +3924,14 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 						}
 						const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, envelope) : null;
 						try {
-							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt);
+							const result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt, topic);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
 							else { bumpOutUserData(ud, frame); delivered++; }
 						}
 						catch { counters.closedWsAborts++; }
 						continue;
 					}
-					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
+					try { const result = deliveryAuthorization.send(ws, envelope, false, false, null, envelopeCache, null, topic); if (result !== 2) { bumpOutUserData(ud, envelope); delivered++; } }
 					catch { counters.closedWsAborts++; }
 				}
 			}

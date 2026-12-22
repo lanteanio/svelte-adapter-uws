@@ -339,10 +339,14 @@ frame and queues later frames for that socket in order.
 
 - A refusal closes the connection with `1013`. Reconnection runs admission
   again, so unsubscribe the connection when access changes.
-- An event of a grouped delivery (`publishBatched`, `deliverReceivedBatch`)
-  whose topic the recipient has left by the time the frame goes out is left
-  out, whether the policy ended the subscription or somebody else did while it
-  was deciding. The other events are decided again and arrive one by one.
+- What is published to a topic goes out only while the recipient is still on it.
+  A frame held for a pending decision or a full buffer is dropped once the
+  recipient has left, and the policy is not asked about it any more. From a
+  grouped delivery (`publishBatched`, `deliverReceivedBatch`) only the events
+  of that topic are missing; the others are decided again and arrive one by one.
+  Messages addressed to the connection, such as `platform.send`, still go out,
+  and so do binary frames of a codec with per-connection state, because the
+  frames after them build on it.
 - A throw, non-boolean answer or timeout closes it with `1011`.
 - `timeoutMs` defaults to `5000` per decision. `maxPendingBytes` limits
   the queue during decisions and backpressure. Its default is

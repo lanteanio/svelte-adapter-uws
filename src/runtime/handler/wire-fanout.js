@@ -46,9 +46,11 @@ export function statefulEnvelopeReader(values, prefix, seqs, epoch) {
 	};
 }
 
-function send(io, ws, value, binary, cache = io.cache) {
-	if (io.send) return io.send(ws, value, binary, io.topic, cache);
-	try { return deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache); }
+// A frame encoded against the connection's state passes no audience: it goes out
+// even if the connection has left the topic, because later frames build on it.
+function send(io, ws, value, binary, cache = io.cache, audience = io.topic) {
+	if (io.send) return io.send(ws, value, binary, io.topic, cache, audience);
+	try { return deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache, null, audience); }
 	catch {
 		if (io.counters) io.counters.closedWsAborts++;
 		return SEND_THROWN;
@@ -319,7 +321,7 @@ export function deliverStatefulWireBatch(io) {
 				if (writer) {
 					try { result = sendBorrowedFrame(io.ws, frame, io.compress, io.topic); }
 					catch { if (io.counters) io.counters.closedWsAborts++; return SEND_THROWN; }
-				} else result = send(io, io.ws, frame, true);
+				} else result = send(io, io.ws, frame, true, null, null);
 				if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
 				return result;
 			}
@@ -392,7 +394,7 @@ export function deliverStatefulWireBatch(io) {
 				io.poison(io.ws, io.ud, io.wire.capability);
 				return sendJsonFrom(i);
 			}
-			result = send(io, io.ws, buildEntryFrame(schemaVersion, id, io.seqs[i], entryPayload), true);
+			result = send(io, io.ws, buildEntryFrame(schemaVersion, id, io.seqs[i], entryPayload), true, null, null);
 			if (result === SEND_THROWN) return result;
 			if (result === 2) {
 				io.poison(io.ws, io.ud, io.wire.capability);

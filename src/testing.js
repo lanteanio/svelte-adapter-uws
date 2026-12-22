@@ -1218,7 +1218,7 @@ export async function createTestServer(input = {}) {
 	 * @param {boolean} [countStats] - false for topic broadcasts
 	 * @param {string | null} [topic] - the frame's application topic
 	 */
-	function sendOutboundBinaryT(ws, frame, countStats = true, topic = null, receipt = null) {
+	function sendOutboundBinaryT(ws, frame, countStats = true, topic = null, receipt = null, audience = null) {
 		if (chaos.shouldDropOutbound()) { receipt?.onDrop(); return 0; }
 		const delay = chaos.getDelayMs();
 		if (delay > 0) {
@@ -1226,7 +1226,7 @@ export async function createTestServer(input = {}) {
 				const binary = !receipt?.useGameEnvelope();
 				const payload = binary ? frame : receipt.gameEnvelope;
 				let result;
-				try { result = deliveryAuthorization.send(ws, payload, binary, false, binary ? topic : null, null, binary ? receipt : null); }
+				try { result = deliveryAuthorization.send(ws, payload, binary, false, binary ? topic : null, null, binary ? receipt : null, audience); }
 				catch { closedWsAbortsT++; return; }
 				if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
 				else if (countStats && result !== 2) bumpOutT(ws, payload);
@@ -1234,7 +1234,7 @@ export async function createTestServer(input = {}) {
 			return 1;
 		}
 		let result;
-		try { result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt); }
+		try { result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt, audience); }
 		catch { closedWsAbortsT++; return 2; }
 		if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
 		else if (countStats && result !== 2) bumpOutT(ws, frame);
@@ -1243,8 +1243,10 @@ export async function createTestServer(input = {}) {
 
 	// Topic fan-out is excluded from per-connection close counters, as in
 	// production. Keep the typed send paths and their fault-injection behavior.
-	function sendWireFanoutT(ws, value, binary = false, topic = null, cache = null) {
-		return binary ? sendOutboundBinaryT(ws, value, false, topic) : sendOutboundT(ws, value, false, OUTBOUND_APPLICATION, cache);
+	function sendWireFanoutT(ws, value, binary, topic, cache, audience = topic) {
+		return binary
+			? sendOutboundBinaryT(ws, value, false, topic, null, audience)
+			: sendOutboundT(ws, value, false, OUTBOUND_APPLICATION, cache, null, false, audience);
 	}
 
 	// Binary wire (0x03) capability accounting + topic-id assignment, mirroring
@@ -1883,7 +1885,7 @@ export async function createTestServer(input = {}) {
 					if (!ws.isSubscribed(topic)) continue;
 				} catch { continue; }
 				if (useWireSender) sendWireFanoutT(ws, frame, false, topic, cache);
-				else sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache);
+				else sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache, null, false, topic);
 				delivered = true;
 			}
 			return delivered;
@@ -1974,7 +1976,7 @@ export async function createTestServer(input = {}) {
 					const ws = jsonTargets[i];
 					const subs = jsonSubs[i];
 					if (!wsConnections.has(ws) || !receivesTopic(subs, topic)) continue;
-					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
+					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache, null, false, topic) !== 2) delivered++;
 				}
 			} else if (sharedPayload === null) {
 				for (const ws of wsConnections) {
@@ -1983,7 +1985,7 @@ export async function createTestServer(input = {}) {
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
 					if (!receivesTopic(subs, topic)) continue;
-					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
+					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache, null, false, topic) !== 2) delivered++;
 				}
 			} else {
 				for (const ws of wsConnections) {
@@ -1999,7 +2001,7 @@ export async function createTestServer(input = {}) {
 						const wid = ensureWireIdT(ws, ud, topic);
 						if (wid === -1) {
 							markGameRoomJson(ud, topic, seqOnWire);
-							if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache) !== 2) delivered++;
+							if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache, null, false, topic) !== 2) delivered++;
 							continue;
 						}
 						let frame;
@@ -2016,10 +2018,10 @@ export async function createTestServer(input = {}) {
 								sharedFrameById.set(wid, frame);
 							}
 						}
-						if (sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame)) !== 2) delivered++;
+						if (sendOutboundBinaryT(ws, frame, true, topic, gameDeliveryReceipt(ud, topic, seqOnWire, jsonFrame), topic) !== 2) delivered++;
 						continue;
 					}
-					if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache) !== 2) delivered++;
+					if (sendOutboundT(ws, jsonFrame, true, OUTBOUND_APPLICATION, jsonCache, null, false, topic) !== 2) delivered++;
 				}
 			}
 		} finally {
@@ -2488,7 +2490,7 @@ export async function createTestServer(input = {}) {
 							const frame = epoch !== null && seqOnWire > 0
 								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload)
 								: buildBinaryFrame(sv, id, seqOnWire, payload, undefined, caps.has(WIRE_NO_SEQ_CAP));
-							const result = sendWireFanoutT(ws, frame, true, topic);
+							const result = sendWireFanoutT(ws, frame, true, topic, null, null);
 							if (result === 2) poisonWireStateT(ws, ud, wire.capability);
 						}
 						delivered = true;
@@ -2573,7 +2575,7 @@ export async function createTestServer(input = {}) {
 					let delivered = false;
 					if (chaos.scenario === null) {
 						if (binFrame) delivered = deliveryAuthorization.publish(app, wsConnections, bin, binFrame, true, false, topic) || delivered;
-						if (publishJson) delivered = deliveryAuthorization.publish(app, wsConnections, json, env, false, false) || delivered;
+						if (publishJson) delivered = deliveryAuthorization.publish(app, wsConnections, json, env, false, false, topic) || delivered;
 					} else {
 						const cohortCache = deliveryAuthorization.cache();
 						for (const ws of wsConnections) {

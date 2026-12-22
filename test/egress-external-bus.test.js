@@ -228,6 +228,7 @@ describe('public svelte-adapter-uws/egress entry point', () => {
 					getUserData() { return ud; },
 					send(payload, binary) { sent.push({ payload: binary ? Array.from(payload) : payload, binary: !!binary }); return 1; },
 					getBufferedAmount() { return 0; },
+					isSubscribed(topic) { return ud[WS_SUBSCRIPTIONS].has(topic); },
 					cork(fn) { fn(); },
 					subscribe(topic) { ud[WS_SUBSCRIPTIONS].add(topic); return true; },
 					unsubscribe(topic) { ud[WS_SUBSCRIPTIONS].delete(topic); return true; },

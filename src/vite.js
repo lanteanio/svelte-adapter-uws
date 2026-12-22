@@ -1212,7 +1212,7 @@ export default function uws(options = {}) {
 			for (const [ws, topics] of subscriptions) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic);
 					sent = true;
 				}
 			}
@@ -1294,7 +1294,7 @@ export default function uws(options = {}) {
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic);
 					sent = true;
 				}
 			}
@@ -1873,7 +1873,7 @@ export default function uws(options = {}) {
 				for (const [ws, topics] of subscriptions) {
 					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
-					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env, false, false, null, null, topic);
 					if (result !== 2) {
 						bumpOutV(/** @type {any} */ (ws).__userData, env);
 						delivered++;

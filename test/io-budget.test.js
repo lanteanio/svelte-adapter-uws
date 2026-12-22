@@ -3013,7 +3013,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('rejects discarded copies in send, default frame I/O, and parsing', () => {
-		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache, audience = io.topic) {\n';
 		const sendMutant = atMarker(FANOUT_SOURCE, sendMarker,
 			sendMarker + '\tif (value instanceof Uint8Array) structuredClone(value);\n');
 		expect(sendMutant).not.toBe(FANOUT_SOURCE);
@@ -3063,7 +3063,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\nfunction dormantScalarWork() { const scalar = 1; return structuredClone(scalar); }\n';
 		expect(() => assertModuleBindings(unrelatedWireClean, 'wire')).not.toThrow();
 
-		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache, audience = io.topic) {\n';
 		const sendClean = atMarker(FANOUT_SOURCE, sendMarker, sendMarker +
 			'\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst outboundView = value instanceof Uint8Array ? value.subarray(0).subarray(0) : value; void outboundView;\n');
@@ -3276,7 +3276,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const alteredSend = FANOUT_SOURCE.replace(fanoutImport, "import { deliveryAuthorization } from './elsewhere.js';");
 		expect(() => assertSendCopyAuthority(alteredSend)).toThrow('uncounted call boundary');
 		const otherGate = PLATFORM_SOURCE.replace(
-			'deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }',
+			'deliveryAuthorization.send(ws, frame, true, compress, topic, null, null, topic); } catch { counters.closedWsAborts++; }',
 			'deliveryAuthorization.stash(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }');
 		expect(otherGate).not.toBe(PLATFORM_SOURCE);
 		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire')).toThrow('uncounted consumer');

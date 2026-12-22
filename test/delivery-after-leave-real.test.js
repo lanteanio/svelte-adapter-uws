@@ -11,6 +11,19 @@ import { serverSurfaces } from './helpers/server-surfaces.js';
 
 const topics = ['one', 'two', 'three'];
 const batch = topics.map((topic, data) => ({ topic, event: 'x', data }));
+const codec = { capability: 'left:1', schemaVersion: 1, encode: (_event, data) => Uint8Array.of(data) };
+const shared = { ...codec, shared: true };
+const stateful = { ...codec, capability: 'left.state:1', state: { onAttach: () => ({}) } };
+const publishes = [
+	['publish', (platform, topic) => platform.publish(topic, 'x', 1)],
+	['deliverReceived', (platform, topic) => platform.deliverReceived(topic, 'x', 1)],
+	['publishWire', (platform, topic) => platform.publishWire(topic, 'x', 1, codec)],
+	['publishWire on a shared topic', (platform, topic) => platform.publishWire(topic, 'x', 1, shared)],
+	['publishWire that skips a socket', (platform, topic) => platform.publishWire(topic, 'x', 1, codec, { excludeWs: {} })],
+	['publishWireBatch', (platform, topic) => platform.publishWireBatch(topic, 'x', [{ data: 1 }], codec)],
+	['publishWireBatch without a reader of the codec', (platform, topic) => platform.publishWireBatch(topic, 'x', [{ data: 1 }], { ...codec, capability: 'none:1' })],
+	['publishGame', (platform, topic) => platform.publishGame({}, topic, 'x', 1)]
+];
 
 describe.each(serverSurfaces)('deliveries after a leave on %s', (surface, boot) => {
 	const sockets = new Set();
@@ -86,6 +99,63 @@ describe.each(serverSurfaces)('deliveries after a leave on %s', (surface, boot) 
 				expect(asked).not.toContain('two');
 			});
 		});
+	});
+
+	describe.each(leaves)('%s', (_name, leave) => {
+		it.each(publishes)('and %s', async (name, publish) => {
+			const room = 'room-' + name;
+			const leaving = await reader([room, 'after'], [codec.capability]);
+			const staying = await reader([room, 'after'], [codec.capability]);
+			const answer = Promise.withResolvers();
+			let asked = 0;
+			policy = (ws, { topic }) => {
+				if (ws !== leaving.socket || topic !== room) return true;
+				asked++;
+				return answer.promise;
+			};
+			publish(platform, room);
+			publish(platform, room);
+			platform.publish('after', 'x', 1);
+			leave(leaving.socket, room);
+			answer.resolve(true);
+			expect(await leaving.received()).toEqual(['after']);
+			expect(asked).toBe(1);
+			expect(await staying.received()).toHaveLength(3);
+		});
+	});
+
+	it.each([['JSON', 'other:1'], ['binary', codec.capability]])('still delivers a held %s frame of a shared codec to its only reader once that is back', async (_form, capability) => {
+		const room = 'back-' + _form;
+		const client = await reader([room], [capability]);
+		await reader(['elsewhere'], [codec.capability]);
+		policy = () => true;
+		platform.publishWire(room, 'x', 1, shared);
+		await client.received();
+		const answer = Promise.withResolvers();
+		const asked = [];
+		policy = (ws, { topic }) => {
+			if (ws !== client.socket) return true;
+			asked.push(topic);
+			return answer.promise;
+		};
+		platform.publishWire(room, 'x', 2, shared);
+		platform.unsubscribe(client.socket, room);
+		expect(await platform.subscribe(client.socket, room)).toBeNull();
+		answer.resolve(true);
+		expect(asked).toEqual([room]);
+		expect(await client.received()).toEqual([capability === codec.capability && surface !== 'Vite dev' ? 'binary' : room]);
+	});
+
+	it('still delivers what was addressed to the connection or continues its codec state', async () => {
+		const client = await reader(['room', 'after'], [stateful.capability]);
+		const answer = Promise.withResolvers();
+		policy = (_ws, { topic }) => topic === 'room' ? answer.promise : true;
+		platform.send(client.socket, 'room', 'x', 1);
+		platform.publishWire('room', 'x', 1, stateful);
+		platform.publish('after', 'x', 1);
+		platform.unsubscribe(client.socket, 'room');
+		answer.resolve(true);
+		expect(await client.received()).toEqual(surface === 'Vite dev' ? ['room', 'after'] : ['room', 'binary', 'after']);
 	});
 
 	it('delivers nothing of a batch whose topics are all gone, and what follows it', async () => {

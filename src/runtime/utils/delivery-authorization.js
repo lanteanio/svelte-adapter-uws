@@ -747,7 +747,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	// whatever each send returned.
 	function walk(connections, topic, payload, binary, compress, logicalTopic, initCache) {
 		const cache = initCache ?? { payload: undefined, messages: null };
-		const deliver = (ws) => admit(ws, APPLICATION, payload, binary, compress, logicalTopic, cache, null);
+		const deliver = (ws) => admit(ws, APPLICATION, payload, binary, compress, logicalTopic, cache, null, logicalTopic);
 		let accepted = false;
 		for (const socket of connections) {
 			if (isClosePending(socket)) continue;
