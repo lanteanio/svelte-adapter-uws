@@ -817,10 +817,11 @@ const SAFE_SUBSCRIPTION_CALLEES = new Set([
 	'addLogicalSubscription',
 	'removeLogicalSubscription',
 	'accountClosedLogicalSubscriptions',
-	// Both only track which memberships a wire request installed before the gate
-	// was armed. Neither reads the registry's size nor answers a decision.
+	// These only track who installed a membership: a wire request before the gate
+	// was armed, or server code. None reads the registry's size or answers a decision.
 	'addWireSubscription',
 	'confirmServerGrant',
+	'forgetEarlyWire',
 	// Registry lifetime reads only the canonical settled WeakSet, never a cap.
 	'isSettledSubscriptionRegistry',
 	// Removal observer attaches/detaches a Symbol-keyed listener Set, never a cap.

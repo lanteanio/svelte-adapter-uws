@@ -44,6 +44,26 @@ describeUWS('groups wire authorization policy', () => {
 		server = null;
 	});
 
+	it.each(['returns false', 'throws'])('takes the connection out again when a hook joins and then %s', async (how) => {
+		const lobby = createGroup('regretted');
+		server = await (await import('../src/testing.js')).createTestServer({
+			handler: {
+				...lobby.hooks,
+				async subscribe(ws, topic, { platform }) {
+					await null;
+					lobby.join(ws, platform);
+					await null;
+					if (how === 'throws') throw new Error('hook fixture');
+					return false;
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['__group:regretted'], ref: 1 }));
+		await waitFor(frames, (f) => f.type === 'subscribe-denied' && f.ref === 1, 'denial');
+		expect([lobby.count(), server.platform.subscribers('__group:regretted')]).toEqual([0, 0]);
+	});
+
 	it('documented destructured hooks join their own system topic without opening the prefix', async () => {
 		const lobby = createGroup('wire-lobby', { maxMembers: 2 });
 		server = await (await import('../src/testing.js')).createTestServer({

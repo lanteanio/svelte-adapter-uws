@@ -393,6 +393,11 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
+A plugin that decides its own subscribes is the exception: `subscribe` to
+`__group:{name}` reaches the group's hook, joins the group when it admits the
+connection, and is denied `FORBIDDEN` otherwise. When server code already joined
+the connection, the server answers `subscribed` and ignores `unsubscribe`.
+
 Server-named topics may use well-formed Unicode. `platform.subscribe` and
 `checkSubscribe` apply the 256-code-unit limit to the whole topic name. A server
 hook's raw `ws.subscribe(topic)` and the logical subscription Set use that limit

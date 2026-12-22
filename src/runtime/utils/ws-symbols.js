@@ -289,7 +289,7 @@ export function settlePendingSubscribe(ud, topic, token, granted = false) {
  * @param {number} token - the value {@link beginPendingSubscribe} returned
  * @returns {'ack' | 'deny' | 'deny-unwind'}
  *   'ack' - the attempt survived, or a fresh grant was minted after the
- *   revocation; the membership is current authority.
+ *   revocation, or server code joined; the membership is current authority.
  *   'deny' - the attempt was revoked, but another in-flight attempt still
  *   owns the membership's fate (its own landing re-validates); answer the
  *   denial but leave the membership alone.
@@ -319,7 +319,7 @@ export function settleHeldSubscribe(ud, topic, token) {
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
 	if (entry.inflight <= 0 || granted) flushPendingSubscribeWaiters(entry);
-	if (granted) return 'ack';
+	if (granted || joinedByServer(ud, topic)) return 'ack';
 	return last ? 'deny-unwind' : 'deny';
 }
 
@@ -356,8 +356,8 @@ export function settleHeldSubscribe(ud, topic, token) {
  * `false` short-circuits to 'deny' (nothing exists to unwind)
  * @returns {'deny' | 'deny-unwind'}
  *   'deny' - answer the denial and leave membership alone: either nothing is
- *   held, live authority backs the membership, or another attempt is still in
- *   flight to judge it.
+ *   held, live authority or server code backs the membership, or another
+ *   attempt is still in flight to judge it.
  *   'deny-unwind' - the membership is held, this is the last attempt to leave,
  *   and no live authority backs it; unwind before answering the denial.
  */
@@ -370,7 +370,7 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
 	if (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);
-	if (!held || granted || !last) return 'deny';
+	if (!held || granted || !last || joinedByServer(ud, topic)) return 'deny';
 	return 'deny-unwind';
 }
 
@@ -884,7 +884,61 @@ export function addWireSubscription(subs, topic, ref, armed) {
 	}
 }
 
+// Who owns a membership under a plugin-owned prefix (a broadcast group): server
+// code, when the topic is in this set, or the page's own subscription. The page's
+// frames end or lose only what is not in the set. A join says whose it is by the
+// platform it was given: the hook that decides a group topic gets a marked one.
+const SERVER_JOINS = /* @__PURE__ */ Symbol.for('adapter-uws.server-joined-plugin-topics');
+const PAGE_JOINS = /* @__PURE__ */ Symbol.for('adapter-uws.platform.page-joins');
+
+/**
+ * The platform for a subscribe hook call: the connection's own, or one derived
+ * from it that marks the joins for the plugin-owned topics being decided.
+ * @param {any} ws
+ * @param {any} platform
+ * @param {string | string[]} topics
+ * @returns {any}
+ */
+export function subscribeHookPlatform(ws, platform, topics) {
+	if (_pluginOwnedPrefixes.size === 0) return platform;
+	const owned = typeof topics === 'string' ? isPluginOwnedTopic(topics) && [topics] : topics.filter(isPluginOwnedTopic);
+	if (!owned || owned.length === 0) return platform;
+	const marked = Object.create(platform);
+	marked[PAGE_JOINS] = { subs: ws.getUserData()[WS_SUBSCRIPTIONS], topics: owned };
+	return marked;
+}
+
+/**
+ * Whether a join of `topic` with this platform is the page's.
+ * @param {any} ws
+ * @param {any} platform
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function joinsForPage(ws, platform, topic) {
+	const mark = platform?.[PAGE_JOINS];
+	return mark !== undefined && mark.topics.includes(topic) && mark.subs === ws.getUserData()[WS_SUBSCRIPTIONS];
+}
+
+/**
+ * Whether server code put this connection into a plugin-owned topic. A client
+ * frame neither ends such a membership nor is refused for it.
+ * @param {any} ud
+ * @param {any} topic
+ * @returns {boolean}
+ */
+export function joinedByServer(ud, topic) {
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	return subs?.[SERVER_JOINS]?.has(topic) === true && subs.has(topic);
+}
+
+/** Record that server code granted `topic` on this registry. */
 export function confirmServerGrant(subs, topic) {
+	if (isPluginOwnedTopic(topic)) (subs[SERVER_JOINS] ??= new Set()).add(topic);
+	forgetEarlyWire(subs, topic);
+}
+
+function forgetEarlyWire(subs, topic) {
 	const early = subs[EARLY_WIRE];
 	if (early === undefined) return;
 	if (early.map !== null) {
@@ -969,7 +1023,8 @@ export function addLogicalSubscription(subscriptions, topic, validated = false) 
  */
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
-	confirmServerGrant(subscriptions, topic);
+	subscriptions[SERVER_JOINS]?.delete(topic);
+	forgetEarlyWire(subscriptions, topic);
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
 		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
 	}
@@ -1070,10 +1125,13 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {any} [platform] the one the join was given; without it, a membership
+ *   under a plugin-owned prefix is the page's only if one of its subscribes for
+ *   the topic is waiting for a hook
  * @returns {boolean}
  */
-export function trackedSubscribe(ws, topic) {
-	return attemptTrackedSubscribe(ws, topic).ok;
+export function trackedSubscribe(ws, topic, platform) {
+	return attemptTrackedSubscribe(ws, topic, platform).ok;
 }
 
 /**
@@ -1084,9 +1142,12 @@ export function trackedSubscribe(ws, topic) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {any} [platform] the one the join was given; without it, a membership
+ *   under a plugin-owned prefix is the page's only if one of its subscribes for
+ *   the topic is waiting for a hook
  * @returns {{ ok: true } | { ok: false, reason: 'invalid-topic' | 'closed' | 'subscription-cap' | 'native-error' }}
  */
-export function attemptTrackedSubscribe(ws, topic) {
+export function attemptTrackedSubscribe(ws, topic, platform) {
 	if (!isValidSubscriptionTopic(topic)) return { ok: false, reason: 'invalid-topic' };
 	let ud;
 	try { ud = ws.getUserData(); } catch { return { ok: false, reason: 'closed' }; }
@@ -1104,7 +1165,10 @@ export function attemptTrackedSubscribe(ws, topic) {
 	}
 	try {
 		if (subs instanceof Set) {
-			confirmServerGrant(subs, topic);
+			// Without a platform the join is the page's only while a subscribe for
+			// the topic waits for its hook: no other time can that hook have made it.
+			if (platform === undefined ? ud[WS_PENDING_SUBSCRIBES]?.has(topic) : joinsForPage(ws, platform, topic)) forgetEarlyWire(subs, topic);
+			else confirmServerGrant(subs, topic);
 			addLogicalSubscription(subs, topic);
 		}
 		// Join the shared fan-out cohort if the topic is already shared.

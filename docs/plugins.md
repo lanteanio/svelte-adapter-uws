@@ -6,13 +6,13 @@ Application imports use the [SvelteKit 3 `#lib` mapping](./installation.md#start
 
 Opt-in modules that build on top of the adapter's public API. They don't change any core behavior - if you don't import them, they don't exist. Each plugin ships in its own subdirectory under `plugins/` with separate server and client entry points. A plugin of your own that joins or leaves a connection's topics outside the wire protocol should do it through `trackedSubscribe(ws, topic)` / `trackedUnsubscribe(ws, topic)` from `svelte-adapter-uws/subscriptions`, the helpers the bundled plugins use: calling `ws.subscribe` directly changes native membership without updating the adapter registry, subscription caps or binary cohorts; editing the registry by hand can instead create `subs.total-mismatch` and, when close releases an uncounted entry, `subs.total-negative`. These helpers record membership without minting an authorization grant: when a server grant must survive a denied wire attempt already awaiting its hook, `await platform.subscribe(ws, topic)` instead; once the application hook allows it, the grant it records survives that denial. For rollback after an admitted loader or setup fails, see [subscription rollback](./subscription-lifecycle.md).
 
-When a join needs the refusal reason rather than a boolean, use `attemptTrackedSubscribe(ws, topic)` from the same entry. It performs the actual native, registry, accounting and shared-cohort attempt once and returns `{ ok: true }` for a successful or already-held join, or `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`. This is not a separate cap or close precheck, so callers do not need private registry symbols or cap constants. `trackedSubscribe(ws, topic)` is unchanged and answers the attempt's `ok` value.
+When a join needs the refusal reason rather than a boolean, use `attemptTrackedSubscribe(ws, topic)` from the same entry. It performs the actual native, registry, accounting and shared-cohort attempt once and returns `{ ok: true }` for a successful or already-held join, or `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`. This is not a separate cap or close precheck, so callers do not need private registry symbols or cap constants. `trackedSubscribe(ws, topic)` answers the attempt's `ok` value.
 
 For a plugin subscription that waits for authorization or shared-store setup, use `pendingSubscribe(ws, topic, land)` from the subscriptions entry. Check authorization inside `land` and call its `install()` as the final step. Detaching during the wait cancels installation. Check the returned `live` flag before retaining your plugin state.
 
 To release per-connection plugin state when a topic is removed or a socket closes, call `observeSubscriptionRemovals(ws, listener)` from the same entry: `listener` receives the removed `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`, `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and `null` once on close after accounting has settled. It returns an idempotent stop function (or `null` when closed, settled, or without a registry), and `isSubscriptionSettled(ws)` reports whether a socket is already closed or settled.
 
-A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe`; a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
+A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe(ws, topic, platform)`, where `platform` is the one the join was given and says whether the page or server code joined (without it, a join counts as the page's only while a subscribe for the topic is waiting for the hook); a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
 
 ### Option rules
 
@@ -2219,7 +2219,7 @@ export const lobby = createGroup("lobby", {
 
 #### Server usage
 
-Use the `hooks` helper for ready-made admission and membership wiring. The `subscribe` hook intercepts the internal `__group:lobby` topic, calls `join()`, and blocks the subscription when `onJoin` rejects or the group is full or closed. The registered `__group:` namespace is allowed through the default system-topic guard only to reach this hook; the wire request is not accepted unless `join()` establishes tracked membership. The `close` hook calls `leave()`.
+Use the `hooks` helper for ready-made admission and membership wiring. The `subscribe` hook intercepts the internal `__group:lobby` topic, calls `join()`, and blocks the subscription when `onJoin` rejects or the group is full or closed. The registered `__group:` namespace is allowed through the default system-topic guard only to reach this hook; the wire request is not accepted unless `join()` establishes tracked membership. The `unsubscribe` and `close` hooks call `leave()`.
 
 ```js
 // src/hooks.ws.js
@@ -2247,6 +2247,8 @@ export function subscribe(ws, topic, ctx) {
 export const { unsubscribe, close } = lobby.hooks;
 ```
 
+Pass `ctx.platform` to a join in the hook for the group's own topic, as above. It tells the group that the join belongs to the page: a refusal and the page's unsubscribe end it. A join with any other `platform` belongs to your code.
+
 Publish to group members:
 
 ```js
@@ -2272,11 +2274,15 @@ lobby.publish(platform, "admin-alert", { msg: "new report" }, "admin");
 
 The client store exposes two reactive values: the main store for events (`$lobby` - latest message) and `.members` for the live member list. The member list updates automatically on join, leave, and close events - no polling needed.
 
+The first reader of `group('lobby')` subscribes to `__group:lobby`, which joins the group through the `subscribe` hook, and a reconnect joins again. When the last reader goes away, the client unsubscribes and the `unsubscribe` hook leaves the group. A refused join appears in the `denials` store.
+
+A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later.
+
 #### Server API
 
 | Method                                        | Description                                                                   |
 | --------------------------------------------- | ----------------------------------------------------------------------------- |
-| `group.join(ws, platform, role?)`             | Add member. Returns `true` or `false` if full/closed                          |
+| `group.join(ws, platform, role?)`             | Add member, or change its role. Returns `true` or `false` if refused          |
 | `group.leave(ws, platform)`                   | Remove member                                                                 |
 | `group.publish(platform, event, data, role?)` | Broadcast (optionally filtered by role)                                       |
 | `group.send(platform, ws, event, data)`       | Send to one member (throws if not a member)                                   |

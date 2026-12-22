@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `group()` from `plugins/groups/client` joins its group and leaves it with the
+  last reader. A group that server code joined stays joined. `group.join()` with
+  another role changes the member's role, `trackedSubscribe()` takes a `platform`.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.

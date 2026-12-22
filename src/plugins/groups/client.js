@@ -11,6 +11,7 @@
  */
 
 import { on } from '../../client.js';
+import { wirePrefixes } from '../../client-topics.js';
 import { microtask } from '../../client-runtime.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 
@@ -49,6 +50,7 @@ export function group(name) {
 	if (cached) return cached;
 
 	const groupTopic = TOPIC_PREFIX + name;
+	wirePrefixes.add(TOPIC_PREFIX);
 
 	const membersStore = writable(/** @type {Array<{ role: string }>} */ ([]));
 	const messagesStore = writable(/** @type {any} */ (null));
