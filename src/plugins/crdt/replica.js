@@ -76,8 +76,6 @@ const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
-/** Default ceiling on structs in a single client update frame. */
-const DEFAULT_MAX_UPDATE_STRUCTS = 4096;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -3257,7 +3255,7 @@ export function createCrdtAuthority(options = {}) {
 	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes;
 	const maxRootTypes = checkPositiveCapOrInfinity(options.maxRootTypes, 'maxRootTypes') ?? DEFAULT_MAX_ROOT_TYPES;
 	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;
-	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? DEFAULT_MAX_UPDATE_STRUCTS;
+	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? Infinity;
 	const persistOnEmpty = options.persistOnEmpty !== false;
 	const gc = options.gc !== false;
 	const onError = options.onError;

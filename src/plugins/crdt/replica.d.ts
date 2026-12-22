@@ -213,8 +213,9 @@ export interface CrdtAuthorityOptions {
 	/**
 	 * Maximum distinct root types (`doc.share` keys, including pending updates)
 	 * allowed per document. Bounds Yjs's O(R^2) root-type lookup during full
-	 * document encodes. Positive safe integer, or `Infinity` to opt out.
-	 * Default 1024.
+	 * document encodes. An update past it is refused with
+	 * `ROOT_TYPES_LIMIT_EXCEEDED`, and so is a stored document. Positive safe
+	 * integer, or `Infinity` to opt out. Default 1024.
 	 */
 	maxRootTypes?: number;
 	/**
@@ -227,9 +228,11 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxSamePositionInserts?: number;
 	/**
-	 * Maximum Yjs structs allowed in a single client update (`source: 'client'`).
-	 * Does not limit `source: 'cluster'` or `persist.load`. Positive safe
-	 * integer, or `Infinity` to opt out. Default 4096.
+	 * Maximum Yjs structs in a single client update. One past it is refused
+	 * with `UPDATE_TOO_COMPLEX`. Positive safe integer. Default `Infinity`:
+	 * `maxUpdateBytes` bounds an update already, and a large paste or undo has
+	 * thousands of them. Does not apply to `source: 'cluster'` or
+	 * `persist.load`.
 	 */
 	maxUpdateStructs?: number;
 	/**

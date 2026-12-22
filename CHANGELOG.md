@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update `svelte-adapter-uws-extensions` in the same step. Handing a platform
   from an older `bus.wrap()` to `bridge.activate()` fails at startup, because
   it does not carry the new member.
+- `createCrdtAuthority` takes `maxUpdateStructs`, a limit for the items in a
+  single client update. A larger one is refused with `UPDATE_TOO_COMPLEX`. Off
+  by default.
 - Seeded tests compare WebSocket delivery across client capabilities and
   check Smooth, cell and cursor frames against their decoded values.
 - Set `wakeJitterMs` on browser connections to spread wake reconnects over

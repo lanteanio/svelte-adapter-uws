@@ -283,7 +283,19 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 		}
 
-		// maxUpdateStructs applies to client source and is bypassed for cluster source or Infinity opt-out.
+		// maxUpdateStructs is off by default, so a paste of thousands of rows goes through in one update.
+		const open = createCrdtAuthority();
+		await open.acquire('doc');
+		const paste = new Y.Doc();
+		const rows = captureUpdate(paste, () => {
+			paste.getArray('rows').insert(0, Array.from({ length: 1000 }, (_, i) => new Y.Map([['id', i], ['title', 'row'], ['done', false], ['tag', null]])));
+		});
+		expect(Y.decodeUpdate(rows).structs.length).toBe(5000);
+		expect(open.admitUpdate('doc', rows)).toMatchObject({ ok: true, applied: true });
+		paste.destroy();
+		open.destroy();
+
+		// Set, it applies to clients and not to the cluster.
 		const structCapped = createCrdtAuthority({ maxUpdateStructs: 10, maxSamePositionInserts: Infinity });
 		await structCapped.acquire('doc');
 		try {
