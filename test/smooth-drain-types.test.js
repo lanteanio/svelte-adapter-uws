@@ -105,7 +105,8 @@ const auth = createCrdtAuthority({
 	maxClusterUpdateBytes: 2048,
 	maxRootTypes: 1024,
 	maxSamePositionInserts: 256,
-	maxUpdateStructs: 4096
+	maxUpdateStructs: 4096,
+	maxUpdateCopies: 2 ** 27
 });
 const src: CrdtUpdateSource = 'cluster';
 const res: CrdtApplyResult = auth.admitUpdate('doc', new Uint8Array([0, 0]), { source: src });

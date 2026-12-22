@@ -63,7 +63,7 @@ import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_
 const OPTION_KEYS = new Set([
 	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError',
 	'maxUpdateBytes', 'maxDocumentBytes', 'maxClusterUpdateBytes',
-	'maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs'
+	'maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies'
 ]);
 const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
 const APPLY_OPTION_KEYS = new Set(['source']);
@@ -77,13 +77,15 @@ const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
 /**
- * How many array values Yjs may copy for one client update. It copies all of a
- * run whenever it splits one or merges values into it, which takes gigabytes
- * for thousands of them. Runs of fewer than 5,793 values never get there.
+ * Default for how many array values Yjs may copy for one client update. It
+ * copies a run of them wherever an update cuts it and wherever it merges two
+ * parts, which takes gigabytes for thousands of places.
  */
-const MAX_VALUE_COPIES = 2 ** 25;
-/** Delete ranges in one update that are not worth counting copies for. */
-const MAX_UNCOUNTED_DELETES = 16;
+const DEFAULT_MAX_UPDATE_COPIES = 2 ** 27;
+/** Weight of the copies Yjs holds until the whole update is done. The others are garbage at once. */
+const HELD_COPY = 4;
+/** Structs and delete ranges in one update that are not worth counting copies for. */
+const MAX_UNCOUNTED = 16;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -476,7 +478,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number }} AdmissionLimits
  */
 
 /**
@@ -900,8 +902,11 @@ function resolveDocItemParent(item) {
  *   isDeletedContent: boolean,
  *   minBytes: number,
  *   mergeableContent: boolean,
- *   isValues?: boolean,
+ *   content?: Y.Item['content'],
+ *   contentClock?: number
  * }} NormalizedStruct
+ * `contentClock` is the clock of the first unit in `content`, which can lie
+ * before `clock`.
  */
 
 /** @param {number} n */
@@ -943,9 +948,22 @@ function itemMinContentBytes(item) {
 	return 0;
 }
 
-/** Whether an item holds plain array values. @param {Y.Item} item */
-function isValues(item) {
-	return item.content instanceof Y.ContentAny || item.content instanceof Y.ContentJSON;
+/** Whether an item holds plain array values. @param {Y.Item['content'] | undefined} content */
+function isValues(content) {
+	return content instanceof Y.ContentAny || content instanceof Y.ContentJSON;
+}
+
+/**
+ * How many values or characters Yjs copies to cut a part of an item in two. For
+ * a text it is only a cut through a surrogate pair that copies it: both sides
+ * then get a replacement character.
+ * @param {Y.Item['content'] | undefined} content
+ * @param {number} offset units of the content before the cut
+ * @param {number} length units of the part
+ */
+function copiesForCut(content, offset, length) {
+	const copied = isValues(content) || (content instanceof Y.ContentString && (content.str.charCodeAt(offset - 1) & 0xfc00) === 0xd800);
+	return copied ? length : 0;
 }
 
 /**
@@ -972,8 +990,8 @@ function getDocItem(doc, id) {
  * A struct the dry run has integrated, or the document's own at some clock
  * (`docItem`). `isItem` is false for what Yjs holds as a GC struct. `struct` is
  * what the entry was read from, `left` and `right` the units it was placed
- * between; document items have neither. `values` counts the array values of the
- * run up to here.
+ * between; document items have neither. `above` counts the document structs of
+ * the same client from this one on.
  * @typedef {{
  *   client: number,
  *   clock: number,
@@ -988,7 +1006,7 @@ function getDocItem(doc, id) {
  *   struct: NormalizedStruct | null,
  *   left: AnchorId | null,
  *   right: AnchorId | null,
- *   values: number
+ *   above: number
  * }} StructEntry
  */
 
@@ -1428,7 +1446,8 @@ function normalizeStructsByClient(structs, filterSkips) {
 				s.content instanceof Y.ContentAny ||
 				s.content instanceof Y.ContentJSON
 			) && s.parentSub === null,
-			isValues: isValues(s)
+			content: s.content,
+			contentClock: clock
 		});
 	}
 	return byClient;
@@ -1489,6 +1508,8 @@ function mergeNormalizedClientLists(left, right) {
 					isContentType: false,
 					isDeletedContent: s.isDeletedContent,
 					minBytes: 0,
+					content: s.content,
+					contentClock: s.contentClock
 				});
 			}
 		} else {
@@ -1592,9 +1613,9 @@ const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	minGrowthBytes: 0
 });
 
-/** @param {number} copies */
-function tooManyCopies(copies) {
-	return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: MAX_VALUE_COPIES, actual: copies };
+/** @param {number} copies @param {number} limit */
+function tooManyCopies(copies, limit) {
+	return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit, actual: Math.ceil(copies) };
 }
 
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({
@@ -1907,21 +1928,43 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDe
 }
 
 /**
- * How many array values Yjs copies to delete these ranges: all of a run for
- * each range that starts or ends inside it.
+ * What Yjs copies to cut the items of a document at both ends of these sorted
+ * ranges. Each cut leaves the later units to a new struct, and the ones above
+ * it move up in the list of its client, eight about as fast as one value.
  * @param {Map<number, Array<{ clock: number, len: number }>>} dsClients
  * @param {Y.Doc} doc
- * @param {((client: number, clock: number) => StructEntry | null) | null} frameEntry
+ * @param {Map<any, number[]> | null} cutsOf where the update's own items cut others before
  */
-function copiesForDeletes(dsClients, doc, frameEntry) {
+function copiesForDeletes(dsClients, doc, cutsOf) {
 	let copies = 0;
 	for (const [client, ranges] of dsClients) {
 		const known = Y.getState(doc.store, client);
+		const structs = doc.store.clients.get(client);
+		let above = 0;
+		/** @type {Y.Item | Y.GC | null} */
+		let item = null;
+		/** Where the part to cut starts. */
+		let from = 0;
+		/** @type {number[] | undefined} */
+		let cuts;
+		let next = 0;
 		for (const { clock, len } of ranges) {
-			const item = clock < known ? getDocItem(doc, { client, clock }) : null;
-			const entry = clock < known || frameEntry === null ? null : frameEntry(client, clock);
-			if (item !== null && isValues(item) && (clock > item.id.clock || len < item.length)) copies += item.length;
-			else if (entry !== null && (clock > entry.clock || clock + len < entry.end)) copies += entry.values;
+			if (clock >= known) break;
+			for (const at of [clock, clock + len]) {
+				if (at >= known) break;
+				if (item === null || at >= item.id.clock + item.length) {
+					const index = Y.findIndexSS(structs, at);
+					item = structs[index];
+					from = item.id.clock;
+					above = structs.length - index;
+					cuts = cutsOf?.get(item)?.sort((a, b) => a - b);
+					next = 0;
+				}
+				while (cuts !== undefined && cuts[next] <= at) from = Math.max(from, cuts[next++]);
+				if (item.deleted || at <= from) continue;
+				copies += above / 8 + copiesForCut(item.content, at - item.id.clock, (cuts?.[next] ?? item.id.clock + item.length) - from);
+				from = at;
+			}
 		}
 	}
 	return copies;
@@ -1935,9 +1978,9 @@ function copiesForDeletes(dsClients, doc, frameEntry) {
  * general analysis runs. The answer is the one the general analysis gives.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @param {boolean} limited whether the values it copies are limited
+ * @param {number} maxCopies
  */
-function analyzeDeleteOnly(u8, doc, limited) {
+function analyzeDeleteOnly(u8, doc, maxCopies) {
 	if (u8[0] !== 0 || doc.store.pendingStructs || doc.store.pendingDs) return null;
 	const state = { pos: 1 };
 	const numDsClients = readStrictVarUint(u8, state);
@@ -1964,9 +2007,9 @@ function analyzeDeleteOnly(u8, doc, limited) {
 		numDeleteRanges += numDels;
 	}
 	if (state.pos !== u8.length) return null;
-	if (limited && numDeleteRanges > MAX_UNCOUNTED_DELETES) {
+	if (maxCopies < Infinity && numDeleteRanges > MAX_UNCOUNTED) {
 		const copies = copiesForDeletes(dsClients, doc, null);
-		if (copies > MAX_VALUE_COPIES) return tooManyCopies(copies);
+		if (copies > maxCopies) return tooManyCopies(copies, maxCopies);
 	}
 	const dels = classifyDeleteRanges(dsClients, doc, (client) => Y.getState(doc.store, client), null, false);
 	// A single map delete can only gain the contiguous tombstone on its
@@ -2058,7 +2101,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
-	const deleteOnly = analyzeDeleteOnly(u8, doc, !accepted && !repaired);
+	const maxCopies = limits?.maxUpdateCopies ?? Infinity;
+	const deleteOnly = analyzeDeleteOnly(u8, doc, maxCopies);
 	if (deleteOnly !== null) return deleteOnly;
 	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
@@ -2149,10 +2193,21 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	let shared = null;
 	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
 	let splitOff = null;
-	/** How many array values Yjs copies for the structs so far. */
+	/** Whether what Yjs copies is counted. A parked struct can be released by any update. */
+	const counting = maxCopies < Infinity &&
+		(decoded.structs.length + numDeleteRanges > MAX_UNCOUNTED || doc.store.pendingStructs !== null || doc.store.pendingDs !== null);
+	/** What Yjs copies for the structs so far, in array values. The next three are only there for a count. */
 	let copies = 0;
-	/** Where the structs so far split a run of values. @type {Set<string> | null} */
-	let splits = null;
+	/** Where the structs so far cut runs of values, in the order they do. @type {Map<Y.Item | StructEntry, number[]> | null} */
+	const cutsOf = counting ? new Map() : null;
+	/** Those places. @type {Set<string> | null} */
+	const cuts = counting ? new Set() : null;
+	/**
+	 * The values that end up in one run and the parts Yjs merges it from. It
+	 * starts with the last one and copies all it has so far into each part.
+	 * @type {Map<Y.Item | StructEntry, { parts: number, length: number }> | null}
+	 */
+	const runs = counting ? new Map() : null;
 	let hasComplexDelete = hasContentDoc;
 	let implicitOverwriteCount = 0;
 	let minGrowthBytes = 0;
@@ -2180,7 +2235,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (clock < baseEnd) {
 			const existing = doc.store.clients.get(client);
 			if (!existing || existing.length === 0 || clock < existing[0].id.clock) return null;
-			const st = existing[Y.findIndexSS(existing, clock)];
+			const index = Y.findIndexSS(existing, clock);
+			const st = existing[index];
 			if (!st) return null;
 			if (st instanceof Y.Item) {
 				return {
@@ -2197,7 +2253,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 					struct: null,
 					left: null,
 					right: null,
-					values: isValues(st) ? st.length : 0
+					above: existing.length - index
 				};
 			}
 			return {
@@ -2214,7 +2270,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				struct: null,
 				left: null,
 				right: null,
-				values: 0
+				above: 0
 			};
 		}
 		return frameEntry(client, clock);
@@ -2446,20 +2502,82 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		return all;
 	}
 
-	/** Charge the split of a run of values at a clock, once. @param {StructEntry} entry @param {number} clock */
-	function chargeSplit(entry, clock) {
-		if (entry.values === 0 || clock <= entry.clock || clock >= entry.end) return;
+	/** @param {StructEntry} entry */
+	function runOf(entry) {
+		const key = entry.docItem ?? entry;
+		let run = runs.get(key);
+		if (run === undefined) runs.set(key, run = { parts: 1, length: entry.end - entry.clock });
+		return run;
+	}
+
+	/**
+	 * Charge the cut of a struct before a clock, for a run of values once.
+	 * @param {StructEntry} entry @param {number} clock
+	 * @param {boolean} stays the item that needs the cut goes there. Otherwise Yjs merges the parts again.
+	 */
+	function chargeCut(entry, clock, stays) {
+		if (!entry.isItem || clock <= entry.clock || clock >= entry.end) return;
+		const { docItem, struct } = entry;
+		const key = docItem ?? entry;
+		const content = docItem !== null ? docItem.content : struct.content;
+		copies += entry.above / 8;
+		if (!isValues(content)) {
+			copies += copiesForCut(content, clock - (docItem !== null ? entry.clock : struct.contentClock), entry.end - entry.clock);
+			return;
+		}
 		const at = entry.client + ':' + clock;
-		if (splits?.has(at)) return;
-		(splits ??= new Set()).add(at);
-		copies += entry.values;
+		if (cuts.has(at)) return;
+		cuts.add(at);
+		let before = cutsOf.get(key);
+		if (before === undefined) cutsOf.set(key, before = []);
+		const last = before.at(-1) ?? entry.clock;
+		before.push(clock);
+		copies += clock > last ? entry.end - last : last - entry.clock;
+		if (stays) return;
+		const run = runOf(entry);
+		run.parts++;
+		copies += run.length * HELD_COPY;
+	}
+
+	/**
+	 * Charge what Yjs copies to integrate an item and to delete parts of it.
+	 * It cuts others at the anchors before it looks where the item goes.
+	 * @param {NormalizedStruct} st
+	 * @param {ReturnType<typeof vResolveItem>} res
+	 * @param {number} clock the first unit that is new
+	 */
+	function chargeItem(st, { resolvedParent, left, right }, clock) {
+		const { client, origin, rightOrigin, content } = st;
+		const stays = resolvedParent !== null && origin !== null && sameId(rightOrigin, { client: origin.client, clock: origin.clock + 1 });
+		if (left !== null) chargeCut(left, origin.clock + 1, stays);
+		if (right !== null) chargeCut(right, rightOrigin.clock, stays);
+		const end = st.clock + st.length;
+		if (resolvedParent === null) return null;
+		for (const ranges of [decoded.ds.clients.get(client), pendingDeletes()?.get(client)]) {
+			let from = clock;
+			for (let i = firstDeleteEndingAfter(ranges, clock); i < (ranges?.length ?? 0) && ranges[i].clock < end; i++) {
+				for (const at of [ranges[i].clock, ranges[i].clock + ranges[i].len]) {
+					if (at <= from || at >= end) continue;
+					copies += copiesForCut(content, at - st.contentClock, end - from);
+					from = at;
+				}
+			}
+		}
+		if (resolvedParent.parentSub !== null || !isValues(content)) return null;
+		const before = clock > st.clock || sameId(origin, { client, clock: clock - 1 }) ? vLookupStruct(client, clock - 1) : null;
+		const merges = before !== null && sameId(before.rightOrigin, rightOrigin) && isValues((before.docItem ?? before.struct)?.content);
+		const run = merges ? runOf(before) : { parts: 0, length: 0 };
+		copies += (end - clock) * run.parts * HELD_COPY;
+		run.parts++;
+		run.length += end - clock;
+		return run;
 	}
 
 	/** @param {number} client @param {number} clock @param {number} end @returns {StructEntry} */
 	function gcEntry(client, clock, end) {
 		return {
 			client, clock, end, isItem: false, isContentType: false, isDeletedContent: false,
-			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null, values: 0
+			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null, above: 0
 		};
 	}
 
@@ -2479,6 +2597,14 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		// Yjs puts an item between two lists into that of its origin. Its sender
 		// may have typed beside it there, so it stays.
 		if (!res.ok && (repaired || parentInfo === null)) return null;
+		let run = null;
+		if (counting) {
+			const before = copies;
+			run = chargeItem(st, res, clock);
+			// A parked item that costs too much is dropped: the update that
+			// released it can be somebody else's.
+			if (copies > before && copies > maxCopies && ownPlaced !== Infinity) return null;
+		}
 		let { left } = res;
 		const { right } = res;
 		if (offset > 0) {
@@ -2497,19 +2623,6 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			return gcEntry(client, clock, end);
 		}
 		if (res.ok) usable = true;
-		let values = 0;
-		if (parentInfo.parentSub === null) {
-			const before = copies;
-			if (offset === 0 && left !== null) chargeSplit(left, st.origin.clock + 1);
-			if (right !== null) chargeSplit(right, st.rightOrigin.clock);
-			if (st.isValues) {
-				values = end - clock + (left !== null && left.docItem === null && left.client === client && left.end === clock ? left.values : 0);
-				copies += values;
-			}
-			// A parked item that costs too much is dropped: the update that
-			// released it can be somebody else's.
-			if (copies > before && copies > MAX_VALUE_COPIES && ownPlaced !== Infinity && !accepted && !repaired) return null;
-		}
 		// A map shows the last value of an item that has several for one key.
 		// Y.UndoManager restores such items, and Yjs breaks on one that another
 		// item splits, so the other values go out as deleted.
@@ -2530,8 +2643,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			struct: st,
 			left: null,
 			right: null,
-			values
+			above: 0
 		};
+		if (run !== null) runs.set(entry, run);
 		let origin = st.origin;
 		let changed = lastOnly;
 		const beside = checkSamePos && order === null && res.ok && liesBeside(entry, left);
@@ -2540,8 +2654,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			// A unit and the other anchor of the item holding it are in order
 			// whatever else the list holds, so every replica that repairs this
 			// item picks the same pair.
-			if (left !== null) entry.rightOrigin = left.rightOrigin;
-			else entry.origin = leftOf(/** @type {AnchorId} */ (entry.rightOrigin), /** @type {StructEntry} */ (right));
+			if (left !== null) {
+				entry.rightOrigin = left.rightOrigin;
+				if (counting && left.rightOrigin !== null) chargeCut(vLookupStruct(left.rightOrigin.client, left.rightOrigin.clock), left.rightOrigin.clock, false);
+			} else entry.origin = leftOf(/** @type {AnchorId} */ (entry.rightOrigin), /** @type {StructEntry} */ (right));
 			if (offset === 0) origin = entry.origin;
 			if (origin === null && entry.rightOrigin === null) return null;
 			changed = true;
@@ -2758,10 +2874,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			}
 		}
 	}
-	if (!accepted && !repaired) {
-		if (numDeleteRanges > MAX_UNCOUNTED_DELETES) copies += copiesForDeletes(decoded.ds.clients, doc, frameEntry);
-		if (touchesPending) copies += copiesForDeletes(pendingDeletes() ?? new Map(), doc, frameEntry);
-		if (copies > MAX_VALUE_COPIES) return tooManyCopies(copies);
+	if (counting) {
+		copies += copiesForDeletes(decoded.ds.clients, doc, cutsOf);
+		if (copies > maxCopies) return tooManyCopies(copies, maxCopies);
 		copies = 0;
 	}
 	const pending = doc.store.pendingStructs;
@@ -3099,6 +3214,7 @@ function readApplySource(options) {
  *   maxRootTypes?: number,
  *   maxSamePositionInserts?: number,
  *   maxUpdateStructs?: number,
+ *   maxUpdateCopies?: number,
  *   onError?: (err: unknown, info: { topic: string, op: 'load' | 'store' }) => void
  * }} [options]
  */
@@ -3140,6 +3256,7 @@ export function createCrdtAuthority(options = {}) {
 	const maxRootTypes = checkPositiveCapOrInfinity(options.maxRootTypes, 'maxRootTypes') ?? DEFAULT_MAX_ROOT_TYPES;
 	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;
 	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? Infinity;
+	const maxUpdateCopies = checkPositiveCapOrInfinity(options.maxUpdateCopies, 'maxUpdateCopies') ?? DEFAULT_MAX_UPDATE_COPIES;
 	const persistOnEmpty = options.persistOnEmpty !== false;
 	const gc = options.gc !== false;
 	const onError = options.onError;
@@ -3196,9 +3313,9 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
 	/** @type {AdmissionLimits} */
-	const clientLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts, maxUpdateStructs });
+	const clientLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies });
 	/** @type {AdmissionLimits} */
-	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity });
+	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity });
 	let destroyed = false;
 
 	// Each document keeps its small repeat. Larger repeats share a few slots

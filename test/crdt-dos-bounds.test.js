@@ -60,14 +60,14 @@ function buildSamePositionBomb(count, startClientId = 1, rootName = 't') {
 }
 
 describe('CRDT authority root-type and same-position insert DoS bounds', () => {
-	it('exposes feature flags and validates maxRootTypes, maxSamePositionInserts, and maxUpdateStructs options', () => {
+	it('exposes feature flags and validates the options for limits', () => {
 		expect(features).toMatchObject({
 			documentBudget: true,
 			rootTypesLimit: true,
 			samePositionInsertLimit: true
 		});
 
-		for (const opt of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs']) {
+		for (const opt of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
 			expect(() => createCrdtAuthority({ [opt]: 0 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: -5 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: 1.5 })).toThrow(/positive safe integer or Infinity/);
@@ -842,15 +842,15 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	describe('runs of plain array values', () => {
-		// Yjs copies all of a run whenever it splits one or merges a value into it.
-		const limit = 2 ** 25;
+	describe('what Yjs copies for an update', () => {
+		const limit = 2 ** 27;
+		const numbers = (length) => Array.from({ length }, (_, i) => i % 100);
 		/** A run of values in one item. @param {number} length */
 		const runOf = (length) => {
 			const doc = new Y.Doc();
 			doc.clientID = 5;
-			doc.getArray('a').insert(0, Array.from({ length }, (_, i) => i % 100));
-			return doc;
+			doc.getArray('a').insert(0, numbers(length));
+			return Y.encodeStateAsUpdate(doc);
 		};
 		/** @param {Uint8Array} base @param {number} clientID @param {(a: Y.Array<any>) => void} fn */
 		const editOf = (base, clientID, fn) => {
@@ -868,80 +868,248 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			for (let i = 0; i < count; i++) doc.getArray('a').push([i % 100]);
 			return updates;
 		};
-		const run = Y.encodeStateAsUpdate(runOf(12000));
-		const deletes = editOf(run, 7, (a) => { for (let i = 11997; i >= 0; i -= 4) a.delete(i); });
-		const inserts = editOf(run, 7, (a) => { for (let i = 11997; i >= 0; i -= 4) a.insert(i, [new Y.Map()]); });
+		const everyOther = (length) => (a) => { for (let i = (length >> 1) - 1; i >= 0; i--) a.delete(i * 2); };
+		/** An update that only deletes single units of client 5. @param {number[]} clocks */
+		const deletesAt = (clocks) => {
+			const bytes = [0, 1, 5];
+			const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+			varUint(clocks.length);
+			for (const clock of clocks) { varUint(clock); bytes.push(1); }
+			return Uint8Array.from(bytes);
+		};
+		/**
+		 * Containers of client 7, each between two units.
+		 * @param {Array<[[number, number] | null, [number, number] | null]>} anchors
+		 */
+		const itemsBetween = (anchors) => {
+			const bytes = [1];
+			const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+			varUint(anchors.length);
+			bytes.push(7, 0);
+			for (const [left, right] of anchors) {
+				bytes.push(7 | (left ? 128 : 0) | (right ? 64 : 0));
+				for (const id of [left, right]) if (id) id.forEach(varUint);
+				bytes.push(1);
+			}
+			return Uint8Array.from([...bytes, 0]);
+		};
+		/**
+		 * How many values and characters Yjs really copies to apply an update.
+		 * @param {Uint8Array[]} before @param {Uint8Array} update
+		 */
+		const copiedBy = (before, update) => {
+			const doc = new Y.Doc();
+			for (const u of before) Y.applyUpdate(doc, u);
+			const anyProto = Y.ContentAny.prototype;
+			const textProto = Y.ContentString.prototype;
+			const { splice, mergeWith } = anyProto;
+			const cutText = textProto.splice;
+			let copied = 0;
+			anyProto.splice = function (offset) { copied += this.arr.length; return splice.call(this, offset); };
+			anyProto.mergeWith = function (right) { copied += this.arr.length + right.arr.length; return mergeWith.call(this, right); };
+			textProto.splice = function (offset) {
+				const right = cutText.call(this, offset);
+				if (right.str.startsWith('\ufffd')) copied += right.str.length;
+				return right;
+			};
+			try {
+				Y.applyUpdate(doc, update);
+			} finally {
+				Object.assign(anyProto, { splice, mergeWith });
+				textProto.splice = cutText;
+			}
+			return copied;
+		};
+
+		const run = runOf(2000);
+		const places = Array.from({ length: 400 }, (_, i) => 1 + 4 * i);
+		const gone = (() => {
+			const doc = new Y.Doc();
+			doc.clientID = 6;
+			doc.getArray('b').insert(0, [new Y.Map([['k', 1]])]);
+			doc.getArray('b').delete(0);
+			return Y.encodeStateAsUpdate(doc);
+		})();
+		const emoji = (() => {
+			const doc = new Y.Doc();
+			doc.clientID = 5;
+			doc.getText('t').insert(0, '\u{1f600}'.repeat(2000));
+			return Y.encodeStateAsUpdate(doc);
+		})();
+		// One item with 2,000 values for the key "k" of the root "a".
+		const keyed = Uint8Array.from([1, 1, 5, 0, 8 | 32, 1, 1, 97, 1, 107, 0xd0, 0x0f, ...Array(2000).fill(126), 0]);
+		const singlesBeforeRun = (() => {
+			const doc = new Y.Doc();
+			doc.clientID = 6;
+			const updates = [];
+			doc.on('update', (u) => updates.push(u));
+			for (let i = 0; i < 100; i++) doc.getArray('a').push([i]);
+			doc.getArray('a').push(numbers(4000));
+			return Y.mergeUpdates(updates);
+		})();
 
 		it.each([
-			['deletes that split a run everywhere', [run], deletes],
-			['inserts that split a run everywhere', [run], inserts],
-			['a run together with such deletes', [], Y.mergeUpdates([run, deletes])],
-			['a run whose deletes came first', [deletes], run],
-			['thousands of single values that make up a run', [], Y.mergeUpdates(pushes(9000))]
-		])('refuses %s from a client only', async (_, before, update) => {
-			const auth = createCrdtAuthority();
-			try {
-				for (const topic of ['client', 'cluster']) {
-					await auth.acquire(topic);
-					for (const u of before) expect(auth.admitUpdate(topic, u)).toMatchObject({ applied: true });
+			['deletes all over a run', [run], deletesAt(places)],
+			['inserts all over a run', [run], itemsBetween(places.map((at) => [[5, at], [5, at + 1]]))],
+			['inserts all over a run, the last place first', [run], itemsBetween(places.slice(200).toReversed().map((at) => [[5, at], [5, at + 1]]))],
+			['values replaced all over a run', [run], editOf(run, 7, (a) => { for (const at of places) { a.delete(at); a.insert(at, [7]); } })],
+			['a run together with deletes all over it', [], Y.mergeUpdates([run, deletesAt(places)])],
+			['a run after the deletes for it', [deletesAt(places)], run],
+			['inserts beside a run that name a deleted neighbour', [run, gone], itemsBetween(places.map((at) => [[5, at], [6, 1]]))],
+			['inserts at the start of a run that name neighbours all over it', [run], itemsBetween(places.slice(0, 90).map((at) => [[5, 0], [5, at + 1]]))],
+			['inserts all over the values of a map key', [], Y.mergeUpdates([keyed, itemsBetween(places.map((at) => [[5, at], null]))])],
+			['single values that make up a run', [], Y.mergeUpdates(pushes(400))],
+			['single values before a long run', [], singlesBeforeRun],
+			['deletes that cut characters of a text in two', [emoji], deletesAt(places)]
+		])('counts and limits %s', async (_, before, update) => {
+			const copied = copiedBy(before, update);
+			expect(copied).toBeGreaterThan(50_000);
+			/** @type {any} */
+			let refused;
+			for (const options of [{ maxUpdateCopies: 1 }, { maxUpdateCopies: Infinity }]) {
+				const auth = createCrdtAuthority(options);
+				try {
+					for (const topic of ['client', 'cluster']) {
+						await auth.acquire(topic);
+						for (const u of before) expect(auth.admitUpdate(topic, u)).toMatchObject({ applied: true });
+					}
+					const state = auth.diff('client');
+					const result = auth.admitUpdate('client', update);
+					if (refused === undefined) {
+						refused = result;
+						expect(refused).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 1 });
+						expect(refused.actual).toBeGreaterThanOrEqual(copied);
+						expect(refused.actual).toBeLessThan(copied * 12);
+						expect(auth.diff('client')).toEqual(state);
+						expect(auth.admitUpdate('cluster', update, { source: 'cluster' })).toMatchObject({ applied: true });
+					} else {
+						expect(result).toMatchObject({ applied: true });
+					}
+				} finally {
+					auth.destroy();
 				}
-				const state = auth.diff('client');
-				const refused = auth.admitUpdate('client', update);
-				expect(refused).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit });
-				expect(refused.actual).toBeGreaterThan(limit);
-				expect(auth.diff('client')).toEqual(state);
-				expect(auth.admitUpdate('cluster', update, { source: 'cluster' })).toMatchObject({ applied: true });
+			}
+			const exact = createCrdtAuthority({ maxUpdateCopies: refused.actual });
+			await exact.acquire('t');
+			for (const u of before) exact.admitUpdate('t', u);
+			expect(exact.admitUpdate('t', update)).toMatchObject({ applied: true });
+			exact.destroy();
+		});
+
+		it('limits updates that move thousands of structs over and over', async () => {
+			const auth = createCrdtAuthority({ maxUpdateCopies: 100_000 });
+			await auth.acquire('t');
+			try {
+				const doc = new Y.Doc();
+				doc.clientID = 5;
+				doc.getText('t').insert(0, 'a'.repeat(1601));
+				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(doc))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', deletesAt(places))).toMatchObject({ applied: true });
+				await auth.acquire('u');
+				doc.getArray('a').insert(0, Array.from({ length: 4000 }, () => new Y.Map()));
+				expect(auth.admitUpdate('u', Y.encodeStateAsUpdate(doc))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('u', deletesAt(places))).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: 100_000 });
 			} finally {
 				auth.destroy();
 			}
 		});
 
-		it('takes the same edits of a shorter run, and any number of inserts at one place in a long one', async () => {
+		it('takes edits at thousands of places by default', async () => {
 			const auth = createCrdtAuthority();
-			await auth.acquire('short');
-			await auth.acquire('long');
-			await auth.acquire('pushed');
 			try {
-				const short = Y.encodeStateAsUpdate(runOf(5000));
-				expect(auth.admitUpdate('short', short)).toMatchObject({ applied: true });
-				expect(auth.admitUpdate('short', editOf(short, 7, (a) => { for (let i = 4998; i >= 0; i -= 2) a.delete(i); }))).toMatchObject({ applied: true });
-				expect(auth.admitUpdate('long', run)).toMatchObject({ applied: true });
-				const atOnePlace = editOf(run, 7, (a) => { for (let i = 0; i < 4000; i++) a.insert(6000 + i, [new Y.Map()]); });
-				expect(auth.admitUpdate('long', atOnePlace)).toMatchObject({ applied: true });
-				expect(auth.admitUpdate('pushed', Y.mergeUpdates(pushes(8000)))).toMatchObject({ applied: true });
+				for (const [topic, length, answer] of [
+					['fits', 16_000, { applied: true }],
+					['above', 17_000, { ok: false, code: 'UPDATE_TOO_COMPLEX', limit }]
+				]) {
+					await auth.acquire(topic);
+					const base = runOf(length);
+					expect(auth.admitUpdate(topic, base)).toMatchObject({ applied: true });
+					expect(auth.admitUpdate(topic, editOf(base, 7, everyOther(length)))).toMatchObject(answer);
+				}
+				await auth.acquire('replaced');
+				expect(auth.admitUpdate('replaced', runOf(20_000))).toMatchObject({ applied: true });
+				const half = Array.from({ length: 9_999 }, (_, i) => 1 + 2 * i);
+				const replaced = Y.mergeUpdates([itemsBetween(half.map((at) => [[5, at], [5, at + 1]])), deletesAt(half.map((at) => at + 1))]);
+				expect(auth.admitUpdate('replaced', replaced)).toMatchObject({ applied: true });
+				await auth.acquire('one place');
+				const long = runOf(100_000);
+				expect(auth.admitUpdate('one place', long)).toMatchObject({ applied: true });
+				const atOnePlace = editOf(long, 7, (a) => { for (let i = 0; i < 4000; i++) a.insert(50_000 + i, [new Y.Map()]); });
+				expect(auth.admitUpdate('one place', atOnePlace)).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('takes an update with a few edits whatever they cost', async () => {
+			const auth = createCrdtAuthority({ maxUpdateCopies: 1 });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', run)).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', deletesAt(places.slice(0, 16)))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', itemsBetween(places.slice(20, 36).map((at) => [[5, at], [5, at + 1]])))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', deletesAt(places.slice(40, 57)))).toMatchObject({ code: 'UPDATE_TOO_COMPLEX' });
 			} finally {
 				auth.destroy();
 			}
 		});
 
 		it('drops waiting values that would cost too much, not the update that releases them or what others typed', async () => {
-			const [first, ...rest] = pushes(20000);
+			const [first, ...rest] = pushes(2000);
 			// Somebody else added a text behind the first value and wrote in it.
 			const added = editOf(first, 4, (a) => { a.push([new Y.Text('typed by another editor')]); });
-			const auth = createCrdtAuthority();
+			const auth = createCrdtAuthority({ maxUpdateCopies: 2 ** 20 });
 			await auth.acquire('doc');
 			const viewer = new Y.Doc();
+			const send = (update) => {
+				const result = auth.admitUpdate('doc', update);
+				expect(result).toMatchObject({ applied: true });
+				Y.applyUpdate(viewer, result.bytes);
+			};
 			try {
-				for (let i = 0; i < rest.length; i += 4000) {
-					const parked = auth.admitUpdate('doc', Y.mergeUpdates(rest.slice(i, i + 4000)));
-					expect(parked).toMatchObject({ applied: true });
-					Y.applyUpdate(viewer, parked.bytes);
-				}
-				const waiting = auth.admitUpdate('doc', added);
-				expect(waiting).toMatchObject({ applied: true });
-				Y.applyUpdate(viewer, waiting.bytes);
-				const released = auth.admitUpdate('doc', first);
-				expect(released).toMatchObject({ applied: true });
-				Y.applyUpdate(viewer, released.bytes);
+				for (let i = 0; i < rest.length; i += 400) send(Y.mergeUpdates(rest.slice(i, i + 400)));
+				send(added);
+				send(first);
 				const loaded = new Y.Doc();
 				Y.applyUpdate(loaded, auth.diff('doc'));
 				const all = loaded.getArray('a').toArray();
 				const kept = all.filter((value) => typeof value === 'number');
 				expect(all.filter((value) => typeof value !== 'number').map(String)).toEqual(['typed by another editor']);
-				expect(kept.length).toBeGreaterThan(8000);
-				expect(kept.length).toBeLessThan(8400);
+				expect(kept.length).toBeGreaterThan(700);
+				expect(kept.length).toBeLessThan(750);
 				expect(kept).toEqual(Array.from(kept, (_, i) => i % 100));
 				expect(viewer.getArray('a').toJSON()).toEqual(loaded.getArray('a').toJSON());
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it.each([['before', 0], ['after', 1]])('drops a waiting run when deletes all over it arrived %s it', async (_, at) => {
+			const [first] = pushes(1);
+			const [, second] = (() => {
+				const doc = new Y.Doc();
+				doc.clientID = 6;
+				const updates = [];
+				doc.on('update', (u) => updates.push(u));
+				doc.getArray('a').push([0]);
+				doc.getArray('a').push(numbers(2000));
+				return updates;
+			})();
+			const deletes = deletesAt(places.map((clock) => clock + 1));
+			deletes[2] = 6;
+			const parked = [second];
+			parked.splice(at, 0, deletes);
+			const auth = createCrdtAuthority({ maxUpdateCopies: 2 ** 17 });
+			await auth.acquire('doc');
+			try {
+				const sent = parked.map((update) => auth.admitUpdate('doc', update));
+				for (const result of sent) expect(result).toMatchObject({ applied: true });
+				const released = auth.admitUpdate('doc', first);
+				expect(released).toMatchObject({ applied: true });
+				expect(copiedBy(sent.map((result) => result.bytes), released.bytes)).toBeLessThan(2 ** 17);
+				const loaded = new Y.Doc();
+				Y.applyUpdate(loaded, auth.diff('doc'));
+				expect(loaded.getArray('a').toJSON()).toEqual([0]);
 			} finally {
 				auth.destroy();
 			}
