@@ -1168,7 +1168,10 @@ export function createReplay(options = {}) {
 		const epoch = state.epoch;
 		try {
 			const sync = platform[WS_SYNC_TOPIC_EPOCH];
-			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+			if (state.retired || reservation.superseded || epoch !== state.epoch) return;
+			// A wrapper cannot set it, the server its frames reached can.
+			if (sync === undefined) state.authority?.sync?.(state.topic, epoch);
+			if (typeof sync === 'function') {
 				const authority = authorityFor(platform, true);
 				if (authority !== null && authority !== state.authority) {
 					const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';

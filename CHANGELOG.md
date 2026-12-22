@@ -523,6 +523,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After `platform.bumpTopicEpoch()`, a replay buffer that publishes through a wrapper
+  with only `publish` agrees with the server again at the next publish, as it does
+  through the platform. Later subscribers of the topic were sent to a full reload.
 - The `message` hook in the README passes `svelte-check` in a new TypeScript app.
 - After a `publish` wrapper given to `replay.publish()` has thrown, the buffer and the
   server name the same new epoch. Clients that subscribed later were sent to a full

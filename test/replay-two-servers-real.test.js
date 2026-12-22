@@ -79,6 +79,17 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 		});
 		const names = order === 'the test server first' ? ['test server', 'built server', 'vite dev'] : ['test server', 'built server'];
 		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('gives a client of the %s the epoch of its server through %s', (name, wrapper) => expectOneEpoch(name, wrappers[wrapper]));
+		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('names one epoch on the %s through %s after the app bumped the topic', async (name, wrapper) => {
+			const { topic, platform } = await subscriber(name);
+			const replay = createReplay();
+			const target = wrappers[wrapper](platform);
+			replay.publish(target, topic, 'row', 1);
+			platform.bumpTopicEpoch(topic);
+			for (const n of [2, 3]) replay.publish(target, topic, 'row', n);
+			const { epoch } = await subscriber(name, topic);
+			expect(replay.currentEpoch(topic)).toBe(epoch);
+			expect(replay.read(topic, 1, epoch)).toMatchObject({ complete: true, events: [{ data: 2 }, { data: 3 }] });
+		});
 	});
 
 	it.each(['test server', 'built server'].flatMap((name) => Object.keys(wrappers).flatMap((wrapper) => [1, 2].map((row) => [name, wrapper, row]))))('names one new epoch on the %s after %s threw twice from row %i on', async (name, wrapper, row) => {

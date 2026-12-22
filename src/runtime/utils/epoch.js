@@ -109,7 +109,7 @@ export function createTopicEpochs() {
 		owners: new Map(),
 		authority: createReplayAuthority({
 			topicEpoch: (topic) => topicEpochValue(topic, epochs),
-			sync: (topic, epoch) => overrideTopicEpoch(topic, epoch, epochs),
+			sync(topic, epoch) { if (topicEpochValue(topic, epochs) !== epoch) overrideTopicEpoch(topic, epoch, epochs); },
 			bump: (topic) => mintTopicEpoch(topic, epochs),
 			forget: (topic) => forgetTopicEpoch(topic, epochs)
 		}, false, earlier)
