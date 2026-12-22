@@ -25,6 +25,7 @@ describe('the data of a replayed event', () => {
 	it.each([
 		['an instance whose toJSON hides a field', () => new User(1, 'Ada')],
 		['such an instance in an object and in an array', () => ({ owner: new User(1, 'Ada'), members: [new User(2, 'Bo')] })],
+		['a list whose toJSON hides an entry', () => Object.assign([1, 'secret'], { toJSON: () => [1] })],
 		['a Buffer', () => Buffer.from('ab')],
 		['a Date', () => new Date(0)],
 		['undefined', () => undefined],
