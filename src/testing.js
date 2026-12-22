@@ -320,16 +320,13 @@ export async function createTestServer(input = {}) {
 	const maxBackpressure = options.maxBackpressure ?? DEFAULT_DELIVERY_PENDING_BYTES;
 	const closeOnBackpressureLimit = options.closeOnBackpressureLimit === true;
 	const closeDrainTimeoutMs = options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
-	// A connection whose delivery policy held frames resumes its coalesced keys
-	// once they have all reached the transport, as in production. The bound and
+	// A connection whose delivery policy held frames gets what it is owed once
+	// they have all reached the transport, as in production. The bound and
 	// overflow rule mirror production's defaults (maxBackpressure 1 MiB, no close).
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: maxBackpressure,
 		closeOnOverflow: closeOnBackpressureLimit,
-		onIdle: (ws) => {
-			flushWireRetirements(ws, sendControlStatusT);
-			flushCoalescedForT(ws);
-		}
+		onIdle: (ws) => sendOwedT(ws, ws.getUserData())
 	});
 	const closeGuardConfigT = Object.freeze({
 		maxBackpressure,
@@ -1209,17 +1206,18 @@ export async function createTestServer(input = {}) {
 
 	/**
 	 * As production's sendLeaseGrant: a window refused past the backpressure
-	 * limit is re-sent on drain. sendControlT also answers 2 for a connection it
-	 * cut over its control budget or that is gone, which production reports as
-	 * CONTROL_GONE and never re-grants, so those are told apart here.
+	 * limit is sent again by sendOwedT. One a chaos scenario dropped is not.
 	 */
-	function sendLeaseGrantT(ws, slot) {
-		const result = sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
-		let gone = !wsConnections.has(ws) || isClosePending(ws);
-		if (!gone) {
-			try { gone = ws.getUserData()[WS_CONTROL_BUDGET] === null; } catch { gone = true; }
-		}
-		slot.regrant = result === 2 && !gone && chaos.scenario === null;
+	function sendLeaseGrantT(ws, slot, frame = leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) {
+		slot.regrant = sendControlStatusT(ws, frame) === CONTROL_REFUSED_T && chaos.scenario === null;
+	}
+
+	/** As production's sendOwed. */
+	function sendOwedT(ws, ud) {
+		const lease = ud[WS_LEASE];
+		if (lease && lease.regrant) sendLeaseGrantT(ws, lease);
+		flushWireRetirements(ws, sendControlStatusT);
+		flushCoalescedForT(ws);
 	}
 
 	/**
@@ -4883,20 +4881,15 @@ export async function createTestServer(input = {}) {
 									leaseSlotT = slot;
 								}
 								if (caps.has(HELLO_OK_CAP)) {
-									const res = sendControlT(ws, helloOkFrame({
+									const frame = helloOkFrame({
 										t: wallEpoch(),
 										lease: leaseGrantT,
 										ingress: caps.has(WIRE_INGRESS_CAP),
 										liveness: caps.has(LIVENESS_CAP),
 										noSeq: caps.has(WIRE_NO_SEQ_CAP)
-									}));
-									if (leaseSlotT !== null) {
-										let gone = !wsConnections.has(ws) || isClosePending(ws);
-										if (!gone) {
-											try { gone = ws.getUserData()[WS_CONTROL_BUDGET] === null; } catch { gone = true; }
-										}
-										leaseSlotT.regrant = res === 2 && !gone && chaos.scenario === null;
-									}
+									});
+									if (leaseSlotT !== null) sendLeaseGrantT(ws, leaseSlotT, frame);
+									else sendControlT(ws, frame);
 								} else {
 									if (leaseSlotT !== null) {
 										sendControlT(ws, '{"type":"lease-ok"}');
@@ -5371,16 +5364,8 @@ export async function createTestServer(input = {}) {
 				// A drain whose held frame was refused closed the connection, and
 				// nothing more runs for it.
 				if (!deliveryAuthorization.drain(ws)) return;
-				// A lease window refused past the backpressure limit goes out
-				// first, then any sendCoalesced traffic held back by backpressure,
-				// then the app drain hook inside its boundary.
 				const userData = ws.getUserData();
-				const lease = userData[WS_LEASE];
-				if (lease && lease.regrant) {
-					sendLeaseGrantT(ws, lease);
-				}
-				flushWireRetirements(ws, sendControlStatusT);
-				flushCoalescedForT(ws);
+				sendOwedT(ws, userData);
 				if (handler.drain && wsConnections.has(ws)) runDrainHook(handler, ws, { platform: userData[WS_PLATFORM] });
 			});
 		},

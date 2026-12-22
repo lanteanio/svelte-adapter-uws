@@ -520,6 +520,9 @@ Only server counters determine `reason`, `active` and admission decisions.
   The worker still uses a heavy peer's own count for that connection.
 - A transient PSI, CPU throttling, cgroup or RSS read failure keeps
   the last valid value and sets `platform.pressure.stale` to `true`.
+- A window refused because the connection is backed up is sent again once
+  the socket drains. One refused because of frames an `authorizeDelivery`
+  policy holds is sent again once those frames have gone out.
 
 `platform.onPressure(cb)` fires only on **transitions** (when `reason` changes between samples), not on every tick. Returns an unsubscribe function:
 

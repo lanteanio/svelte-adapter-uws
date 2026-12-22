@@ -671,8 +671,8 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 
 /**
  * Hand a lease window to the client. A grant refused past the backpressure
- * limit is not lost: the slot is marked and the socket's drain sends a fresh
- * one. Without that, a client whose replenish was answered while the server was
+ * limit is not lost: the slot is marked and sendOwed sends a fresh one. Without
+ * that, a client whose replenish was answered while the server was
  * backed up keeps its queued sends until it queues enough more to ask again.
  * @param {any} ws
  * @param {{ regrant: boolean }} slot
@@ -689,6 +689,20 @@ function sendLeaseGrant(ws, slot, grant) {
 
 // WS_ENABLED is set by the adapter at build time - no inference from exports needed
 if (WS_ENABLED) {
+	/**
+	 * What a connection is owed once it takes frames again. A refused window
+	 * goes ahead of the coalesced values: the client may be holding sends for it.
+	 */
+	function sendOwed(ws, ud) {
+		const lease = ud[WS_LEASE];
+		if (lease && lease.regrant) {
+			const g = grantSizeFor(ws);
+			lease.granted = g.count;
+			sendLeaseGrant(ws, lease, g);
+		}
+		flushWireRetirements(ws, sendControl);
+		flushCoalescedFor(ws);
+	}
 	/** Everything a drained connection sends, one turn after its drain event. */
 	function resumeAfterDrain(ws) {
 		if (!wsConnections.has(ws)) return;
@@ -697,27 +711,13 @@ if (WS_ENABLED) {
 		if (!deliveryAuthorization.drain(ws)) return;
 		const drainUd = ws.getUserData();
 		assert(drainUd[WS_PLATFORM], 'ws.platform-missing-in-drain', null);
-		// A window refused past the backpressure limit goes out now, ahead
-		// of the coalesced values: the client may be holding sends for it.
-		const lease = drainUd[WS_LEASE];
-		if (lease && lease.regrant) {
-			const g = grantSizeFor(ws);
-			lease.granted = g.count;
-			sendLeaseGrant(ws, lease, g);
-		}
-		flushWireRetirements(ws, sendControl);
-		// Resume any sendCoalesced traffic held back by backpressure
-		// before delegating to the user's drain hook.
-		flushCoalescedFor(ws);
+		sendOwed(ws, drainUd);
 		// A value's serializer can close the connection.
 		if (wsModule.drain && wsConnections.has(ws)) runDrainHook(wsModule, ws, { platform: drainUd[WS_PLATFORM] });
 	}
-	// A connection whose delivery policy held frames resumes its sendCoalesced
-	// keys once they have all reached the transport.
-	deliveryAuthorization.setIdleHandler((ws) => {
-		flushWireRetirements(ws, sendControl);
-		flushCoalescedFor(ws);
-	});
+	// Frames the delivery policy held can all reach the transport without
+	// backpressure, and then no drain event follows.
+	deliveryAuthorization.setIdleHandler((ws) => sendOwed(ws, ws.getUserData()));
 	// Register the client-relay (`game` lane) binary twin so a `wire.ingress:1`
 	// client can bind an id to kind `game:1` and publish game frames as `0x03`
 	// (the compact counterpart of the JSON `game` demux guard below).

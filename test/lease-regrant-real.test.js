@@ -10,7 +10,8 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 let teardown = [];
@@ -135,4 +136,42 @@ describeUWS.each([
 		expect(await until(() => raw.some((f) => f.includes('"subscribed"') && f.includes('"' + last + '"')), 10000),
 			'the queued subscribe goes out once the re-sent window arrives').toBe(true);
 	}, 60000);
+});
+
+// Frames an asynchronous delivery policy holds count against the same limit.
+// When they all reach the transport at once, no drain event follows.
+describe.each(serverSurfaces)('a lease window refused behind held frames on %s', (_surface, boot) => {
+	it.each([
+		['a spent window', { type: 'hello', caps: ['lease'] }, { type: 'request-n', n: 256, queued: 1 }],
+		['the first window', null, { type: 'hello', caps: ['hello.ok:1', 'lease'] }]
+	])('sends %s after them, once and ahead of coalesced values', async (_window, before, ask) => {
+		const server = await boot();
+		teardown.push(() => server.stop());
+		const client = await connectRealClient(server.wsUrl);
+		teardown.push(() => client.close());
+		const answered = async () => {
+			client.ws.ping();
+			await new Promise((resolve) => client.ws.once('pong', resolve));
+		};
+		if (before) client.send(before);
+		client.send({ type: 'subscribe', topic: 'held', ref: 1 });
+		expect(await client.waitFor((frame) => frame?.type === 'subscribed', 2000)).not.toBeNull();
+		let socket;
+		server.platform.forEachSubscriber('held', (ws) => { socket = ws; });
+
+		const decision = Promise.withResolvers();
+		server.platform.authorizeDelivery(() => decision.promise, { maxPendingBytes: 256 });
+		server.platform.send(socket, 'held', 'app', 'x'.repeat(300));
+		server.platform.sendCoalesced(socket, { key: 'k', topic: 'held', event: 'latest', data: 1 });
+		const seen = client.frames.length;
+		client.send(ask);
+		await answered();
+		expect(client.frames.length).toBe(seen);
+
+		decision.resolve(true);
+		await client.waitFor((frame) => frame?.event === 'latest', 2000);
+		await answered();
+		const after = client.frames.slice(seen).map((raw) => JSON.parse(raw));
+		expect(after.map((frame) => frame.event ?? frame.type)).toEqual(['app', 'lease', 'latest']);
+	}, REAL_BOOT_BUDGET_MS + 10_000);
 });

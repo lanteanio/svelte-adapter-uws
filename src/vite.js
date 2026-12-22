@@ -975,8 +975,16 @@ export default function uws(options = {}) {
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
 		closeOnOverflow: false,
-		onIdle: (wrapped) => flushCoalescedV(wrapped)
+		onIdle: (wrapped) => {
+			sendOwedLeaseV(wrapped);
+			flushCoalescedV(wrapped);
+		}
 	});
+	/**
+	 * The raw socket of each connection whose last lease window was refused.
+	 * @type {WeakMap<object, import('ws').WebSocket>}
+	 */
+	const owedLeasesV = new WeakMap();
 	/** @type {WeakMap<object, CoalescedQueue>} */
 	const coalescedV = new WeakMap();
 	/** @type {WeakSet<object>} */
@@ -985,16 +993,17 @@ export default function uws(options = {}) {
 	/**
 	 * The dev transport's drain, run from the write callback of every frame the
 	 * raw socket sends (an adapter send or a raw publish alike): hand on what
-	 * the delivery policy held, and flush a coalesced queue that met pressure
-	 * once the ws library's buffer is empty. Whichever frame is written last,
-	 * its callback is the one that sees the empty buffer.
+	 * the delivery policy held, and send a refused lease window and a coalesced
+	 * queue that met pressure once the ws library's buffer is empty. Whichever
+	 * frame is written last, its callback is the one that sees the empty buffer.
 	 * @param {any} rawWs
 	 */
 	function afterWriteV(rawWs) {
 		const wrapped = wsWrappers.get(rawWs);
-		if (!wrapped || !deliveryAuthorization.drain(wrapped)) return;
+		if (!wrapped || !deliveryAuthorization.drain(wrapped) || rawWs.bufferedAmount !== 0) return;
+		sendOwedLeaseV(wrapped);
 		const pending = coalescedV.get(wrapped);
-		if (pending !== undefined && pending.awaitingDrain === true && rawWs.bufferedAmount === 0) flushCoalescedV(wrapped);
+		if (pending !== undefined && pending.awaitingDrain === true) flushCoalescedV(wrapped);
 	}
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
@@ -2973,6 +2982,18 @@ export default function uws(options = {}) {
 			return CONTROL_DELIVERED_V;
 		}
 		return ws.readyState !== 1 ? CONTROL_GONE_V : CONTROL_REFUSED_V;
+	}
+
+	/** As production's sendLeaseGrant: a refused window is sent again by sendOwedLeaseV. */
+	function sendLeaseGrantV(ws, frame = leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) {
+		if (sendControlV(ws, frame) === CONTROL_REFUSED_V) owedLeasesV.set(wsWrappers.get(ws), ws);
+	}
+
+	function sendOwedLeaseV(wrapped) {
+		const ws = owedLeasesV.get(wrapped);
+		if (ws === undefined) return;
+		owedLeasesV.delete(wrapped);
+		sendLeaseGrantV(ws);
 	}
 
 	/**
@@ -6286,17 +6307,19 @@ export default function uws(options = {}) {
 											leaseGrantV = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 										}
 										if (caps.has(HELLO_OK_CAP)) {
-											sendControlV(ws, helloOkFrame({
+											const frame = helloOkFrame({
 												t: wallEpoch(),
 												lease: leaseGrantV,
 												ingress: caps.has(WIRE_INGRESS_CAP),
 												liveness: caps.has(LIVENESS_CAP),
 												noSeq: caps.has(WIRE_NO_SEQ_CAP)
-											}));
+											});
+											if (leaseGrantV !== undefined) sendLeaseGrantV(ws, frame);
+											else sendControlV(ws, frame);
 										} else {
 											if (leaseGrantV !== undefined) {
 												sendControlV(ws, '{"type":"lease-ok"}');
-												sendControlV(ws, leaseGrantFrame(leaseGrantV.count, leaseGrantV.ttlMs));
+												sendLeaseGrantV(ws);
 											}
 											// Opt-in confirm for binary ingress (mirror of lease-ok).
 											if (caps.has(WIRE_INGRESS_CAP)) {
@@ -6692,7 +6715,7 @@ export default function uws(options = {}) {
 									const slot = ud && ud[WS_LEASE];
 									if (slot) {
 										slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
-										sendControlV(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+										sendLeaseGrantV(ws);
 									}
 									return;
 								}

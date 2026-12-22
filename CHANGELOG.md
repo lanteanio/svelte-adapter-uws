@@ -450,6 +450,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A flow-control window refused because an `authorizeDelivery` policy holds
+  frames is sent again once those frames have gone out. Without a drain event
+  the client could keep its queued sends indefinitely. The Vite dev server now
+  also sends a window again that a full socket refused.
 - Cursor updates made while another cursor frame is being published are no
   longer dropped by `topicThrottle`, and `minMove` compares with the newest
   position that was sent, also when a send fails.
