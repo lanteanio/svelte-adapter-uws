@@ -241,6 +241,54 @@ console.log('SURVIVED_CURSOR_TIMERS');
 		expect(res.stdout).toContain('SURVIVED_CURSOR_TIMERS');
 	}, 20000);
 
+	it.each([['trailing', 20], ['settle', 1]])('a position that cannot be read when the cursor %s timer fires costs that frame only', async (_timer, x) => {
+		const script = `
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket } from 'ws';
+import { createCursor } from ${JSON.stringify(cursorUrl)};
+import { createTestServer } from ${JSON.stringify(testingUrl)};
+
+const cursor = createCursor({ throttle: 100, topicThrottle: 0, minMove: 5, binary: false, position: (data) => data });
+const server = await createTestServer({
+	authorizeWireSubscribe: false,
+	handler: { open(ws) { ws.subscribe('__cursor:room'); } }
+});
+const client = new WebSocket(server.wsUrl);
+const seen = [];
+client.on('message', (raw) => {
+	const frame = JSON.parse(raw.toString());
+	if (frame.event === 'update') seen.push(frame.data.data.x);
+});
+try {
+	await once(client, 'open');
+	// The first move counts as a leading one only past the throttle window.
+	while (performance.now() <= 100) await delay(5);
+	const move = (data) => cursor.update([...server.wsConnections][0], 'room', data, server.platform);
+	const pending = { x: ${x}, y: 0 };
+	let reads = 0;
+	move({ x: 0, y: 0 });
+	move(pending);
+	Object.defineProperty(pending, 'x', { get() { reads++; throw new Error('unreadable'); } });
+	while (reads === 0) await delay(5);
+	move({ x: ${x}, y: 0 });
+	while (seen.length < 2) await delay(5);
+	assert.deepEqual(seen, [0, ${x}]);
+	assert.equal(reads, 1);
+	console.log('RECOVERED');
+} finally {
+	cursor.clear();
+	client.terminate();
+	await server.close();
+}
+`;
+		const res = await runChild(script);
+		expect(res.stderr).toBe('');
+		expect(res.code).toBe(0);
+		expect(res.stdout).toContain('RECOVERED');
+	}, 20000);
+
 	it('sendCoalesced rejects invalid names even on closed sockets and survives deferred continuation failures', async () => {
 		const script = `
 import { WebSocket } from 'ws';
