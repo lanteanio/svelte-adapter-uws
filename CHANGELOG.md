@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An app that imports `src/runtime/utils/upgrade-admission.js` by path and
+  type-checks with `checkJs` no longer sees type errors from the adapter.
 - The delivery queue model in `svelte-adapter-uws/sim` reported close code 1011
   where the runtime closes with the application's code: when a graceful end and
   a later policy decision run out at the same instant.

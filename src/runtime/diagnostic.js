@@ -369,6 +369,7 @@ const LEGACY_PREFIXES = new Map([
 // component is the pattern's capture group n, and the result must be a
 // dot-name. These lines take the caller's default severity.
 const LEGACY_FAMILY_EVENT = 'diagnostic.legacy';
+/** @type {[RegExp, string, string][]} */
 const LEGACY_PREFIX_FAMILIES = [
 	[/^svelte-adapter-uws\/(.+)$/, 'svelte-adapter-uws', '{1}'],
 	[/^svelte-adapter-bunserve\/(.+)$/, 'svelte-adapter-bunserve', '{1}'],

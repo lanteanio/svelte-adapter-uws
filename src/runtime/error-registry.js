@@ -1885,6 +1885,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 
 const ERROR_BY_ID = new Map(ADAPTER_ERROR_REGISTRY.map((entry) => [entry.id, entry]));
 
+/** @returns {(typeof ADAPTER_ERROR_REGISTRY)[number] & { link?: string }} */
 export function adapterErrorDefinition(id) {
 	const entry = ERROR_BY_ID.get(id);
 	if (!entry) throw new TypeError('Unknown svelte-adapter-uws error id: ' + id);

@@ -186,7 +186,7 @@ export const PRESSURE_REASON_CODES = Object.freeze({
 /**
  * Every metric the runtime registers on an operator-supplied registry.
  *
- * @type {readonly Signal[]}
+ * @type {readonly (Pick<Signal, 'name' | 'type' | 'labels' | 'unit' | 'scope' | 'aggregate' | 'help'> & Partial<Signal>)[]}
  */
 const SIGNAL_DEFINITIONS = [
 	// - HTTP --------------------------------------------------------------
