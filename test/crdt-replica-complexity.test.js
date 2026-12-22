@@ -555,6 +555,23 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
+	it('compares for the other items of an update as often as for a run at one place, and no more', async () => {
+		const auth = await longListAuthority(2, 1000);
+		try {
+			// 40 items, each in front of the one before, then 1,000 that all have to be looked up.
+			const run = Array.from({ length: 40 }, (_, i) => i === 0 ? { o: [LIST, 1] } : { o: [LIST, 1], r: [PROBE, i - 1] });
+			const single = Array.from({ length: 1000 }, () => ({ o: [LIST, 1] }));
+			const both = countListSteps(auth, binaryRun(PROBE, 0, [...run, ...single]));
+			expect(both.res.applied).toBe(true);
+			const limit = 256 * 64;
+			expect(both.steps).toBeGreaterThan(limit);
+			// Beside the comparisons, Yjs and the authority read about 20 links for each item.
+			expect(both.steps).toBeLessThan(2 * limit + 25 * 1040);
+		} finally {
+			auth.destroy();
+		}
+	});
+
 	it('admits rows an offline editor kept inserting at one index of a long list', async () => {
 		const online = new Y.Doc();
 		online.clientID = 1;

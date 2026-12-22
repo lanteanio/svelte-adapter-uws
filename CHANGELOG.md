@@ -88,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placing the items of an update now grows with the update, not with the
   document. An update that takes more than 16,384 comparisons gets the
   neighbours at each item's place as anchors. `maxSamePositionInserts` (256)
-  times 64 sets that number.
+  times 64 sets that number. What somebody adds offline, one entry after the
+  other at one place, still gets the same order for everybody.
 - CRDT updates that make Yjs copy long runs of array values over and over could
   block a worker for minutes or take its process out of memory, also in two
   halves sent to two instances. The authority now cuts such a run in halves

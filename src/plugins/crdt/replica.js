@@ -1370,6 +1370,8 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 	const partsOf = new Map();
 	/** @type {Map<any, Map<string | null, ListEnds>>} */
 	const ends = new Map();
+	/** Comparisons for items that do not go directly in front of the one their writer put there before. */
+	let single = 0;
 
 	/** @param {Y.Item} item */
 	function partsFor(item) {
@@ -1524,9 +1526,11 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 		},
 
 		/**
-		 * Put an entry of the frame into its list where Yjs puts it, or next to
-		 * its own anchor once the budget is spent. Sets its `left` and `right`
-		 * to the neighbours it gets.
+		 * Put an entry of the frame into its list where Yjs puts it. Once the
+		 * budget is spent, a second one of the same size is there for items
+		 * whose place does not follow from the item before, and past that they
+		 * go next to their own anchor. Sets `left` and `right` to the
+		 * neighbours the entry gets.
 		 * @param {StructEntry} entry
 		 * @param {boolean} covered Yjs holds its first units and keeps it behind them
 		 * @returns {boolean} false if the budget ran out
@@ -1542,14 +1546,20 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 			let left = start;
 			let cur = start !== null ? rightOf(start) : stop !== null && leftOf(stop) === null ? stop : firstOf(list);
 			let fits = cur !== undefined;
+			let found = fits;
+			// Its writer put it in front of an own item of the frame with the same
+			// left anchor. Yjs compares both alike, so it goes there directly.
+			const follows = !covered && stop !== null && !(stop instanceof Y.Item) && stop.item === null &&
+				stop.id.client === client && sameId(stop.origin, origin);
 			/** @type {Map<ListNode, number> | null} nodes met so far, numbered */
 			let met = null;
 			let count = 0;
 			/** How many of them lie left of the item by now. */
 			let passed = 0;
 			for (; cur && cur !== stop; cur = rightOf(cur)) {
-				if (++walk.steps > walk.limit) {
-					fits = false;
+				if (++walk.steps > walk.limit) fits = false;
+				if (covered || follows ? !fits : ++single > walk.limit) {
+					found = false;
 					break;
 				}
 				if (met === null) met = new Map();
@@ -1575,8 +1585,8 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 				walk.steps += coveredCost;
 				if (walk.steps > walk.limit) fits = false;
 			}
-			if (!fits && (covered || walk.steps > walk.limit)) {
-				left = start !== null ? start : stop !== null ? leftOf(stop) : keyed ? lastOf(list) : null;
+			if (covered ? !fits : !found) {
+				left = follows ? leftOf(stop) : start !== null ? start : stop !== null ? leftOf(stop) : keyed ? lastOf(list) : null;
 			}
 			const right = left !== null ? rightOf(left) : stop !== null && leftOf(stop) === null ? stop : startOf(list.first ?? null);
 			entry.left = left === null ? null : { client: left.id.client, clock: left.id.clock + left.length - 1 };

@@ -334,9 +334,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(bytes === typed || Buffer.compare(bytes, typed) === 0).toBe(others === 1);
 			for (const update of [theirs, bytes]) Y.applyUpdate(seed, update);
 			Y.applyUpdate(editor, theirs);
-			// Past the comparison limit the editor can show the two groups in another order than everybody else.
-			const shown = [seed, editor].map((d) => d.getText('t').toString()).map((t) => (others === 1 ? t : [...t].sort().join('')));
-			expect(shown[0]).toBe(shown[1]);
+			expect(editor.getText('t').toString()).toBe(seed.getText('t').toString());
 			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(seed));
 		} finally {
 			auth.destroy();
@@ -344,6 +342,73 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			other.destroy();
 			seed.destroy();
 		}
+	});
+
+	describe.each([
+		['a list', (doc) => doc.getArray('l'), (list, at, value) => list.insert(at, [value])],
+		['a text', (doc) => doc.getText('t'), (text, at, value) => text.insert(at, String(value % 10))]
+	])('entries that an editor added offline to %s past the comparison limit', (_, listOf, insert) => {
+		/** @param {number[]} counts entries by others, by the editor, and by the editor under another client id */
+		const setUp = async (at, [others, offline, second = 0], more = () => {}) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const plain = new Y.Doc();
+			const [other, editor, third] = [500, 900, 700].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+			const all = [other, editor, third];
+			for (let i = 0; i < 20; i++) insert(listOf(other), i, i);
+			for (const doc of [plain, editor, third]) Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+			auth.admitUpdate('t', Y.encodeStateAsUpdate(other));
+			const before = Y.encodeStateVector(editor);
+			for (let i = 0; i < others; i++) insert(listOf(other), at, i);
+			more(listOf(other));
+			for (let i = 0; i < offline; i++) insert(listOf(editor), at, i);
+			editor.clientID = 300;
+			for (let i = 0; i < second; i++) insert(listOf(editor), at, i);
+			more(listOf(editor));
+			editor.clientID = 900;
+			/** What a client uploads goes to everybody as the authority changed it. */
+			const upload = (doc, vector) => {
+				const update = Y.encodeStateAsUpdate(doc, vector);
+				Y.applyUpdate(plain, update);
+				const { bytes } = auth.admitUpdate('t', update);
+				for (const each of all) Y.applyUpdate(each, bytes);
+			};
+			upload(other, before);
+			upload(editor, before);
+			const expectSame = () => {
+				const fresh = new Y.Doc();
+				Y.applyUpdate(fresh, auth.diff('t'));
+				const want = JSON.stringify(listOf(plain).toJSON());
+				for (const doc of [fresh, ...all]) expect(JSON.stringify(listOf(doc).toJSON()) === want).toBe(true);
+			};
+			return { auth, all, upload, expectSame };
+		};
+
+		it.each([
+			['17 at index 2', 2, [1000, 17]],
+			['40 at index 1', 1, [1000, 40]],
+			['1,000 at index 2', 2, [1000, 1000]],
+			['16 and 10 under a lower client id', 2, [1000, 16, 10]],
+			['130 at index 2, three in the middle and one at the end', 2, [130, 130], (list) => {
+				for (const at of [135, 135, 135, list.length]) insert(list, at, 5);
+			}]
+		])('ends with the order of plain Yjs for everybody: %s', async (_name, at, counts, more) => {
+			const { auth, expectSame } = await setUp(at, counts, more);
+			expectSame();
+			auth.destroy();
+		});
+
+		it('keeps it when all of them add more there at the same time', async () => {
+			const { auth, all, upload, expectSame } = await setUp(2, [1000, 17]);
+			for (let round = 0; round < 100; round++) {
+				const vectors = all.map((doc) => Y.encodeStateVector(doc));
+				for (const doc of all) insert(listOf(doc), 2, round);
+				// The others apply it only after they wrote their own.
+				all.forEach((doc, i) => upload(doc, vectors[i]));
+			}
+			expectSame();
+			auth.destroy();
+		});
 	});
 
 	it('accepts typing in front of a character written before the first sync', async () => {
