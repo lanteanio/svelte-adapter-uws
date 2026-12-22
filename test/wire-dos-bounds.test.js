@@ -14,6 +14,8 @@ import {
 	WIRE_BINARY_TAG,
 	WIRE_BINARY_GENERATION_TAG
 } from '../src/runtime/wire.js';
+import { BitWriter } from '../src/runtime/wire-bits.js';
+import { createStreamSlot, writeStreamValue } from '../src/runtime/wire-stream.js';
 import {
 	encodeCursor,
 	decodeCursor,
@@ -154,37 +156,59 @@ describe('varint canonical bounds and overflow protection', () => {
 
 describe('codec collection count bounds', () => {
 	it('cursor codec rejects streamed OP_BULK counts above 65,536 even under 1 MiB payloads', () => {
+		// Every entry names the same cursor, so the frame stays valid at any count.
+		const streamedBulk = (count) => {
+			const w = new ByteWriter(count * 2);
+			w.u8(2); // OP_BULK
+			w.varint(1000); // delta stamp
+			w.varint(count);
+			w.varint(0); // assign id 0
+			w.varint(0);
+			w.str('k');
+			for (let i = 1; i < count; i++) w.varint(2); // reference id 0
+			const bw = new BitWriter();
+			const x = createStreamSlot();
+			const y = createStreamSlot();
+			for (let i = 0; i < count; i++) {
+				writeStreamValue(bw, x, 1);
+				writeStreamValue(bw, y, 2);
+			}
+			w.bytes(bw.finish());
+			return w.take();
+		};
+		const atCap = decodeCursor(streamedBulk(65536), new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_STREAM);
+		expect(atCap?.data).toHaveLength(65536);
+		expect(atCap.data[65535]).toEqual({ key: 'k', data: { x: 1, y: 2 } });
+
 		const dict = new CursorDecodeDict();
-		const w = new ByteWriter(128);
-		w.u8(2); // OP_BULK
-		w.varint(1000); // delta stamp
-		w.varint(65537); // one above CURSOR_COLLECTION_MAX
-		// Pad enough bytes to satisfy count * 1.5 (~98 KiB < 1 MiB) so only the
-		// explicit collection cap blocks allocation.
-		const header = w.take();
-		const frame = new Uint8Array(header.length + 65537 * 2);
-		frame.set(header, 0);
+		const frame = streamedBulk(65537);
+		expect(frame.length).toBeLessThan(1 << 20);
 		expect(decodeCursor(frame, dict, CURSOR_SCHEMA_VERSION_STREAM)).toBeNull();
+		expect(dict.byId.size).toBe(0);
+		expect(dict.lastT).toBe(-1);
 	});
 
 	it('cursor codec rejects raw OP_BULK and OP_CATALOG counts above 65,536', () => {
-		// OP_CATALOG with count = 65537 and 65537 * 3 padding bytes.
-		const wc = new ByteWriter(32);
-		wc.u8(5); // OP_CATALOG
-		wc.varint(65537);
-		const catHeader = wc.take();
-		const catFrame = new Uint8Array(catHeader.length + 65537 * 3);
-		catFrame.set(catHeader, 0);
-		expect(decodeCursor(catFrame, undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
-
-		// Raw OP_BULK (v2) with count = 65537 and 65537 * 9 padding bytes.
-		const wb = new ByteWriter(32);
-		wb.u8(2); // OP_BULK
-		wb.varint(65537);
-		const bulkHeader = wb.take();
-		const bulkFrame = new Uint8Array(bulkHeader.length + 65537 * 9);
-		bulkFrame.set(bulkHeader, 0);
-		expect(decodeCursor(bulkFrame, new CursorDecodeDict(), CURSOR_SCHEMA_VERSION_DICT)).toBeNull();
+		const raw = (op, count, writeEntry) => {
+			const w = new ByteWriter(count * 10);
+			w.u8(op);
+			w.varint(count);
+			for (let i = 0; i < count; i++) writeEntry(w);
+			return w.take();
+		};
+		const bulkEntry = (w) => {
+			w.str('');
+			w.f32(1);
+			w.f32(2);
+		};
+		const catalogEntry = (w) => {
+			w.str('');
+			w.str('0');
+		};
+		expect(decodeCursor(raw(2, 65536, bulkEntry), undefined, CURSOR_SCHEMA_VERSION)?.data).toHaveLength(65536);
+		expect(decodeCursor(raw(5, 65536, catalogEntry), undefined, CURSOR_SCHEMA_VERSION)?.data).toHaveLength(65536);
+		expect(decodeCursor(raw(2, 65537, bulkEntry), undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
+		expect(decodeCursor(raw(5, 65537, catalogEntry), undefined, CURSOR_SCHEMA_VERSION)).toBeNull();
 	});
 
 	it('encodeCursor returns null and leaves encoder dicts unmutated when bulk or catalog exceeds 65,536 entries', () => {
@@ -223,20 +247,28 @@ describe('codec collection count bounds', () => {
 
 	it('smooth codec rejects OP_UPDATE_BATCH counts exceeding remaining bytes / 2 before allocation', () => {
 		const dec = new SmoothDecodeDict();
-		// Claim 65,536 entries (within UPDATE_BATCH_MAX) in a 5-byte payload.
-		const w = new ByteWriter(16);
-		w.u8(7); // OP_UPDATE_BATCH
-		w.varint(0); // stamp
-		w.varint(65536);
-		expect(decodeSmooth(w.take(), dec)).toBeNull();
+		const readByte = vi.spyOn(ByteReader.prototype, 'u8');
+		try {
+			// Claim 65,536 entries (within UPDATE_BATCH_MAX) in a 5-byte payload.
+			const w = new ByteWriter(16);
+			w.u8(7); // OP_UPDATE_BATCH
+			w.varint(0); // stamp
+			w.varint(65536);
+			expect(decodeSmooth(w.take(), dec)).toBeNull();
 
-		// Claim 10 entries with only 19 trailing bytes (needs >= 20).
-		const w2 = new ByteWriter(32);
-		w2.u8(7); // OP_UPDATE_BATCH
-		w2.varint(0);
-		w2.varint(10);
-		w2.bytes(new Uint8Array(19));
-		expect(decodeSmooth(w2.take(), dec)).toBeNull();
+			// Claim 10 entries with only 19 trailing bytes (needs >= 20).
+			const w2 = new ByteWriter(32);
+			w2.u8(7); // OP_UPDATE_BATCH
+			w2.varint(0);
+			w2.varint(10);
+			w2.bytes(new Uint8Array(19));
+			expect(decodeSmooth(w2.take(), dec)).toBeNull();
+			// Only the two opcodes were read: no entry was.
+			expect(readByte).toHaveBeenCalledTimes(2);
+		} finally {
+			readByte.mockRestore();
+		}
+		expect(dec.lastT).toBe(-1);
 
 		// Valid batch still round-trips cleanly.
 		const enc = new SmoothEncodeDict(() => 1000);
@@ -250,26 +282,53 @@ describe('codec collection count bounds', () => {
 		});
 	});
 
+	it('smooth codec rejects OP_UPDATE_BATCH counts above 65,536', () => {
+		// Every entry removes the same key, so the frame stays valid at any count.
+		const removals = (count) => {
+			const w = new ByteWriter(count * 5);
+			w.u8(7); // OP_UPDATE_BATCH
+			w.varint(0); // stamp
+			w.varint(count);
+			const entry = Uint8Array.of(4, 0, 0, 1, 0x6b); // OP_REMOVE, assign id 0, 'k'
+			for (let i = 0; i < count; i++) w.bytes(entry);
+			return w.take();
+		};
+		expect(decodeSmooth(removals(65536), new SmoothDecodeDict())?.data.updates).toHaveLength(65536);
+		expect(decodeSmooth(removals(65537), new SmoothDecodeDict())).toBeNull();
+	});
+
+	it('smooth codec rejects an empty OP_UPDATE_BATCH without advancing the stamp', () => {
+		const dec = new SmoothDecodeDict();
+		expect(decodeSmooth(Uint8Array.of(7, 0x87, 0x05, 0), dec)).toBeNull(); // stamp 647, count 0
+		expect(dec.lastT).toBe(-1);
+	});
+
 	it('presence codec rejects roster counts exceeding remaining bytes / 3 before looping', () => {
-		// OP_STATE claiming 50,000 entries with 0 remaining bytes.
-		const ws = new ByteWriter(16);
-		ws.u8(1); // OP_STATE
-		ws.varint(50000);
-		expect(decodePresence(ws.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
+		const readString = vi.spyOn(ByteReader.prototype, 'str');
+		try {
+			// OP_STATE claiming 50,000 entries with 0 remaining bytes.
+			const ws = new ByteWriter(16);
+			ws.u8(1); // OP_STATE
+			ws.varint(50000);
+			expect(decodePresence(ws.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
 
-		// OP_HEARTBEAT claiming 10 entries with only 29 trailing bytes (needs >= 30).
-		const wh = new ByteWriter(64);
-		wh.u8(3); // OP_HEARTBEAT
-		wh.varint(10);
-		wh.bytes(new Uint8Array(29));
-		expect(decodePresence(wh.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
+			// OP_HEARTBEAT claiming 10 entries with only 29 trailing bytes (needs >= 30).
+			const wh = new ByteWriter(64);
+			wh.u8(3); // OP_HEARTBEAT
+			wh.varint(10);
+			wh.bytes(new Uint8Array(29));
+			expect(decodePresence(wh.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
 
-		// OP_DIFF with valid empty joins and oversized leaves count.
-		const wd = new ByteWriter(16);
-		wd.u8(2); // OP_DIFF
-		wd.varint(0); // joins = 0
-		wd.varint(1000); // leaves = 1000 with 0 bytes left
-		expect(decodePresence(wd.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
+			// OP_DIFF with valid empty joins and oversized leaves count.
+			const wd = new ByteWriter(16);
+			wd.u8(2); // OP_DIFF
+			wd.varint(0); // joins = 0
+			wd.varint(1000); // leaves = 1000 with 0 bytes left
+			expect(decodePresence(wd.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
+			expect(readString).not.toHaveBeenCalled();
+		} finally {
+			readString.mockRestore();
+		}
 
 		// Minimal 3-byte-per-entry valid roster ({ '': 0 }) still round-trips.
 		const minimal = encodePresence('state', { '': 0 });
