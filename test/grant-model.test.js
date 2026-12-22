@@ -266,7 +266,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('platform.subscribe tracks the in-flight subscribe and discards a revoked grant', () => {
 		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held);', 'platform.subscribe opens the in-flight record');
-		expect(/!settlePendingSubscribe\(ud, topic, pendingToken, true\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
+		expect(/!landPendingSubscribe\(ws, ud, topic, pendingToken\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
 		// The held-at-landing branch reads the membership's provenance: a revoked
 		// attempt whose own hook installed it must not ack it.
 		expectStatement(platformSrc, 'const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);', 'platform.subscribe reads the membership provenance at landing');
@@ -279,7 +279,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {
 		expectStatement(handlerSrc, 'const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));', 'the wire subscribe opens the in-flight record');
-		expect(handlerSrc).toContain('if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {');
+		expect(handlerSrc).toContain('if (!landPendingSubscribe(ws, pendingUd, msg.topic, pendingToken, allowed)) {');
 		// Both landings: the subscribe lane and the recover lane each read the
 		// provenance, and neutralizing either one alone has to fail this.
 		expectStatement(handlerSrc, 'const heldVerdict = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);', 'the wire subscribe landing reads the membership provenance');

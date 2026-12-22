@@ -2795,7 +2795,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * Use this to clean up per-topic state like presence or group membership
 	 * without waiting for the socket to close. It also runs when the subscribe
 	 * hook admitted a topic and the adapter then refused it with
-	 * `'RATE_LIMITED'`, because the connection had no subscription left.
+	 * `'RATE_LIMITED'`, because the connection had no subscription left, and a
+	 * second time once an async subscribe hook has finished for a topic that was
+	 * unsubscribed meanwhile.
 	 *
 	 * Fire-and-forget, unlike `subscribe`: the adapter neither awaits nor
 	 * tracks a returned promise, so nothing bounds work suspended in one. A

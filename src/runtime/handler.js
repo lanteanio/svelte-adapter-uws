@@ -23,7 +23,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -3086,7 +3086,7 @@ if (WS_ENABLED) {
 								topic: msg.topic
 							});
 							if (_recoverRevoked) {
-								if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, heldNow) === 'deny-unwind') {
+								if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, true) === 'deny-unwind') {
 									unwindRevokedMembership(ws, msg.topic);
 									runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 								}
@@ -3147,12 +3147,8 @@ if (WS_ENABLED) {
 								abortPending();
 								return;
 							}
-							if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic })) {
-								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
-								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
-								return;
-							}
-							if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {
+							const allowed = !deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, ud), hasUserHook: hasUserHook && !subscribeAuth.strict, held: _wantsRecover ? subs.has(msg.topic) : heldNow, topic: msg.topic });
+							if (!landPendingSubscribe(ws, pendingUd, msg.topic, pendingToken, allowed)) {
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
 							}
@@ -3593,11 +3589,11 @@ if (WS_ENABLED) {
 										// standing: the held branch below defers to a sibling attempt still in
 										// flight, so when that sibling's hook denies too, every attempt leaves
 										// through this exit and nothing remains to judge the membership.
-										// Refused for capacity after the hook admitted it: no membership,
-										// but state the hook may have set up.
+										// Refused for capacity after the hook admitted it, or unsubscribed while
+										// the hook ran: no membership, but state the hook may have set up.
 										const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
-										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped) === 'deny-unwind') {
-											if (held) unwindRevokedMembership(ws, topic);
+										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped || isPendingSubscribeCancelled(batchUd, topic, batchTokens[i])) === 'deny-unwind') {
+											unwindRevokedMembership(ws, topic);
 											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 										}
 										if (_keptAll !== null) _handBack.push([topic, denial]);
@@ -3638,7 +3634,7 @@ if (WS_ENABLED) {
 									// Revocation tombstone: a platform.unsubscribe that landed during
 									// the hook or resume awaits cancelled this topic - discard the
 									// grant and answer the client truthfully rather than acking it.
-									if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
+									if (!landPendingSubscribe(ws, batchUd, topic, batchTokens[i])) {
 										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE) controlGone = true;
 										continue;
 									}

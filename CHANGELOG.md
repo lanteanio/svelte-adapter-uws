@@ -579,6 +579,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A room refused with `RATE_LIMITED` on a connection's last subscription no longer
   leaves the user in the presence roster. The `unsubscribe` hook now runs for a
   topic that the subscribe hook admitted and the adapter refused for capacity.
+- A user who leaves a topic while an async `subscribe` hook is still checking it no
+  longer stays in the presence roster when the hook joins them afterwards. The
+  `unsubscribe` hook runs again once the `subscribe` hook has finished.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

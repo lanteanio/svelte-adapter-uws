@@ -262,5 +262,33 @@ for (const surface of surfaces) {
 			p.send({ type: 'roster', topics });
 			expect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual(expected);
 		}, 30_000);
+
+		const single = { type: 'subscribe', topic: 'gated-room' };
+		it.each([
+			['subscribe', [single], [true], false],
+			['subscribe with recover', [{ ...single, recover: { offset: 0 } }], [true], false],
+			['subscribe-batch', [{ type: 'subscribe-batch', topics: ['gated-room'] }], [true], false],
+			['server-subscribe', [{ type: 'server-subscribe', topic: 'gated-room' }], [true], false],
+			['a second subscribe the hook refuses', [single, single], [true, false], false],
+			['a second batch the hook refuses', [single, { type: 'subscribe-batch', topics: ['gated-room'] }], [true, false], false],
+			['a second subscribe the hook admits', [single, single], [true, true], true]
+		])('settles a member who unsubscribed while the hook was still checking (%s)', async (_, [first, second], admits, stays) => {
+			const p = await peer('gated', []);
+			const checking = async (n) => expect(await p.waitFor((f) => f?.event === 'checking' && f.data === n, 3000)).not.toBeNull();
+			p.send({ ...first, ref: 1 });
+			await checking(0);
+			p.send({ type: 'unsubscribe', topic: 'gated-room' });
+			if (second) {
+				p.send({ ...second, ref: 2 });
+				await checking(1);
+			}
+			for (const admit of admits) p.send({ type: 'gate', admit });
+			const answered = (ref) => p.waitFor((f) => f?.event === 'server-subscribed' || (f?.type?.startsWith('subscribe') && f.ref === ref), 3000);
+			const revoked = (await answered(1))?.parsed;
+			expect(revoked?.reason ?? revoked?.data).toBe('FORBIDDEN');
+			if (second) expect((await answered(2))?.parsed.type).toBe(stays ? 'subscribed' : 'subscribe-denied');
+			p.send({ type: 'roster', topics: ['gated-room'] });
+			expect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual([{ members: stays ? 1 : 0, tap: stays }]);
+		}, 30_000);
 	});
 }

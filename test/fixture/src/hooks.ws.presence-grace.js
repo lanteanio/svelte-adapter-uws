@@ -22,8 +22,18 @@ export function upgrade({ url }) {
 	return token ? { token } : {};
 }
 
-export const subscribe = presence.hooks.subscribe;
+// The check of a `gated-` topic reports `checking` and waits for a `gate` message,
+// which says whether the oldest waiting check admits. Only then does it join,
+// like an app hook that asks a database first.
+/** @type {((admit: boolean) => void)[]} */
+const gate = [];
+export function subscribe(ws, topic, ctx) {
+	if (!topic.startsWith('gated-')) return presence.hooks.subscribe(ws, topic, ctx);
+	ctx.platform.send(ws, 'audit', 'checking', gate.length);
+	return new Promise((resolve) => gate.push(resolve)).then((admit) => admit && presence.hooks.subscribe(ws, topic, ctx));
+}
 export const unsubscribe = presence.hooks.unsubscribe;
+export function resume() {}
 // A client may ask to be closed with a code, standing in for a server-side
 // kick or revocation the app would decide on.
 export function message(ws, ctx) {
@@ -41,6 +51,10 @@ export function message(ws, ctx) {
 	if (env?.type === 'hold') {
 		for (let i = 0; i < env.count; i++) trackedSubscribe(ws, 'held-' + i);
 		ctx.platform.send(ws, 'audit', 'held', null);
+		return;
+	}
+	if (env?.type === 'gate') {
+		gate.shift()?.(env.admit);
 		return;
 	}
 	if (env?.type === 'server-subscribe') {
