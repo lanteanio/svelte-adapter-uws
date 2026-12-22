@@ -137,8 +137,9 @@ messageAdmission: limits } })` and `uws({ messageAdmission: limits })`
 can share the same `limits` object. The last three options apply only to dev.
 
 A build without the plugin bundles the handler on its own. `$env/static` then
-follows the mode of the `vite build --mode` command. Add the plugin if a script
-calls Vite's `build()` with another mode.
+follows the mode of the `vite build --mode` command. Add the plugin if the mode
+comes from elsewhere, such as `mode` in `vite.config.js` or a script that calls
+Vite's `build()`.
 
 | Plugin option | Where to configure it | Production key | Development behavior |
 | --- | --- | --- | --- |
