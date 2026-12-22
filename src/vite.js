@@ -57,7 +57,7 @@ import { assertStampableSeq, captureDeferredBodies, deferredBodies, snapshotPubl
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
+import { beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
@@ -1797,6 +1797,12 @@ export default function uws(options = {}) {
 		return fallback();
 	}
 
+	/** Mirror the counters of plugins too, but only while the platform is the current one. */
+	function bindMetricsV(epoch, registry) {
+		if (epoch === platformEpoch) beginMetricRegistration(registry, epoch.mirror).commit();
+		epoch.metrics = registry;
+	}
+
 	function attachMetricsV(epoch, registry) {
 		if (epoch.metrics === registry) return;
 		if (epoch.metrics != null && epoch.metrics !== epoch.builtInMetrics) {
@@ -1809,17 +1815,17 @@ export default function uws(options = {}) {
 			);
 		}
 		replaceBuiltInMetrics(epoch, epoch.builtInMetrics, () => {
-			epoch.metrics = registry;
+			bindMetricsV(epoch, registry);
 			epoch.builtInMetrics = null;
 		});
 	}
 
 	function createPlatformEpoch() {
-		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null, builtInMetrics: null, configuredMetrics: null, owner: null };
+		const epoch = { handlers: retiredHandlers, platform: null, abandoned: false, metrics: null, builtInMetrics: null, configuredMetrics: null, mirror: createMetricMirror(), owner: null };
 		const ensureBuiltInMetricsV = () => {
 			if (epoch.metrics != null) return epoch.metrics;
 			const reg = createMetricRegistry({ builtIn: true });
-			epoch.metrics = reg;
+			bindMetricsV(epoch, reg);
 			epoch.builtInMetrics = reg;
 			return reg;
 		};
@@ -2290,7 +2296,7 @@ export default function uws(options = {}) {
 			 */
 			metricsSnapshot() {
 				const active = ensureBuiltInMetricsV();
-				const samples = readMetricMirror();
+				const samples = readMetricMirror(epoch.mirror);
 				if (isBuiltInMetricsRegistry(active)) {
 					const custom = readBuiltInCustomSamples(active);
 					for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
@@ -2724,6 +2730,7 @@ export default function uws(options = {}) {
 
 	function installEpoch(epoch) {
 		const previous = platform;
+		detachPluginMetricMirror(platformEpoch.metrics, platformEpoch.mirror);
 		epoch.handlers = retiredHandlers;
 		deliveryAuthorization.reset();
 		SUBSCRIBE_AUTHZ_V = wirePolicy === true || wirePolicy === 'strict';

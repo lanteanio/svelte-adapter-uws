@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import {
+	beginMetricRegistration,
+	createMetricMirror,
 	createMetricRegistry,
 	hasBuiltInUserMetrics,
 	isBuiltInMetricsRegistry,
@@ -16,6 +18,7 @@ import { createTestServer } from '../src/testing.js';
 import { createSmoothAuthority } from '../src/plugins/smooth/server.js';
 import uws from '../src/vite.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { bootViteDev } from './helpers/vite-dev.js';
 import { variantOut } from './fixture/variants.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -379,6 +382,60 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 
 		expect(hasBuiltInUserMetrics(server.platform.metrics)).toBe(true);
 		expect(() => server.platform.setMetrics(createMetricRegistry())).toThrow(/Cannot replace the built-in metrics registry/);
+	});
+
+	/** A plugin on `metrics` that counted one dropped command. */
+	function evictCommand(metrics) {
+		const authority = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics });
+		authority.ensure('p', {}, 0);
+		authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }]);
+		return authority;
+	}
+	const evicted = (count) => 'smooth_commands_evicted_total{queue="client"} ' + count + '\n';
+
+	it('keeps plugins of a replaced registry out of the snapshot of the new one', () => {
+		const scope = createMetricMirror();
+		const [old, next] = [createMetricRegistry(), createMetricRegistry()];
+		const scrape = () => mergeSamples([{ worker: 0, samples: readMetricMirror(scope) }], { expected: 1, degraded: false });
+		beginMetricRegistration(old, scope).commit();
+		const stale = evictCommand(old);
+		expect(scrape()).toContain(evicted(1));
+
+		beginMetricRegistration(next, scope).commit();
+		stale.enqueue('p', [{ id: 3, cmd: 3 }]);
+		expect(old.serialize()).toContain(evicted(2));
+		expect(next.serialize()).not.toContain('smooth_commands_evicted_total{');
+		expect(scrape()).toContain(evicted(1));
+
+		evictCommand(next);
+		expect(next.serialize()).toContain(evicted(1));
+		expect(scrape()).toContain(evicted(2));
+	});
+
+	it.each(['the built-in registry', 'a registry of the app'])('serves the counters of a plugin on %s from Vite dev until the server closes', async (kind) => {
+		const own = kind === 'a registry of the app' ? createMetricRegistry() : null;
+		let platform, authority;
+		const dev = await bootViteDev({
+			handler: { init(ctx) {
+				platform = ctx.platform;
+				if (own) platform.setMetrics(own);
+				authority = evictCommand(platform.metrics);
+			} },
+			app: async (_req, res) => res.end(await platform.metricsSnapshot())
+		});
+		let registry;
+		try {
+			await expect.poll(() => authority).toBeDefined();
+			registry = platform.metrics;
+			const text = await (await fetch('http://127.0.0.1:' + dev.port + '/metrics')).text();
+			expect(text).toContain(evicted(1));
+			expect(registry.serialize()).toContain(evicted(1));
+		} finally {
+			await dev.close();
+		}
+		authority.enqueue('p', [{ id: 3, cmd: 3 }]);
+		expect(registry.serialize()).toContain(evicted(2));
+		expect(await platform.metricsSnapshot()).toContain(evicted(1));
 	});
 
 	describeUWS('built production runtime lazy built-in registry', () => {

@@ -84,6 +84,8 @@ function createPluginMetricWriter(scope) {
 function bindPluginMetrics(registry, scope) {
 	const state = pluginMetricsFor(registry);
 	const write = scope.writePluginMetric ??= createPluginMetricWriter(scope);
+	scope.pluginWriters?.delete(write);
+	scope.pluginWriters = state.writers;
 	state.writers.add(write);
 	for (const name of state.counters.keys()) write(name);
 }
@@ -117,11 +119,11 @@ function emitPluginMetric(state, name, labels, value) {
  * @typedef {Map<string, Map<string, MetricSeriesEntry>>} MetricFamilies
  */
 
-/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, epoch: number }} MetricMirror */
+/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters: Set<PluginMetricWriter> | undefined, epoch: number }} MetricMirror */
 
 /** @returns {MetricMirror} */
 export function createMetricMirror() {
-	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined, epoch: 0 };
+	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined, pluginWriters: undefined, epoch: 0 };
 }
 
 const workerMetricMirror = /* @__PURE__ */ createMetricMirror();
@@ -849,8 +851,8 @@ export function resetMetricMirror() {
 }
 
 /**
- * Stop mirroring plugin writes into a closed test server. Keep its final
- * sample readable and leave the application's registry itself live.
+ * Stop mirroring plugin writes into a closed test server or a replaced dev
+ * platform. Keep its final sample readable and leave the application's registry itself live.
  * @param {any} registry
  * @param {MetricMirror} scope
  */

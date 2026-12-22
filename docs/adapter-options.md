@@ -349,7 +349,7 @@ export const GET = async ({ platform }) =>
   });
 ```
 
-The built-in registry reserves adapter metric names, including the `_bucket`, `_count` and `_sum` samples of each adapter histogram. For example, an application counter named `http_request_duration_seconds_count` would collide with the adapter's request count.
+The built-in registry reserves the [adapter metric names](./observability.md#adapter-metric-inventory), including plugin counters, the three `metrics_snapshot_*` gauges and the `_bucket`, `_count` and `_sum` samples of each adapter histogram. Registering an application instrument under one of them throws. For example, a counter named `http_request_duration_seconds_count` would collide with the adapter's request count. Use a prefix such as `app_`.
 
 Any custom registry implementing the four-method contract below can replace the built-in registry via `websocket.metrics` or `platform.setMetrics(registry)` - the `createMetrics()` registry from [`svelte-adapter-uws-extensions/prometheus`](https://github.com/lanteanio/svelte-adapter-uws-extensions) fits as-is and owns naming concerns like a global prefix.
 
