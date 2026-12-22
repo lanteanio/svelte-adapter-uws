@@ -12,7 +12,10 @@ const counters = vi.hoisted(() => ({
 	countingEnabled: false,
 	listSteps: 0,
 	countingListSteps: false,
+	stateReads: 0,
 	rangeReads: 0,
+	itemChecks: 0,
+	mostMerged: 0,
 	/** @type {WeakRef<object>[] | null} */
 	docRefs: null
 }));
@@ -45,6 +48,13 @@ vi.mock('yjs', async (importOriginal) => {
 		},
 		set(value) {
 			this[length] = value;
+		}
+	});
+	// A walk along a list asks at every step whether it stands on a document item.
+	Object.defineProperty(actual.Item, Symbol.hasInstance, {
+		value(x) {
+			counters.itemChecks++;
+			return Function.prototype[Symbol.hasInstance].call(this, x);
 		}
 	});
 	class CountingDoc extends actual.Doc {
@@ -84,6 +94,14 @@ vi.mock('yjs', async (importOriginal) => {
 	return {
 		...actual,
 		Doc: CountingDoc,
+		mergeUpdates: function (updates, ...rest) {
+			counters.mostMerged = Math.max(counters.mostMerged, updates.length);
+			return actual.mergeUpdates(updates, ...rest);
+		},
+		getState: function (...args) {
+			counters.stateReads++;
+			return actual.getState(...args);
+		},
 		decodeUpdate: function (...args) {
 			counters.decodeCalls++;
 			return actual.decodeUpdate(...args);
@@ -180,6 +198,50 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
+	it('keeps the large duplicates used last, within a total and a per-update size', async () => {
+		/** @param {number} client @param {number} length */
+		const padded = (client, length) => {
+			const source = new Y.Doc();
+			source.clientID = client;
+			source.getText('t' + client).insert(0, 'x'.repeat(length));
+			const frame = Y.encodeStateAsUpdate(source);
+			source.destroy();
+			return frame;
+		};
+		const auth = createCrdtAuthority({ maxUpdateBytes: 1024 * 1024, maxDocumentBytes: 16 * 1024 * 1024 });
+		await auth.acquire('a');
+		/** @param {Uint8Array} frame @returns {boolean} answered without a decode */
+		const remembered = (frame) => {
+			const before = counters.decodeCalls;
+			expect(auth.admitUpdate('a', frame).code).toBe('DUPLICATE');
+			return counters.decodeCalls === before;
+		};
+		const prove = (frame) => {
+			expect(auth.admitUpdate('a', frame).applied).toBe(true);
+			expect(remembered(frame)).toBe(false);
+		};
+		try {
+			const small = Array.from({ length: 9 }, (_, i) => padded(100 + i, 300));
+			for (const f of small.slice(0, 8)) prove(f);
+			// Using the oldest one again makes the second the next to go.
+			expect(remembered(small[0])).toBe(true);
+			prove(small[8]);
+			expect(remembered(small[0])).toBe(true);
+			expect(remembered(small[1])).toBe(false);
+			// Four of 250 KiB fit into the megabyte, a fifth pushes out the first.
+			const large = Array.from({ length: 5 }, (_, i) => padded(200 + i, 250 * 1024));
+			for (const f of large) prove(f);
+			for (const f of large.slice(1)) expect(remembered(f)).toBe(true);
+			expect(remembered(large[0])).toBe(false);
+			// One past 256 KiB is never kept and pushes nothing out.
+			const oversized = padded(300, 257 * 1024);
+			prove(oversized);
+			expect(remembered(oversized)).toBe(false);
+			expect(remembered(large[0])).toBe(true);
+		} finally {
+			auth.destroy();
+		}
+	});
 	it('admits honest deletes without decoding them through Yjs', async () => {
 		const editor = new Y.Doc();
 		editor.clientID = 3;
@@ -208,7 +270,10 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
-	it('releases its documents and remembered duplicates on destroy while still referenced', async () => {
+	it.each([
+		['destroy', (auth) => auth.destroy(), 'DESTROYED'],
+		['drop', (auth) => auth.drop('a'), 'UNLOADED']
+	])('releases its documents and remembered duplicates on %s while still referenced', async (_, end, code) => {
 		setFlagsFromString('--expose-gc');
 		const gc = runInNewContext('gc');
 		const frame = largeFrame(100);
@@ -224,7 +289,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			counters.docRefs = null;
 		}
 		expect(docs.length).toBeGreaterThan(0);
-		auth.destroy();
+		end(auth);
 		// V8 can hold a recent admission's closure, and with it the document,
 		// while it optimizes that code, so collection gets a few chances.
 		let released = false;
@@ -234,7 +299,8 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			released = docs.every((ref) => ref.deref() === undefined);
 		}
 		expect(released).toBe(true);
-		expect(auth.admitUpdate('a', frame).code).toBe('DESTROYED');
+		expect(auth.admitUpdate('a', frame).code).toBe(code);
+		auth.destroy();
 	});
 
 	async function measureShareStepsForRootCount(rootCount) {
@@ -469,70 +535,45 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		const long = await stepsPerProbe(100_000);
 		expect(long).toEqual(short);
 		for (const n of short) expect(n).toBeLessThan(1000);
-	});
+	}, 30_000);
 
-	it('refuses anchors further apart than the frame budget after walking only the budget', async () => {
-		// 20,000 items share one origin; the cluster source carries no
-		// same-position cap, the client frame below does.
+	it('stops comparing anchors at the frame budget and puts the item behind its origin', async () => {
+		// 20,000 items share one origin; the cluster source has no budget, the
+		// client frame below does.
 		const auth = await longListAuthority(2, 20_000, { source: 'cluster' });
 		try {
+			const rightAnchor = (bytes) => Y.decodeUpdate(bytes).structs[0].rightOrigin;
 			const far = countListSteps(auth, binaryRun(PROBE, 0, [{ o: [BLOCK, 19_999], r: [BLOCK, 0] }]));
-			expect(far.res).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', limit: 256 * 64 });
-			expect(far.steps).toBeLessThan(256 * 64 + 1000);
-			// Anchors within the budget pass the same check.
-			const near = countListSteps(auth, binaryRun(PROBE, 0, [{ o: [BLOCK, 19_999], r: [BLOCK, 19_000] }]));
-			expect(near.res.applied).toBe(true);
+			expect(rightAnchor(far.res.bytes)).toMatchObject({ client: BLOCK, clock: 19_998 });
+			// The comparison reads one link in each direction per step.
+			expect(far.steps).toBeLessThan(2 * 256 * 64 + 1000);
+			// Anchors within the budget keep their place.
+			const near = countListSteps(auth, binaryRun(PROBE, 1, [{ o: [BLOCK, 19_999], r: [BLOCK, 19_000] }]));
+			expect(rightAnchor(near.res.bytes)).toMatchObject({ client: BLOCK, clock: 19_000 });
 		} finally {
 			auth.destroy();
 		}
 	});
 
-	it('walks the gap between shared integrated anchors a fixed number of times for a run of chained items', async () => {
-		/**
-		 * Another editor fills the gap between two maps with `gap` items, then
-		 * an offline editor's 300 items typed into the same gap arrive.
-		 * @param {number} gap
-		 */
-		async function offlineRunSteps(gap) {
-			const seed = new Y.Doc();
-			seed.clientID = 1;
-			seed.getArray('arr').insert(0, [new Y.Map(), new Y.Map()]);
-			const base = Y.encodeStateAsUpdate(seed);
-			const other = new Y.Doc();
-			other.clientID = 3;
-			Y.applyUpdate(other, base);
-			other.transact(() => {
-				for (let i = 0; i < gap; i++) other.getArray('arr').insert(1 + i, [new Y.Map()]);
-			});
-			const offline = new Y.Doc();
-			offline.clientID = 2;
-			Y.applyUpdate(offline, base);
-			offline.transact(() => {
-				for (let i = 0; i < 300; i++) offline.getArray('arr').insert(1 + i, [new Y.Map()]);
-			});
-			const auth = createCrdtAuthority();
-			await auth.acquire('t');
-			try {
-				expect(auth.admitUpdate('t', base).applied).toBe(true);
-				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(other, Y.encodeStateVector(seed))).applied).toBe(true);
-				const { res, steps } = countListSteps(auth, Y.encodeStateAsUpdate(offline, Y.encodeStateVector(seed)));
-				// Walking the gap once per item, 300 x 2,000 steps, would run
-				// past the 16,384-step budget and refuse this honest frame.
-				expect(res.applied).toBe(true);
-				const replica = new Y.Doc();
-				Y.applyUpdate(replica, auth.diff('t'));
-				expect(replica.getArray('arr').length).toBe(gap + 302);
-				replica.destroy();
-				return steps;
-			} finally {
-				auth.destroy();
-				for (const d of [seed, other, offline]) d.destroy();
-			}
+	it('admits rows an offline editor kept inserting at one index of a long list', async () => {
+		const online = new Y.Doc();
+		online.clientID = 1;
+		for (let i = 0; i < 100; i++) online.getArray('rows').insert(i, [new Y.Map()]);
+		const state = Y.encodeStateAsUpdate(online);
+		const offline = new Y.Doc();
+		offline.clientID = 2;
+		Y.applyUpdate(offline, state);
+		const before = Y.encodeStateVector(offline);
+		for (let i = 0; i < 300; i++) offline.getArray('rows').insert(5, [new Y.Map()]);
+		const auth = createCrdtAuthority({ persist: { load: () => state } });
+		await auth.acquire('t');
+		try {
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(offline, before))).toMatchObject({ applied: true, code: null });
+		} finally {
+			auth.destroy();
+			online.destroy();
+			offline.destroy();
 		}
-		const small = await offlineRunSteps(2000);
-		const large = await offlineRunSteps(4000);
-		// The anchor check and the conflict window each cross the gap once.
-		expect(large - small).toBeLessThanOrEqual(2 * 2000);
 	});
 
 	it('climbs from a container to the root once per update, not once per item', async () => {
@@ -568,6 +609,176 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			editor.destroy();
 		}
 	});
+
+	it('walks the gap between shared integrated anchors a fixed number of times for a run of chained items', async () => {
+		/**
+		 * Another editor fills the gap between two maps with `gap` items, then
+		 * an offline editor's 300 items typed into the same gap arrive.
+		 * @param {number} gap
+		 */
+		async function offlineRunSteps(gap) {
+			const seed = new Y.Doc();
+			seed.clientID = 1;
+			seed.getArray('arr').insert(0, [new Y.Map(), new Y.Map()]);
+			const base = Y.encodeStateAsUpdate(seed);
+			const other = new Y.Doc();
+			other.clientID = 3;
+			Y.applyUpdate(other, base);
+			other.transact(() => {
+				for (let i = 0; i < gap; i++) other.getArray('arr').insert(1 + i, [new Y.Map()]);
+			});
+			const offline = new Y.Doc();
+			offline.clientID = 2;
+			Y.applyUpdate(offline, base);
+			offline.transact(() => {
+				for (let i = 0; i < 300; i++) offline.getArray('arr').insert(1 + i, [new Y.Map()]);
+			});
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', base).applied).toBe(true);
+				expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(other, Y.encodeStateVector(seed))).applied).toBe(true);
+				const { res, steps } = countListSteps(auth, Y.encodeStateAsUpdate(offline, Y.encodeStateVector(seed)));
+				expect(res.applied).toBe(true);
+				const replica = new Y.Doc();
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(replica.getArray('arr').length).toBe(gap + 302);
+				replica.destroy();
+				return steps;
+			} finally {
+				auth.destroy();
+				for (const d of [seed, other, offline]) d.destroy();
+			}
+		}
+		const small = await offlineRunSteps(2000);
+		const large = await offlineRunSteps(4000);
+		// The anchor check and the conflict window each cross the gap once.
+		expect(large - small).toBeLessThanOrEqual(2 * 2000);
+	});
+
+	it('looks for the place of an item within the frame budget, however long the list is', async () => {
+		const auth = await longListAuthority(20_000, 1);
+		try {
+			const far = countListSteps(auth, binaryRun(PROBE, 0, [{ o: [LIST, 10] }]));
+			expect(far.res).toMatchObject({ applied: true, code: null });
+			expect(far.steps).toBeLessThan(256 * 64 + 100);
+			// Behind its own anchor, with the neighbour there as the other one.
+			expect(Y.decodeUpdate(far.res.bytes).structs[0].rightOrigin).toMatchObject({ client: LIST, clock: 11 });
+			const near = binaryRun(PROBE, 1, [{ o: [LIST, 10_000] }]);
+			expect(auth.admitUpdate('t', near).bytes).toEqual(near);
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	/** Join one client's sections into one update. @param {...Uint8Array} parts */
+	function sections(...parts) {
+		const e = enc.createEncoder();
+		enc.writeVarUint(e, parts.length);
+		for (const part of parts) enc.writeUint8Array(e, part.subarray(1, part.length - 1));
+		enc.writeVarUint(e, 0);
+		return enc.toUint8Array(e);
+	}
+
+	it('leaves Yjs nothing to compare among the items of an update that hits the budget', async () => {
+		// Each of `n` clients inserts in front of the item the one before put at
+		// the far end, so every item crosses all earlier ones.
+		const crossing = (n) => sections(...Array.from({ length: n }, (_, k) => {
+			const i = n - k;
+			const c = 1000 + i;
+			return binaryRun(c, 0, i === 1
+				? [{ o: [LIST, 9] }, { o: [LIST, 9] }, { o: [c, 0] }]
+				: [{ o: [1001, 0], r: [c - 1, 1] }, { o: [c - 1, 1] }]);
+		}));
+		// Every item of one client names the same origin and another one of the
+		// items that a second client typed there.
+		const named = (n) => sections(
+			binaryRun(21, 0, Array.from({ length: n }, (_, i) => (i < 2 ? { o: i ? [21, 0] : [LIST, 9] } : { o: [21, 0], r: [21, i - 1] }))),
+			binaryRun(20, 0, Array.from({ length: n }, (_, i) => ({ o: [21, 0], r: [21, 1 + i % (n - 1)] })))
+		);
+		/** @param {Uint8Array} frame */
+		async function stepsFor(frame) {
+			const auth = createCrdtAuthority({ maxUpdateStructs: 20_000 });
+			await auth.acquire('t');
+			const viewer = new Y.Doc();
+			try {
+				const list = binaryRun(LIST, 0, Array.from({ length: 10 }, (_, i) => (i === 0 ? {} : { o: [LIST, i - 1] })));
+				Y.applyUpdate(viewer, auth.admitUpdate('t', list).bytes);
+				const { res, steps } = countListSteps(auth, frame);
+				expect(res).toMatchObject({ applied: true, code: null });
+				Y.applyUpdate(viewer, res.bytes);
+				const stored = new Y.Doc();
+				Y.applyUpdate(stored, auth.diff('t'));
+				const ids = (doc) => { const out = []; for (let i = doc.getArray('a')._start; i !== null; i = i.right) out.push(i.id.client + ':' + i.id.clock + '+' + i.length); return out; };
+				expect(ids(viewer)).toEqual(ids(stored));
+				stored.destroy();
+				return steps;
+			} finally {
+				auth.destroy();
+				viewer.destroy();
+			}
+		}
+		for (const shape of [crossing, named]) {
+			const small = await stepsFor(shape(1000));
+			const large = await stepsFor(shape(2000));
+			expect(large).toBeLessThan(2.5 * small);
+		}
+	});
+
+	it('places parked items once, however many of them need the order of the list', async () => {
+		const FIRST = 50;
+		const PLAIN = 60;
+		const REST = 61;
+		/** @param {number} count */
+		async function readsToUnblock(count) {
+			const auth = createCrdtAuthority({ maxSamePositionInserts: 4 });
+			await auth.acquire('t');
+			try {
+				expect(auth.admitUpdate('t', binaryRun(LIST, 0, Array.from({ length: 300 }, (_, i) => (i === 0 ? {} : { o: [LIST, i - 1] })))).applied).toBe(true);
+				// All of these wait for FIRST: a run that meets nothing, one item
+				// that meets a few, one whose window is past the budget, then pairs
+				// in the wrong order, each of which needs the order of the list.
+				expect(auth.admitUpdate('t', binaryRun(PLAIN, 0, Array.from({ length: count }, (_, i) => ({ o: i === 0 ? [FIRST, 0] : [PLAIN, i - 1] })))).applied).toBe(true);
+				const rest = [{ o: [PLAIN, count - 1] }, { o: [LIST, 290] }, { o: [LIST, 0] }];
+				for (let i = 0; i < count; i++) rest.push({ o: [PLAIN, 5 + i % (count - 5)], r: [PLAIN, 2 + i % (count - 5)] });
+				expect(auth.admitUpdate('t', binaryRun(REST, 0, rest)).applied).toBe(true);
+				counters.stateReads = 0;
+				expect(auth.admitUpdate('t', binaryRun(FIRST, 0, [{ o: [LIST, 299] }])).applied).toBe(true);
+				return counters.stateReads;
+			} finally {
+				auth.destroy();
+			}
+		}
+		const small = await readsToUnblock(100);
+		const large = await readsToUnblock(200);
+		expect(large).toBeLessThan(2.5 * small);
+	});
+	it('places the update first, whatever the parked items it unblocks cost', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 4 });
+		await auth.acquire('t');
+		const editor = new Y.Doc();
+		try {
+			const list = binaryRun(LIST, 0, Array.from({ length: 300 }, (_, i) => (i === 0 ? {} : { o: [LIST, i - 1] })));
+			expect(auth.admitUpdate('t', list).applied).toBe(true);
+			Y.applyUpdate(editor, list);
+			// The parked item has the higher client id, so Yjs takes it first. Each
+			// of the two passes 200 items, and there are 256 steps for both.
+			expect(auth.admitUpdate('t', binaryRun(PROBE, 0, [{ o: [BLOCK, 0] }, { o: [LIST, 100] }])).applied).toBe(true);
+			const own = binaryRun(BLOCK, 0, [{ o: [LIST, 99] }]);
+			const { bytes } = auth.admitUpdate('t', own);
+			Y.applyUpdate(editor, own);
+			const viewer = new Y.Doc();
+			Y.applyUpdate(viewer, list);
+			Y.applyUpdate(viewer, bytes);
+			const leftOf = (doc) => { const { id } = doc.store.clients.get(BLOCK)[0].left; return [id.client, id.clock]; };
+			expect(leftOf(viewer)).toEqual(leftOf(editor));
+			viewer.destroy();
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
 	it('reads the delete ranges a map value needs, not the whole delete set', async () => {
 		const OWNER = 5;
 		const VALUES = 100;
@@ -604,34 +815,6 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		const large = await readsPerFrame(1000);
 		expect(large).toBeLessThan(2.5 * small);
 		expect(large).toBeLessThan(100 * 1000);
-	});
-
-	it('copies no document for a map key that was written many times', async () => {
-		const auth = createCrdtAuthority();
-		await auth.acquire('t');
-		const editor = new Y.Doc();
-		const card = editor.getMap('card');
-		const refused = [];
-		editor.on('update', (u) => { if (!auth.admitUpdate('t', u).applied) refused.push(u); });
-		try {
-			for (let i = 0; i < 20; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
-			counters.docRefs = [];
-			for (let i = 20; i < 40; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
-			expect(counters.docRefs).toHaveLength(0);
-			counters.docRefs = null;
-			// A value that is a container takes its content with it.
-			card.set('x', new Y.Map([['a', 1]]));
-			card.set('x', 'plain');
-			expect(refused).toHaveLength(0);
-			const stored = new Y.Doc();
-			Y.applyUpdate(stored, auth.diff('t'));
-			expect(stored.getMap('card').toJSON()).toEqual({ x: 'plain', y: 39 });
-			stored.destroy();
-		} finally {
-			counters.docRefs = null;
-			auth.destroy();
-			editor.destroy();
-		}
 	});
 
 	it('recognizes typing without searching the other writers for a changed clock', async () => {
@@ -734,6 +917,187 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			expect(noted).toBe(0);
 		} finally {
 			auth.destroy();
+		}
+	});
+
+	it('does not read the history of a map key to place an item behind its last value', async () => {
+		const editors = [30, 31].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		// Two editors in turn, so that the old values do not merge into one item.
+		for (let i = 0; i < 400; i++) {
+			const [from, to] = i % 2 ? editors : [editors[1], editors[0]];
+			from.getMap('map').set('k', i);
+			Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+		}
+		for (let i = 0; i < 4; i++) editors[0].getArray('a').insert(i, [new Uint8Array([i])]);
+		const state = Y.encodeStateAsUpdate(editors[0]);
+		const at = (i) => { let item = editors[0].getArray('a')._start; while (i-- > 0) item = item.right; return [item.id.client, item.id.clock]; };
+		const { id } = editors[0].getMap('map')._map.get('k');
+		const auth = createCrdtAuthority({ persist: { load: () => state } });
+		await auth.acquire('t');
+		try {
+			// The first item is out of order, so every later one is placed in its list.
+			const frame = binaryRun(PROBE, 0, [{ o: at(2), r: at(0) }, { o: [id.client, id.clock] }]);
+			const { res, steps } = countListSteps(auth, frame);
+			expect(res).toMatchObject({ applied: true, code: null });
+			expect(steps).toBeLessThan(150);
+		} finally {
+			auth.destroy();
+			for (const d of editors) d.destroy();
+		}
+	});
+
+	it('looks for the first value of a map key no further than the frame budget', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 4 });
+		await auth.acquire('t');
+		const editors = [30, 31].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		for (let i = 0; i < 2000; i++) {
+			const [from, to] = i % 2 ? editors : [editors[1], editors[0]];
+			const update = captureUpdate(from, () => { from.getMap('map').set('k', i); });
+			expect(auth.admitUpdate('t', update).applied).toBe(true);
+			Y.applyUpdate(to, update);
+		}
+		const newcomer = new Y.Doc();
+		newcomer.clientID = 40;
+		try {
+			// Written without having seen any of the 2,000 values.
+			const { res, steps } = countListSteps(auth, captureUpdate(newcomer, () => { newcomer.getMap('map').set('k', 'new'); }));
+			expect(res.applied).toBe(true);
+			expect(steps).toBeLessThan(1000);
+		} finally {
+			auth.destroy();
+			for (const d of [...editors, newcomer]) d.destroy();
+		}
+	});
+
+	it('copies no document for a map key that was written many times', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editor = new Y.Doc();
+		const card = editor.getMap('card');
+		const refused = [];
+		editor.on('update', (u) => { if (!auth.admitUpdate('t', u).applied) refused.push(u); });
+		try {
+			for (let i = 0; i < 20; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
+			counters.docRefs = [];
+			for (let i = 20; i < 40; i++) editor.transact(() => { card.set('x', i); card.set('y', i); });
+			expect(counters.docRefs).toHaveLength(0);
+			counters.docRefs = null;
+			// A value that is a container takes its content with it.
+			card.set('x', new Y.Map([['a', 1]]));
+			card.set('x', 'plain');
+			expect(refused).toHaveLength(0);
+			const stored = new Y.Doc();
+			Y.applyUpdate(stored, auth.diff('t'));
+			expect(stored.getMap('card').toJSON()).toEqual({ x: 'plain', y: 39 });
+			stored.destroy();
+		} finally {
+			counters.docRefs = null;
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('widens one map delete across a clock boundary without merging updates', async () => {
+		const auth = createCrdtAuthority();
+		const editor = new Y.Doc();
+		const viewer = new Y.Doc();
+		editor.clientID = 512;
+		try {
+			await auth.acquire('t');
+			editor.getText('prefix').insert(0, 'x'.repeat(127));
+			const map = editor.getMap('m');
+			map.set('a', 1);
+			map.set('a', 2);
+			map.set('b', 3);
+			map.set('keep', 4);
+			const initial = auth.admitUpdate('t', Y.encodeStateAsUpdate(editor));
+			expect(initial.applied).toBe(true);
+			Y.applyUpdate(viewer, initial.bytes);
+			const update = captureUpdate(editor, () => {
+				map.delete('a');
+				map.delete('b');
+			});
+			const original = update.slice();
+			counters.mostMerged = 0;
+			const result = auth.admitUpdate('t', update);
+			expect(result.applied).toBe(true);
+			expect(update).toEqual(original);
+			expect(Y.decodeUpdate(result.bytes).ds.clients.get(512)).toMatchObject([{ clock: 127, len: 3 }]);
+			Y.applyUpdate(viewer, result.bytes);
+			expect(viewer.getMap('m').toJSON()).toEqual({ keep: 4 });
+			expect(auth.admitUpdate('t', update).code).toBe('DUPLICATE');
+			expect(counters.mostMerged).toBe(0);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			viewer.destroy();
+		}
+	});
+
+	it('deletes the values many clients set twice without merging an update for each', async () => {
+		const CLIENTS = 50;
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editor = new Y.Doc();
+		for (let i = 0; i < CLIENTS; i++) {
+			const peer = new Y.Doc();
+			peer.clientID = 100 + i;
+			for (const value of [1, 2]) peer.getMap('map').set('key' + i, value);
+			const update = Y.encodeStateAsUpdate(peer);
+			expect(auth.admitUpdate('t', update).applied).toBe(true);
+			Y.applyUpdate(editor, update);
+			peer.destroy();
+		}
+		const clear = captureUpdate(editor, () => { for (let i = 0; i < CLIENTS; i++) editor.getMap('map').delete('key' + i); });
+		try {
+			counters.mostMerged = 0;
+			const { applied, bytes } = auth.admitUpdate('t', clear);
+			expect(applied).toBe(true);
+			// Every delete takes along the value its client had there before.
+			expect(Y.decodeUpdate(bytes).ds.clients.size).toBe(CLIENTS);
+			for (const [range] of Y.decodeUpdate(bytes).ds.clients.values()) expect(range).toMatchObject({ clock: 0, len: 2 });
+			// Yjs looks up each client of a delete set in every update it merges.
+			expect(counters.mostMerged).toBe(2);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('opens a stored document without walking its whole list for every pair of anchors', async () => {
+		const MIDDLE = 50;
+		const SIDE = 20;
+		/** @param {number} run items typed into the middle after the pairs @param {boolean} [relayed] */
+		async function checksToOpen(run, relayed) {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			/** @param {number} client @param {number} clock @param {Array<object>} items */
+			const admit = (client, clock, items) => expect(auth.admitUpdate('t', binaryRun(client, clock, items)).applied).toBe(true);
+			admit(LIST, 0, [{}]);
+			for (let i = 0; i < SIDE; i++) admit(10 + i, 0, [{ o: [LIST, 0] }]);
+			admit(MIDDLE, 0, [{ o: [LIST, 0] }]);
+			for (let i = 0; i < SIDE; i++) admit(100 + i, 0, [{ o: [LIST, 0] }]);
+			// Items between one of the first twenty and one of the last twenty,
+			// which do not name each other.
+			for (let i = 0; i < SIDE * SIDE; i++) admit(200, i, [{ o: [10 + i % SIDE, 0], r: [100 + Math.floor(i / SIDE), 0] }]);
+			admit(300, 0, Array.from({ length: run }, (_, i) => ({ o: i === 0 ? [MIDDLE, 0] : [300, i - 1] })));
+			const state = auth.diff('t');
+			auth.destroy();
+			const opened = createCrdtAuthority(relayed ? {} : { persist: { load: () => state } });
+			counters.itemChecks = 0;
+			await opened.acquire('t');
+			if (relayed) expect(opened.admitUpdate('t', state, { source: 'cluster' }).applied).toBe(true);
+			const checks = counters.itemChecks;
+			// Pairs past the budget stand as they were stored.
+			expect(Buffer.compare(Buffer.from(opened.diff('t')), Buffer.from(state))).toBe(0);
+			opened.destroy();
+			return checks;
+		}
+		for (const relayed of [false, true]) {
+			const small = await checksToOpen(2000, relayed);
+			const large = await checksToOpen(8000, relayed);
+			// 400 pairs across the whole run would take 400 x 6,000 steps more.
+			expect(large - small).toBeLessThan(200 * 6000);
 		}
 	});
 });

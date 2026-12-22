@@ -218,11 +218,12 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxRootTypes?: number;
 	/**
-	 * Maximum concurrent inserts targeting the same YATA insertion anchor on
-	 * client updates (`source: 'client'`), within a frame or across an existing
-	 * sibling conflict chain. Blunts O(K^2) same-position insert bombs without
-	 * rejecting trusted `source: 'cluster'` or `persist.load` historical syncs.
-	 * Positive safe integer, or `Infinity` to opt out. Default 256.
+	 * Yjs compares an item with the concurrent inserts at its place. A client
+	 * update gets 64 times this many comparisons. Past that, its items get the
+	 * neighbours at their place as anchors.
+	 * Nothing is refused for it. Positive safe integer, or `Infinity` for no
+	 * limit. Default 256. Does not apply to `source: 'cluster'` or
+	 * `persist.load`.
 	 */
 	maxSamePositionInserts?: number;
 	/**
@@ -341,7 +342,8 @@ export interface CrdtAuthority {
 	 * (`MALFORMED_UPDATE`), and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
 	 * Fan out `bytes` from an applied result, not the input: an item whose
-	 * origin equals its right origin is rewritten before it is applied.
+	 * anchors are out of order, as `Y.UndoManager` can emit, gets new ones
+	 * before it is applied.
 	 */
 	admitUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): CrdtApplyResult;
 	/**

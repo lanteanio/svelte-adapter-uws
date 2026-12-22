@@ -68,29 +68,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [rechecks subscriptions](./docs/hooks.md#wire-subscribe-authorization)
   accepted while `init` was pending. A client can receive `subscribe-denied`
   with its original reference after `subscribed`. Server grants stay in place.
-- The CRDT replica authority now refuses crafted Yjs updates that park
-  already-covered clocks, place an item between anchors that are out of
-  order or skip one of their own anchors, equivocate against pending structs,
-  or would unblock parked structs only on full-state diffs, keeping
-  incremental subscribers aligned with `diff()` snapshots. `Y.UndoManager`
-  can emit an item whose origin and right origin are the same unit, which
-  Yjs places differently live and from stored state. The authority gives
-  such an item the right origin of the item holding that unit, then applies,
-  stores and fans out the rewritten update; it refuses the update only when
-  that unit is in neither the update nor the document. Stored snapshots
-  holding the shape load the same way. Over-cap inserts and parked updates
-  are also refused in O(frame) without rebuilding the document on every
-  rejection. The anchor-order check walks only the list between an item's
-  anchors and draws on the step budget a client update already has for
-  concurrent inserts (64 steps per `maxSamePositionInserts`); an update whose
-  anchors lie further apart is refused with `UPDATE_TOO_COMPLEX`, so no
-  update costs time in proportion to the document's length.
+- A crafted Yjs update could leave the CRDT authority, its live viewers and a
+  document loaded again with different content. Yjs places an item whose
+  anchors are out of order differently live and from stored state, and
+  `Y.UndoManager` emits such items too. The authority gives them anchors that
+  are in order, the same ones on every instance, and applies, stores and fans
+  out that update. Stored snapshots load the same way. Broadcast the `bytes`
+  of an applied result, not the input. An update that would park clocks the
+  document already covers is refused.
+- A struct one client parked can no longer get another client's update
+  refused. If an update releases a struct that can never integrate, that
+  struct is dropped, and a stored document holding one opens without it.
 - Small crafted CRDT updates could keep a worker busy for seconds. The cost of
-  an update now grows with its own size.
+  placing the items of an update now grows with the update, not with the
+  document. An update that takes more than 16,384 comparisons gets the
+  neighbours at each item's place as anchors. `maxSamePositionInserts` (256)
+  times 64 sets that number.
 - A 32 KB CRDT update for thousands of nested containers could take a server
   process out of memory. The authority builds no change events for its own
   copy of a document any more and recognizes typing without a second scan of
   writer clocks.
+- Updates and parked updates past `maxDocumentBytes` are refused without
+  rebuilding the document each time.
+- A CRDT document holds at most 1,024 root types by default. Encoding one costs
+  their number squared. Larger updates and stored documents are refused with
+  `ROOT_TYPES_LIMIT_EXCEEDED`. Set `maxRootTypes` on `createCrdtAuthority` if
+  your app keeps one root type per record.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
@@ -597,6 +600,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body ends. Each caller still negotiates compression independently.
 - Writing one map key of a shared document again and again, as dragging a card
   does, no longer copies the document on the server from the tenth write on.
+- The CRDT authority accepts every update `Y.UndoManager` emits. It refused
+  some that restore list items or several values of one map key, and then held
+  back every later edit of that editor.
 - `npm run test:proxies` now resolves the built app's adapter on Docker
   Desktop for Windows and updates Traefik's watched file from Linux so
   the live reload reaches the running proxy.

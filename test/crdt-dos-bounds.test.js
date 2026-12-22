@@ -169,93 +169,93 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('refuses single-frame and multi-frame same-position concurrent insert bombs (including anchored text and Y.Map)', async () => {
+	it('places more than maxSamePositionInserts concurrent inserts where Yjs does', async () => {
 		const auth = createCrdtAuthority({ maxSamePositionInserts: 32, maxUpdateBytes: 1024 * 1024 });
 		await auth.acquire('doc');
+		const plain = new Y.Doc();
+		const viewer = new Y.Doc();
+		/** Admit one update, and report whether it went out with other anchors. @param {Uint8Array} update */
+		const admit = (update) => {
+			const res = auth.admitUpdate('doc', update);
+			expect(res).toMatchObject({ ok: true, applied: true, code: null });
+			Y.applyUpdate(plain, update);
+			Y.applyUpdate(viewer, res.bytes);
+			return Buffer.compare(Buffer.from(res.bytes), Buffer.from(update)) !== 0;
+		};
+		/** @param {number} clientID @param {Uint8Array | null} base @param {(peer: Y.Doc) => void} edit */
+		const from = (clientID, base, edit) => {
+			const peer = new Y.Doc();
+			peer.clientID = clientID;
+			if (base) Y.applyUpdate(peer, base);
+			const update = captureUpdate(peer, () => edit(peer));
+			peer.destroy();
+			return update;
+		};
 		try {
-			// Single-frame bomb: 500 concurrent inserts at root 't' origin=null.
-			const singleBomb = buildSamePositionBomb(500, 1, 't');
-			const t0 = performance.now();
-			const res = auth.admitUpdate('doc', singleBomb);
-			expect(res).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 32 });
-			expect(performance.now() - t0).toBeLessThan(200);
-			// Replica remains untouched after refusal.
-			expect(auth.documentBytes('doc')).toBe(2);
+			admit(buildSamePositionBomb(500, 1, 't'));
 
-			// Multi-frame bomb: 32 separate frames succeed, 33rd is refused.
-			for (let i = 0; i < 32; i++) {
-				const peer = new Y.Doc();
-				peer.clientID = 1000 + i;
-				peer.getText('t').insert(0, 'a');
-				const u = Y.encodeStateAsUpdate(peer);
-				peer.destroy();
-				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
-			}
-			const peer33 = new Y.Doc();
-			peer33.clientID = 2000;
-			peer33.getText('t').insert(0, 'a');
-			const u33 = Y.encodeStateAsUpdate(peer33);
-			peer33.destroy();
-			expect(auth.admitUpdate('doc', u33)).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 32,
-				actual: 33
-			});
+			// One update each, which meets at most 39 others at its place.
+			const changed = [];
+			for (let i = 0; i < 40; i++) changed.push(admit(from(1000 + i, null, (peer) => peer.getText('u').insert(0, String.fromCharCode(97 + i)))));
+			expect(changed).not.toContain(true);
+			// One of 60 such inserts takes 60 times 40 comparisons, more than an update gets.
+			expect(admit(from(1100, null, (peer) => { for (let i = 0; i < 60; i++) peer.getText('u').insert(0, '-', { n: i }); }))).toBe(true);
 
-			// Multi-frame anchored single-item text insert bomb (exercises isAnchoredTextInsert fallback).
-			const seedDoc = new Y.Doc();
-			seedDoc.clientID = 1;
-			seedDoc.getText('anchored').insert(0, 'X');
-			const seedBytes = Y.encodeStateAsUpdate(seedDoc);
-			seedDoc.destroy();
-			expect(auth.admitUpdate('doc', seedBytes)).toMatchObject({ ok: true, applied: true });
-			for (let i = 0; i < 32; i++) {
-				const peer = new Y.Doc();
-				peer.clientID = 3000 + i;
-				Y.applyUpdate(peer, seedBytes);
-				const u = captureUpdate(peer, () => { peer.getText('anchored').insert(1, 'z'); });
-				peer.destroy();
-				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
-			}
-			const anchoredOver = new Y.Doc();
-			anchoredOver.clientID = 4000;
-			Y.applyUpdate(anchoredOver, seedBytes);
-			const uAnchoredOver = captureUpdate(anchoredOver, () => { anchoredOver.getText('anchored').insert(1, 'z'); });
-			anchoredOver.destroy();
-			expect(auth.admitUpdate('doc', uAnchoredOver)).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 32,
-				actual: 33
-			});
+			// The same behind a character, which the fast path for text leaves to the full check.
+			const seed = from(2000, null, (peer) => peer.getText('anchored').insert(0, 'X'));
+			admit(seed);
+			for (let i = 0; i < 40; i++) admit(from(3000 + i, seed, (peer) => peer.getText('anchored').insert(1, String.fromCharCode(97 + i))));
 
-			// Y.Map same-key concurrent bomb: 32 succeed, 33rd refused.
-			for (let i = 0; i < 32; i++) {
-				const peer = new Y.Doc();
-				peer.clientID = 5000 + i;
-				peer.getMap('m').set('k', i);
-				const u = Y.encodeStateAsUpdate(peer);
-				peer.destroy();
-				expect(auth.admitUpdate('doc', u)).toMatchObject({ ok: true, applied: true });
+			// And for one key of a map, where the last value in the list counts.
+			for (let i = 0; i < 40; i++) admit(from(5000 - i, null, (peer) => peer.getMap('m').set('k', i)));
+
+			const stored = new Y.Doc();
+			Y.applyUpdate(stored, auth.diff('doc'));
+			for (const doc of [stored, viewer]) {
+				expect(doc.getText('t').length).toBe(500);
+				for (const name of ['u', 'anchored']) expect(doc.getText(name).toString()).toBe(plain.getText(name).toString());
+				expect(doc.getMap('m').get('k')).toBe(plain.getMap('m').get('k'));
 			}
-			const mapOver = new Y.Doc();
-			mapOver.clientID = 6000;
-			mapOver.getMap('m').set('k', 999);
-			const uMapOver = Y.encodeStateAsUpdate(mapOver);
-			mapOver.destroy();
-			expect(auth.admitUpdate('doc', uMapOver)).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 32,
-				actual: 33
-			});
+			stored.destroy();
 		} finally {
 			auth.destroy();
+			plain.destroy();
+			viewer.destroy();
 		}
+	});
+
+	it('admits a row added offline at the top while hundreds of rows were added there', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('doc');
+		for (const [offlineClient, onlineClient] of [[1, 2], [4, 3]]) {
+			const online = new Y.Doc();
+			const offline = new Y.Doc();
+			online.clientID = onlineClient;
+			offline.clientID = offlineClient;
+			const name = 'rows' + offlineClient;
+			try {
+				const admit = (u, origin) => {
+					if (origin === 'remote') return;
+					expect(auth.admitUpdate('doc', u)).toMatchObject({ applied: true, code: null });
+				};
+				online.on('update', admit);
+				online.getArray(name).insert(0, ['first']);
+				Y.applyUpdate(offline, auth.diff('doc'));
+				const row = captureUpdate(offline, () => offline.getArray(name).insert(0, ['offline']));
+				for (let i = 0; i < 1000; i++) online.getArray(name).insert(0, [i]);
+				const res = auth.admitUpdate('doc', row);
+				expect(res).toMatchObject({ applied: true, code: null });
+				Y.applyUpdate(online, res.bytes, 'remote');
+				Y.applyUpdate(offline, auth.diff('doc'));
+				// The editor that sent it shows it in the same place.
+				expect(offline.getArray(name).toJSON()).toEqual(online.getArray(name).toJSON());
+				expect(online.getArray(name).length).toBe(1002);
+			} finally {
+				online.destroy();
+				offline.destroy();
+			}
+		}
+		auth.destroy();
 	});
 
 	it('allows legitimate sequential appends, prepends, middle inserts, and explicit opt-out without false positives', async () => {
@@ -303,7 +303,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('blocks ContentDeleted same-position bombs, BOM root-name bypasses, and multi-rightOrigin amplification', async () => {
+	it('counts a root name with a BOM on its own, and places deleted and interleaved crowds', async () => {
 		// 1. Leading UTF-8 BOM root names must not collide with non-BOM roots to double maxRootTypes.
 		const bomAuth = createCrdtAuthority({ maxRootTypes: 4 });
 		await bomAuth.acquire('doc');
@@ -327,7 +327,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			bomAuth.destroy();
 		}
 
-		// 2. ContentDeleted (tag === 1) same-position bomb (single-frame and multi-frame) is blocked.
+		// 2. Items whose content is gone already still take a place each.
 		const delAuth = createCrdtAuthority({ maxSamePositionInserts: 16 });
 		await delAuth.acquire('doc');
 		try {
@@ -344,28 +344,20 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				}
 				return Y.mergeUpdates(updates);
 			};
-			expect(delAuth.admitUpdate('doc', buildDeletedBomb(20, 1))).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 16
-			});
-			// Multi-frame ContentDeleted: 16 succeed, 17th refused.
-			for (let i = 0; i < 16; i++) {
+			expect(delAuth.admitUpdate('doc', buildDeletedBomb(20, 1))).toMatchObject({ ok: true, applied: true });
+			for (let i = 0; i < 20; i++) {
 				expect(delAuth.admitUpdate('doc', buildDeletedBomb(1, 100 + i))).toMatchObject({ ok: true, applied: true });
 			}
-			expect(delAuth.admitUpdate('doc', buildDeletedBomb(1, 200))).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 16,
-				actual: 17
-			});
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, delAuth.diff('doc'));
+			expect(replica.store.pendingStructs).toBeNull();
+			expect(replica.store.clients.size).toBe(40);
+			replica.destroy();
 		} finally {
 			delAuth.destroy();
 		}
 
-		// 3. Interleaved multi-rightOrigin single-frame bomb at origin=null is tightly capped at maxSamePositionInserts.
+		// 3. Items without a left anchor in front of four others, all in one frame.
 		const interleaveAuth = createCrdtAuthority({ maxSamePositionInserts: 16 });
 		await interleaveAuth.acquire('doc');
 		try {
@@ -398,12 +390,14 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				}
 			}
 			const interleaved = Y.mergeUpdates(parts);
-			expect(interleaveAuth.admitUpdate('doc', interleaved)).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 16
-			});
+			expect(interleaveAuth.admitUpdate('doc', interleaved)).toMatchObject({ ok: true, applied: true });
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, interleaveAuth.diff('doc'));
+			const plain = new Y.Doc();
+			for (const u of [baseSnap, interleaved]) Y.applyUpdate(plain, u);
+			expect(replica.getText('t').toString()).toBe(plain.getText('t').toString());
+			replica.destroy();
+			plain.destroy();
 		} finally {
 			interleaveAuth.destroy();
 		}

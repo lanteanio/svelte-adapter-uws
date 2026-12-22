@@ -74,7 +74,7 @@ const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
 const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** Default ceiling on distinct root types per CRDT document (bounds Yjs O(R^2) encode). */
 const DEFAULT_MAX_ROOT_TYPES = 1024;
-/** Default ceiling on concurrent inserts targeting one YATA position (blunts O(K^2) sibling scans). */
+/** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
 /** Default ceiling on structs in a single client update frame. */
 const DEFAULT_MAX_UPDATE_STRUCTS = 4096;
@@ -248,6 +248,34 @@ function applyAndDetectChange(doc, bytes) {
 		if (tx.beforeState.get(client) !== clock) return true;
 	}
 	return false;
+}
+
+/**
+ * Drop parked copies of structs the document holds by now. Yjs keeps them until
+ * it tries the parked structs again, and `diff()` could then send a copy in
+ * place of the struct that was integrated. The others may have waited for what
+ * a dropped one was missing, so what they wait for is noted anew. Yjs tries
+ * them again once it has the lowest clock noted for a client.
+ * @param {Y.Doc} doc
+ */
+function dropCoveredPending(doc) {
+	const pending = doc.store.pendingStructs;
+	if (pending === null) return;
+	const update = Y.diffUpdateV2(pending.update, Y.encodeStateVector(doc));
+	if (update.length === pending.update.length) return;
+	const { structs } = Y.decodeUpdateV2(update);
+	/** @type {Map<number, number>} */
+	const missing = new Map();
+	/** @param {number} client @param {number} clock */
+	const needs = (client, clock) => {
+		if (clock >= Y.getState(doc.store, client) && clock < (missing.get(client) ?? Infinity)) missing.set(client, clock);
+	};
+	for (const st of structs) {
+		if (st instanceof Y.Skip) continue;
+		needs(st.id.client, st.id.clock - 1);
+		if (st instanceof Y.Item) for (const id of [st.origin, st.rightOrigin, st.parent]) if (id instanceof Y.ID) needs(id.client, id.clock);
+	}
+	doc.store.pendingStructs = structs.length === 0 ? null : { missing, update };
 }
 
 /** @param {Uint8Array | null | undefined} left @param {Uint8Array | null | undefined} right */
@@ -452,44 +480,37 @@ function scanContentDocOpts(u8, state) {
  * - exact Skip tag (info === 10), valid content tags (1..9), safe ContentDoc opts
  * - unique DeleteSet clients with strictly ascending non-overlapping ranges
  * - zero trailing bytes past the DeleteSet
- * - optional O(frame) enforcement of maxUpdateStructs, maxRootTypes, and
- *   per-frame same-position concurrent inserts before Yjs decodes structs
- * - `sameAnchor` when an item not yet covered by `doc` has an origin equal to
- *   its rightOrigin, and with `structs` the byte layout of every struct
+ * - optional O(frame) enforcement of maxUpdateStructs and maxRootTypes before
+ *   Yjs decodes structs
+ * - with `spans`, where each struct and an item's anchors or parent info sit in the frame
  * @param {Uint8Array} u8
  * @param {AdmissionLimits | undefined} limits
  * @param {Y.Doc | null} [doc]
  * @param {Set<string> | null} [knownRoots]
- * @param {ScannedStruct[] | null} [structSink]
+ * @param {StructSpan[] | null} [spans]
  * @returns {{
  *   ok: boolean,
  *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
  *   limit?: number,
  *   actual?: number,
- *   newRoots?: Set<string> | null,
- *   sameAnchor?: boolean
+ *   newRoots?: Set<string> | null
  * }}
  */
-function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = null) {
+function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
 	if (numClients < 0 || numClients > u8.length - state.pos) return { ok: false };
 	const maxRootTypes = limits?.maxRootTypes ?? Infinity;
-	const maxSamePositionInserts = limits?.maxSamePositionInserts ?? Infinity;
 	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
 	const docStore = doc ? doc.store : null;
-	let sameAnchor = false;
 	const trackRoots = knownRoots !== null;
 	const checkRootCap = Number.isFinite(maxRootTypes);
-	const checkSlotCap = Number.isFinite(maxSamePositionInserts);
 	const checkStructCap = Number.isFinite(maxUpdateStructs);
 	/** @type {Set<string> | null} */
 	let newRoots = null;
 	/** @type {Uint8Array[] | null} */
 	let deferredCoveredRoots = null;
 	let hasUncoveredStruct = false;
-	/** @type {Map<string, number> | null} */
-	let slotCounts = null;
 	let totalStructs = 0;
 	/** @type {Set<number> | null} */
 	const seenStructClients = numClients > 1 ? new Set() : null;
@@ -509,7 +530,6 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 		for (let i = 0; i < numberOfStructs; i++) {
 			if (state.pos >= u8.length) return { ok: false };
 			const infoPos = state.pos;
-			const startClock = clock;
 			const info = u8[state.pos++];
 			const tag = info & 31;
 			if (tag === 0) {
@@ -517,14 +537,14 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
-				structSink?.push({ kind: 'gc', client, clock: startClock, end: clock, infoPos, rightOrigin: null, rStart: -1, rEnd: -1, sameAnchor: false });
+				spans?.push({ tag, client, clock: clock - len, length: len, start: infoPos, anchorsEnd: infoPos, end: state.pos });
 			} else if (tag === 10) {
 				if (info !== 10) return { ok: false };
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
 				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
-				structSink?.push({ kind: 'skip', client, clock: startClock, end: clock, infoPos, rightOrigin: null, rStart: -1, rEnd: -1, sameAnchor: false });
+				spans?.push({ tag, client, clock: clock - len, length: len, start: infoPos, anchorsEnd: infoPos, end: state.pos });
 			} else if (tag >= 1 && tag <= 9) {
 				const hasOrigin = (info & 128) !== 0;
 				const hasRightOrigin = (info & 64) !== 0;
@@ -537,13 +557,11 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 					oClock = readStrictVarUint(u8, state);
 					if (oClient < 0 || oClock < 0) return { ok: false };
 				}
-				const rStart = state.pos;
 				if (hasRightOrigin) {
 					rClient = readStrictVarUint(u8, state);
 					rClock = readStrictVarUint(u8, state);
 					if (rClient < 0 || rClock < 0) return { ok: false };
 				}
-				const rEnd = state.pos;
 				/** @type {Uint8Array | null} */
 				let nameSlice = null;
 				let parentClient = -1;
@@ -572,6 +590,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 						state.pos += subLen;
 					}
 				}
+				const anchorsEnd = state.pos;
+				const startClock = clock;
 				switch (tag) {
 					case 1: { // ContentDeleted
 						const len = readStrictVarUint(u8, state);
@@ -637,25 +657,17 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 						clock += 1;
 						break;
 				}
-				// Covered duplicate structs skip eager UTF-8 decoding and slot counting.
+				spans?.push({ tag, client, clock: startClock, length: clock - startClock, start: infoPos, anchorsEnd, end: state.pos });
+				// Covered duplicate structs skip eager UTF-8 decoding.
 				// Because Yjs `readClientsStructRefs` calls `doc.get(rootName)` before
 				// checking `localClock`, defer covered root slices and enforce `maxRootTypes`
 				// below whenever the update has any uncovered struct or delete entry that
 				// could cause `Y.applyUpdate` to run.
-				const uncovered = baseClock === 0 || clock > baseClock;
-				const itemSameAnchor = uncovered && hasOrigin && hasRightOrigin && oClient === rClient && oClock === rClock;
-				if (itemSameAnchor) sameAnchor = true;
-				structSink?.push({
-					kind: 'item', client, clock: startClock, end: clock, infoPos,
-					rightOrigin: hasRightOrigin ? { client: rClient, clock: rClock } : null,
-					rStart, rEnd, sameAnchor: itemSameAnchor
-				});
-				if (uncovered) {
+				if (baseClock === 0 || clock > baseClock) {
 					hasUncoveredStruct = true;
-					let rootName = null;
-					if (nameSlice !== null && (trackRoots || checkSlotCap)) {
-						rootName = UTF8_DECODER.decode(nameSlice);
-						if (trackRoots && !knownRoots.has(rootName)) {
+					if (nameSlice !== null && trackRoots) {
+						const rootName = UTF8_DECODER.decode(nameSlice);
+						if (!knownRoots.has(rootName)) {
 							if (newRoots === null) newRoots = new Set();
 							if (!newRoots.has(rootName)) {
 								newRoots.add(rootName);
@@ -665,22 +677,6 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 								}
 							}
 						}
-					}
-					if (checkSlotCap) {
-						let slotKey;
-						if (hasOrigin || hasRightOrigin) {
-							slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
-						} else {
-							const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
-							const parentSub = subSlice !== null ? UTF8_DECODER.decode(subSlice) : null;
-							slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
-						}
-						if (slotCounts === null) slotCounts = new Map();
-						const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
-						if (nextCount > maxSamePositionInserts) {
-							return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
-						}
-						slotCounts.set(slotKey, nextCount);
 					}
 				} else if (nameSlice !== null && trackRoots) {
 					if (deferredCoveredRoots === null) deferredCoveredRoots = [];
@@ -725,27 +721,26 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = nu
 			}
 		}
 	}
-	return { ok: true, newRoots, sameAnchor };
+	return { ok: true, newRoots };
 }
 
+/** @typedef {{ client: number, clock: number }} AnchorId */
 /**
- * @typedef {{
- *   kind: 'item' | 'gc' | 'skip',
- *   client: number,
- *   clock: number,
- *   end: number,
- *   infoPos: number,
- *   rightOrigin: { client: number, clock: number } | null,
- *   rStart: number,
- *   rEnd: number,
- *   sameAnchor: boolean
- * }} ScannedStruct
+ * By `client:clock` of the item: its anchors, or null for an item that can
+ * never integrate and becomes a GC struct. Without an anchor it keeps its
+ * parent. With `lastOnly` every value but the last goes out as deleted.
+ * @typedef {Map<string, { origin: AnchorId | null, rightOrigin: AnchorId | null, lastOnly?: boolean } | null>} AnchorRepairs
  */
-
-/** A same-anchor item whose origin unit is a GC struct: Yjs turns it into one too. */
-const KEEP_ANCHOR = Symbol('keep');
-/** A same-anchor item whose origin unit is neither integrated nor in the frame. */
-const UNRESOLVED_ANCHOR = Symbol('unresolved');
+/**
+ * The repairs of an update and of the parked structs it releases. Both can hold
+ * a struct with the same id, which the one of the update wins.
+ * @typedef {{ own: AnchorRepairs | null, parked: AnchorRepairs | null }} FrameRepairs
+ */
+/**
+ * The clocks per client between which parked structs integrate after an update.
+ * @typedef {{ from: Map<number, number>, to: Map<number, number> }} ReleasedRange
+ */
+/** Where a struct sits in a frame. @typedef {{ tag: number, client: number, clock: number, length: number, start: number, anchorsEnd: number, end: number }} StructSpan */
 
 /** @param {Uint8Array} out @param {number} pos @param {number} n */
 function writeVarUint(out, pos, n) {
@@ -758,116 +753,88 @@ function writeVarUint(out, pos, n) {
 }
 
 /**
- * Give every not yet integrated item whose origin equals its rightOrigin the
- * rightOrigin of the item that holds that origin unit, taken from the frame
- * or from `doc`, or no rightOrigin when that item has none.
- *
- * Y.UndoManager emits this shape when it restores content. Yjs integrates it
- * against two different neighbours depending on how the holding item is
- * split, so a live subscriber and a replica rebuilt from encoded state can
- * order it differently. Rewritten, it is an ordinary insert right after its
- * origin that every replica places alike. An item whose origin unit is a GC
- * struct keeps its bytes, because Yjs turns it into a GC struct either way.
- *
+ * Re-encode a frame with some of its items repaired and every other struct
+ * unchanged, the clients in the order Yjs writes them, highest first:
+ * `Y.mergeUpdates` loses structs of a frame in any other order. With `ends`
+ * only the structs that start below their client's clock there, and no deletes.
+ * With `cut` a client's structs from that clock on are left out.
  * @param {Uint8Array} u8 a frame `scanUpdateV1` accepts
- * @param {Y.Doc} doc
- * @returns {Uint8Array | null} the frame to admit in place of `u8`, or `null`
- *   when an origin cannot be resolved
+ * @param {AnchorRepairs | null} repairs
+ * @param {Map<number, number> | null} [ends]
+ * @param {Map<number, number> | null} [cut]
  */
-function rewriteSameAnchorItems(u8, doc) {
-	/** @type {ScannedStruct[]} */
-	const structs = [];
-	if (!scanUpdateV1(u8, undefined, doc, null, structs).ok) return null;
-	/** @type {Map<number, { from: number, to: number }>} */
-	const sections = new Map();
-	for (let i = 0; i < structs.length; i++) {
-		const sec = sections.get(structs[i].client);
-		if (sec === undefined) sections.set(structs[i].client, { from: i, to: i + 1 });
-		else sec.to = i + 1;
+function rewriteFrame(u8, repairs, ends = null, cut = null) {
+	/** @type {StructSpan[]} */
+	const spans = [];
+	scanUpdateV1(u8, undefined, null, null, spans);
+	/** @type {StructSpan[][]} */
+	const sections = [];
+	for (const at of spans) {
+		if (ends !== null && at.clock >= (ends.get(at.client) ?? 0)) continue;
+		if (cut !== null && at.clock >= (cut.get(at.client) ?? Infinity)) continue;
+		const section = sections.at(-1);
+		if (section !== undefined && section[0].client === at.client) section.push(at);
+		else sections.push([at]);
 	}
-	/** @type {Map<ScannedStruct, { client: number, clock: number } | null | symbol>} */
-	const resolved = new Map();
-
-	/**
-	 * @param {ScannedStruct} st
-	 * @returns {{ client: number, clock: number } | null | symbol}
-	 */
-	function resolveStruct(st) {
-		const known = resolved.get(st);
-		if (known !== undefined) return known;
-		// An origin chain that leads back to this item can never integrate.
-		resolved.set(st, UNRESOLVED_ANCHOR);
-		// The scanner flags an item only when its rightOrigin equals its origin.
-		const anchor = st.rightOrigin;
-		let right = anchor === null ? UNRESOLVED_ANCHOR : rightAnchorOf(anchor.client, anchor.clock);
-		if (right !== null && typeof right === 'object' && right.client === anchor.client && right.clock === anchor.clock) {
-			right = UNRESOLVED_ANCHOR;
+	// A gap at the end says nothing.
+	if (ends !== null || cut !== null) for (const section of sections) while (section.at(-1)?.tag === 10) section.pop();
+	const kept = sections.filter((section) => section.length > 0).sort((a, b) => b[0].client - a[0].client);
+	const out = new Uint8Array(u8.length + (repairs?.size ?? 0) * 64 + kept.length * 32 + 16);
+	let dst = writeVarUint(out, 0, kept.length);
+	/** @param {number} from @param {number} to */
+	const copy = (from, to) => {
+		out.set(u8.subarray(from, to), dst);
+		dst += to - from;
+	};
+	/** @param {AnchorId | null} origin @param {AnchorId | null} rightOrigin */
+	const anchors = (origin, rightOrigin) => {
+		for (const id of [origin, rightOrigin]) if (id !== null) dst = writeVarUint(out, writeVarUint(out, dst, id.client), id.clock);
+		return (origin !== null ? 128 : 0) | (rightOrigin !== null ? 64 : 0);
+	};
+	for (const section of kept) {
+		const repairOf = (at) => (repairs === null || at.tag === 0 || at.tag === 10 ? undefined : repairs.get(at.client + ':' + at.clock));
+		let count = section.length;
+		for (const at of section) if (at.tag === 8 && repairOf(at)?.lastOnly) count++;
+		dst = writeVarUint(out, writeVarUint(out, writeVarUint(out, dst, count), section[0].client), section[0].clock);
+		let src = section[0].start;
+		for (const at of section) {
+			const next = repairOf(at);
+			if (next === undefined) continue;
+			copy(src, at.start);
+			src = at.end;
+			if (next === null) {
+				out[dst++] = 0;
+				dst = writeVarUint(out, dst, at.length);
+				continue;
+			}
+			const infoAt = dst++;
+			const info = u8[at.start];
+			// A struct the client sent twice can hold something else here.
+			const lastOnly = next.lastOnly && at.tag === 8;
+			const kind = lastOnly ? 1 : info & 31;
+			if (next.origin !== null || next.rightOrigin !== null) {
+				out[infoAt] = (info & 32) | kind | anchors(next.origin, next.rightOrigin);
+			} else {
+				out[infoAt] = (info & ~31) | kind;
+				copy(at.start + 1, at.anchorsEnd);
+			}
+			if (!lastOnly) {
+				copy(at.anchorsEnd, at.end);
+				continue;
+			}
+			dst = writeVarUint(out, dst, at.length - 1);
+			const state = { pos: at.anchorsEnd };
+			for (let left = readStrictVarUint(u8, state); left > 1; left--) skipAny(u8, state);
+			const lastAt = dst++;
+			out[lastAt] = 8 | anchors({ client: at.client, clock: at.clock + at.length - 2 }, next.rightOrigin);
+			out[dst++] = 1;
+			copy(state.pos, at.end);
 		}
-		resolved.set(st, right);
-		return right;
+		copy(src, /** @type {StructSpan} */ (section.at(-1)).end);
 	}
-
-	/**
-	 * @param {number} client
-	 * @param {number} clock
-	 * @returns {{ client: number, clock: number } | null | symbol}
-	 */
-	function rightAnchorOf(client, clock) {
-		if (clock < Y.getState(doc.store, client)) {
-			const list = doc.store.clients.get(client);
-			if (!list || list.length === 0 || clock < list[0].id.clock) return UNRESOLVED_ANCHOR;
-			const holder = list[Y.findIndexSS(list, clock)];
-			if (!(holder instanceof Y.Item)) return KEEP_ANCHOR;
-			return holder.rightOrigin === null ? null : { client: holder.rightOrigin.client, clock: holder.rightOrigin.clock };
-		}
-		const sec = sections.get(client);
-		if (sec === undefined) return UNRESOLVED_ANCHOR;
-		let lo = sec.from;
-		let hi = sec.to - 1;
-		while (lo <= hi) {
-			const mid = (lo + hi) >> 1;
-			const holder = structs[mid];
-			if (clock < holder.clock) hi = mid - 1;
-			else if (clock >= holder.end) lo = mid + 1;
-			else if (holder.kind === 'gc') return KEEP_ANCHOR;
-			else if (holder.kind === 'skip') return UNRESOLVED_ANCHOR;
-			else if (holder.sameAnchor) return resolveStruct(holder);
-			else return holder.rightOrigin;
-		}
-		return UNRESOLVED_ANCHOR;
-	}
-
-	/** @type {Array<{ st: ScannedStruct, right: { client: number, clock: number } | null }>} */
-	const edits = [];
-	let length = u8.length;
-	for (const st of structs) {
-		if (!st.sameAnchor) continue;
-		const right = resolveStruct(st);
-		if (right === UNRESOLVED_ANCHOR) return null;
-		if (right === KEEP_ANCHOR) continue;
-		const next = /** @type {{ client: number, clock: number } | null} */ (right);
-		edits.push({ st, right: next });
-		length += (next === null ? 0 : varUintLen(next.client) + varUintLen(next.clock)) - (st.rEnd - st.rStart);
-	}
-	if (edits.length === 0) return u8;
-	const out = new Uint8Array(length);
-	let src = 0;
-	let dst = 0;
-	for (const { st, right } of edits) {
-		out.set(u8.subarray(src, st.infoPos), dst);
-		dst += st.infoPos - src;
-		// Clearing the rightOrigin flag keeps the origin, so no parent info follows.
-		out[dst++] = right === null ? u8[st.infoPos] & ~64 : u8[st.infoPos];
-		out.set(u8.subarray(st.infoPos + 1, st.rStart), dst);
-		dst += st.rStart - st.infoPos - 1;
-		if (right !== null) {
-			dst = writeVarUint(out, dst, right.client);
-			dst = writeVarUint(out, dst, right.clock);
-		}
-		src = st.rEnd;
-	}
-	out.set(u8.subarray(src), dst);
-	return out;
+	if (ends === null) copy(spans.length > 0 ? /** @type {StructSpan} */ (spans.at(-1)).end : 1, u8.length);
+	else out[dst++] = 0;
+	return out.slice(0, dst);
 }
 
 /**
@@ -926,9 +893,59 @@ function resolveDocItemParent(item) {
  *   isContentType: boolean,
  *   isDeletedContent: boolean,
  *   minBytes: number,
- *   mergeableContent: boolean
+ *   mergeableContent: boolean,
+ *   isAnyContent?: boolean,
+ *   raw?: Y.Item | null
  * }} NormalizedStruct
  */
+
+/** @param {any} content */
+function encodeItemContent(content) {
+	const enc = new Y.UpdateEncoderV1();
+	content.write(enc, 0);
+	return enc.toUint8Array();
+}
+
+/** @param {any} a @param {any} b */
+function sameItemContent(a, b) {
+	if (a.constructor !== b.constructor) return false;
+	if (a instanceof Y.ContentDeleted) return a.len === b.len;
+	if (a instanceof Y.ContentString) return a.str === b.str;
+	if (a instanceof Y.ContentBinary) return sameBytes(a.content, b.content);
+	return sameBytes(encodeItemContent(a), encodeItemContent(b));
+}
+
+/**
+ * Whether the concatenated contents of `parts` (length >= 2) equal `target`
+ * and belong to a Yjs content class whose `mergeWith` merges items.
+ * @param {NormalizedStruct[]} parts
+ * @param {any} target
+ */
+function sameMergedItemContent(parts, target) {
+	if (target instanceof Y.ContentDeleted) return true;
+	if (target instanceof Y.ContentString) {
+		let s = '';
+		for (let i = 0; i < parts.length; i++) s += parts[i].raw.content.str;
+		return s === target.str;
+	}
+	if (target instanceof Y.ContentAny || target instanceof Y.ContentJSON) {
+		const isAny = target instanceof Y.ContentAny;
+		const enc = new Y.UpdateEncoderV1();
+		enc.writeLen(target.arr.length);
+		for (let i = 0; i < parts.length; i++) {
+			const arr = parts[i].raw.content.arr;
+			for (let k = 0; k < arr.length; k++) {
+				const v = arr[k];
+				if (isAny) enc.writeAny(v);
+				else enc.writeString(v === undefined ? 'undefined' : JSON.stringify(v));
+			}
+		}
+		return sameBytes(enc.toUint8Array(), encodeItemContent(target));
+	}
+	return false;
+}
+
+const CUT_CARRIED = Symbol('cut');
 
 /** @param {number} n */
 function varUintLen(n) {
@@ -985,68 +1002,304 @@ function getDocItem(doc, id) {
 }
 
 /**
- * One admission's budget for walks along integrated lists: the anchor-order
- * checks and the conflict windows share `limit` (the frame's conflict-step
- * budget). Anchor-order answers are kept per (from, to) pair while the
- * admission is analyzed, which never changes the document, so a run of
- * items sharing the same integrated anchors walks their span once.
- * `walkedFrom` / `walkedTo` name the span the last fresh walk charged.
- * @typedef {{
- *   steps: number,
- *   limit: number,
- *   exceeded: boolean,
- *   between: Map<Y.Item, Map<Y.Item, boolean>> | null,
- *   reach: Map<Y.Item, Map<Y.Item, boolean>> | null,
- *   walkedFrom: Y.Item | null,
- *   walkedTo: Y.Item | null
- * }} ListWalk
+ * One admission's budget for walks along lists.
+ * @typedef {{ steps: number, limit: number }} ListWalk
  */
-
-/** @param {number} limit @returns {ListWalk} */
-function createListWalk(limit) {
-	return { steps: 0, limit, exceeded: false, between: null, reach: null, walkedFrom: null, walkedTo: null };
-}
 
 /**
- * Whether `to` lies strictly right of `from` in their integrated list with
- * neither `avoidA` nor `avoidB` strictly between them. Walks right from
- * `from`, charging every item it visits to `walk`; once the walk passes its
- * limit the answer is false and `walk.exceeded` is set.
- * @param {Y.Item} from
- * @param {Y.Item} to
- * @param {Y.Item | null} avoidA
- * @param {Y.Item | null} avoidB
- * @param {ListWalk} walk
- * @param {'between' | 'reach'} memoName answers for one fixed choice of
- *   `avoidA` / `avoidB` per (from, to) pair
- * @returns {boolean}
+ * A struct the dry run has integrated, or the document's own at some clock
+ * (`docItem`). `isItem` is false for what Yjs holds as a GC struct. `struct` is
+ * what the entry was read from, `left` and `right` the units it was placed
+ * between; document items have neither.
+ * @typedef {{
+ *   client: number,
+ *   clock: number,
+ *   end: number,
+ *   isItem: boolean,
+ *   isContentType: boolean,
+ *   isDeletedContent: boolean,
+ *   parentInfo: { parentKey: string | Y.AbstractType, parentSub: string | null } | null,
+ *   origin: AnchorId | null,
+ *   rightOrigin: AnchorId | null,
+ *   docItem: Y.Item | null,
+ *   struct: NormalizedStruct | null,
+ *   left: AnchorId | null,
+ *   right: AnchorId | null
+ * }} StructEntry
  */
-function walksRightTo(from, to, avoidA, avoidB, walk, memoName) {
-	let memo = walk[memoName];
-	let byTo = memo?.get(from);
-	const known = byTo?.get(to);
-	if (known !== undefined) return known;
-	let found = false;
-	for (let cur = from.right; cur !== null; cur = cur.right) {
-		if (++walk.steps > walk.limit) {
-			walk.exceeded = true;
+
+/**
+ * An item of the frame, or a document item the frame splits or inserts beside,
+ * cut into the parts between two splits. A link stays `undefined` as long as
+ * it is the one the document has.
+ * @typedef {{
+ *   id: AnchorId,
+ *   length: number,
+ *   origin: AnchorId | null,
+ *   rightOrigin: AnchorId | null,
+ *   item: Y.Item | null,
+ *   left: ListNode | null | undefined,
+ *   right: ListNode | null | undefined
+ * }} ListPart
+ */
+/** A document item the frame leaves alone stands for itself. @typedef {Y.Item | ListPart} ListNode */
+
+/**
+ * Both ends of a list. The last node is kept for the values of a map key only.
+ * Their first one is looked up when an item needs it, `depth` values before it.
+ * @typedef {{ first: ListNode | null | undefined, last: ListNode | null, depth: number }} ListEnds
+ */
+
+/**
+ * The lists a frame inserts into as they look with the frame's own items in
+ * place, so their order is known before anything is applied. Entries are
+ * placed in integration order, by the rule of Yjs `Item.integrate`.
+ * @param {(id: AnchorId) => Y.Item | StructEntry | null} holderOf the document item or frame entry with that unit
+ * @param {(entry: StructEntry) => Y.AbstractType | null} container the document type the entry is in
+ * @param {ListWalk} walk charged for the places looked up
+ * @param {ListWalk} pairWalk charged for the order of two anchors
+ * @param {number} coveredCost what an item behind units Yjs holds is charged on top
+ */
+function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
+	/** @type {Map<Y.Item | StructEntry, ListPart[]>} in clock order */
+	const partsOf = new Map();
+	/** @type {Map<any, Map<string | null, ListEnds>>} */
+	const ends = new Map();
+
+	/** @param {Y.Item} item */
+	function partsFor(item) {
+		let parts = partsOf.get(item);
+		if (parts === undefined) {
+			parts = [{ id: item.id, length: item.length, origin: item.origin, rightOrigin: item.rightOrigin, item, left: undefined, right: undefined }];
+			partsOf.set(item, parts);
+		}
+		return parts;
+	}
+
+	/** @param {ListNode | null} node @returns {ListNode | null} the part a document item starts with, if it has parts */
+	function startOf(node) {
+		return node instanceof Y.Item ? partsOf.get(node)?.[0] ?? node : node;
+	}
+
+	/** @param {ListNode | null} node @returns {ListNode | null} */
+	function endOf(node) {
+		return node instanceof Y.Item ? partsOf.get(node)?.at(-1) ?? node : node;
+	}
+
+	/** @param {ListNode} node @returns {ListNode | null} */
+	function rightOf(node) {
+		if (node instanceof Y.Item) return startOf(node.right);
+		return node.right !== undefined ? node.right : startOf(/** @type {Y.Item} */ (node.item).right);
+	}
+
+	/** @param {ListNode} node @returns {ListNode | null} */
+	function leftOf(node) {
+		if (node instanceof Y.Item) return endOf(node.left);
+		return node.left !== undefined ? node.left : endOf(/** @type {Y.Item} */ (node.item).left);
+	}
+
+	/** @param {ListPart[]} parts @param {number} clock */
+	function indexAt(parts, clock) {
+		let lo = 0;
+		let hi = parts.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (parts[mid].id.clock <= clock) lo = mid;
+			else hi = mid - 1;
+		}
+		return lo;
+	}
+
+	/** @param {AnchorId} id @returns {ListNode | null} */
+	function nodeWith(id) {
+		const holder = holderOf(id);
+		if (holder === null) return null;
+		const parts = partsOf.get(holder);
+		if (parts !== undefined) return parts[indexAt(parts, id.clock)];
+		return holder instanceof Y.Item ? holder : null;
+	}
+
+	/**
+	 * The node that ends with the unit (`atEnd`) or starts with it, split off
+	 * where needed. A split leaves the earlier units to the part it cuts.
+	 * @param {AnchorId} id @param {boolean} atEnd @returns {ListNode | null}
+	 */
+	function nodeAt(id, atEnd) {
+		let node = nodeWith(id);
+		if (node === null) return null;
+		const at = atEnd ? id.clock + 1 : id.clock;
+		const before = at - node.id.clock;
+		if (before === 0 || before === node.length) return node;
+		const holder = /** @type {Y.Item | StructEntry} */ (holderOf(id));
+		if (node instanceof Y.Item) node = partsFor(node)[0];
+		const parts = /** @type {ListPart[]} */ (partsOf.get(holder));
+		/** @type {ListPart} */
+		const tail = { ...node, id: { client: id.client, clock: at }, length: node.length - before, origin: { client: id.client, clock: at - 1 }, left: node };
+		if (node.right) /** @type {ListPart} */ (node.right).left = tail;
+		node.length = before;
+		node.right = tail;
+		parts.splice(indexAt(parts, id.clock) + 1, 0, tail);
+		return atEnd ? node : tail;
+	}
+
+	/** @param {StructEntry} entry */
+	function endsOf(entry) {
+		const { parentKey, parentSub } = entry.parentInfo;
+		let bySub = ends.get(parentKey);
+		if (bySub === undefined) ends.set(parentKey, bySub = new Map());
+		let list = bySub.get(parentSub);
+		if (list === undefined) {
+			const type = container(entry);
+			const last = type !== null && parentSub !== null ? type._map.get(parentSub) ?? null : null;
+			list = { first: last !== null ? undefined : type !== null && parentSub === null ? type._start : null, last, depth: 0 };
+			bySub.set(parentSub, list);
+		}
+		return list;
+	}
+
+	/** @param {ListEnds} list */
+	function lastOf(list) {
+		let node = /** @type {ListNode} */ (endOf(list.last));
+		// A split leaves the later units to a new part.
+		for (let next = rightOf(node); next !== null; next = rightOf(next)) node = next;
+		return node;
+	}
+
+	/**
+	 * The first node of a list, or undefined when the budget does not reach it.
+	 * Yjs walks to the first value of a map key from the last one, again for
+	 * every item it inserts there without an origin.
+	 * @param {ListEnds} list
+	 */
+	function firstOf(list) {
+		if (list.first !== undefined) {
+			walk.steps += list.depth;
+			return list.depth > 0 && walk.steps > walk.limit ? undefined : startOf(list.first);
+		}
+		let node = lastOf(list);
+		let depth = 0;
+		for (let before = leftOf(node); before !== null; before = leftOf(node)) {
+			if (++walk.steps > walk.limit) return undefined;
+			depth++;
+			node = before;
+		}
+		list.depth = depth;
+		return list.first = node;
+	}
+
+	return {
+		/**
+		 * Whether some state had these two units next to each other: `left`
+		 * lies left of `right` and neither item's own other anchor between them.
+		 * @param {AnchorId} left @param {AnchorId} right
+		 * @param {AnchorId | null} rightOfLeft @param {AnchorId | null} leftOfRight
+		 */
+		ordered(left, right, rightOfLeft, leftOfRight) {
+			const cut = () => [
+				nodeAt(right, false),
+				nodeAt(left, true),
+				rightOfLeft === null ? null : nodeAt(rightOfLeft, false),
+				leftOfRight === null ? null : nodeAt(leftOfRight, true)
+			];
+			// One cut can split the node another one found. After all four the
+			// nodes stay as they are.
+			cut();
+			const [to, from, avoidA, avoidB] = cut();
+			if (from === null || to === null || from === to) return false;
+			let cur = rightOf(from);
+			if (cur === to) return true;
+			let back = leftOf(from);
+			for (; cur !== null; cur = rightOf(cur)) {
+				if (++pairWalk.steps > pairWalk.limit) return false;
+				if (cur === to) return true;
+				if (cur === avoidA || cur === avoidB || back === to) return false;
+				if (back !== null) back = leftOf(back);
+			}
 			return false;
+		},
+
+		/**
+		 * Put an entry of the frame into its list where Yjs puts it, or next to
+		 * its own anchor once the budget is spent. Sets its `left` and `right`
+		 * to the neighbours it gets.
+		 * @param {StructEntry} entry
+		 * @param {boolean} covered Yjs holds its first units and keeps it behind them
+		 * @returns {boolean} false if the budget ran out
+		 */
+		place(entry, covered) {
+			const { origin, rightOrigin, client } = entry;
+			const keyed = entry.parentInfo.parentSub !== null;
+			const list = endsOf(entry);
+			const cut = rightOrigin === null ? null : nodeAt(rightOrigin, false);
+			const start = origin === null ? null : nodeAt(origin, true);
+			// The second cut can split the item the first one found whole.
+			const stop = startOf(cut);
+			let left = start;
+			let cur = start !== null ? rightOf(start) : stop !== null && leftOf(stop) === null ? stop : firstOf(list);
+			let fits = cur !== undefined;
+			/** @type {Map<ListNode, number> | null} nodes met so far, numbered */
+			let met = null;
+			let count = 0;
+			/** How many of them lie left of the item by now. */
+			let passed = 0;
+			for (; cur && cur !== stop; cur = rightOf(cur)) {
+				if (++walk.steps > walk.limit) {
+					fits = false;
+					break;
+				}
+				if (met === null) met = new Map();
+				met.set(cur, ++count);
+				if (sameId(origin, cur.origin)) {
+					if (cur.id.client < client) {
+						left = cur;
+						passed = count;
+					} else if (sameId(rightOrigin, cur.rightOrigin)) break;
+				} else {
+					const before = cur.origin === null ? null : nodeWith(cur.origin);
+					const at = before === null ? undefined : met.get(before);
+					if (at === undefined) break;
+					if (at <= passed) {
+						left = cur;
+						passed = count;
+					}
+				}
+			}
+			if (covered && left !== start) {
+				// It cannot get the neighbours there as anchors, so Yjs may have
+				// to find this place again among other items of the frame.
+				walk.steps += coveredCost;
+				if (walk.steps > walk.limit) fits = false;
+			}
+			if (!fits && (covered || walk.steps > walk.limit)) {
+				left = start !== null ? start : stop !== null ? leftOf(stop) : keyed ? lastOf(list) : null;
+			}
+			const right = left !== null ? rightOf(left) : stop !== null && leftOf(stop) === null ? stop : startOf(list.first ?? null);
+			entry.left = left === null ? null : { client: left.id.client, clock: left.id.clock + left.length - 1 };
+			entry.right = right === null ? null : right.id;
+			/** @type {ListPart} */
+			const node = {
+				id: { client, clock: entry.clock }, length: entry.end - entry.clock,
+				origin: entry.origin, rightOrigin: entry.rightOrigin, item: null, left, right
+			};
+			partsOf.set(entry, [node]);
+			if (left !== null) node.left = insertBeside(left, node, true);
+			else if (list.first !== undefined) list.first = node;
+			if (right !== null) node.right = insertBeside(right, node, false);
+			if (keyed) {
+				if (right === null) list.last = node;
+				if (list.first !== undefined) list.depth++;
+			}
+			return fits;
 		}
-		if (cur === to) {
-			found = true;
-			break;
-		}
-		if (cur === avoidA || cur === avoidB) break;
+	};
+
+	/** @param {ListNode} beside @param {ListPart} node @param {boolean} after */
+	function insertBeside(beside, node, after) {
+		const part = beside instanceof Y.Item ? partsFor(beside)[0] : beside;
+		if (after) part.right = node;
+		else part.left = node;
+		return part;
 	}
-	if (memo === null) memo = walk[memoName] = new Map();
-	if (byTo === undefined) {
-		byTo = new Map();
-		memo.set(from, byTo);
-	}
-	byTo.set(to, found);
-	walk.walkedFrom = from;
-	walk.walkedTo = to;
-	return found;
 }
 
 /**
@@ -1072,65 +1325,6 @@ function isTypeOrAncestorDeleted(type, known = null) {
 		for (let t = /** @type {any} */ (type); t !== cur; t = t._item.parent) known.set(t, deleted);
 	}
 	return deleted;
-}
-
-/**
- * Verify YATA anchor ordering and non-skipping invariants when both endpoints
- * (when non-null) reside in `doc.store`:
- * - A null left anchor requires the right anchor to start at its own first
- *   clock and carry `origin === null`.
- * - A null right anchor requires the left anchor to carry `rightOrigin === null`.
- * - Equal item objects require an exact adjacent mid-item split
- *   (`leftClock + 1 === rightClock`).
- * - Distinct items require `rightClock === rItem.id.clock`, `lItem` strictly
- *   left of `rItem`, and neither `rItem.origin` nor `lItem.rightOrigin`
- *   lying strictly between them (nor `rItem.origin` inside `lItem` past `leftClock`).
- * The ordering walk covers only the span between the anchors, the same span
- * Yjs scans for concurrent inserts, and is charged to `walk`; without a walk
- * the answer is false whenever the anchors are not adjacent.
- * @param {Y.Doc} doc
- * @param {Y.Item | null} lItem
- * @param {number} leftClock
- * @param {Y.Item | null} rItem
- * @param {number} rightClock
- * @param {ListWalk | null} walk
- * @returns {boolean}
- */
-function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
-	if (lItem === null && rItem === null) return true;
-	if (lItem === null) {
-		return rightClock === rItem.id.clock && rItem.origin === null;
-	}
-	if (rItem === null) {
-		// Item.mergeWith can merge later same-client appends into lItem, so
-		// an honest concurrent insert after an earlier clock inside lItem is
-		// valid whenever lItem itself carries rightOrigin === null.
-		return lItem.rightOrigin === null;
-	}
-	if (lItem === rItem) {
-		return leftClock + 1 === rightClock;
-	}
-	if (rightClock !== rItem.id.clock) {
-		return false;
-	}
-	// rItem's origin inside lItem past leftClock would be skipped. A clock
-	// range test, so adjacent anchors cost no struct lookup.
-	const ro = rItem.origin;
-	if (ro !== null && ro.client === lItem.id.client && ro.clock > leftClock && ro.clock < lItem.id.clock + lItem.length) {
-		return false;
-	}
-	if (lItem.right === rItem) return true;
-	if (lItem.right === null || rItem.left === null || walk === null) return false;
-	const roItem = ro !== null ? getDocItem(doc, ro) : null;
-	const lrItem = lItem.rightOrigin ? getDocItem(doc, lItem.rightOrigin) : null;
-	if (
-		(roItem !== null && roItem.right === rItem && roItem !== lItem) ||
-		(lrItem !== null && lItem.right === lrItem && lrItem !== rItem)
-	) {
-		return false;
-	}
-	// roItem and lrItem follow from the pair, so one answer serves the pair.
-	return walksRightTo(lItem, rItem, roItem, lrItem, walk, 'between');
 }
 
 /**
@@ -1212,7 +1406,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'skip', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false, raw: null
 			});
 			continue;
 		}
@@ -1223,7 +1417,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'gc', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false, raw: null
 			});
 			continue;
 		}
@@ -1263,13 +1457,15 @@ function normalizeStructsByClient(structs, filterSkips) {
 			parent,
 			parentSub: s.parentSub ?? null,
 			isContentType: s.content instanceof Y.ContentType,
+			isAnyContent: s.content instanceof Y.ContentAny,
 			isDeletedContent: s.content instanceof Y.ContentDeleted,
 			minBytes: itemMinContentBytes(s),
 			mergeableContent: (
 				s.content instanceof Y.ContentString ||
 				s.content instanceof Y.ContentAny ||
 				s.content instanceof Y.ContentJSON
-			) && s.parentSub === null
+			) && s.parentSub === null,
+			raw: s
 		});
 	}
 	return byClient;
@@ -1321,7 +1517,7 @@ function mergeNormalizedClientLists(left, right) {
 				out.push({
 					kind: 'gc', client: s.client, clock: prevEnd, length: end - prevEnd,
 					origin: null, rightOrigin: null, parent: null, parentSub: null,
-					isContentType: false, isDeletedContent: false, minBytes: 0, mergeableText: false
+					isContentType: false, isDeletedContent: false, minBytes: 0
 				});
 			} else {
 				out.push({
@@ -1333,7 +1529,6 @@ function mergeNormalizedClientLists(left, right) {
 					isContentType: false,
 					isDeletedContent: s.isDeletedContent,
 					minBytes: 0,
-					mergeableText: false
 				});
 			}
 		} else {
@@ -1436,9 +1631,6 @@ const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	numDeleteRanges: 0,
 	minGrowthBytes: 0
 });
-
-/** The frame holds a same-anchor item: rewrite it (rewriteSameAnchorItems) and analyze again. */
-const SAME_ANCHOR_ANALYSIS = Object.freeze({ ...INVALID_UPDATE_ANALYSIS, sameAnchor: true });
 
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	valid: true,
@@ -1564,16 +1756,14 @@ function textInsertAnalysis(minGrowthBytes) {
 
 /**
  * Validate the complete single-item V1 encoding of an anchored text insert.
- * The anchors must be integrated list neighbors in the same container and
- * satisfy YATA ordering/non-skipping invariants. Returns a provable lower
- * bound on V1 encoded byte growth (> 0), or 0 when the general scanner must
- * run instead.
+ * The anchors must be integrated list neighbors in the same container, so Yjs
+ * has nothing to compare the item with. Returns a provable lower bound on V1
+ * encoded byte growth (> 0), or 0 when the general scanner must run instead.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @param {boolean} checkConflict
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc, checkConflict) {
+function isAnchoredTextInsert(u8, doc) {
 	// Exactly one client section and one struct, with no pending retry work.
 	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
 	const state = { pos: 2, clock: -1 };
@@ -1597,17 +1787,13 @@ function isAnchoredTextInsert(u8, doc, checkConflict) {
 		if (rItem === null || (lItem !== null && lItem.parent !== rItem.parent)) return 0;
 		rClock = state.clock;
 	}
-	if (checkConflict) {
-		const adjacent = lItem !== null
-			? ((lItem === rItem && lClock + 1 === rClock) ||
-				(lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem))
-			: (rClock === rItem.id.clock && rItem.left === null);
-		if (!adjacent) return 0;
-	}
+	const neighbours = lItem !== null && lItem === rItem
+		? lClock + 1 === rClock
+		: (lItem !== null ? lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem : rItem.left === null) &&
+			(rItem === null || rClock === rItem.id.clock);
+	if (!neighbours) return 0;
 	const parent = lItem !== null ? lItem.parent : rItem.parent;
 	if (isTypeOrAncestorDeleted(parent)) return 0;
-	// Anchors that need a walk to verify go through the general path.
-	if (!isValidDocYataAnchors(doc, lItem, lClock, rItem, rClock, null)) return 0;
 	const length = readStrictVarUint(u8, state);
 	const end = state.pos + length;
 	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
@@ -1627,21 +1813,35 @@ function isAnchoredTextInsert(u8, doc, checkConflict) {
 }
 
 /**
+ * Units that are deleted here and that an update deletes once more. An editor
+ * whose undo restored several values of one map key holds them in one item,
+ * where everyone else got all but the last one deleted. Once the last one is
+ * deleted there, or an insert splits the item, the others would stay behind a
+ * deleted value, and Yjs fails on that when the map is deleted. Another value
+ * after the last one needs no help: it deletes the whole item.
+ * @typedef {{ client: number, clock: number, len: number }} DeleteRange
+ */
+
+/**
  * Classify a frame's delete ranges against the replica: whether they reach
  * clocks it lacks (pending), touch integrated clocks, are already applied,
  * or need exact staging, and how many items a delete-only cascade visits.
  * @param {Map<number, Array<{ clock: number, len: number }>>} dsClients
  * @param {Y.Doc} doc
  * @param {(client: number) => number} afterClockOf a client's clock once the frame's structs integrate
- * @param {boolean} hasStructs
+ * @param {StructEntry[] | null} placed the items of the frame that integrate, null for a frame without structs
  * @param {boolean} hasComplexDelete already known to need exact staging
  */
-function classifyDeleteRanges(dsClients, doc, afterClockOf, hasStructs, hasComplexDelete) {
+function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDelete) {
 	let createsPending = false;
 	let deletesIntegrated = false;
 	let allDeletesAlreadyApplied = true;
 	let deleteScanSteps = 0;
 	let cascadeItems = 0;
+	/** @type {DeleteRange[] | null} see `DeleteRange` */
+	let extraDeletes = null;
+	/** @type {Set<string> | null} */
+	let overwritten = null;
 	for (const [client, items] of dsClients) {
 		const baseClock = Y.getState(doc.store, client);
 		const afterClock = afterClockOf(client);
@@ -1649,7 +1849,28 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, hasStructs, hasCompl
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i];
 			const end = item.clock + item.len;
-			if (item.clock < baseClock) deletesIntegrated = true;
+			if (item.clock < baseClock) {
+				deletesIntegrated = true;
+				const value = existing && existing.length > 0 && item.clock >= existing[0].id.clock ? existing[Y.findIndexSS(existing, item.clock)] : null;
+				if (value instanceof Y.Item && value.parentSub !== null && !value.deleted && value.id.clock === item.clock) {
+					const before = value.left;
+					if (before !== null && before.deleted && before.id.client === client && before.id.clock + before.length === item.clock) {
+						// A new value that waits for another struct deletes nothing yet.
+						let replaced;
+						if (placed === null || placed.length === 0) {
+							replaced = false;
+						} else if (placed.length === 1) {
+							replaced = !placed[0].isDeletedContent && sameId(placed[0].origin, value.lastId);
+						} else {
+							overwritten ??= new Set(placed.map((entry) => !entry.isDeletedContent && entry.origin !== null ? entry.origin.client + ':' + entry.origin.clock : ''));
+							replaced = overwritten.has(client + ':' + (value.id.clock + value.length - 1));
+						}
+						if (!replaced) {
+							(extraDeletes ??= []).push({ client, clock: before.id.clock, len: before.length });
+						}
+					}
+				}
+			}
 			if (end > afterClock) {
 				createsPending = true;
 				allDeletesAlreadyApplied = false;
@@ -1682,7 +1903,7 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, hasStructs, hasCompl
 						// Retained pending structures stay out of the cascade:
 						// an update that would retry or apply them takes
 						// exact staging (`touchesPending`).
-						if (hasStructs) {
+						if (placed !== null) {
 							hasComplexDelete = true;
 						} else {
 							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
@@ -1695,7 +1916,7 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, hasStructs, hasCompl
 			}
 		}
 	}
-	return { createsPending, deletesIntegrated, allDeletesAlreadyApplied, hasComplexDelete, cascadeItems };
+	return { createsPending, deletesIntegrated, allDeletesAlreadyApplied, hasComplexDelete, cascadeItems, extraDeletes };
 }
 
 /**
@@ -1734,7 +1955,21 @@ function analyzeDeleteOnly(u8, doc) {
 		numDeleteRanges += numDels;
 	}
 	if (state.pos !== u8.length) return null;
-	const dels = classifyDeleteRanges(dsClients, doc, (client) => Y.getState(doc.store, client), false, false);
+	const dels = classifyDeleteRanges(dsClients, doc, (client) => Y.getState(doc.store, client), null, false);
+	// A single map delete can only gain the contiguous tombstone on its
+	// left. Write that one wider range directly, without merging two frames.
+	let deleteBytes;
+	if (numDeleteRanges === 1 && dels.extraDeletes) {
+		const { client, clock, len } = dels.extraDeletes[0];
+		const out = new Uint8Array(27); // Three counts and three safe varuints.
+		out[1] = 1;
+		let pos = writeVarUint(out, 2, client);
+		out[pos++] = 1;
+		pos = writeVarUint(out, pos, clock);
+		pos = writeVarUint(out, pos, len + dsClients.get(client)[0].len);
+		deleteBytes = out.subarray(0, pos);
+		dels.extraDeletes = null;
+	}
 	return {
 		valid: true,
 		noop: dels.allDeletesAlreadyApplied,
@@ -1747,7 +1982,9 @@ function analyzeDeleteOnly(u8, doc) {
 		numStructs: 0,
 		numDeleteRanges,
 		minGrowthBytes: 0,
-		newRoots: null
+		newRoots: null,
+		extraDeletes: dels.extraDeletes,
+		deleteBytes
 	};
 }
 
@@ -1764,18 +2001,30 @@ function analyzeDeleteOnly(u8, doc) {
  * (`hasComplexDelete`), and its struct/delete counts for the conservative
  * direct-apply byte bound.
  *
- * A frame holding an item whose origin equals its rightOrigin comes back as
- * `sameAnchor` unless `sameAnchorRewritten` is set: the caller admits
- * `rewriteSameAnchorItems(u8, doc)` in its place and analyzes that.
+ * Yjs can place an item whose anchors are out of order, or skip an anchor of
+ * the items holding them, differently live and from stored state.
+ * Y.UndoManager emits such items when it restores content. The analysis finds
+ * new anchors for them (`repairs`), which every replica orders alike. A client
+ * update also gets new anchors when Yjs would have to compare too many items
+ * for it. `analyzeAndRepair` admits the repaired frame in place of this one.
+ *
+ * The frame itself is refused for a struct that can never integrate. Structs
+ * parked earlier, which another client's update may be the one to unblock, and
+ * `accepted` ones are not refused any more: such a struct is dropped.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
  * @param {AdmissionLimits} [limits]
  * @param {Set<string> | null} [knownRoots] root names the document already holds
- * @param {boolean} [sameAnchorRewritten]
+ * @param {boolean} [repaired] refuse what `repairs` would have to change
+ * @param {boolean} [accepted] an authority accepted these structs before: a stored snapshot, or a relayed update
  * @returns {{
  *   valid: boolean,
- *   sameAnchor?: boolean,
+ *   repairs?: FrameRepairs,
+ *   crowded?: 'own' | 'parked' | null,
+ *   neighbours?: (own: boolean) => FrameRepairs,
+ *   released?: ReleasedRange | null,
+ *   contradicted?: Map<number, number>,
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
@@ -1784,15 +2033,17 @@ function analyzeDeleteOnly(u8, doc) {
  *   hasComplexDelete: boolean,
  *   cascadeItems?: number,
  *   numStructs: number,
- *   numDeleteRanges: number
+ *   numDeleteRanges: number,
+ *   deleteBytes?: Uint8Array,
+ *   extraDeletes?: DeleteRange[] | null
  * }}
  */
-function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAnchorRewritten = false) {
+function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired = false, accepted = false) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
-	const textMinGrowth = isAnchoredTextInsert(u8, doc, checkSamePos);
+	const textMinGrowth = isAnchoredTextInsert(u8, doc);
 	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
 	const deleteOnly = analyzeDeleteOnly(u8, doc);
 	if (deleteOnly !== null) return deleteOnly;
@@ -1803,13 +2054,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		}
 		return INVALID_UPDATE_ANALYSIS;
 	}
-	// A same-anchor item left in a rewritten frame has a GC struct as its
-	// origin unit, which Yjs integrates as a GC struct; the checks below see it.
-	if (scan.sameAnchor && !sameAnchorRewritten) return SAME_ANCHOR_ANALYSIS;
-	// Every walk along an integrated list during this admission draws on one
-	// conflict-step budget, so the cost of a frame never depends on how long
-	// the lists it anchors into are.
-	const walk = createListWalk(checkSamePos ? maxSamePos * 64 : Infinity);
+	// Every walk along a list during this admission draws on one step budget,
+	// so the cost of a frame never depends on how long the lists it anchors
+	// into are.
+	const walk = { steps: 0, limit: checkSamePos ? maxSamePos * 64 : Infinity };
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -1825,6 +2073,13 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 			break;
 		}
 	}
+	// Nothing accepted before is changed for what Yjs compares, so the walks for
+	// it have no limit. But most pairs of anchors prove their own order, and
+	// the lists only serve the few others, which can lie far apart by the time
+	// a document is loaded. Their order is looked up within a budget in
+	// proportion to the update, and past it they stand as they are.
+	const pairWalk = accepted ? { steps: 0, limit: decoded.structs.length * 16 + 16384 } : walk;
+	const pairsStand = () => accepted && pairWalk.steps > pairWalk.limit;
 	const incomingByClient = normalizeStructsByClient(decoded.structs, false);
 	if (incomingByClient === null) return INVALID_UPDATE_ANALYSIS;
 	let numDeleteRanges = 0;
@@ -1851,68 +2106,42 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 
 	/** @type {Map<number, number>} */
 	const virtualState = new Map();
-	/**
-	 * @type {Map<number, Array<{
-	 *   clock: number,
-	 *   end: number,
-	 *   isItem: boolean,
-	 *   isContentType: boolean,
-	 *   isDeletedContent: boolean,
-	 *   parentInfo: { parentKey: string | Y.AbstractType, parentSub: string | null } | null,
-	 *   origin: { client: number, clock: number } | null,
-	 *   rightOrigin: { client: number, clock: number } | null,
-	 *   docItem: Y.Item | null,
-	 *   leftDoc: { item: Y.Item, clock: number } | null,
-	 *   rightDoc: { item: Y.Item, clock: number } | null
-	 * }>>}
-	 */
+	/** @type {Map<number, StructEntry[]>} */
 	const virtualAdded = new Map();
+	/** Every item so far in the order Yjs integrates them. @type {StructEntry[]} */
+	const placed = [];
+	/** @type {ReturnType<typeof createListOrder> | null} */
+	let order = null;
+	/** Whose items take more comparisons than a client gets. @type {'own' | 'parked' | null} */
+	let crowded = null;
+	/**
+	 * What the frame put directly behind a unit, by its holder and clock, or
+	 * at the start of a list, by container and key, while `order` is null.
+	 * @type {Map<any, Map<number | string | null, StructEntry>>}
+	 */
+	const fronts = new Map();
+	/** @type {FrameRepairs} */
+	const repairs = { own: null, parked: null };
+	/** How many of `placed` come from the frame itself, once the parked structs are tried. */
+	let ownPlaced = Infinity;
+	/** The structs of the frame that did not fit without the parked ones. @type {Set<string>} */
+	const waiting = new Set();
+	/** @type {ReleasedRange | null} */
+	let released = null;
+	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
+	let splitOff = null;
 	let hasComplexDelete = hasContentDoc;
 	let implicitOverwriteCount = 0;
 	let minGrowthBytes = 0;
 	/** @type {Set<number>} */
 	const countedNewClients = new Set();
-	/** @type {Map<any, Set<string>>} */
-	const seenKeyedByParent = new Map();
 	/** @type {Map<Y.AbstractType, boolean>} */
 	const deletedParents = new Map();
-	/** @type {Map<string, number> | null} */
-	let frameAnchorCounts = null;
-	/** @type {Map<string, number> | null} */
-	let nonAdjacentOriginCounts = null;
-	/** @type {Map<string, number> | null} */
-	let maxSameOriginCounts = null;
-	/** @type {Map<any, number> | null} */
-	let parentIds = null;
-	let nextParentId = 1;
-	/** @type {{ code: 'UPDATE_TOO_COMPLEX', limit: number, actual: number } | null} */
-	let complexityRefusal = null;
-	/**
-	 * Charge one step of a conflict-window walk. A window that repeats the
-	 * span this item's anchor check just walked was charged by that walk.
-	 * @param {boolean} charged
-	 */
-	function conflictStep(charged) {
-		if (charged || ++walk.steps <= walk.limit) return true;
-		complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: walk.limit, actual: walk.steps };
-		return false;
-	}
-
-	/** @param {string | Y.AbstractType} parentKey */
-	function anchorParentTag(parentKey) {
-		if (typeof parentKey === 'string') return parentKey;
-		if (parentIds === null) parentIds = new Map();
-		let id = parentIds.get(parentKey);
-		if (id === undefined) {
-			id = nextParentId++;
-			parentIds.set(parentKey, id);
-		}
-		return 'o:' + id;
-	}
-
+	/** @type {Map<any, Set<string>>} */
+	const seenKeyedByParent = new Map();
 	/** @param {number} client */
-	function vGetState(client, stateMap = virtualState) {
-		const v = stateMap.get(client);
+	function vGetState(client) {
+		const v = virtualState.get(client);
 		return v !== undefined ? v : Y.getState(doc.store, client);
 	}
 
@@ -1921,8 +2150,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	 * dry-run virtual overlay without mutating `doc`.
 	 * @param {number} client
 	 * @param {number} clock
+	 * @returns {StructEntry | null}
 	 */
-	function vLookupStruct(client, clock, addedMap = virtualAdded) {
+	function vLookupStruct(client, clock) {
 		const baseEnd = Y.getState(doc.store, client);
 		if (clock < baseEnd) {
 			const existing = doc.store.clients.get(client);
@@ -1931,6 +2161,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 			if (!st) return null;
 			if (st instanceof Y.Item) {
 				return {
+					client,
 					clock: st.id.clock,
 					end: st.id.clock + st.length,
 					isItem: true,
@@ -1939,10 +2170,14 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 					parentInfo: resolveDocItemParent(st),
 					origin: st.origin,
 					rightOrigin: st.rightOrigin,
-					docItem: st
+					docItem: st,
+					struct: null,
+					left: null,
+					right: null
 				};
 			}
 			return {
+				client,
 				clock: st.id.clock,
 				end: st.id.clock + st.length,
 				isItem: false,
@@ -1951,10 +2186,22 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 				parentInfo: null,
 				origin: null,
 				rightOrigin: null,
-				docItem: null
+				docItem: null,
+				struct: null,
+				left: null,
+				right: null
 			};
 		}
-		const added = addedMap.get(client);
+		return frameEntry(client, clock);
+	}
+
+	/**
+	 * @param {number} client
+	 * @param {number} clock
+	 * @returns {StructEntry | null}
+	 */
+	function frameEntry(client, clock) {
+		const added = virtualAdded.get(client);
 		if (!added || added.length === 0) return null;
 		let lo = 0;
 		let hi = added.length - 1;
@@ -1969,78 +2216,93 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	}
 
 	/**
-	 * Check YATA anchor ordering & non-skipping invariants across `doc.store`
-	 * and `addedMap` for one live integrating Item, using O(1) cached doc
-	 * endpoints on virtual entries. A false answer with `walk.exceeded` set
-	 * means the frame ran out of walk budget, not that the anchors are wrong.
-	 * @param {{ client: number, clock: number } | null} leftId
-	 * @param {{ client: number, clock: number } | null} rightId
-	 * @param {typeof virtualAdded} addedMap
+	 * Whether nothing lies between the anchors of an item, so that it needs no
+	 * place looked up for it. Holds for what one editor sends on its own.
+	 * @param {StructEntry} entry
+	 * @param {StructEntry | null} left the struct holding its origin
 	 */
-	function vCheckYataAnchors(leftId, rightId, addedMap) {
-		if (leftId === null && rightId === null) return true;
-		if (leftId !== null && rightId !== null && leftId.client === rightId.client && leftId.clock === rightId.clock) {
-			return false;
-		}
-		const L = leftId ? vLookupStruct(leftId.client, leftId.clock, addedMap) : null;
-		const R = rightId ? vLookupStruct(rightId.client, rightId.clock, addedMap) : null;
-		if ((L === null || L.docItem !== null) && (R === null || R.docItem !== null)) {
-			return isValidDocYataAnchors(
-				doc,
-				L ? L.docItem : null,
-				leftId ? leftId.clock : -1,
-				R ? R.docItem : null,
-				rightId ? rightId.clock : -1,
-				walk
-			);
-		}
-		if (L === null && R !== null) {
-			return rightId.clock === R.clock && R.origin === null;
-		}
-		if (R === null && L !== null) {
-			return L.rightOrigin === null;
-		}
-		if (L === R) {
-			return leftId.clock + 1 === rightId.clock;
-		}
-		if (L.docItem === null && R.docItem !== null) {
-			const lDoc = L.leftDoc;
-			if (lDoc !== null) {
-				if (!isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, R.docItem, rightId.clock, walk)) {
-					return false;
-				}
-			} else if (rightId.clock !== R.docItem.id.clock) {
-				return false;
+	function liesBeside(entry, left) {
+		const { origin, rightOrigin } = entry;
+		const { parentKey, parentSub } = /** @type {NonNullable<StructEntry['parentInfo']>} */ (entry.parentInfo);
+		const holder = left !== null ? left.docItem ?? left : parentKey;
+		const at = origin !== null ? origin.clock : parentSub;
+		let behind = fronts.get(holder);
+		/** What lies behind the origin, or comes first. @type {AnchorId | null | undefined} */
+		let next = behind?.get(at);
+		if (next === undefined) {
+			if (origin === null) {
+				const type = resolveLiveType(parentKey, doc);
+				if (type !== null && parentSub !== null && type._map.has(parentSub)) return false;
+				next = type !== null && parentSub === null && type._start !== null ? type._start.id : null;
+			} else if (origin.clock < left.end - 1) {
+				next = { client: origin.client, clock: origin.clock + 1 };
+			} else {
+				next = left.docItem !== null ? left.docItem.right?.id ?? null : left.rightOrigin;
 			}
-			const lRightDoc = L.rightDoc;
-			if (lRightDoc !== null && !(lRightDoc.item === R.docItem && lRightDoc.clock >= rightId.clock)) {
-				// L's own right anchor must lie right of R, never left of it.
-				if (lRightDoc.item === R.docItem) return false;
-				if (!walksRightTo(R.docItem, lRightDoc.item, null, null, walk, 'reach')) return false;
-			}
-			return true;
 		}
-		if (L.docItem !== null && R.docItem === null) {
-			const rDoc = R.rightDoc;
-			if (rDoc !== null && !isValidDocYataAnchors(doc, L.docItem, leftId.clock, rDoc.item, rDoc.clock, walk)) {
-				return false;
-			}
-			const rLeftDoc = R.leftDoc;
-			if (rLeftDoc !== null && !(rLeftDoc.item === L.docItem && rLeftDoc.clock <= leftId.clock)) {
-				// R's own left anchor must lie left of L, never right of it.
-				if (rLeftDoc.item === L.docItem) return false;
-				if (!walksRightTo(rLeftDoc.item, L.docItem, null, null, walk, 'reach')) return false;
-			}
-			return true;
-		}
-		// Both L and R are in virtualAdded; verify their doc-level bounds do not cross.
-		const lDoc = L.leftDoc;
-		const rDoc = R.rightDoc;
-		if (lDoc !== null && rDoc !== null) {
-			if (lDoc.item === rDoc.item) return lDoc.clock < rDoc.clock;
-			return isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, rDoc.item, rDoc.clock, walk);
-		}
+		if (!sameId(next, rightOrigin)) return false;
+		if (behind === undefined) fronts.set(holder, behind = new Map());
+		behind.set(at, entry);
 		return true;
+	}
+
+	/**
+	 * Put an item into its list, see `place` there.
+	 * @param {StructEntry} entry @param {boolean} covered
+	 */
+	function placeItem(entry, covered) {
+		const before = walk.steps;
+		const fits = listOrder().place(entry, covered);
+		if (accepted) pairWalk.steps += walk.steps - before;
+		return fits;
+	}
+
+	/**
+	 * The lists with the items integrated so far in place, once an item needs
+	 * them.
+	 */
+	function listOrder() {
+		if (order === null) {
+			order = createListOrder(
+				(id) => id.clock < Y.getState(doc.store, id.client) ? getDocItem(doc, id) : frameEntry(id.client, id.clock),
+				(entry) => resolveLiveType(entry.parentInfo.parentKey, doc),
+				walk,
+				pairWalk,
+				maxSamePos
+			);
+			for (const entry of placed) {
+				if (pairsStand()) break;
+				placeItem(entry, false);
+			}
+		}
+		return order;
+	}
+
+	/**
+	 * What was left of a unit when it was inserted.
+	 * @param {AnchorId} id @param {StructEntry} holder
+	 * @returns {AnchorId | null}
+	 */
+	function leftOf(id, holder) {
+		return id.clock > holder.clock ? { client: id.client, clock: id.clock - 1 } : holder.origin;
+	}
+
+	/**
+	 * Whether Yjs orders an item between these anchors alike on every replica,
+	 * which holds when some earlier state had them next to each other. Either
+	 * anchor's item naming the other one proves it; otherwise their order in
+	 * the list decides, unless the pair stands.
+	 * @param {AnchorId | null} leftId
+	 * @param {AnchorId | null} rightId
+	 * @param {StructEntry | null} L the struct holding the left anchor
+	 * @param {StructEntry | null} R the struct holding the right anchor
+	 */
+	function vCheckYataAnchors(leftId, rightId, L, R) {
+		const rightOfL = L ? L.rightOrigin : null;
+		const leftOfR = R ? leftOf(rightId, R) : null;
+		if ((L !== null && sameId(rightOfL, rightId)) || sameId(leftOfR, leftId)) return true;
+		if (L === null || R === null) return false;
+		return pairsStand() || listOrder().ordered(leftId, rightId, rightOfL, leftOfR) || pairsStand();
 	}
 
 	/**
@@ -2048,45 +2310,48 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	 * does: returns `null` when Yjs converts the Item into a GC struct (e.g.
 	 * its parent container was deleted and GC'd into ContentDeleted, or its
 	 * origin/rightOrigin is a GC), or `{ parentKey, parentSub }` when live.
+	 * `left` and `right` are the structs holding the two anchors.
 	 * @param {NormalizedStruct} s
 	 */
-	function vResolveItem(s, addedMap = virtualAdded) {
+	function vResolveItem(s) {
+		/** @type {StructEntry | null} */
 		let left = null;
-		if (s.origin) {
-			left = vLookupStruct(s.origin.client, s.origin.clock, addedMap);
-			if (!left) return { ok: false, resolvedParent: null };
-		}
+		/** @type {StructEntry | null} */
 		let right = null;
+		if (s.origin) {
+			left = vLookupStruct(s.origin.client, s.origin.clock);
+			if (!left) return { ok: false, resolvedParent: null, left, right };
+		}
 		if (s.rightOrigin) {
-			right = vLookupStruct(s.rightOrigin.client, s.rightOrigin.clock, addedMap);
-			if (!right) return { ok: false, resolvedParent: null };
+			right = vLookupStruct(s.rightOrigin.client, s.rightOrigin.clock);
+			if (!right) return { ok: false, resolvedParent: null, left, right };
 		}
 		if ((left && !left.isItem) || (right && !right.isItem)) {
-			return { ok: true, resolvedParent: null };
+			return { ok: true, resolvedParent: null, left, right };
 		}
 		if (s.parent === null) {
 			// Neighboring items belong to the same container and, for keyed
 			// items, the same key. Both anchors must agree when both are live.
-			if (left?.parentInfo && right?.parentInfo && (
+			const ok = !(left?.parentInfo && right?.parentInfo && (
 				left.parentInfo.parentKey !== right.parentInfo.parentKey ||
 				left.parentInfo.parentSub !== right.parentInfo.parentSub
-			)) return { ok: false, resolvedParent: null };
-			if (left && left.isItem) return { ok: true, resolvedParent: left.parentInfo };
-			if (right && right.isItem) return { ok: true, resolvedParent: right.parentInfo };
-			return { ok: true, resolvedParent: null };
+			));
+			return { ok, resolvedParent: (left ?? right)?.parentInfo ?? null, left, right };
 		}
 		if (typeof s.parent === 'string') {
-			return { ok: true, resolvedParent: { parentKey: doc.share.get(s.parent) ?? 'r:' + s.parent, parentSub: s.parentSub } };
+			return { ok: true, resolvedParent: { parentKey: doc.share.get(s.parent) ?? 'r:' + s.parent, parentSub: s.parentSub }, left, right };
 		}
-		const parentSt = vLookupStruct(s.parent.client, s.parent.clock, addedMap);
-		if (!parentSt) return { ok: false, resolvedParent: null };
+		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
+		if (!parentSt) return { ok: false, resolvedParent: null, left, right };
 		if (!parentSt.isItem || parentSt.isDeletedContent) {
-			return { ok: true, resolvedParent: null };
+			return { ok: true, resolvedParent: null, left, right };
 		}
-		if (!parentSt.isContentType) return { ok: false, resolvedParent: null };
+		if (!parentSt.isContentType) return { ok: false, resolvedParent: null, left, right };
 		return {
 			ok: true,
-			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub }
+			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub },
+			left,
+			right
 		};
 	}
 
@@ -2114,23 +2379,292 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 	}
 
 	/**
+	 * Note a repair for every place its struct comes from. One of the frame that
+	 * waited for a parked struct integrates with those, and can be parked as well.
+	 * @param {FrameRepairs} to
+	 * @param {NormalizedStruct} st
+	 * @param {boolean} own it integrated with the frame, before the parked ones
+	 * @param {{ origin: AnchorId | null, rightOrigin: AnchorId | null, lastOnly?: boolean } | null} repair
+	 */
+	function addRepair(to, st, own, repair) {
+		const key = st.client + ':' + st.clock;
+		if (own || waiting.has(key)) (to.own ??= new Map()).set(key, repair);
+		if (!own) (to.parked ??= new Map()).set(key, repair);
+	}
+
+	/**
+	 * The repairs with every item anchored to the neighbours it was placed
+	 * between. Which items Yjs compares depends on the order it integrates them
+	 * in, and new anchors can change that order. With these there is nothing
+	 * left to compare in any order. The editor of the frame keeps the anchors it
+	 * gave its own items and then orders later inserts beside them differently,
+	 * so those change only with `own`.
+	 * @param {boolean} own
+	 * @returns {FrameRepairs}
+	 */
+	function neighbours(own) {
+		const all = { own: new Map(repairs.own), parked: new Map(repairs.parked) };
+		listOrder();
+		for (const [i, { client, clock, struct, left, right }] of placed.entries()) {
+			if (i < ownPlaced && !own) continue;
+			let origin = left;
+			if (clock > struct.clock) {
+				// Yjs puts the rest of a covered item behind the units it holds. If
+				// others lie between, the item keeps what it has.
+				if (left === null || left.client !== client || left.clock !== clock - 1) continue;
+				origin = struct.origin;
+			}
+			// Without an anchor it names its parent instead and stays as it is.
+			if (origin === null && right === null) continue;
+			const lastOnly = (i < ownPlaced ? all.own : all.parked).get(client + ':' + struct.clock)?.lastOnly;
+			addRepair(all, struct, i < ownPlaced, { origin, rightOrigin: right, lastOnly });
+		}
+		return all;
+	}
+
+	/** @param {number} client @param {number} clock @param {number} end @returns {StructEntry} */
+	function gcEntry(client, clock, end) {
+		return {
+			client, clock, end, isItem: false, isContentType: false, isDeletedContent: false,
+			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null
+		};
+	}
+
+	/** @type {Map<number, NormalizedStruct[]> | null | undefined} */
+	let cachedPendingByClient = undefined;
+	/** Lazily decode retained pending structs when needed by validation or retry. */
+	function getPendingByClient() {
+		if (cachedPendingByClient !== undefined) return cachedPendingByClient;
+		const p = doc.store.pendingStructs;
+		if (!p) return cachedPendingByClient = null;
+		try {
+			cachedPendingByClient = normalizeStructsByClient(Y.decodeUpdateV2(p.update).structs, true);
+		} catch {
+			cachedPendingByClient = null;
+		}
+		return cachedPendingByClient;
+	}
+
+	/**
+	 * Whether `st` (or the contiguous parked structs it merged on an editor) is
+	 * already retained in `doc.store.pendingStructs`. Yjs includes parked
+	 * structs in every `encodeStateAsUpdate(doc, sv)` upload, so re-uploading
+	 * them must be treated like any other already-parked struct.
+	 * @param {NormalizedStruct} st
+	 */
+	function isAlreadyParked(st) {
+		const map = getPendingByClient();
+		const list = map?.get(st.client);
+		if (!list) return false;
+		const isItem = st.kind === 'item';
+		const stContent = isItem ? st.raw?.content ?? null : null;
+		if (isItem && stContent === null) return false;
+		const stMergeable = isItem && (
+			stContent instanceof Y.ContentString ||
+			stContent instanceof Y.ContentDeleted ||
+			stContent instanceof Y.ContentAny ||
+			stContent instanceof Y.ContentJSON
+		);
+		for (let i = 0; i < list.length; i++) {
+			const p = list[i];
+			if (p.clock > st.clock) break;
+			if (
+				p.clock === st.clock &&
+				p.kind === st.kind &&
+				sameId(p.origin, st.origin) &&
+				sameId(p.rightOrigin, st.rightOrigin) &&
+				sameParent(p.parent, st.parent) &&
+				p.parentSub === st.parentSub &&
+				p.isContentType === st.isContentType &&
+				p.isDeletedContent === st.isDeletedContent
+			) {
+				if (isItem) {
+					const pContent = p.raw?.content ?? null;
+					if (pContent === null || pContent.constructor !== stContent.constructor) continue;
+				}
+				let covered = p.clock + p.length;
+				const target = st.clock + st.length;
+				if (covered === target) {
+					return !isItem || sameItemContent(p.raw.content, stContent);
+				}
+				if (covered > target) return false;
+				if (isItem && !stMergeable) return false;
+				const parts = isItem ? [p] : null;
+				for (let j = i + 1; covered < target && j < list.length; j++) {
+					const q = list[j];
+					if (q.clock !== covered || q.kind !== st.kind) break;
+					if (isItem) {
+						const qContent = q.raw?.content ?? null;
+						if (
+							qContent === null ||
+							qContent.constructor !== stContent.constructor ||
+							q.parent !== null ||
+							q.parentSub !== null ||
+							!sameId(q.origin, { client: st.client, clock: q.clock - 1 }) ||
+							!sameId(q.rightOrigin, st.rightOrigin)
+						) break;
+						parts.push(q);
+					}
+					covered = q.clock + q.length;
+				}
+				if (covered === target) {
+					return !isItem || sameMergedItemContent(/** @type {NormalizedStruct[]} */ (parts), stContent);
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Dry-run `Item.integrate` for one item whose references are all there.
+	 * @param {NormalizedStruct} st
+	 * @param {number} offset units of it the replica already holds
+	 * @param {boolean} parked the item was accepted before
+	 * @param {boolean} [allowCut] cut an unaccepted cross-list item instead of admitting it in a multi-client upload
+	 * @returns {StructEntry | typeof CUT_CARRIED | null} null when the item cannot be admitted
+	 */
+	function integrateItem(st, offset, parked, allowCut = false) {
+		const { client } = st;
+		const clock = st.clock + offset;
+		const end = st.clock + st.length;
+		const res = vResolveItem(st);
+		const parentInfo = res.resolvedParent;
+		// Yjs puts an item between two lists into that of its origin. Its sender
+		// may have typed beside it there, so a parked one is not dropped.
+		if (!res.ok) {
+			if (repaired || parentInfo === null) return null;
+			if (!parked && !isAlreadyParked(st)) {
+				return allowCut ? CUT_CARRIED : null;
+			}
+		}
+		let { left } = res;
+		const { right } = res;
+		if (offset > 0) {
+			const tail = left = vLookupStruct(client, clock - 1);
+			if (!tail || (parentInfo !== null && (
+				tail.parentInfo === null ||
+				tail.parentInfo.parentKey !== parentInfo.parentKey ||
+				tail.parentInfo.parentSub !== parentInfo.parentSub
+			))) return null;
+		}
+		// A map shows the last value of an item that has several for one key.
+		// Y.UndoManager restores such items, and Yjs breaks on one that another
+		// item splits, so the other values go out as deleted.
+		const lastOnly = parentInfo !== null && parentInfo.parentSub !== null && end - clock > 1 &&
+			!st.isDeletedContent && !isClockRangeDeleted(client, clock, end);
+		if (lastOnly && (repaired || !st.isAnyContent)) return null;
+		/** @type {StructEntry} */
+		const entry = {
+			client, clock, end,
+			isItem: parentInfo !== null,
+			isContentType: parentInfo !== null && st.isContentType,
+			isDeletedContent: parentInfo !== null && st.isDeletedContent,
+			parentInfo,
+			// Yjs takes a covered prefix as the origin whatever the frame says.
+			origin: offset > 0 ? { client, clock: clock - 1 } : st.origin,
+			rightOrigin: st.rightOrigin,
+			docItem: null,
+			struct: st,
+			left: null,
+			right: null
+		};
+		if (parentInfo === null) return entry;
+		let origin = st.origin;
+		let changed = lastOnly;
+		const beside = checkSamePos && order === null && res.ok && liesBeside(entry, left);
+		if (!res.ok || (!beside && !vCheckYataAnchors(entry.origin, entry.rightOrigin, left, right))) {
+			if (repaired) return null;
+			// A unit and the other anchor of the item holding it are in order
+			// whatever else the list holds, so every replica that repairs this
+			// item picks the same pair.
+			if (left !== null) entry.rightOrigin = left.rightOrigin;
+			else entry.origin = leftOf(/** @type {AnchorId} */ (entry.rightOrigin), /** @type {StructEntry} */ (right));
+			if (offset === 0) origin = entry.origin;
+			if (origin === null && entry.rightOrigin === null) return null;
+			changed = true;
+		}
+		if (changed) addRepair(repairs, st, ownPlaced === Infinity, { origin, rightOrigin: entry.rightOrigin, lastOnly });
+		if (!beside && (checkSamePos || order !== null) && !pairsStand() && !placeItem(entry, offset > 0)) {
+			if (repaired) return null;
+			if (ownPlaced === Infinity) crowded = 'own';
+			else crowded ??= 'parked';
+		}
+		placed.push(entry);
+		if (parentInfo.parentSub !== null) {
+			const before = offset === 0 ? left?.docItem : null;
+			if (before?.deleted && (st.origin.clock < left.end - 1 ||
+				sameId(getDocItem(doc, { client: before.id.client, clock: left.end })?.origin ?? null, st.origin))) {
+				(splitOff ??= []).push({ client: before.id.client, clock: before.id.clock, len: st.origin.clock + 1 - before.id.clock });
+			}
+			let seenSubs = seenKeyedByParent.get(parentInfo.parentKey);
+			if (seenSubs === undefined) {
+				seenSubs = new Set();
+				seenKeyedByParent.set(parentInfo.parentKey, seenSubs);
+			}
+			const repeatKeyInUpdate = seenSubs.has(parentInfo.parentSub);
+			seenSubs.add(parentInfo.parentSub);
+			const liveType = resolveLiveType(parentInfo.parentKey, doc);
+			if (repeatKeyInUpdate || liveType === null) {
+				// Same-update overwrites or writes into a newly created nested
+				// map can delete and GC earlier payloads within this update.
+				implicitOverwriteCount++;
+			} else if (!hasComplexDelete) {
+				// Yjs deletes a value as soon as another one follows it, so only
+				// the last one can still hold a container.
+				const last = liveType._map.get(parentInfo.parentSub);
+				if (last !== undefined) {
+					implicitOverwriteCount++;
+					hasComplexDelete = !last.deleted && (last.content instanceof Y.ContentType || last.content instanceof Y.ContentDoc);
+				}
+			}
+		}
+		if (!parked && offset === 0 && parentInfo !== null && !st.isDeletedContent && st.minBytes > 0) {
+			const liveParent = resolveLiveType(parentInfo.parentKey, doc);
+			const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent, deletedParents);
+			const parentIsNewNested = typeof parentInfo.parentKey === 'string' && parentInfo.parentKey.startsWith('i:') && liveParent === null;
+			if (!parentDeleted && !parentIsNewNested) {
+				if (Y.getState(doc.store, client) === 0 && !countedNewClients.has(client)) {
+					countedNewClients.add(client);
+					minGrowthBytes += 2 + varUintLen(client);
+				}
+				const canMerge = st.mergeableContent && clock > 0 &&
+					entry.origin !== null && entry.origin.client === client && entry.origin.clock === clock - 1;
+				minGrowthBytes += st.minBytes + (canMerge ? 0 : 1);
+			}
+		}
+		return entry;
+	}
+
+	/**
 	 * Mirror Yjs `integrateStructs` against the virtual overlay, checking
 	 * every partial overlap against the existing tail (rejecting live-parent
 	 * overlaps over GC tails and cross-parent/cross-parentSub overlaps over
 	 * Item tails while allowing legitimate GC conversions) and rejecting
-	 * undeleted multi-unit keyed items (which cannot be produced by Yjs and
-	 * can crash ContentType.gc if split).
+	 * undeleted multi-unit keyed items of any content but plain values (which
+	 * Yjs does not produce, and which can crash ContentType.gc if split).
 	 * @param {Map<number, NormalizedStruct[]>} byClient
-	 * @returns {{ ok: boolean, restByClient: Map<number, NormalizedStruct[]> }}
+	 * @param {boolean} parked the structs were accepted before: parked, stored, or relayed
+	 * @returns {{ ok: boolean, integrated: boolean, restByClient: Map<number, NormalizedStruct[]>, cut?: Map<number, number> | null }}
 	 */
-	function simulateIntegrate(byClient, stateMap = virtualState, addedMap = virtualAdded, trackGrowth = true) {
+	function simulateIntegrate(byClient, parked) {
+		const drops = parked && !repaired;
+		const allowCarried = !parked && !repaired && byClient.size > 1;
+		/** @type {Set<number> | null} */
+		const carriedClients = allowCarried ? new Set() : null;
+		/** @type {Set<number> | null} */
+		const integratedClients = allowCarried ? new Set() : null;
+		/** @type {Map<number, number> | null} */
+		let carriedCut = null;
+		let integrated = false;
+		/** @param {NormalizedStruct} st */
+		const drop = (st) => addRepair(repairs, st, ownPlaced === Infinity, null);
 		/** @type {Map<number, { i: number, refs: NormalizedStruct[] }>} */
 		const clientRefs = new Map();
 		for (const [client, refs] of byClient) clientRefs.set(client, { i: 0, refs });
 		const clientIds = [...clientRefs.keys()].sort((a, b) => a - b);
 		/** @type {Map<number, NormalizedStruct[]>} */
 		const restByClient = new Map();
-		if (clientIds.length === 0) return { ok: true, restByClient };
+		if (clientIds.length === 0) return { ok: true, integrated, restByClient };
 
 		const getNextTarget = () => {
 			while (clientIds.length > 0) {
@@ -2142,7 +2676,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		};
 
 		let curTarget = getNextTarget();
-		if (!curTarget) return { ok: true, restByClient };
+		if (!curTarget) return { ok: true, integrated, restByClient };
 		/** @type {NormalizedStruct[]} */
 		const stack = [];
 		let stackHead = curTarget.refs[curTarget.i++];
@@ -2168,7 +2702,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		while (true) {
 			if (stackHead.kind !== 'skip') {
 				const client = stackHead.client;
-				const localClock = vGetState(client, stateMap);
+				const localClock = vGetState(client);
 				const offset = localClock - stackHead.clock;
 				if (offset < 0) {
 					stack.push(stackHead);
@@ -2176,262 +2710,86 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 				} else {
 					let missing = null;
 					if (stackHead.kind === 'item') {
-						if (stackHead.origin && stackHead.origin.client !== client && stackHead.origin.clock >= vGetState(stackHead.origin.client, stateMap)) {
+						if (stackHead.origin && stackHead.origin.client !== client && stackHead.origin.clock >= vGetState(stackHead.origin.client)) {
 							missing = stackHead.origin.client;
-						} else if (stackHead.rightOrigin && stackHead.rightOrigin.client !== client && stackHead.rightOrigin.clock >= vGetState(stackHead.rightOrigin.client, stateMap)) {
+						} else if (stackHead.rightOrigin && stackHead.rightOrigin.client !== client && stackHead.rightOrigin.clock >= vGetState(stackHead.rightOrigin.client)) {
 							missing = stackHead.rightOrigin.client;
 						} else if (
 							stackHead.parent !== null &&
 							typeof stackHead.parent !== 'string' &&
 							stackHead.parent.client !== client &&
-							stackHead.parent.clock >= vGetState(stackHead.parent.client, stateMap)
+							stackHead.parent.clock >= vGetState(stackHead.parent.client)
 						) {
 							missing = stackHead.parent.client;
 						}
 					}
-					if (missing !== null) {
-						// Yjs waits on the dependency even for a struct that overlaps
-						// clocks it already holds. Found later in this frame, both
-						// integrate it alike; parked, the struct is refused below,
-						// because mergeUpdates drops its covered prefix and diff()
-						// would no longer match incremental subscribers.
+					// A struct over clocks the replica holds cannot honestly wait:
+					// its first unit integrated, so its anchors did too. Another
+					// struct under the same id would wait, and a subscriber that
+					// joined while both were parked would keep a different one
+					// than diff(). A parked one the update covers is dropped.
+					// The neighbours this module gives a partially covered struct
+					// can come later in the repaired frame, where Yjs finds them;
+					// a completely covered one never integrates again.
+					const dep = missing !== null ? clientRefs.get(missing) : undefined;
+					const follows = dep !== undefined && dep.i < dep.refs.length;
+					const misfit = missing !== null && offset > 0 && !(repaired && follows && offset < stackHead.length);
+					const stDrops = drops || (!repaired && misfit && isAlreadyParked(stackHead));
+					if (misfit && !stDrops && !((accepted || parked) && offset >= stackHead.length)) {
+						// An editor reconnecting after another client advanced this
+						// clock can still carry the parked struct in its upload.
+						// Cut that client's tail if another client in the upload
+						// actually integrates its own edits.
+						if (allowCarried && (offset >= stackHead.length || !follows)) {
+							(carriedCut ??= new Map()).set(client, stackHead.clock);
+							carriedClients.add(client);
+							const skipped = clientRefs.get(client);
+							if (skipped) {
+								clientRefs.delete(client);
+								skipped.i = 0;
+								skipped.refs = [];
+							}
+							if (stack.length > 0) parkStack();
+						} else {
+							return { ok: false, integrated, restByClient };
+						}
+					} else if (missing !== null && !misfit) {
 						stack.push(stackHead);
-						const dep = clientRefs.get(missing);
-						if (!dep || dep.i >= dep.refs.length) {
+						if (!follows) {
 							parkStack();
 						} else {
 							stackHead = dep.refs[dep.i++];
 							continue;
 						}
-					} else if (offset === 0 || offset < stackHead.length) {
+					} else if (offset < stackHead.length) {
 						const end = stackHead.clock + stackHead.length;
-						let list = addedMap.get(client);
-						if (!list) { list = []; addedMap.set(client, list); }
-						if (stackHead.kind === 'gc') {
-							list.push({
-								clock: localClock, end, isItem: false, isContentType: false,
-								isDeletedContent: false, parentInfo: null,
-								origin: null, rightOrigin: null, docItem: null,
-								leftDoc: null, rightDoc: null
-							});
-							stateMap.set(client, end);
+						let entry = null;
+						if (stackHead.kind === 'gc') entry = gcEntry(client, localClock, end);
+						else if (!misfit) entry = integrateItem(stackHead, offset, parked, allowCarried);
+						if (entry === CUT_CARRIED) {
+							if (!carriedCut?.has(client)) (carriedCut ??= new Map()).set(client, stackHead.clock);
+							carriedClients.add(client);
+							const skipped = clientRefs.get(client);
+							if (skipped) {
+								clientRefs.delete(client);
+								skipped.i = 0;
+								skipped.refs = [];
+							}
+							if (stack.length > 0) parkStack();
 						} else {
-							const res = vResolveItem(stackHead, addedMap);
-							if (!res.ok) return { ok: false, restByClient };
-							if (offset > 0) {
-								const tail = vLookupStruct(client, localClock - 1, addedMap);
-								if (!tail) return { ok: false, restByClient };
-								if (res.resolvedParent !== null) {
-									if (!tail.isItem) return { ok: false, restByClient };
-									if (
-										!tail.parentInfo ||
-										tail.parentInfo.parentKey !== res.resolvedParent.parentKey ||
-										tail.parentInfo.parentSub !== res.resolvedParent.parentSub
-									) {
-										return { ok: false, restByClient };
-									}
-								}
+							if (entry === null) {
+								if (!drops && !(!repaired && isAlreadyParked(stackHead))) return { ok: false, integrated, restByClient };
+								drop(stackHead);
 							}
-							const effOrigin = offset > 0 ? { client, clock: localClock - 1 } : stackHead.origin;
-							if (res.resolvedParent !== null) {
-								walk.walkedFrom = null;
-								walk.walkedTo = null;
-								if (!vCheckYataAnchors(effOrigin, stackHead.rightOrigin, addedMap)) {
-									if (walk.exceeded) {
-										complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: walk.limit, actual: walk.steps };
-									}
-									return { ok: false, restByClient };
-								}
-								if (checkSamePos) {
-									const pTag = anchorParentTag(res.resolvedParent.parentKey);
-									const subTag = res.resolvedParent.parentSub !== null ? '\0' + res.resolvedParent.parentSub : '';
-									const oTag = effOrigin !== null ? effOrigin.client + ':' + effOrigin.clock : '';
-									const rTag = stackHead.rightOrigin !== null ? stackHead.rightOrigin.client + ':' + stackHead.rightOrigin.clock : '';
-									const slotKey = pTag + subTag + '|' + oTag + '>' + rTag;
-									if (frameAnchorCounts === null) frameAnchorCounts = new Map();
-									const slotCount = (frameAnchorCounts.get(slotKey) ?? 0) + 1;
-									frameAnchorCounts.set(slotKey, slotCount);
-									if (slotCount > maxSamePos) {
-										complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: slotCount };
-										return { ok: false, restByClient };
-									}
-									const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
-									if (liveType !== null) {
-										const oDoc = effOrigin !== null ? getDocItem(doc, effOrigin) : null;
-										// If effOrigin was created earlier in this same frame (not yet in doc),
-										// no pre-existing doc item can share effOrigin; skip the doc walk.
-										if (effOrigin === null || oDoc !== null) {
-											let rDoc = stackHead.rightOrigin !== null ? getDocItem(doc, stackHead.rightOrigin) : null;
-											let rClock = stackHead.rightOrigin !== null ? stackHead.rightOrigin.clock : -1;
-											if (effOrigin === null && stackHead.rightOrigin !== null && rDoc === null) {
-												const rEntry = vLookupStruct(stackHead.rightOrigin.client, stackHead.rightOrigin.clock, addedMap);
-												if (rEntry && rEntry.rightDoc !== null) {
-													rDoc = rEntry.rightDoc.item;
-													rClock = rEntry.rightDoc.clock;
-												}
-											}
-											const sub = res.resolvedParent.parentSub;
-											const originKey = pTag + subTag + '|' + oTag;
-											const spanCharged = oDoc !== null && walk.walkedFrom === oDoc && walk.walkedTo === rDoc;
-											if (sub === null) {
-												const isAdjacent = oDoc !== null
-													? ((rDoc === oDoc && rClock === effOrigin.clock + 1) ||
-														(effOrigin.clock === oDoc.id.clock + oDoc.length - 1 && oDoc.right === rDoc))
-													: (rDoc === null ? liveType._start === null : (rDoc.left === null && rClock === rDoc.id.clock));
-												if (!isAdjacent || slotCount > 1) {
-													if (nonAdjacentOriginCounts === null) nonAdjacentOriginCounts = new Map();
-													const nonAdjCount = (nonAdjacentOriginCounts.get(originKey) ?? 0) + 1;
-													nonAdjacentOriginCounts.set(originKey, nonAdjCount);
-													const priorMaxSame = maxSameOriginCounts?.get(originKey) ?? 0;
-													if (priorMaxSame + nonAdjCount > maxSamePos) {
-														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: priorMaxSame + nonAdjCount };
-														return { ok: false, restByClient };
-													}
-													if (!isAdjacent) {
-														// Walk the exact conflict window Yjs Item.integrate() scans:
-														// count siblings sharing `effOrigin` and total conflict steps.
-														let cur = oDoc !== null ? oDoc.right : liveType._start;
-														let sameOrigin = 0;
-														while (cur !== null && cur !== rDoc) {
-															if (!conflictStep(spanCharged)) return { ok: false, restByClient };
-															if (sameId(cur.origin, effOrigin)) {
-																sameOrigin++;
-																if (sameOrigin + nonAdjCount > maxSamePos) {
-																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + nonAdjCount };
-																	return { ok: false, restByClient };
-																}
-															}
-															cur = cur.right;
-														}
-														if (sameOrigin > priorMaxSame) {
-															if (maxSameOriginCounts === null) maxSameOriginCounts = new Map();
-															maxSameOriginCounts.set(originKey, sameOrigin);
-														}
-													}
-												}
-											} else {
-												const mapTail = liveType._map.get(sub) ?? null;
-												const isAdjacent = (oDoc === null && mapTail === null) || (oDoc !== null && oDoc === mapTail && rDoc === null);
-												if ((!isAdjacent || slotCount > 1) && mapTail !== null) {
-													if (nonAdjacentOriginCounts === null) nonAdjacentOriginCounts = new Map();
-													const nonAdjCount = (nonAdjacentOriginCounts.get(originKey) ?? 0) + 1;
-													nonAdjacentOriginCounts.set(originKey, nonAdjCount);
-													const priorMaxSame = maxSameOriginCounts?.get(originKey) ?? 0;
-													if (priorMaxSame + nonAdjCount > maxSamePos) {
-														complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: priorMaxSame + nonAdjCount };
-														return { ok: false, restByClient };
-													}
-													if (!isAdjacent) {
-														let cur;
-														if (oDoc !== null) {
-															cur = oDoc.right;
-														} else {
-															cur = mapTail;
-															while (cur.left !== null) {
-																if (!conflictStep(false)) return { ok: false, restByClient };
-																cur = cur.left;
-															}
-														}
-														let sameOrigin = 0;
-														while (cur !== null && cur !== rDoc) {
-															if (!conflictStep(spanCharged)) return { ok: false, restByClient };
-															if (sameId(cur.origin, effOrigin)) {
-																sameOrigin++;
-																if (sameOrigin + nonAdjCount > maxSamePos) {
-																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxSamePos, actual: sameOrigin + nonAdjCount };
-																	return { ok: false, restByClient };
-																}
-															}
-															cur = cur.right;
-														}
-														if (sameOrigin > priorMaxSame) {
-															if (maxSameOriginCounts === null) maxSameOriginCounts = new Map();
-															maxSameOriginCounts.set(originKey, sameOrigin);
-														}
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-							if (
-								res.resolvedParent !== null &&
-								res.resolvedParent.parentSub !== null &&
-								end - localClock > 1 &&
-								!stackHead.isDeletedContent &&
-								!isClockRangeDeleted(client, localClock, end)
-							) {
-								return { ok: false, restByClient };
-							}
-							if (res.resolvedParent !== null && res.resolvedParent.parentSub !== null) {
-								let seenSubs = seenKeyedByParent.get(res.resolvedParent.parentKey);
-								if (seenSubs === undefined) {
-									seenSubs = new Set();
-									seenKeyedByParent.set(res.resolvedParent.parentKey, seenSubs);
-								}
-								const repeatKeyInUpdate = seenSubs.has(res.resolvedParent.parentSub);
-								seenSubs.add(res.resolvedParent.parentSub);
-								const liveType = resolveLiveType(res.resolvedParent.parentKey, doc);
-								if (repeatKeyInUpdate || liveType === null) {
-									// Same-update overwrites or writes into a newly created nested
-									// map can delete and GC earlier payloads within this update.
-									implicitOverwriteCount++;
-								} else if (!hasComplexDelete) {
-									// Yjs deletes a value as soon as another one follows it, so only
-									// the last one can still hold a container.
-									const last = liveType._map.get(res.resolvedParent.parentSub);
-									if (last !== undefined) {
-										implicitOverwriteCount++;
-										hasComplexDelete = !last.deleted && (last.content instanceof Y.ContentType || last.content instanceof Y.ContentDoc);
-									}
-								}
-							}
-							if (trackGrowth && offset === 0 && res.resolvedParent !== null && !stackHead.isDeletedContent && stackHead.minBytes > 0) {
-								const liveParent = resolveLiveType(res.resolvedParent.parentKey, doc);
-								const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent, deletedParents);
-								const parentIsNewNested = typeof res.resolvedParent.parentKey === 'string' && res.resolvedParent.parentKey.startsWith('i:') && liveParent === null;
-								if (!parentDeleted && !parentIsNewNested) {
-									if (Y.getState(doc.store, client) === 0 && !countedNewClients.has(client)) {
-										countedNewClients.add(client);
-										minGrowthBytes += 2 + varUintLen(client);
-									}
-									const canMerge = stackHead.mergeableContent && localClock > 0 &&
-										effOrigin !== null && effOrigin.client === client && effOrigin.clock === localClock - 1;
-									minGrowthBytes += stackHead.minBytes + (canMerge ? 0 : 1);
-								}
-							}
-							let leftDoc = null;
-							let rightDoc = null;
-							if (res.resolvedParent !== null) {
-								if (effOrigin !== null) {
-									const oEntry = vLookupStruct(effOrigin.client, effOrigin.clock, addedMap);
-									if (oEntry && oEntry.isItem) {
-										leftDoc = oEntry.docItem !== null ? { item: oEntry.docItem, clock: effOrigin.clock } : oEntry.leftDoc;
-									}
-								}
-								if (stackHead.rightOrigin !== null) {
-									const rEntry = vLookupStruct(stackHead.rightOrigin.client, stackHead.rightOrigin.clock, addedMap);
-									if (rEntry && rEntry.isItem) {
-										rightDoc = rEntry.docItem !== null ? { item: rEntry.docItem, clock: stackHead.rightOrigin.clock } : rEntry.rightDoc;
-									}
-								}
-							}
-							list.push({
-								clock: localClock,
-								end,
-								isItem: res.resolvedParent !== null,
-								isContentType: res.resolvedParent !== null && stackHead.isContentType,
-								isDeletedContent: res.resolvedParent !== null && stackHead.isDeletedContent,
-								parentInfo: res.resolvedParent,
-								origin: effOrigin,
-								rightOrigin: stackHead.rightOrigin,
-								docItem: null,
-								leftDoc,
-								rightDoc
-							});
-							stateMap.set(client, end);
+							let list = virtualAdded.get(client);
+							if (!list) { list = []; virtualAdded.set(client, list); }
+							list.push(entry ?? gcEntry(client, localClock, end));
+							virtualState.set(client, end);
+							integrated = true;
+							integratedClients?.add(client);
 						}
+					} else if (misfit && stDrops && ownPlaced === Infinity) {
+						drop(stackHead);
 					}
 				}
 			}
@@ -2451,30 +2809,60 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		// subscribers), and check references already available now.
 		for (const suffix of restByClient.values()) {
 			for (const item of suffix) {
-				if (item.kind !== 'skip' && item.clock < vGetState(item.client, stateMap)) {
-					return { ok: false, restByClient };
+				if (item.kind !== 'skip' && item.clock < vGetState(item.client)) {
+					if (!drops) {
+						if (!repaired && isAlreadyParked(item)) {
+							drop(item);
+							continue;
+						}
+						if (allowCarried) {
+							if (!carriedCut?.has(item.client)) (carriedCut ??= new Map()).set(item.client, item.clock);
+							carriedClients.add(item.client);
+							continue;
+						}
+						return { ok: false, integrated, restByClient };
+					}
+					drop(item);
+					continue;
 				}
 				if (item.kind !== 'item') continue;
 				const parent = item.parent;
 				if (parent !== null && typeof parent !== 'string') {
-					if (parent.clock >= vGetState(parent.client, stateMap)) continue;
+					if (parent.clock >= vGetState(parent.client)) continue;
 				} else if (item.origin && item.rightOrigin) {
-					if (item.origin.clock >= vGetState(item.origin.client, stateMap) ||
-						item.rightOrigin.clock >= vGetState(item.rightOrigin.client, stateMap)) continue;
+					if (item.origin.clock >= vGetState(item.origin.client) ||
+						item.rightOrigin.clock >= vGetState(item.rightOrigin.client)) continue;
 				} else continue;
-				if (!vResolveItem(item, addedMap).ok) return { ok: false, restByClient };
+				const res = vResolveItem(item);
+				if (!res.ok) {
+					// One accepted before is repaired once its gap closes. Until
+					// then every replica holds the same copy of it.
+					if (parked || repaired || isAlreadyParked(item)) continue;
+					if (allowCarried && res.resolvedParent !== null) {
+						if (!carriedCut?.has(item.client)) (carriedCut ??= new Map()).set(item.client, item.clock);
+						carriedClients.add(item.client);
+						continue;
+					}
+					return { ok: false, integrated, restByClient };
+				}
 			}
 		}
-		return { ok: true, restByClient };
+		if (carriedClients !== null && carriedClients.size > 0) {
+			let hasOtherIntegrated = false;
+			for (const c of /** @type {Set<number>} */ (integratedClients)) {
+				if (!carriedClients.has(c)) {
+					hasOtherIntegrated = true;
+					break;
+				}
+			}
+			if (!hasOtherIntegrated) return { ok: false, integrated, restByClient };
+		}
+		return { ok: true, integrated, restByClient, cut: carriedCut };
 	}
 
-	const pass1 = simulateIntegrate(incomingByClient);
-	if (!pass1.ok) {
-		if (complexityRefusal !== null) {
-			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
-		}
-		return INVALID_UPDATE_ANALYSIS;
-	}
+	const pass1 = simulateIntegrate(incomingByClient, accepted);
+	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
+	if (pass1.cut) return { ...INVALID_UPDATE_ANALYSIS, contradicted: pass1.cut };
 
 	// Whether applying this update would touch the retained pending buffers
 	// or move past their charge (pendingChargeOf): a pending delete range
@@ -2521,68 +2909,58 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		}
 	}
 	if (pending) {
-		let retry = false;
-		let touchesMissingClient = false;
+		let mayFit = overlapsPending;
 		for (const [client, clock] of pending.missing) {
-			const nextClock = vGetState(client);
-			if (clock < nextClock) {
-				retry = true;
-				break;
-			}
-			if (virtualState.has(client)) touchesMissingClient = true;
+			if (virtualState.has(client)) mayFit = true;
+			if (clock < vGetState(client)) touchesPending = mayFit = true;
 		}
-		if (retry || overlapsPending || touchesMissingClient) {
-			if (retry) touchesPending = true;
-			let pendingDecoded;
-			try {
-				pendingDecoded = Y.decodeUpdateV2(pending.update);
-			} catch {
-				return INVALID_UPDATE_ANALYSIS;
-			}
-			const retryByClient = normalizeStructsByClient(pendingDecoded.structs, true);
-			if (retryByClient === null) return INVALID_UPDATE_ANALYSIS;
+		if (mayFit) {
+			const pendingMap = getPendingByClient();
+			if (pendingMap === null) return INVALID_UPDATE_ANALYSIS;
+			const retryByClient = new Map(pendingMap);
+			/** @type {Map<number, number> | null} */
+			let contradicted = null;
 			for (const [client, restList] of pass1.restByClient) {
 				const existing = retryByClient.get(client);
 				if (existing) {
 					const merged = mergeNormalizedClientLists(existing, restList);
-					if (merged === null) return INVALID_UPDATE_ANALYSIS;
-					retryByClient.set(client, merged);
+					if (merged !== null) {
+						retryByClient.set(client, merged);
+					} else if (!repaired) {
+						contradicted ??= new Map();
+						contradicted.set(client, restList[0].clock);
+					} else {
+						return INVALID_UPDATE_ANALYSIS;
+					}
 				} else {
 					const filtered = restList.filter(s => s.kind !== 'skip');
 					if (filtered.length > 0) retryByClient.set(client, filtered);
 				}
 			}
-			if (retry) {
-				if (!simulateIntegrate(retryByClient, virtualState, virtualAdded, false).ok) {
-					if (complexityRefusal !== null) {
-						return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
-					}
-					return INVALID_UPDATE_ANALYSIS;
-				}
-			} else {
-				const dryState = new Map(virtualState);
-				const dryAdded = new Map();
-				for (const [c, list] of virtualAdded) dryAdded.set(c, list.slice());
-				if (!simulateIntegrate(retryByClient, dryState, dryAdded, false).ok) {
-					if (complexityRefusal !== null) {
-						return { ...INVALID_UPDATE_ANALYSIS, refusalCode: complexityRefusal.code, limit: complexityRefusal.limit, actual: complexityRefusal.actual };
-					}
-					return INVALID_UPDATE_ANALYSIS;
-				}
-				// Yjs will NOT retry pendingStructs when retry is false, but
-				// encodeStateAsUpdate merges pendingStructs with the integrated
-				// store and re-runs integration from scratch on diff(). If any
-				// parked struct would now integrate on dryState (e.g. because
-				// Yjs overwrote pending.missing[c] with a higher gap clock),
-				// incremental subscribers and diff() would immediately diverge.
-				for (const [c, afterClock] of dryState) {
-					if (afterClock > vGetState(c)) return INVALID_UPDATE_ANALYSIS;
-				}
+			if (contradicted !== null) return { ...INVALID_UPDATE_ANALYSIS, contradicted };
+			ownPlaced = placed.length;
+			for (const rest of pass1.restByClient.values()) for (const st of rest) if (st.kind === 'item') waiting.add(st.client + ':' + st.clock);
+			const before = new Map(virtualState);
+			const retried = simulateIntegrate(retryByClient, true);
+			if (!retried.ok) return INVALID_UPDATE_ANALYSIS;
+			// When Yjs tries parked structs again depends on what each replica
+			// noted as missing, which differs for one that joined while they were
+			// parked. Every struct that fits by now goes out with this update, so
+			// nobody has to find it among their own.
+			if (retried.integrated || repairs.parked !== null) {
+				const from = new Map();
+				for (const client of virtualState.keys()) from.set(client, before.get(client) ?? Y.getState(doc.store, client));
+				released = { from, to: virtualState };
 			}
 		}
 	}
 
-	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0, hasComplexDelete);
+	if (repairs.own !== null || released !== null || crowded !== null) {
+		if (repaired) return INVALID_UPDATE_ANALYSIS;
+		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released };
+	}
+	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0 ? placed : null, hasComplexDelete);
+	if (splitOff !== null) dels.extraDeletes = splitOff.concat(dels.extraDeletes ?? []);
 	const createsPending = pass1.restByClient.size > 0 || dels.createsPending;
 	const deletesIntegrated = dels.deletesIntegrated;
 	const cascadeItems = dels.cascadeItems;
@@ -2605,8 +2983,84 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAncho
 		numStructs: decoded.structs.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
 		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
-		newRoots: scan.newRoots ?? null
+		newRoots: scan.newRoots ?? null,
+		extraDeletes: dels.extraDeletes
 	};
+}
+
+/**
+ * The frame to admit in place of `u8`. Parked structs it unblocks travel with
+ * it: subscribers integrate those and find their own parked copies covered.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ * @param {FrameRepairs} repairs
+ * @param {ReleasedRange | null | undefined} released
+ */
+function repairFrame(u8, doc, repairs, released) {
+	const frame = rewriteFrame(u8, repairs.own);
+	if (!released) return frame;
+	const parked = rewriteFrame(Y.convertUpdateFormatV2ToV1(doc.store.pendingStructs.update), repairs.parked, released.to);
+	// Cut off what the update itself covers, so that a merge can never prefer
+	// a parked struct to one of the update with the same id.
+	return Y.mergeUpdates([frame, Y.diffUpdate(parked, Y.encodeStateVector(released.from))]);
+}
+
+/**
+ * Add ranges to the deletes of an update.
+ * @param {Uint8Array} u8
+ * @param {DeleteRange[]} ranges
+ */
+function withDeletes(u8, ranges) {
+	/** @type {Map<number, DeleteRange[]>} */
+	const byClient = new Map();
+	for (const range of ranges) {
+		const list = byClient.get(range.client);
+		if (list === undefined) byClient.set(range.client, [range]);
+		else list.push(range);
+	}
+	// All of them in one update: Yjs merges the delete sets of many updates by
+	// looking up every client in every update.
+	const out = new Uint8Array(16 + byClient.size * 16 + ranges.length * 16);
+	let dst = writeVarUint(out, 1, byClient.size);
+	for (const [client, list] of byClient) {
+		dst = writeVarUint(out, writeVarUint(out, dst, client), list.length);
+		for (const { clock, len } of list) dst = writeVarUint(out, writeVarUint(out, dst, clock), len);
+	}
+	return Y.mergeUpdates([rewriteFrame(u8, null), out.subarray(0, dst)]);
+}
+
+/**
+ * Analyze an update and give its items new anchors where they need them. The
+ * bytes returned are the ones to apply, store and fan out.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ * @param {AdmissionLimits} limits
+ * @param {Set<string> | null} knownRoots
+ * @param {boolean} accepted
+ */
+function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
+	let first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
+	while (first.contradicted) {
+		// Another instance got something else from a client under ids that wait
+		// here as well, or an editor re-uploaded a parked struct after another
+		// client advanced its clock. The rest of what it sends must not wait for that.
+		const next = rewriteFrame(u8, null, null, first.contradicted);
+		if (next.length >= u8.length) break;
+		u8 = next;
+		first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
+	}
+	if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
+	// Parked structs that travel with the update were held to its struct limit
+	// when they arrived.
+	const { maxRootTypes, maxSamePositionInserts } = limits;
+	for (const parked of [false, true]) {
+		if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
+		const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released);
+		const analysis = analyzeUpdate(bytes, doc, { maxRootTypes, maxSamePositionInserts }, knownRoots, true, accepted);
+		if (analysis.valid) return { bytes, analysis };
+	}
+	const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
+	return { bytes, analysis: analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted) };
 }
 
 /**
@@ -2846,6 +3300,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   loaded: boolean,
 	 *   dirty: boolean,
 	 *   lastNoop: Uint8Array | null,
+	 *   lastNoopSource: string | null,
 	 *   updatesSinceStore: number,
 	 *   debounceTimer: any,
 	 *   maxWaitStart: number | null,
@@ -2874,6 +3329,7 @@ export function createCrdtAuthority(options = {}) {
 	function rememberDuplicate(rec, source, bytes) {
 		if (bytes.length <= MAX_CACHED_NOOP_BYTES) {
 			rec.lastNoop = new Uint8Array(bytes);
+			rec.lastNoopSource = source;
 			return;
 		}
 		if (bytes.length > DEFAULT_MAX_UPDATE_BYTES) return;
@@ -2894,7 +3350,9 @@ export function createCrdtAuthority(options = {}) {
 	// without changing the cached bytes.
 	/** @param {TopicRecord} rec @param {string} source @param {Uint8Array} u8 */
 	function isKnownDuplicate(rec, source, u8) {
-		if (u8.length <= MAX_CACHED_NOOP_BYTES) return rec.lastNoop !== null && sameBytes(rec.lastNoop, u8);
+		if (u8.length <= MAX_CACHED_NOOP_BYTES) {
+			return rec.lastNoop !== null && rec.lastNoopSource === source && sameBytes(rec.lastNoop, u8);
+		}
 		for (let i = largeRepeats.length - 1; i >= 0; i--) {
 			const entry = largeRepeats[i];
 			if (entry.owner === rec && entry.source === source &&
@@ -3253,6 +3711,7 @@ export function createCrdtAuthority(options = {}) {
 			loaded: false,
 			dirty: false,
 			lastNoop: null,
+			lastNoopSource: null,
 			updatesSinceStore: 0,
 			debounceTimer: null,
 			maxWaitStart: null,
@@ -3300,24 +3759,14 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load must return bytes (Uint8Array or number[]) or null'
 						);
 					}
-					let bytes = norm.bytes;
-					if (bytes.length === 0) {
+					if (norm.bytes.length === 0) {
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
-					const loadLimits = { maxRootTypes };
-					let loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes);
-					if (loadAnalysis.sameAnchor) {
-						// A snapshot stored before admission rewrote this shape loads
-						// the way a live update carrying it is admitted.
-						const rewritten = rewriteSameAnchorItems(bytes, rec.doc);
-						if (rewritten !== null) {
-							bytes = rewritten;
-							loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes, true);
-						}
-					}
+					// Whatever was accepted once has to open again.
+					const { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes }, rec.knownRootTypes, true);
 					if (!loadAnalysis.valid) {
 						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
 							throw new CrdtAuthorityError(
@@ -3667,20 +4116,11 @@ export function createCrdtAuthority(options = {}) {
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
 		const limits = source === 'client' ? clientLimits : clusterLimits;
-		let analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes);
-		if (analysis.sameAnchor) {
-			// From here on the rewritten frame is the update: it is analyzed,
-			// applied, stored and fanned out, and it keys the duplicate caches.
-			const rewritten = rewriteSameAnchorItems(u8, rec.doc);
-			if (rewritten === null) {
-				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
-			}
-			u8 = rewritten;
-			if (isKnownDuplicate(rec, source, u8)) {
-				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
-			}
-			analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes, true);
-		}
+		// Another instance accepted a cluster update before relaying it, parked
+		// structs included, so it is repaired like a stored document.
+		const repaired = analyzeAndRepair(u8, rec.doc, limits, rec.knownRootTypes, source === 'cluster');
+		const { analysis } = repaired;
+		u8 = analysis.extraDeletes ? withDeletes(repaired.bytes, analysis.extraDeletes) : repaired.bytes;
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
 				return {
@@ -3696,7 +4136,7 @@ export function createCrdtAuthority(options = {}) {
 			return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };
 		}
 		if (analysis.noop) {
-			rememberDuplicate(rec, source, u8);
+			if (u8 === norm.bytes) rememberDuplicate(rec, source, norm.bytes);
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
 		// Fast path: when the update neither creates pending structs/deletes
@@ -3720,7 +4160,7 @@ export function createCrdtAuthority(options = {}) {
 			// per integer), a GC replacement and length-prefix growth from merges.
 			// Explicit range splits remain covered by the per-delete-range charge.
 			const expansion =
-				u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 +
+				u8.byteLength * 8 + analysis.numStructs * 128 + (analysis.numDeleteRanges + (analysis.extraDeletes?.length ?? 0)) * 160 +
 				(analysis.cascadeItems ?? 0) * CASCADE_GROWTH_BYTES_PER_ITEM + 256;
 			// Retained pending buffers stay untouched by such an update, so
 			// only the integrated history grows, by at most `expansion` as on
@@ -3766,7 +4206,7 @@ export function createCrdtAuthority(options = {}) {
 				const drifted = strayDeletes !== null || store.pendingStructs !== keptStructs ||
 					(store.pendingStructs?.update ?? null) !== keptStructsUpdate;
 				if (!changed && !drifted) {
-					rememberDuplicate(rec, source, u8);
+					if (u8 === norm.bytes) rememberDuplicate(rec, source, norm.bytes);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
 				if (drifted) {
@@ -3805,7 +4245,7 @@ export function createCrdtAuthority(options = {}) {
 			const preview = previewPending(rec, u8, analysis.pendingOnly, analysis.clockGap);
 			if (preview !== null) {
 				if (sameBytes(keptStructsUpdate, preview.pending?.update ?? null) && sameBytes(keptDeletes, preview.deletes)) {
-					rememberDuplicate(rec, source, u8);
+					if (u8 === norm.bytes) rememberDuplicate(rec, source, norm.bytes);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 				}
 				let effectiveBase = preview.baseBytes;
@@ -3889,9 +4329,10 @@ export function createCrdtAuthority(options = {}) {
 			}
 			if (!changed && sameBytes(pendingStructs, staged.store.pendingStructs?.update)
 				&& sameBytes(pendingDeletes, staged.store.pendingDs)) {
-				rememberDuplicate(rec, source, u8);
+				if (u8 === norm.bytes) rememberDuplicate(rec, source, norm.bytes);
 				return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
+			if (holdsPending) dropCoveredPending(staged);
 			const next = measureDocument(staged);
 			if (next.totalBytes > maxDocumentBytes) {
 				return {

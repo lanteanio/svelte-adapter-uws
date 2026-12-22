@@ -884,7 +884,7 @@ describe('persistence schedule', () => {
 		}
 	});
 
-	it('rejects cross-parent overlaps, pendingStructs GC retries, hostile ContentDoc opts, overlong varints, trailing bytes, and invalid struct/delete sections', async () => {
+	it('rejects cross-parent overlaps, hostile ContentDoc opts, overlong varints, trailing bytes, and invalid struct/delete sections', async () => {
 		const enc = new TextEncoder();
 		const writeVarUint = (out, n) => {
 			let v = n;
@@ -997,12 +997,10 @@ describe('persistence schedule', () => {
 			writeVarUint(crossSub, 2);
 			writeVarUint(crossSub, 0);
 
-			// 3. pendingStructs retry bypass: client 10 valid edit + client 2 GC(0, 2) colliding with parked Item(2, 1, 2).
 			const c10Edit = captureUpdate(c10, () => c10.getMap('root').set('poison', 'no'));
 			const c10Section = c10Edit.subarray(1, -1);
-			const pendingRetryTrap = new Uint8Array([2, ...c10Section, 1, 2, 0, 0, 2, 0]);
 
-			// 4. Crafted ContentDoc with hostile opts ({ guid: { toString: 1 } }, { gcFilter: 123 }, null opts).
+			// 3. Crafted ContentDoc with hostile opts ({ guid: { toString: 1 } }, { gcFilter: 123 }, null opts).
 			const makeBadDoc = (optsBytes) => {
 				const out = [];
 				writeVarUint(out, 1);
@@ -1032,14 +1030,14 @@ describe('persistence schedule', () => {
 			writeStr(protoMetaOpts, '__proto__');
 			protoMetaOpts.push(116, 0);
 
-			// 5. Overlong varints (155x 0x80 + 0x00 -> NaN in lib0) and trailing garbage bytes.
+			// 4. Overlong varints (155x 0x80 + 0x00 -> NaN in lib0) and trailing garbage bytes.
 			const nanVarint = new Uint8Array(156).fill(0x80);
 			nanVarint[155] = 0x00;
 			const nanStructs = new Uint8Array([2, ...c10Section, ...nanVarint, 50, 0, 0]);
 			const nanDs = new Uint8Array([...c10Edit.subarray(0, -1), ...nanVarint]);
 			const trailingGarbage = new Uint8Array([...c10Edit, 0x00]);
 
-			// 6. Duplicate struct client, zero numberOfStructs, duplicate/unsorted/overlapping DeleteSet.
+			// 5. Duplicate struct client, zero numberOfStructs, duplicate/unsorted/overlapping DeleteSet.
 			const dupStructClient = new Uint8Array([2, ...c10Section, ...c10Section, 0]);
 			const zeroStructs = new Uint8Array([1, 0, 50, 0, 0]);
 			const dupDsClient = new Uint8Array([...c10Edit.subarray(0, -1), 2, 10, 1, 0, 1, 10, 1, 2, 1]);
@@ -1049,7 +1047,6 @@ describe('persistence schedule', () => {
 			for (const [label, malformed] of [
 				['cross-parent overlap into deleted Y.Map', new Uint8Array(crossParent)],
 				['cross-parentSub overlap', new Uint8Array(crossSub)],
-				['pendingStructs GC retry bypass', pendingRetryTrap],
 				['ContentDoc hostile guid opts', makeBadDoc(badGuidOpts)],
 				['ContentDoc hostile gcFilter opts', makeBadDoc(badFilterOpts)],
 				['ContentDoc null opts', makeBadDoc([126])],
