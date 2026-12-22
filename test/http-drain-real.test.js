@@ -101,6 +101,11 @@ describeUWS('HTTP during graceful shutdown', () => {
 		expect(draining.statusCode).toBe(503);
 		expect(draining.headersDistinct.connection).toEqual(['close']);
 		expect((await body(draining)).toString()).toBe('draining');
+		const drainingHead = await send('/readyz', 'HEAD');
+		expect(drainingHead.statusCode).toBe(503);
+		expect(drainingHead.headers['content-length']).toBe('8');
+		expect(await body(drainingHead)).toHaveLength(0);
+		for (const answer of [draining, drainingHead]) expect(answer.headers['cache-control']).toBe('no-store');
 		const closing = await send('/healthz', 'GET', { connection: 'close' });
 		expect(closing.headersDistinct.connection).toEqual(['close']);
 		expect((await body(closing)).toString()).toBe('OK');

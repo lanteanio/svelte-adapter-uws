@@ -109,7 +109,11 @@ async function openClient(port, headers) {
 	const { WebSocket } = await import('ws');
 	const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
 	await new Promise((resolve, reject) => {
-		ws.on('message', (data) => { if (String(data).includes('"welcome"')) resolve(undefined); });
+		ws.on('message', (data) => {
+			if (!String(data).includes('"welcome"')) return;
+			ws.welcome = JSON.parse(String(data));
+			resolve(undefined);
+		});
 		ws.on('error', reject);
 	});
 	return ws;
@@ -156,6 +160,24 @@ describeUWS('WS_DEBUG upgrade outcome lines on the built runtime', () => {
 		});
 	});
 
+	it('names a session by one keyed reference when it opens and when it resumes', async () => {
+		const server = await boot({ WS_DEBUG: '1' });
+		const client = await openClient(server.port, {});
+		try {
+			const { sessionId } = client.welcome;
+			expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
+			client.send(JSON.stringify({ type: 'resume', sessionId, lastSeenSeqs: {} }));
+			await waitFor(() => /\[ws\] resume .*\n/.test(server.output()), () => server.output());
+			const ref = upgradeDebugRecords(server.output())[0].attributes.sessionRef;
+			expect(ref).toMatch(/^session:[A-Za-z0-9_-]{16}$/);
+			expect(server.output()).toContain('[ws] open connections=1 sessionRef=' + ref);
+			expect(server.output()).toContain('[ws] resume sessionRef=' + ref);
+			expect(server.output()).not.toContain(sessionId);
+		} finally {
+			client.terminate();
+		}
+	}, 30000);
+
 	it('writes exactly one line per upgrade outcome, with the request id and address class', async () => {
 		const server = await boot({ WS_DEBUG: '1' });
 		const { port } = server;
@@ -195,7 +217,7 @@ describeUWS('WS_DEBUG upgrade outcome lines on the built runtime', () => {
 		const [admit] = byId('dbg-admit');
 		expect(admit.event).toBe('runtime.websocket-upgrade.admitted');
 		expect(admit.dataClass).toBe('pseudonymous');
-		expect(admit.attributes).toEqual({ requestId: 'dbg-admit', sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/), address: 'loopback', addressSource: 'resolved', deferred: false });
+		expect(admit.attributes).toEqual({ requestId: 'dbg-admit', sessionRef: expect.stringMatching(/^session:[A-Za-z0-9_-]{16}$/), address: 'loopback', addressSource: 'resolved', deferred: false });
 
 		const pair = [byId('dbg-pair-a')[0], byId('dbg-pair-b')[0]];
 		for (const r of pair) expect(r.event).toBe('runtime.websocket-upgrade.admitted');

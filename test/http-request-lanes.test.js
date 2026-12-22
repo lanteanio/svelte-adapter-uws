@@ -103,7 +103,9 @@ describeUWS('request lanes against the real built runtime', () => {
 		const got = await exchange(port, request('GET', '/healthz'));
 		expect(got.status).toBe(200);
 		expect(got.body.toString()).toBe('OK');
-		expect((await exchange(port, request('GET', '/readyz'))).body.toString()).toBe('ready');
+		const gotReady = await exchange(port, request('GET', '/readyz'));
+		expect(gotReady.body.toString()).toBe('ready');
+		for (const answer of [live, ready, got, gotReady]) expect(answer.headers['cache-control']).toBe('no-store');
 	}, 30000);
 
 	it('serves a prerendered page under a non-ASCII name for its encoded spelling', async () => {

@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The health and readiness probes answer with `Cache-Control: no-store`.
+- `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
+  to print the session id, also the one a client sent in its `resume` frame.
 - A WebSocket handler built without the `uws()` Vite plugin gets `$env/static`
   values of the mode given to `vite build --mode`. It always got the ones of
   `.env.production`.

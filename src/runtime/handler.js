@@ -199,7 +199,7 @@ function debugUpgradeAdmitted(requestId, sessionId, carried) {
 		message: 'A WebSocket upgrade was admitted.',
 		attributes: {
 			requestId,
-			sessionId,
+			sessionRef: privateValueMetadata(sessionId, 'session').ref,
 			address: carried?.scope.address ?? 'unknown',
 			addressSource: carried?.scope.addressSource ?? 'resolved',
 			deferred: carried?.deferred === true
@@ -2791,7 +2791,7 @@ if (WS_ENABLED) {
 				topicSubscribers.attach(ws, subscriptions);
 				if (wsDebug) {
 					debugUpgradeAdmitted(wsPlatform.requestId, sessionId, upgradeDebug);
-					console.log('[ws] open connections=%d session=%s', wsConnections.size, sessionId);
+					console.log('[ws] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 				}
 			} catch (err) {
 				// Setup has no application-owned memberships yet. Release admission
@@ -3888,7 +3888,7 @@ if (WS_ENABLED) {
 							if (sendControl(ws, replayTruncatedFrame(topic)) === CONTROL_GONE) return;
 						}
 						sendControl(ws, resumedFrame(msg.ref));
-						if (wsDebug) console.log('[ws] resume sessionId=%s', msg.sessionId);
+						if (wsDebug) console.log('[ws] resume sessionRef=%s', privateValueMetadata(msg.sessionId, 'session').ref);
 							} catch (error) {
 								containMessageWorkFailure(ws, error);
 							}
@@ -4244,6 +4244,7 @@ if (HEALTH_CHECK_PATH) {
 		const headOnly = req.getMethod() === 'head';
 		res.cork(() => {
 			res.writeStatus('200 OK');
+			res.writeHeader('cache-control', 'no-store');
 			if (headOnly) res.endWithoutBody(2);
 			else res.end('OK');
 		});
@@ -4276,12 +4277,14 @@ if (READINESS_CHECK_PATH) {
 			const state = lifecycleState();
 			res.cork(() => {
 				res.writeStatus('503 Service Unavailable');
+				res.writeHeader('cache-control', 'no-store');
 				if (headOnly) res.endWithoutBody(state.length);
 				else res.end(state);
 			});
 		} else {
 			res.cork(() => {
 				res.writeStatus('200 OK');
+				res.writeHeader('cache-control', 'no-store');
 				if (headOnly) res.endWithoutBody(5);
 				else res.end('ready');
 			});
