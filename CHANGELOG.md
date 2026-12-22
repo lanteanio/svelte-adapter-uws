@@ -119,6 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `platform.request()` documents that a timeout of 500 ms or more may end up to
+  250 ms late in production.
 - The [authentication guide](./docs/authentication.md) documents that the
   WebSocket cookie parser trims only ASCII space (`0x20`) and horizontal tab
   (`0x09`) from names and values in the header string it receives, regardless

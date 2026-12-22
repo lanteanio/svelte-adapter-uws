@@ -3841,7 +3841,8 @@ export interface Platform {
 	 * the message the client sent back if its handler threw / rejected).
 	 *
 	 * Rejects with `Error('request timed out')` after `timeoutMs`
-	 * (default `5000`) and with `Error('connection closed')` if the
+	 * (default `5000`; in production up to 250 ms later when it is 500 ms
+	 * or more) and with `Error('connection closed')` if the
 	 * WebSocket closes before a reply arrives. The closed rejection
 	 * appends which side of transmission the close landed on: a frame
 	 * that was `never sent` or `could not be sent` leaves the remote
