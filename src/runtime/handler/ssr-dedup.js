@@ -15,6 +15,9 @@ const OTHER = 128;
 const MALFORMED = 256;
 const NO_TRANSFORM = 512;
 const S_MAXAGE_DISALLOW = 1024;
+const NOT_A_TOKEN = 2048;
+// MALFORMED or NOT_A_TOKEN: the author may have meant something else than what was read.
+const UNCLEAR = 256 | 2048;
 const MEMBERS = ['public', 's-maxage', 'private', 'no-store', 'no-cache', 'accept', 'accept-encoding', 'no-transform'];
 const MEMBER_FLAGS = [PUBLIC, S_MAXAGE, PRIVATE, NO_STORE, NO_CACHE, ACCEPT, ACCEPT_ENCODING, NO_TRANSFORM];
 
@@ -29,6 +32,23 @@ export const SSR_SHARING_CONTRACT = /* @__PURE__ */ Object.freeze({
 	version: 2,
 	sMaxAgeZeroDeclines: true
 });
+
+// The characters of an RFC 9110 token. White space, control characters and
+// anything from 0x7f up, a no-break space for one, are not among them.
+const TOKEN = /* @__PURE__ */ Uint8Array.from({ length: 127 }, (_, code) =>
+	/[!#$%&'*+.^_`|~0-9A-Za-z-]/.test(String.fromCharCode(code)) ? 1 : 0);
+
+/**
+ * NOT_A_TOKEN when `value[start, end)` holds a character no token may have.
+ *
+ * @param {string} value
+ * @param {number} start
+ * @param {number} end
+ */
+function tokenFlag(value, start, end) {
+	for (let i = start; i < end; i++) if (!TOKEN[value.charCodeAt(i)]) return NOT_A_TOKEN;
+	return 0;
+}
 
 /**
  * Whether `value[start, end)` is an RFC 9111 delta-seconds token (`1*DIGIT`)
@@ -81,7 +101,9 @@ function memberFlag(value, start, end) {
  * starts a member of its own; malformed quote syntax (an unterminated quoted
  * argument, non-whitespace trailing a closed quote before the next comma, or
  * a quote inside a member name or unquoted argument) sets MALFORMED so
- * callers fail closed instead of swallowing later directives. For `s-maxage`,
+ * callers fail closed instead of swallowing later directives. A name or
+ * unquoted argument that is not a token sets NOT_A_TOKEN: it can hide a
+ * directive, as a no-break space does in `private`. For `s-maxage`,
  * an unquoted RFC 9111 `delta-seconds` token with no whitespace around `=` and
  * a strictly positive value sets S_MAXAGE; a zero, missing, quoted, or invalid
  * value sets S_MAXAGE_DISALLOW so callers fail closed even alongside `public`
@@ -98,8 +120,12 @@ function listFlags(value) {
 		let c = value.charCodeAt(i);
 		while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
 		const start = i;
+		let stray = false;
 		while (i < n && c !== 44 && c !== 61) {
-			if (c === 34) return flags | MALFORMED;
+			if (TOKEN[c] !== 1) {
+				if (c === 34) return flags | MALFORMED;
+				stray = true;
+			}
 			c = value.charCodeAt(++i);
 		}
 		let end = i;
@@ -109,6 +135,7 @@ function listFlags(value) {
 			end--;
 		}
 		const flag = end > start ? memberFlag(value, start, end) : 0;
+		if (stray) flags |= tokenFlag(value, start, end);
 		if (c === 61) {
 			if (end === start) return flags | MALFORMED;
 			const eq = i;
@@ -128,17 +155,21 @@ function listFlags(value) {
 				flags |= flag === S_MAXAGE ? S_MAXAGE_DISALLOW : flag;
 			} else {
 				const argStart = i;
+				stray = false;
 				while (i < n && c !== 44) {
-					if (c === 34) return flags | MALFORMED;
+					if (TOKEN[c] !== 1) {
+						if (c === 34) return flags | MALFORMED;
+						stray = true;
+					}
 					c = value.charCodeAt(++i);
 				}
+				let argEnd = i;
+				while (argEnd > argStart) {
+					const t = value.charCodeAt(argEnd - 1);
+					if (t !== 32 && t !== 9) break;
+					argEnd--;
+				}
 				if (flag === S_MAXAGE) {
-					let argEnd = i;
-					while (argEnd > argStart) {
-						const t = value.charCodeAt(argEnd - 1);
-						if (t !== 32 && t !== 9) break;
-						argEnd--;
-					}
 					const validPositive =
 						end === eq &&
 						argStart === eq + 1 &&
@@ -146,6 +177,7 @@ function listFlags(value) {
 					flags |= validPositive ? S_MAXAGE : S_MAXAGE_DISALLOW;
 				} else {
 					flags |= flag;
+					if (stray) flags |= tokenFlag(value, argStart, argEnd);
 				}
 			}
 		} else {
@@ -201,9 +233,9 @@ export function requestMayShare(headers) {
 		headers['x-sveltekit-error'] !== undefined
 	) return false;
 	const cacheControl = headers['cache-control'];
-	if (cacheControl !== undefined && (listFlags(cacheControl) & (NO_CACHE | NO_STORE | MALFORMED)) !== 0) return false;
+	if (cacheControl !== undefined && (listFlags(cacheControl) & (NO_CACHE | NO_STORE | UNCLEAR)) !== 0) return false;
 	const pragma = headers.pragma;
-	return pragma === undefined || (listFlags(pragma) & (NO_CACHE | MALFORMED)) === 0;
+	return pragma === undefined || (listFlags(pragma) & (NO_CACHE | UNCLEAR)) === 0;
 }
 
 /**
@@ -214,7 +246,8 @@ export function requestMayShare(headers) {
  * language shared caches already obey, that any client may have it:
  * `Cache-Control` carrying `public` or an unquoted positive integer
  * `s-maxage` (RFC 9111 `delta-seconds` with no whitespace around `=`), and
- * none of `private`, `no-store`, `no-cache`, malformed quote syntax, or any
+ * none of `private`, `no-store`, `no-cache`, malformed quote syntax, a name or
+ * unquoted argument with a character no token may have, or any
  * zero, missing, quoted, or invalid `s-maxage` occurrence (even alongside
  * `public` or another positive `s-maxage`). A response is never shared when it
  * has no body, is a partial answer (206), sets a cookie, carries a
@@ -234,7 +267,7 @@ export function responseMayBeShared(response) {
 	const directives = listFlags(cacheControl);
 	if (
 		(directives & (PUBLIC | S_MAXAGE)) === 0 ||
-		(directives & (PRIVATE | NO_STORE | NO_CACHE | MALFORMED | S_MAXAGE_DISALLOW)) !== 0
+		(directives & (PRIVATE | NO_STORE | NO_CACHE | UNCLEAR | S_MAXAGE_DISALLOW)) !== 0
 	) return false;
 	if (headers.has('set-cookie') || headers.has('content-encoding')) return false;
 	const vary = headers.get('vary');

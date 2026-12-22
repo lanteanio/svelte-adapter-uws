@@ -160,6 +160,38 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': 'public, x="a\\", private", y' })).toBe(true);
 		expect(shared({ 'cache-control': 'public, x = "a" , y' })).toBe(true);
 	});
+	it('refuses a directive that touches a character no token may have', () => {
+		// A no-break space, other white space HTTP does not know, control
+		// characters and separators, wherever they can hide a directive.
+		for (const c of ['\u00a0', '\u000b', '\u000c', '\u0085', '\u00ad', '\u0001', '\u007f', ';', '/', '(', '\\', '\u00e9']) {
+			for (const name of ['private', 'no-store', 'no-cache', 's-maxage=0', 'S-MaxAge=0']) {
+				const eq = name.replace('=', c + '=');
+				for (const list of [c + name, name + c, c + ' ' + name, name + ' ' + c, eq, name.replace('=', '=' + c), name.replace('-', c), 'max-age=60' + c + name, 'max-age=60 ' + c + name]) {
+					if (list === name) continue;
+					for (const value of ['public, ' + list, 'public,' + list, list + ',public', 's-maxage=60, ' + list + ', public']) {
+						expect(shared({ 'cache-control': value }), JSON.stringify(value)).toBe(false);
+					}
+				}
+			}
+		}
+		// A space or tab in place of the comma hides one as well.
+		for (const value of ['public, max-age=60 private', 'public, immutable\tno-store', 'public, x private']) {
+			expect(shared({ 'cache-control': value }), value).toBe(false);
+		}
+	});
+	it('keeps sharing for valid lists, every token character and any quoted text', () => {
+		for (const value of [
+			'public, max-age=31536000, immutable', 'public , max-age=60 , stale-while-revalidate=30 ', 'public,,max-age=1,', 'public, x=',
+			"public, !#$%&'*+-.^_`|~09azAZ=!#$%&'*+-.^_`|~09azAZ", 'public, x="a\u00a0b; (private)"'
+		]) expect(shared({ 'cache-control': value }), value).toBe(true);
+	});
+	it('decides about compression as before when a name is no token', () => {
+		const compressed = (value) => responseMayBeCompressed(new Headers({ 'cache-control': value }));
+		expect(compressed('public, \u00a0private')).toBe(true);
+		expect(compressed('public, \u00a0private, no-transform')).toBe(false);
+		expect(compressed('public, max-age=60 private, no-transform')).toBe(false);
+		expect(compressed('no-transform\u00a0')).toBe(true);
+	});
 	it.each(['private', 'no-store', 'no-cache', 'private, no-store', 'private="x-user"', 'no-cache="set-cookie"'])(
 		'refuses public combined with %s', (directive) => {
 			expect(shared({ 'cache-control': 'public, ' + directive })).toBe(false);
@@ -199,6 +231,9 @@ describe('requestMayShare', () => {
 		[{ 'cache-control': 'max-age=0, No-Store' }],
 		[{ 'cache-control': 'no-cache="set-cookie"' }],
 		[{ pragma: 'x, NO-CACHE' }],
+		[{ 'cache-control': 'max-age=0, \u00a0no-cache' }],
+		[{ 'cache-control': 'max-age=0 no-store' }],
+		[{ pragma: 'no-cache\u000b' }],
 		[{ range: 'bytes=0-1' }],
 		[{ 'if-none-match': '"a"' }],
 		[{ 'if-modified-since': 'Mon, 30 Nov 2026 00:00:00 GMT' }],

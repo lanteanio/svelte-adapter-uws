@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Concurrent visitors no longer share a render when a directive next to `public`
+  is hidden by a character it may not contain, such as a no-break space in front of
+  `private`, `no-store` or `s-maxage=0`, or by a missing comma. See
+  [request deduplication](./docs/performance.md#ssr-request-deduplication).
 - `adapter({ out })` also refuses the project and working directories and
   their parents when they are written as another path to the same directory,
   such as `\\localhost\C$\app` or a mapped drive.

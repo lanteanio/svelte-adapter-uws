@@ -139,7 +139,8 @@ Every `s-maxage` must be a positive whole number, unquoted and with no
 whitespace around `=`. One that is zero, missing, quoted or otherwise invalid
 prevents sharing, even alongside `public` or a valid `s-maxage` in the same or
 another `Cache-Control` header. A quoting mistake anywhere in the header
-prevents it as well.
+prevents it as well, and so does a character that no directive may contain, such
+as a no-break space copied from a web page.
 
 SvelteKit marks `__data.json` and remote-function answers
 `private, no-store` unless `setHeaders` or a `handle` hook overrides it.
