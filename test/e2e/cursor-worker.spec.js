@@ -160,6 +160,67 @@ test('a mover at known coordinates paints in the mapped canvas region across the
 	}
 });
 
+/** Follow a link inside the app, without loading a new document. */
+async function follow(page, href) {
+	await page.evaluate((to) => {
+		const link = document.createElement('a');
+		link.href = to;
+		document.body.append(link);
+		link.click();
+		link.remove();
+	}, href);
+	await expect(page).toHaveURL(href);
+}
+
+test('the render workers of left pages end without a new document', async ({ page }) => {
+	test.setTimeout(90000);
+	await page.goto('/');
+	await expect(page.locator('#status')).toHaveText('open');
+	await page.evaluate(() => { window.__sameDocument = true; });
+	let started = 0;
+	page.on('worker', () => started++);
+	for (let i = 0; i < 10; i++) {
+		await follow(page, '/cursors');
+		await expect(page.locator('#mounted')).toHaveText('true');
+		await expect.poll(() => started).toBe(i + 1);
+		await follow(page, '/');
+		await expect(page.locator('#cursor-canvas')).toHaveCount(0);
+	}
+	await expect.poll(async () => {
+		await page.requestGC();
+		return page.workers().length;
+	}, { timeout: 30000 }).toBe(0);
+	expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+});
+
+test('a canvas that is taken out of the document and put back draws on the same worker', async ({ page, baseURL }) => {
+	test.setTimeout(60000);
+	let started = 0;
+	page.on('worker', () => started++);
+	await page.goto('/cursors?keep');
+	await expect(page.locator('#mounted')).toHaveText('true');
+	const canvas = page.locator('#kept-canvas');
+	const blank = await canvas.screenshot();
+	for (const topic of ['e2e-kept', 'e2e-kept', 'e2e-kept-other']) {
+		await page.evaluate(() => window.__kept.remove());
+		await expect(canvas).toHaveCount(0);
+		await page.requestGC();
+		await page.evaluate((name) => window.__kept.putBack(name), topic);
+		const m = await mover(baseURL, topic);
+		try {
+			await expect.poll(async () => {
+				m.move(80, 60);
+				return (await canvas.screenshot()).equals(blank);
+			}).toBe(false);
+		} finally {
+			m.ws.close();
+		}
+		await expect.poll(async () => (await canvas.screenshot()).equals(blank)).toBe(true);
+	}
+	expect(started).toBe(1);
+	expect(page.workers()).toHaveLength(1);
+});
+
 test('the cursor worker receives fresh positions after navigating away and back', async ({ page, baseURL }) => {
 	test.setTimeout(60000);
 	await openCursorPage(page);

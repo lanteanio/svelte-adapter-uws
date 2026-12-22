@@ -603,6 +603,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- The render worker of a canvas cursor ends once its canvas has left the page
+  and is garbage collected. Every visit to such a page used to leave one
+  paused worker behind until the tab was closed.
 - The viewport loop of a cursor store or canvas ends when its own `viewport`
   getter unmounts it, and in a browser without `cancelAnimationFrame`. It could
   go on and report a viewport for a topic nobody held.

@@ -7,6 +7,8 @@
 // Browser globals are patched before the module import, mirroring
 // cursor-viewport-client.test.js. Each vitest vmForks file owns its globals.
 
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
@@ -498,6 +500,102 @@ describe('worker mount', () => {
 		const again = cursorClient.cursor(topic, { canvas });
 		expect(again).not.toBe(handle);
 		expect(() => { again.mount(); }).toThrow(/transferred/);
+	});
+});
+
+// A collection takes long in a process that has already run many files.
+describe('the end of a render worker', { timeout: 30000 }, () => {
+	setFlagsFromString('--expose-gc');
+	const gc = runInNewContext('gc');
+	const ended = () => MockWorker.instances.filter((worker) => worker.terminated).length;
+	/** Collect until `count` workers have ended, or a few more times to see that no more do. */
+	async function collect(count) {
+		for (let i = 0; i < 40 && ended() < count; i++) { gc(); await flush(); }
+		for (let i = 0; i < 3; i++) { gc(); await flush(); }
+		return ended();
+	}
+	/** Mount and unmount on canvases that nothing else keeps. */
+	function visit(count, options, use) {
+		for (let i = 0; i < count; i++) {
+			const canvas = makeCanvas();
+			const handle = cursorClient.cursor(freshTopic(), { canvas, ...options?.(canvas) });
+			const teardown = handle.mount();
+			use?.(handle, MockWorker.instances.at(-1));
+			teardown();
+		}
+	}
+
+	beforeEach(() => flush());
+
+	it('follows the canvas once nothing is mounted and nothing holds it', async () => {
+		visit(20);
+		expect(MockWorker.instances).toHaveLength(20);
+		expect(MockWorker.instances.every((worker) => ofType(worker, 'pause').length === 1)).toBe(true);
+		expect(await collect(20)).toBe(20);
+	});
+
+	it('follows the canvas with every option and after each call on the handle', async () => {
+		visit(5, (canvas) => ({
+			smooth: true, hideSelf: true, mainThreadFeed: true, viewport: () => canvas
+		}), (handle, worker) => {
+			handle.configure({ colorOf: () => (handle.self ? '#fff' : '#000'), hide: () => false });
+			handle.viewport(() => ({ x: 0, y: 0, w: handle.self ? 1 : 2, h: 1 }));
+			handle.feed.subscribe(() => {})();
+			worker.emit({ type: 'roster', users: [['k', {}]] });
+			cursorClient.move(freshTopic(), { x: 1, y: 1 });
+		});
+		await flush(30);
+		expect(await collect(5)).toBe(5);
+	});
+
+	it.each([
+		['the canvas', (canvas) => canvas],
+		['the handle', (canvas, handle) => handle],
+		['the returned teardown', (canvas, handle, teardown) => teardown]
+	])('waits as long as the app keeps %s', async (_name, pick) => {
+		const kept = (() => {
+			const canvas = makeCanvas();
+			const handle = cursorClient.cursor(freshTopic(), { canvas });
+			const teardown = handle.mount();
+			teardown();
+			return [pick(canvas, handle, teardown)];
+		})();
+		expect(await collect(0)).toBe(0);
+		kept.length = 0;
+		expect(await collect(1)).toBe(1);
+	});
+
+	it('waits while the canvas is mounted', async () => {
+		const topic = freshTopic();
+		const weak = (() => {
+			const canvas = makeCanvas();
+			cursorClient.cursor(topic, { canvas }).mount();
+			return new WeakRef(canvas);
+		})();
+		expect(await collect(0)).toBe(0);
+		expect(ofType(MockWorker.instances[0], 'pause')).toHaveLength(0);
+		cursorClient.cursor(topic, { canvas: weak.deref() }).destroy();
+		expect(ended()).toBe(1);
+	});
+
+	it('serves the next mount of a kept canvas, on the same or another topic', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		for (const name of [topic, topic, freshTopic()]) {
+			const handle = cursorClient.cursor(name, { canvas, mainThreadFeed: true });
+			const teardown = handle.mount();
+			expect(MockWorker.instances).toHaveLength(1);
+			const worker = MockWorker.instances[0];
+			expect(initsOf(worker).at(-1).msg.topic).toBe(name);
+			const feed = { type: 'feed', keys: ['k'], positions: new Float32Array([1, 2]), colors: new Uint32Array([3]) };
+			worker.emit(feed);
+			expect(get(handle.feed).size).toBe(1);
+
+			teardown();
+			worker.emit({ ...feed, keys: [], positions: new Float32Array(0), colors: new Uint32Array(0) });
+			expect(get(handle.feed).size).toBe(1);
+			expect(await collect(0)).toBe(0);
+		}
 	});
 });
 

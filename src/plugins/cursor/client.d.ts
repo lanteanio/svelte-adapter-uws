@@ -51,7 +51,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 * mounts of the same topic+canvas share one pipeline. Returns the
 	 * teardown; after the last teardown the pipeline pauses (the worker and
 	 * the canvas surface are kept, so a later mount on the same element
-	 * resumes - including on a different topic).
+	 * resumes - including on a different topic). The paused worker ends when
+	 * the browser collects the canvas element. Keeping the element, this
+	 * handle or the teardown keeps the worker as well.
 	 *
 	 * Throws if the canvas is already rendering another topic or a worker
 	 * was explicitly requested without a reusable WebSocket URL or browser
@@ -79,7 +81,7 @@ export interface CursorHandle<UserInfo = unknown> {
 		hide?: (user: UserInfo) => boolean;
 	}): void;
 	/**
-	 * Terminal teardown: stops the pipeline and disposes the worker. The
+	 * Terminal teardown: stops the pipeline and ends the worker at once. The
 	 * canvas element cannot render cursors again afterwards (its drawing
 	 * surface was transferred to the disposed worker - a once-per-element
 	 * operation), so prefer the `mount()` teardown for component lifecycles

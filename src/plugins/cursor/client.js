@@ -83,8 +83,10 @@ function resolveSmoothOptions(raw) {
  * `transferControlToOffscreen()` is once-per-element, so unmounting pauses
  * the worker (socket closed, loops stopped, state cleared) instead of
  * terminating it, and a remount - same or different topic - re-inits it on
- * the kept surface. A `FinalizationRegistry` reaps the worker when the
- * canvas element itself is garbage collected.
+ * the kept surface. A `FinalizationRegistry` ends the worker when the canvas
+ * element itself is garbage collected. A running worker keeps its handlers
+ * alive, so while nothing is mounted it must have none: any of them would
+ * reach the canvas, and the canvas could never be collected.
  */
 
 /** Per-canvas worker host. @type {WeakMap<any, any> | null} */
@@ -298,7 +300,6 @@ function cursorOnCanvas(topic, options) {
 			throw new Error('cursor: this canvas cannot start a render worker - its drawing surface was already transferred or claimed (' + (err && err.message) + ')');
 		}
 		const worker = new Worker(new URL('./cursor-worker.js', import.meta.url), { type: 'module' });
-		worker.onmessage = (ev) => { if (host.activeSink) host.activeSink(ev.data); };
 		if (workerReaper) workerReaper.register(canvas, worker, worker);
 		host.worker = worker;
 		host.off = off;
@@ -392,6 +393,7 @@ function cursorOnCanvas(topic, options) {
 		if (url === null) throw new Error(workerUrlRequired);
 		const worker = ensureWorker();
 		host.activeSink = workerSink;
+		worker.onmessage = (ev) => host.activeSink?.(ev.data);
 		const init = {
 			type: 'init',
 			mountId: host.mountId,
@@ -458,6 +460,7 @@ function cursorOnCanvas(topic, options) {
 			try { host.worker.postMessage({ type: 'pause' }); } catch { /* worker already failed */ }
 		}
 		initSent = false;
+		if (host.worker) host.worker.onmessage = null;
 		host.activeTopic = null;
 		host.activeSink = null;
 		wireMismatch.set(null);
