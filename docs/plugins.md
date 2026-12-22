@@ -266,7 +266,7 @@ Replay options follow the [option rules](#option-rules).
 
 After every reconnect, `onReplay()` asks for what followed the last message it delivered and leaves live messages out until that replay ends. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
 
-A store that is released and read again, for example in an `{#if}`, also continues after the last message it delivered, and its `.scan()` keeps what it has.
+A `.scan()` store that is released and read again, for example in an `{#if}`, keeps what it has and continues after the last message it delivered. Every `.scan()` call makes a list of its own, which starts at `since`, and so do other readers of the store when nobody else reads it.
 
 The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`.
 

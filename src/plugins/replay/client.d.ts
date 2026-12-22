@@ -54,12 +54,12 @@ export interface DeniedEvent {
  * Works exactly like `on(topic)` from `svelte-adapter-uws/client` but also
  * requests a replay of messages the client missed between SSR and WebSocket
  * connect, and again after every reconnect for what it missed since the last
- * message it delivered. A store that is released and read again continues from
- * there too. Until the server signals the replay is done, live messages are
- * dropped, since the replay carries them; an external-source gap notice
- * (`sourceGap: true`) is held instead, the latest one, and delivered right
- * after the replayed messages. Then the store switches to live mode with no
- * gaps.
+ * message it delivered. A `.scan()` that is released and read again continues
+ * from there too, every other new reader starts at `since`. Until the server
+ * signals the replay is done, live messages are dropped, since the replay
+ * carries them; an external-source gap notice (`sourceGap: true`) is held
+ * instead, the latest one, and delivered right after the replayed messages.
+ * Then the store switches to live mode with no gaps.
  *
  * **Buffer overflow:** If the ring buffer was overwritten while the client was
  * not connected, or the topic's sequence restarted since `since` was read (with

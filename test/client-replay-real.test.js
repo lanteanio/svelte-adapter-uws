@@ -56,7 +56,8 @@ describe('replay truncation through the actual client socket', () => {
 		await waitFor(() => requests.length === 2);
 		const nextId = requests[1].reqId;
 		expect(nextId).not.toBe(oldId);
-		expect(requests[1].since).toBe(2);
+		// The first replay never ended, so nothing says whether its gap is covered.
+		expect(requests[1].since).toBe(1);
 		send('msg', { reqId: oldId, event: 'put', data: 'stale' });
 		send('end', { reqId: oldId });
 		peer.send(JSON.stringify({ topic: 'chat', event: 'put', data: 'too soon' }));

@@ -162,6 +162,52 @@ describe.runIf(hasUWS)('onReplay() after a lost connection', () => {
 		expect(requests.map(request => request.since)).toEqual([0, 3]);
 	});
 
+	it.each([false, true])('gives a new list on a store everything from since (another reader holds it: %s)', async held => {
+		next = 0;
+		await start();
+		publish(3);
+		const chat = onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') });
+		if (held) read(chat);
+		const first = read(collect(chat));
+		await expect.poll(() => first.value).toEqual(upTo(3));
+		first.stop();
+		publish();
+		const second = read(collect(chat));
+		await expect.poll(() => second.value).toEqual(upTo(4));
+		publish();
+		await expect.poll(() => second.value).toEqual(upTo(5));
+	});
+
+	it('gives a component that builds its own list everything on each mount', async () => {
+		next = 0;
+		await start();
+		publish(3);
+		const chat = onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') });
+		for (const mount of [1, 2]) {
+			const list = [];
+			const stop = chat.subscribe(event => { if (event) list.push(event.data); });
+			await expect.poll(() => list).toEqual(upTo(next));
+			stop();
+			if (mount === 1) publish();
+		}
+	});
+
+	it('reports a gap when the connection is lost in the middle of the trimmed replay', async () => {
+		next = 0;
+		await start({ size: 3, message(ws, { msg, platform }, count) {
+			if (count !== 2 || msg?.type !== 'replay') return false;
+			platform.send(ws, '__replay:chat', 'msg', { reqId: msg.reqId, seq: 7, event: 'said', data: 7 });
+			ws.end(1012);
+			return true;
+		} });
+		publish();
+		const reader = read(collect(onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') })));
+		await back(reader, [1]);
+		outage(() => publish(8));
+		await expect.poll(() => reader.value).toEqual([1, 7, 8, 9, 'truncated']);
+		expect(requests.map(request => request.since)).toEqual([0, 1, 1]);
+	});
+
 	it('reports a subscription the server refuses after the outage', async () => {
 		next = 0;
 		let allowed = true;

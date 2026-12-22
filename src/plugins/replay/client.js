@@ -46,8 +46,9 @@ let _reqIdCounter = 0;
  *
  * Works exactly like `on(topic)` but also requests a replay of messages
  * the client missed between SSR and WebSocket connect, and again after every
- * reconnect for what it missed since the last message it delivered. A store
- * that is released and read again continues from there too. Until the server
+ * reconnect for what it missed since the last message it delivered. A
+ * `.scan()` that is released and read again continues from there too; every
+ * other new reader starts at `since`. Until the server
  * signals the replay is done, live messages are dropped, since the replay
  * carries them; an external-source gap notice (`sourceGap: true`) is held
  * instead, the latest one, and delivered right after the replayed messages.
@@ -105,17 +106,43 @@ export function onReplay(topic, options) {
 		throw new Error('onReplay: options.epoch must be a number (the generation from your load function)');
 	}
 
+	// Every accumulator has the position that belongs to its list. Readers of the
+	// store itself share one, which starts over with the first of them.
+	return {
+		subscribe: replaySession(topic, options),
+		scan: (initial, reducer) => makeScan({ subscribe: replaySession(topic, options, true) })(initial, reducer)
+	};
+}
+
+/**
+ * @param {string} topic
+ * @param {{ since: number, epoch?: number }} options
+ * @param {boolean} [keepsPosition] whether a released session continues where it was
+ * @returns {(fn: (value: any) => void) => () => void} its subscribe function
+ */
+function replaySession(topic, options, keepsPosition) {
 	// The last delivered sequence and the generation it was read in. The
 	// generation goes with every request, so a server whose sequence restarted in
 	// between answers with a rehydrate marker instead of a foreign history.
-	let { since, epoch } = options;
+	let since, epoch;
+	// Where the next request starts. It follows `since` when a replay ends: only
+	// the end says whether the buffer covered the gap, so a replay that was cut
+	// off is asked for as a whole, and what it delivered is passed over.
+	let from;
 	// False until a live message says where the store is in its generation: before
 	// the first one when no epoch was given, and after a rehydrate, which names a
 	// new generation but no position. Until then a request keeps the old pair, so
 	// another outage is answered with a rehydrate again.
-	let anchored = epoch !== undefined;
+	let anchored;
 	/** @type {number | undefined} */
 	let nextEpoch;
+	function toStart() {
+		from = since = options.since;
+		epoch = options.epoch;
+		anchored = epoch !== undefined;
+		nextEpoch = undefined;
+	}
+	toStart();
 	// Whether this server puts the reqId on its answers.
 	let echoed = false;
 
@@ -171,8 +198,8 @@ export function onReplay(topic, options) {
 				truncated = false;
 				replayPending = true;
 				const frame = epoch === undefined
-					? { type: 'replay', topic, since, reqId }
-					: { type: 'replay', topic, since, reqId, epoch };
+					? { type: 'replay', topic, since: from, reqId }
+					: { type: 'replay', topic, since: from, reqId, epoch };
 				if (!connection.send(frame)) replayPending = false;
 			});
 		}
@@ -199,6 +226,7 @@ export function onReplay(topic, options) {
 					epoch = event.epoch;
 					since = event.seq;
 				} else if (event.epoch === epoch) since = Math.max(since, event.seq);
+				from = since;
 			}
 			output.set(event);
 		});
@@ -259,6 +287,7 @@ export function onReplay(topic, options) {
 				}
 				if (generation !== ownGeneration) return;
 				replayDone = true;
+				from = since;
 				if (heldNotice !== null) {
 					const notice = heldNotice;
 					heldNotice = null;
@@ -333,16 +362,13 @@ export function onReplay(topic, options) {
 		if (storeUnsub) { storeUnsub(); storeUnsub = null; }
 		if (replayUnsub) { replayUnsub(); replayUnsub = null; }
 		output.set(null);
+		if (!keepsPosition) toStart();
 	}
 
-	const wrapped = {
-		subscribe(fn) {
-			if (refCount++ === 0) startListening();
-			return subscribeWithCleanup(output, fn, () => {
-				if (--refCount === 0) stopListening();
-			});
-		}
+	return fn => {
+		if (refCount++ === 0) startListening();
+		return subscribeWithCleanup(output, fn, () => {
+			if (--refCount === 0) stopListening();
+		});
 	};
-
-	return { subscribe: wrapped.subscribe, scan: makeScan(wrapped) };
 }
