@@ -743,7 +743,10 @@ must fit every enabled bucket. A byte limit smaller than a single frame will
 always refuse that frame. Rate refusals are immediate. Only concurrency limits
 can put a frame in the queue.
 
-A refused frame receives `{ type: 'message-overloaded', reason, scope, retryAfterMs? }`.
+A connection whose frame is refused receives `{ type: 'message-overloaded', reason, scope, retryAfterMs? }`,
+at most once a second for each reason and scope, and not again before
+`retryAfterMs` has passed. Every refused frame counts in
+`ws_message_admission_rejected_total`.
 The `scope` is `'connection'` or `'global'`. A `'rate_limit'` refusal includes
 `retryAfterMs` as a retry hint. The other reasons are `'concurrency_limit'`
 when queueing is disabled and `'queue_full'` when no waiting slot remains.

@@ -218,4 +218,23 @@ describe('established-message admission', () => {
 		expect(messageOverloadedFrame({ reason: 'queue_full', scope: 'global' }))
 			.toBe('{"type":"message-overloaded","reason":"queue_full","scope":"global"}');
 	});
+
+	it('tells a client once per reason and scope until the retry time and a second are over', () => {
+		let now = 1000;
+		const gate = createMessageAdmission({ perConnectionRate: 1 }, () => now);
+		const [first, second] = [{}, {}];
+		const short = { reason: 'rate_limit', scope: 'connection', retryAfterMs: 20 };
+		const long = { reason: 'rate_limit', scope: 'global', retryAfterMs: 5000 };
+		const full = { reason: 'queue_full', scope: 'global' };
+		expect([short, short, long, full, full].map((rejection) => gate.notice(first, rejection)))
+			.toEqual([messageOverloadedFrame(short), null, messageOverloadedFrame(long), messageOverloadedFrame(full), null]);
+		expect(gate.notice(second, short)).toBe(messageOverloadedFrame(short));
+		now += 999;
+		expect(gate.notice(first, short)).toBeNull();
+		now += 1;
+		expect([short, long, full].map((rejection) => gate.notice(first, rejection)))
+			.toEqual([messageOverloadedFrame(short), null, messageOverloadedFrame(full)]);
+		now += 4000;
+		expect(gate.notice(first, long)).toBe(messageOverloadedFrame(long));
+	});
 });

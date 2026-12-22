@@ -182,6 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A connection that keeps sending messages over a `messageAdmission` limit gets
+  at most one `message-overloaded` notice a second for each reason and scope,
+  no longer one for every refused message. The rejection metric still counts
+  each of them.
 - The README shows how to replace `@sveltejs/adapter-node`, first for HTTP and then with
   WebSockets on the same port.
 - The upgrade guides say that pages opened on 0.6 have to be loaded again after a
