@@ -62,7 +62,7 @@ export function noticeUngrantedSubscribe(armed, shared) {
 		event: 'runtime.subscription.ungranted',
 		severity: 'warn',
 		dataClass: 'operational',
-		message: 'A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set authorizeWireSubscribe to false in the adapter websocket options and in uws().',
+		message: 'A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.',
 		attributes: {}
 	});
 }
