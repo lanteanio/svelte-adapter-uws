@@ -927,7 +927,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 	});
 
 	it('builds no change events for containers inside containers', async () => {
-		const DEPTH = 1000;
+		const DEPTH = 500;
 		const auth = createCrdtAuthority();
 		const docs = counters.docRefs = [];
 		await auth.acquire('t');
@@ -957,7 +957,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			// Arrays (type 0) inside each other, then one deleted unit in every one of them.
 			expect(auth.admitUpdate('t', frame(1, (i) => i - 1, [7, 0])).applied).toBe(true);
 			expect(auth.admitUpdate('t', frame(2, (i) => i, [1, 1])).applied).toBe(true);
-			// Yjs would note half a million.
+			// Yjs would note 125,000.
 			expect(noted).toBe(0);
 		} finally {
 			auth.destroy();

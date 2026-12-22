@@ -1659,6 +1659,103 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		});
 	});
 
+	describe('containers nested too deep to be deleted again', () => {
+		/** Put maps into each other, the outermost one into the last of `within` or into the root. @param {Y.Doc} doc @param {number} levels @param {Y.Map<any>} [within] */
+		const nest = (doc, levels, within = doc.getMap('m')) => doc.transact(() => {
+			for (; levels > 0; levels--) within = within.set('k', new Y.Map());
+			return within;
+		});
+		const refused = { ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 512 };
+
+		it('takes 512 levels from a client, which everybody can delete again, and refuses the next one', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			const editor = new Y.Doc();
+			try {
+				let innermost = nest(editor, 300);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor))).toMatchObject({ applied: true });
+				const early = Y.encodeStateVector(editor);
+				innermost = nest(editor, 212, innermost);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor, early))).toMatchObject({ applied: true });
+				const before = Y.encodeStateVector(editor);
+				innermost.set('typed', 'x');
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor, before))).toMatchObject({ applied: true });
+
+				const other = new Y.Doc();
+				Y.applyUpdate(other, Y.encodeStateAsUpdate(editor));
+				const deeper = captureUpdate(other, () => nest(other, 3, innermostOf(other)));
+				expect(auth.admitUpdate('doc', deeper)).toMatchObject({ ...refused, actual: 515 });
+				expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(editor));
+
+				const viewer = new Y.Doc();
+				Y.applyUpdate(viewer, auth.diff('doc'));
+				const deletion = captureUpdate(viewer, () => viewer.getMap('m').delete('k'));
+				expect(auth.admitUpdate('doc', deletion)).toMatchObject({ applied: true });
+				Y.applyUpdate(editor, deletion);
+				expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(editor));
+				expect(editor.getMap('m').size).toBe(0);
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('counts the levels of one update, also when its containers name no parent of their own', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			try {
+				const deep = new Y.Doc();
+				nest(deep, 513);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(deep))).toMatchObject({ ...refused, actual: 513 });
+				// The second map in each array takes its parent from the item before it.
+				const lists = new Y.Doc();
+				lists.transact(() => {
+					let list = lists.getArray('l');
+					for (let i = 0; i < 513; i++) {
+						const next = new Y.Array();
+						list.insert(0, [1]);
+						list.insert(1, [next]);
+						list = next;
+					}
+				});
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(lists))).toMatchObject({ ...refused, actual: 513 });
+				expect(auth.diff('doc')).toEqual(new Uint8Array([0, 0]));
+				// Side by side they are not nested.
+				const flat = new Y.Doc();
+				flat.transact(() => { for (let i = 0; i < 1000; i++) flat.getArray('l').push([new Y.Map()]); });
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(flat))).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('opens a stored document with more, takes them from another instance, and adds none to them', async () => {
+			const stored = new Y.Doc();
+			nest(stored, 600);
+			const auth = createCrdtAuthority({ persist: { load: (topic) => topic === 'stored' ? Y.encodeStateAsUpdate(stored) : null, store: () => {} } });
+			try {
+				await auth.acquire('stored');
+				await auth.acquire('relayed');
+				expect(auth.diff('stored')).toEqual(Y.encodeStateAsUpdate(stored));
+				expect(auth.admitUpdate('relayed', Y.encodeStateAsUpdate(stored), { source: 'cluster' })).toMatchObject({ applied: true });
+				const value = captureUpdate(stored, () => innermostOf(stored).set('typed', 'x'));
+				const container = captureUpdate(stored, () => innermostOf(stored).set('k', new Y.Map()));
+				for (const topic of ['stored', 'relayed']) {
+					expect(auth.admitUpdate(topic, value)).toMatchObject({ applied: true });
+					expect(auth.admitUpdate(topic, container)).toMatchObject({ ...refused, actual: 601 });
+				}
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		/** @param {Y.Doc} doc */
+		function innermostOf(doc) {
+			let map = doc.getMap('m');
+			while (map.get('k') instanceof Y.Map) map = map.get('k');
+			return map;
+		}
+	});
+
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');

@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `UPDATE_TOO_COMPLEX`; stored documents with more still open. Set
   `maxSubdocuments` on `createCrdtAuthority` if your app keeps one subdocument
   per record.
+- CRDT containers nested thousands of levels deep could be added but not
+  deleted again. A client's update with more than 512 levels is refused with
+  `UPDATE_TOO_COMPLEX`.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only

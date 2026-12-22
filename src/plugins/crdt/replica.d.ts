@@ -357,7 +357,8 @@ export interface CrdtAuthority {
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
-	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies` or with structs that wait for
+	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies`, with
+	 * containers nested more than 512 levels deep or with structs that wait for
 	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact

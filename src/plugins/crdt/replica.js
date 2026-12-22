@@ -141,6 +141,7 @@ const MAX_LARGE_REPEAT_BYTES = 1024 * 1024;
 // are preserved verbatim instead of stripped into colliding root names.
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 const ALLOWED_CONTENT_DOC_OPTS = new Set(['gc', 'autoLoad', 'shouldLoad', 'meta']);
+/** How deep JSON, and the containers a client adds, may be nested. */
 const MAX_ANY_DEPTH = 512;
 
 /**
@@ -691,7 +692,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number }} AdmissionLimits
  */
 
 /**
@@ -2562,6 +2563,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const deletedParents = new Map();
 	/** @type {Map<any, Set<string>>} */
 	const seenKeyedByParent = new Map();
+	/** How deep containers are nested, by type or by the key of one that comes with the frame. @type {Map<any, number>} */
+	const depths = new Map();
+	const maxDepth = limits?.maxDepth ?? Infinity;
+	let tooNested = 0;
 	/** @param {number} client */
 	function vGetState(client) {
 		const v = virtualState.get(client);
@@ -2951,6 +2956,18 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		};
 	}
 
+	/** How deep an item in this container is nested. @param {string | Y.AbstractType} parentKey */
+	function depthIn(parentKey) {
+		const known = depths.get(parentKey);
+		if (known !== undefined) return known;
+		const path = [];
+		let type = resolveLiveType(parentKey, doc);
+		for (; type?._item && !depths.has(type); type = type._item.parent) path.push(type);
+		let depth = depths.get(type) ?? 0;
+		while (path.length > 0) depths.set(path.pop(), ++depth);
+		return depth;
+	}
+
 	/**
 	 * Dry-run `Item.integrate` for one item whose references are all there.
 	 * @param {NormalizedStruct} st
@@ -3031,6 +3048,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			else crowded ??= 'parked';
 		}
 		placed.push(entry);
+		if (maxDepth < Infinity && st.content instanceof Y.ContentType) {
+			const depth = depthIn(parentInfo.parentKey) + 1;
+			depths.set('i:' + client + ':' + clock, depth);
+			if (!parked && depth > maxDepth) tooNested = Math.max(tooNested, depth);
+		}
 		if (parentInfo.parentSub !== null) {
 			const before = offset === 0 ? left?.docItem : null;
 			if (before?.deleted && (st.origin.clock < left.end - 1 ||
@@ -3207,6 +3229,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	const pass1 = simulateIntegrate(incomingByClient, accepted);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
+	// Yjs deletes a container with a call for each level in it, and runs out of
+	// stack after some thousand, on the server and in every browser.
+	if (tooNested > 0) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxDepth, actual: tooNested };
 	if (contradicted !== null) return { ...INVALID_UPDATE_ANALYSIS, contradicted };
 	// None of it fits here: the sender's replica has another history under the
 	// same ids. Dropped without a word, its edits would keep getting lost.
@@ -3733,7 +3758,7 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
 	/** @type {AdmissionLimits} */
-	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS });
+	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxDepth: MAX_ANY_DEPTH });
 	/** @type {AdmissionLimits} */
 	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity });
 	let destroyed = false;
