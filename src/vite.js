@@ -2555,6 +2555,11 @@ export default function uws(options = {}) {
 			isWarmupRequest(_request) {
 				return false;
 			},
+			// Dev has no readiness route: true while the handler is loaded and its
+			// init has finished.
+			get ready() {
+				return handlersSettled && !handlerFailed;
+			},
 			// Mirror production's per-subscriber walk over the ws -> Set<topic>
 			// map that also backs subscribers(). Passes (ws, userData) so dev
 			// exercises the same culling / backpressure call shape as prod.

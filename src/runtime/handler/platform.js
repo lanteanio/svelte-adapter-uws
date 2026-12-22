@@ -2589,6 +2589,11 @@ export const platform = {
 		return isWarmupRequest(request);
 	},
 
+	/** What the readiness route answers: true from the end of warmup until shutdown begins. */
+	get ready() {
+		return !counters.draining;
+	},
+
 	/**
 	 * Invoke `fn(ws, userData)` once for every connection currently
 	 * subscribed to `topic`, on THIS instance. Where `subscribers(topic)`

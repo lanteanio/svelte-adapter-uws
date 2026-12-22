@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `platform.ready` is `true` while the worker takes traffic, as `/readyz`
+  answers it. A readiness route of your own can wait for the boot warmup with
+  it, which runs after `init` has returned.
 - Seeded tests compare WebSocket delivery across client capabilities and
   check Smooth, cell and cursor frames against their decoded values.
 - Set `wakeJitterMs` on browser connections to spread wake reconnects over

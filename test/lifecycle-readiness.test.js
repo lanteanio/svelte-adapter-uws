@@ -171,6 +171,8 @@ describeUWS('lifecycle states of the built runtime', () => {
 	let lifecycle;
 	/** @type {any} */
 	let counters;
+	/** @type {any} */
+	let platform;
 	let port;
 	/** @type {Array<[string, string | undefined]>} */
 	let envBefore = [];
@@ -190,6 +192,7 @@ describeUWS('lifecycle states of the built runtime', () => {
 		handler = await import(pathToFileURL(join(fixtureDir, 'build', 'handler.js')).href);
 		lifecycle = await import(pathToFileURL(join(fixtureDir, 'build', 'handler', 'lifecycle.js')).href);
 		({ counters } = await import(pathToFileURL(join(fixtureDir, 'build', 'handler', 'state.js')).href));
+		({ platform } = await import(pathToFileURL(join(fixtureDir, 'build', 'handler', 'platform.js')).href));
 	}, 400000);
 
 	afterAll(async () => {
@@ -214,6 +217,7 @@ describeUWS('lifecycle states of the built runtime', () => {
 		// about whether this instance is taking traffic - least of all during
 		// startup, which is the window where the two used to disagree.
 		expect(counters.draining).toBe(true);
+		expect(platform.ready).toBe(false);
 
 		const starting = handler.start('127.0.0.1', port);
 		expect(lifecycle.lifecycleState()).toBe('starting');
@@ -223,6 +227,7 @@ describeUWS('lifecycle states of the built runtime', () => {
 		expect(lifecycle.lifecycleState()).toBe('ready');
 		expect(lifecycle.isDraining()).toBe(false);
 		expect(counters.draining).toBe(false);
+		expect(platform.ready).toBe(true);
 		const ready = await httpGet(port, '/readyz');
 		expect(ready.status).toBe(200);
 		expect(ready.body).toBe('ready');
@@ -235,6 +240,7 @@ describeUWS('lifecycle states of the built runtime', () => {
 		expect(lifecycle.beginDrain()).toBe(true);
 		expect(lifecycle.lifecycleState()).toBe('draining');
 		expect(counters.draining).toBe(true);
+		expect(platform.ready).toBe(false);
 		const draining = await httpGet(port, '/readyz');
 		expect(draining.status).toBe(503);
 		expect(draining.body).toBe('draining');

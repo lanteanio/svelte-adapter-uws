@@ -255,6 +255,21 @@ platform.sendTo((userData) => userData.role === "admin", "alerts", "warning", {
 
 > **Performance:** `sendTo` iterates every open connection and runs your filter function against each one. It's fine for low-frequency operations like sending a DM or notifying admins, but don't use it in a hot loop. If you're broadcasting to a known group of users, subscribe them to a shared topic and use `platform.publish()` instead - topic-based pub/sub is handled natively by uWS in C++ and doesn't touch the JS event loop.
 
+## `platform.ready`
+
+Whether this worker is ready for traffic: `false` during `init` and the boot warmup, `true` while serving and `false` again once shutdown has begun. The built-in `/readyz` answers from the same state. Read it when you serve that route yourself with `readinessCheckPath: false`, because `init` returns before the warmup has run:
+
+```js
+// src/routes/readyz/+server.js
+export async function GET({ platform }) {
+  const ok = platform.ready && (await databaseAnswers());
+  return new Response(null, { status: ok ? 200 : 503 });
+}
+```
+
+In `vite dev` it is `true` while the WebSocket handler is loaded, or when there
+is none.
+
 ## `platform.connections`
 
 Number of active WebSocket connections:

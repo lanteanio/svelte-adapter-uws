@@ -4353,6 +4353,21 @@ export interface Platform {
 	isWarmupRequest(request: Request): boolean;
 
 	/**
+	 * Whether this worker is ready for traffic, as `readinessCheckPath` answers
+	 * it: `false` during `init` and the boot warmup, `true` while serving and
+	 * `false` again once shutdown has begun.
+	 *
+	 * @example
+	 * ```js
+	 * // src/routes/readyz/+server.js, with readinessCheckPath: false
+	 * export function GET({ platform }) {
+	 *   return new Response(null, { status: platform.ready ? 200 : 503 });
+	 * }
+	 * ```
+	 */
+	readonly ready: boolean;
+
+	/**
 	 * Invoke `fn(ws, userData)` once for every connection currently
 	 * subscribed to `topic`, on this instance. Where `subscribers(topic)`
 	 * returns a count, this yields the sockets themselves so a plugin can

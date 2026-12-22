@@ -2169,6 +2169,7 @@ export async function createTestServer(input = {}) {
 			return testHlc();
 		},
 		isWarmupRequest() { return false; },
+		get ready() { return lifecycleT === 'ready'; },
 		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		get traceContext() { return activeTraceContext(); },
 		trace,

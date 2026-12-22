@@ -41,7 +41,7 @@ An unrecognized option key (top-level or under `websocket`) is warned about and 
 The two probes answer different questions, and wiring them the other way round is the classic rolling-deploy outage:
 
 - `healthCheckPath` is **liveness**: `200` for as long as the process runs, in every state including the whole drain. Wire a liveness probe here and nothing else.
-- `readinessCheckPath` controls **routing**. It returns `503 starting` until `init` and boot warmup finish, `200 ready` while serving and `503 draining` once shutdown begins. Point the load balancer and the readiness probe here. A single process or reuseport worker can already be [accepting connections](./environment.md#graceful-shutdown) during startup.
+- `readinessCheckPath` controls **routing**. It returns `503 starting` until `init` and boot warmup finish, `200 ready` while serving and `503 draining` once shutdown begins. Point the load balancer and the readiness probe here. A route of your own can read [`platform.ready`](./platform.md#platformready) instead. A single process or reuseport worker can already be [accepting connections](./environment.md#graceful-shutdown) during startup.
 
   **Boot warmup** renders `/` through the real SSR engine by default so the first routed request avoids a cold render. Every serving worker warms before reporting ready. Compute workers skip warmup. Set `warmup: { paths: ['/', '/dashboard'] }` to warm more routes or `warmup: false` to disable it. A warmup render runs your `hooks.server.js`. Call `platform.isWarmupRequest(event.request)` in the handle hook to skip per-visit side effects. If a render throws, the adapter logs the error and continues startup.
 
