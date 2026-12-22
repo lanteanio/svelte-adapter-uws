@@ -28,7 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
-import { createReplayAuthority, envelopeData, explicitSeqValue, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
+import { createReplayAuthority, envelopeData, explicitSeqValue, replayServers, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -1250,29 +1250,29 @@ export function createReplay(options = {}) {
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
 		const reservation = reserveDelivery(state, platform, event, data);
-		const worker = state.authority === null || state.authority === standaloneAuthority
-			? globalAuthority() ?? observedAuthority ?? startup?.authority ?? null : null;
-		const previous = worker?.forward;
+		const unbound = () => state.authority === null || state.authority === standaloneAuthority;
+		const previous = replayServers.forward;
 		try {
 			// A plain object and a forwarding wrapper have the same shape.
-			// Bind only when our own frame reaches this worker, before its
-			// first frame is stamped. Nested sends restore the outer handoff.
-			if (worker !== null) {
+			// Bind only when our own frame reaches a server, before its
+			// first frame is stamped, and to the first server it reaches.
+			// Nested sends restore the outer handoff.
+			if (unbound()) {
 				const first = { event, data, seq, epoch: state.epoch };
-				worker.forward = (name, kind, payload, number, proposed, source) => {
+				replayServers.forward = (name, kind, payload, number, proposed, source) => {
 					if (name !== topic || state.retired || reservation.superseded) return;
 					// The wrapper can publish to this ring again before it
 					// forwards the first row. Both stamps share one epoch.
 					const nested = inFlight?.ring === state ? inFlight : null;
 					const row = nested ?? first;
 					if (number !== row.seq || proposed !== row.epoch || kind !== row.event || !Object.is(payload, row.data)) return;
-					if (state.authority === worker) return state.epoch;
+					if (!unbound()) return state.epoch;
 					const { epoch, authority } = resolveVacant(topic, source, seq, state);
-					if (state.retired || reservation.superseded || authority !== worker) return;
-					observedAuthority = state.authority = reservation.authority = worker;
+					if (state.retired || reservation.superseded || authority === null) return;
+					observedAuthority = state.authority = reservation.authority = authority;
 					state.epoch = reservation.epoch = epoch;
 					if (nested !== null) {
-						nested.authority = worker;
+						nested.authority = authority;
 						nested.epoch = epoch;
 					}
 					platform = source;
@@ -1300,7 +1300,7 @@ export function createReplay(options = {}) {
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
-			if (worker !== null) worker.forward = previous;
+			replayServers.forward = previous;
 			releaseDelivery(reservation);
 			if (outermost) firstPending = noPending;
 			else if (marked) nestedPending?.delete(topic);

@@ -478,6 +478,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With several servers in one process, `replay.publish()` through a bound or
+  forwarding `publish` takes the epoch of the server that receives the row. It took
+  the epoch of the newest one, so clients of the others missed the replay.
 - When the `resume` hook throws, for example because its store is away, the
   client gets `truncated` for each topic it asked for and can load it again. It
   used to be subscribed as if it had missed nothing.

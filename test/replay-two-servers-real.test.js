@@ -1,0 +1,117 @@
+// Replay through a publish-only wrapper while two servers with their own copy
+// of the package run in one process. createTestServer and vite dev use the copy
+// under src, the built server the one in its build.
+
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
+import { bootViteDev } from './helpers/vite-dev.js';
+import { variantOut } from './fixture/variants.js';
+import { createTestServer } from '../src/testing.js';
+import { createReplay } from '../src/plugins/replay/server.js';
+import { WS_REPLAY_AUTHORITY, replayServers } from '../src/runtime/utils/epoch.js';
+
+const wrappers = {
+	'the platform itself': (platform) => platform,
+	'a bound publish': (platform) => ({ publish: platform.publish.bind(platform) }),
+	'a forwarding publish with its own options': (platform) => ({ publish: (topic, event, data, options) => platform.publish(topic, event, data, { ...options, compress: false }) })
+};
+
+describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
+	const servers = {};
+	const clients = [];
+	let topics = 0;
+
+	const startTestServer = async () => {
+		const server = await createTestServer();
+		servers['test server'] = { url: server.wsUrl, platform: server.platform, close: () => server.close() };
+	};
+	beforeAll(async () => {
+		await startTestServer();
+		let vitePlatform;
+		const vite = await bootViteDev({ handler: { open(_ws, ctx) { vitePlatform = ctx.platform; } }, pluginOptions: { allowedOrigins: '*' } });
+		servers['vite dev'] = { url: 'ws://127.0.0.1:' + vite.port + '/ws', get platform() { return vitePlatform; }, close: vite.close };
+		const runtime = await startRealRuntime();
+		const { platform } = await import(pathToFileURL(path.resolve('test/fixture', variantOut('default'), 'handler/platform.js')).href);
+		servers['built server'] = { url: runtime.wsUrl, platform, close: () => runtime.stop() };
+	}, 400000);
+	afterAll(async () => {
+		for (const client of clients) client.close();
+		for (const server of Object.values(servers)) await server.close();
+	});
+
+	/** Subscribe a client to a fresh topic and return its answer. */
+	async function subscriber(name) {
+		const topic = 'two-servers-' + ++topics;
+		const client = await connectRealClient(servers[name].url);
+		clients.push(client);
+		client.send({ type: 'subscribe', topic, ref: 1 });
+		const { epoch } = (await client.waitFor((f) => f?.type === 'subscribed', 5000)).parsed;
+		return { topic, client, epoch, platform: servers[name].platform };
+	}
+
+	/** Publish two rows and check that the client, the buffer and the server name one epoch. */
+	async function expectOneEpoch(name, wrap) {
+		const { topic, client, epoch, platform } = await subscriber(name);
+		const replay = createReplay();
+		const target = wrap(platform);
+		for (const data of ['first', 'second']) expect(replay.publish(target, topic, 'row', data).outcome).toBe('committed');
+		const last = await client.waitFor((f) => f?.data === 'second', 5000);
+		// Dev frames carry a number of their own and no epoch.
+		if (name !== 'vite dev') {
+			const rows = client.frames.map((raw) => JSON.parse(raw)).filter((f) => f.event === 'row');
+			expect(rows.map((f) => [f.data, f.seq, f.epoch])).toEqual([['first', 1, epoch], ['second', 2, epoch]]);
+		}
+		expect(last).not.toBeNull();
+		expect(platform.topicEpoch(topic)).toBe(epoch);
+		expect(replay.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 2, epoch });
+		expect(platform[WS_REPLAY_AUTHORITY].forward).toBeUndefined();
+	}
+
+	describe.each(['the test server first', 'the built server first'])('%s', (order) => {
+		beforeAll(async () => {
+			if (order === 'the test server first') return;
+			await servers['vite dev'].close();
+			await servers['test server'].close();
+			delete servers['vite dev'];
+			await startTestServer();
+		});
+		const names = order === 'the test server first' ? ['test server', 'built server', 'vite dev'] : ['test server', 'built server'];
+		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('gives a client of the %s the epoch of its server through %s', (name, wrapper) => expectOneEpoch(name, wrappers[wrapper]));
+	});
+
+	it('stays with the first server when a wrapper publishes to both', async () => {
+		const first = await subscriber('built server');
+		const replay = createReplay();
+		const both = { publish: (...args) => { first.platform.publish(...args); return servers['test server'].platform.publish(...args); } };
+		replay.publish(both, first.topic, 'row', 'one');
+		expect(replay.read(first.topic, 0, first.epoch)).toMatchObject({ complete: true, epoch: first.epoch });
+	});
+
+	it('binds a nested publish to the other server without moving the outer one', async () => {
+		const outer = await subscriber('built server');
+		const inner = await subscriber('test server');
+		const replay = createReplay();
+		replay.publish({ publish(...args) {
+			replay.publish(wrappers['a bound publish'](inner.platform), inner.topic, 'row', 'inner');
+			return outer.platform.publish(...args);
+		} }, outer.topic, 'row', 'outer');
+		for (const { topic, epoch } of [outer, inner]) expect(replay.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 1, epoch });
+	});
+
+	it('reads the epoch of the server that is left when the newer one closed, and holds none after the last', async () => {
+		const { topic, epoch, platform } = await subscriber('built server');
+		await servers['test server'].close();
+		delete servers['test server'];
+		expect(globalThis[WS_REPLAY_AUTHORITY]).toBe(platform[WS_REPLAY_AUTHORITY]);
+		const replay = createReplay();
+		expect(replay.currentEpoch(topic)).toBe(epoch);
+		replay.publish(wrappers['a bound publish'](platform), topic, 'row', 'first');
+		expect(replay.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 1, epoch });
+		await servers['built server'].close();
+		delete servers['built server'];
+		expect(replayServers.live).toEqual([]);
+		expect(globalThis[WS_REPLAY_AUTHORITY]).toBeUndefined();
+	});
+});

@@ -306,7 +306,9 @@ the topic, replacing its history starts a new generation.
 
 When exposing only `publish`, forward the topic, event, data, sequence and
 epoch to the built-in platform in the same call. A wrapper can copy the
-options to add settings such as `{ ...options, compress: false }`. A
+options to add settings such as `{ ...options, compress: false }`. When
+several servers run in one process, the topic takes the epoch of the first
+server that receives the publish. A
 standalone publisher in the same process keeps a cursor read before its
 first publish. Clearing its history leaves the worker's epoch unchanged.
 Keep cursors with their publisher. A standalone publisher and a live

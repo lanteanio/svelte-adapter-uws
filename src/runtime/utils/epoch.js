@@ -191,6 +191,15 @@ function spillTopicEpochs() {
  */
 export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platform.replay-authority');
 
+/**
+ * One record for every copy of this package in the process. `forward` belongs
+ * to the first publish that is on its way through a publish-only wrapper: only
+ * the server that receives the frame knows that it is the one. `live` lists the
+ * authorities of the running servers, the newest last.
+ * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[] }}
+ */
+export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [] })();
+
 // Records without a live ring, kept when a custom platform still answers the epoch.
 const MAX_ENDED_DELIVERIES = 4096;
 
@@ -268,7 +277,7 @@ export function createReplayAuthority(source, borrowed = false) {
 		deliveries,
 		// Match a forwarded first send by the frame fields the platform
 		// already read. A wrapper can copy the options to add its own.
-		forward: /** @type {((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined} */ (undefined),
+		get forward() { return replayServers.forward; },
 
 		/**
 		 * Whether a ring already delivered this number, or a later one.
@@ -414,20 +423,31 @@ export function advertiseReplayAuthority(owner = replayAuthority, topics = () =>
 		}
 	}
 	_advertisedOwners.set(owner, topics);
-	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
+	announceNewest(replayAuthority);
 }
 
 /** Release a replay authority advertisement when a server closes. */
 export function releaseAdvertisedReplayAuthority(owner) {
 	_advertisedOwners.delete(owner);
-	if (_advertisedOwners.size === 0 && /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] === replayAuthority) {
-		delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
-	}
+	if (_advertisedOwners.size === 0) announceNewest();
+}
+
+/**
+ * Take this copy's authority off the list, or move it to the end, and let the
+ * newest one answer. A server that closes hands over to one that still runs.
+ * @param {typeof replayAuthority} [added]
+ */
+function announceNewest(added) {
+	replayServers.live = replayServers.live.filter((authority) => authority !== replayAuthority);
+	if (added !== undefined) replayServers.live.push(added);
+	if (replayServers.live.length > 0) /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayServers.live.at(-1);
+	else delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
 
 /** Clear the globally advertised authority (used by isolated simulated clusters). */
 export function clearAdvertisedReplayAuthority() {
 	_advertisedOwners.clear();
+	replayServers.live = [];
 	delete /** @type {any} */ (globalThis)[startupEpochs];
 	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
