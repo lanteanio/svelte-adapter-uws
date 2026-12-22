@@ -878,8 +878,9 @@ export interface WebSocketOptions {
 	 * an overloaded client can still unsubscribe, replenish a lease, or recover.
 	 *
 	 * Rate overflow is shed immediately. Concurrency overflow waits only while
-	 * `maxQueue` has room; otherwise it is shed. Every shed receives a typed
-	 * `{ type: 'message-overloaded', reason, scope, retryAfterMs? }` response.
+	 * `maxQueue` has room; otherwise it is shed. The client is told with a typed
+	 * `{ type: 'message-overloaded', reason, scope, retryAfterMs? }` frame, at most
+	 * once a second for each reason and scope.
 	 * All limits are per worker and opt-in; zero or omitted means disabled.
 	 */
 	messageAdmission?: MessageAdmissionOptions;

@@ -54,7 +54,7 @@ import {
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { assertStampableSeq, captureDeferredBodies, deferredBodies, snapshotPublicationEntries, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
-import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
@@ -902,8 +902,10 @@ export default function uws(options = {}) {
 		}
 		return true;
 	};
-	const rejectApplicationMessageV = (wrapped, rejection) =>
-		sendControlWrappedV(wrapped, messageOverloadedFrame(rejection));
+	const rejectApplicationMessageV = (wrapped, rejection) => {
+		const notice = messageAdmission.notice(wrapped, rejection);
+		if (notice !== null) sendControlWrappedV(wrapped, notice);
+	};
 	const runIngressApplicationWorkV = (wrapped, context) =>
 		dispatchIngressFrame(wrapped, wrapped.getUserData(), context.data, context.platform, sendControlWrappedV);
 	const runGameApplicationWorkV = (wrapped, context) => {

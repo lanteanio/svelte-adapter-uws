@@ -182,6 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A connection that keeps sending messages over a `messageAdmission` limit gets
+  at most one `message-overloaded` notice a second for each reason and scope,
+  no longer one for every refused message. The rejection metric still counts
+  each of them.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on

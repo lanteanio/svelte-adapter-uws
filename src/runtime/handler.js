@@ -74,7 +74,7 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
-import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
 import { recordBackpressureDrop } from './utils/backpressure.js';
@@ -931,7 +931,8 @@ if (WS_ENABLED) {
 	configureEgress(wsOptions.egress, wsModule.egressTenantOf);
 	const rejectApplicationMessage = (ws, rejection) => {
 		mMessageAdmissionRejected?.inc({ reason: rejection.reason, scope: rejection.scope });
-		sendControl(ws, messageOverloadedFrame(rejection));
+		const notice = messageAdmission.notice(ws, rejection);
+		if (notice !== null) sendControl(ws, notice);
 	};
 	const runIngressApplicationWork = (ws, context) =>
 		dispatchIngressFrame(ws, context.ud, context.data, context.platform, sendControl);

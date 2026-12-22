@@ -803,7 +803,9 @@ simulation) rather than one server-side author.
 
 When server-side established-message admission refuses an application message,
 the server sends `message-overloaded` and keeps the connection open. The refused
-message was **not** handled and is not retained for a later retry. `reason` is
+message was **not** handled and is not retained for a later retry. A connection
+gets at most one such frame per `reason` and `scope` each second, and none for
+that pair before `retryAfterMs` has passed; a refusal in between is silent. `reason` is
 one of `rate_limit`, `concurrency_limit`, or `queue_full`; `scope` identifies
 whether the connection-local or worker-global limit bound the decision.
 `retryAfterMs` is present only for `rate_limit` and is a lower bound for another
