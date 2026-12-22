@@ -455,6 +455,10 @@ export function createDeliveryAuthorization(surface = {}) {
 		if (binary || typeof payload !== 'string') {
 			return payload != null && payload.byteLength >= MIN_COMPRESS_BINARY_BYTES;
 		}
+		// A UTF-16 unit is one to three bytes, so few strings need counting.
+		const length = payload.length;
+		if (length >= MIN_COMPRESS_TEXT_BYTES) return true;
+		if (length * 3 < MIN_COMPRESS_TEXT_BYTES) return false;
 		return Buffer.byteLength(payload) >= MIN_COMPRESS_TEXT_BYTES;
 	}
 

@@ -37,6 +37,7 @@ import {
 	isSubscriptionSettled,
 	membershipUnconfirmed,
 	observeSubscriptionRemovals,
+	sendBurst,
 	waitForPendingSubscribe
 } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -1531,13 +1532,6 @@ export function createReplay(options = {}) {
 			}
 			const missed = readSince(state, sinceSeq);
 			const replayTopic = TOPIC_PREFIX + topic;
-			for (let i = 0; i < missed.length; i++) {
-				const msg = missed[i];
-				platform.send(ws, replayTopic, 'msg', reqId != null
-					? { reqId, seq: msg.seq, event: msg.event, data: msg.data }
-					: { seq: msg.seq, event: msg.event, data: msg.data }
-				);
-			}
 			// Detect whether the buffer covers sinceSeq completely.
 			// If the oldest retained message has seq > sinceSeq + 1, the buffer
 			// was overwritten before the client connected and some messages are lost.
@@ -1550,11 +1544,22 @@ export function createReplay(options = {}) {
 			const truncated = state[CALLER_FLOOR] !== undefined
 				? sinceSeq < state[CALLER_FLOOR] || sinceSeq > state.seq
 				: oldestSeq !== null && oldestSeq > sinceSeq + 1;
-			if (reqId != null) {
-				platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
-			} else {
-				platform.send(ws, replayTopic, 'end', truncated ? { truncated: true } : null);
-			}
+			const send = () => {
+				for (let i = 0; i < missed.length; i++) {
+					const msg = missed[i];
+					platform.send(ws, replayTopic, 'msg', reqId != null
+						? { reqId, seq: msg.seq, event: msg.event, data: msg.data }
+						: { seq: msg.seq, event: msg.event, data: msg.data }
+					);
+				}
+				if (reqId != null) {
+					platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
+				} else {
+					platform.send(ws, replayTopic, 'end', truncated ? { truncated: true } : null);
+				}
+			};
+			if (missed.length === 0) send();
+			else sendBurst(platform, ws, send);
 		},
 
 		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
