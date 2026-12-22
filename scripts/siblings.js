@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Install the sibling packages' local heads into a repository, as packed tarballs.
 //
-//   node siblings.mjs [--for <repo>] [--ref <ref>] [--only <name,name>] [--cut-only]
-//   node siblings.mjs --status [--for <repo>]
+//   node scripts/siblings.js [--for <repo>] [--ref <ref>] [--only <name,name>] [--cut-only]
+//   node scripts/siblings.js --status [--for <repo>]
 //   --root <dir> (or SIBLINGS_ROOT) names the directory that holds the sibling checkouts,
 //   for a worktree that does not sit beside them.
 //
@@ -18,19 +18,23 @@
 
 import { spawnSync } from 'node:child_process';
 import {
-	cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+	cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync,
 	rmSync, statSync, statfsSync, writeFileSync
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const FAMILY = [
+export const FAMILY = [
 	'svelte-adapter-uws',
+	'svelte-adapter-ws',
+	'svelte-adapter-bunserve',
 	'svelte-adapter-uws-extensions',
 	'svelte-realtime'
 ];
-// Cuts kept per package; older ones are removed after a new one is packed.
+// Cuts kept per package; older ones that no checkout has installed are removed
+// after a new one is packed.
 const KEEP = 3;
 // A cut needs a scratch export and a tarball; refuse to start below this.
 const MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024;
@@ -79,11 +83,15 @@ function parseArguments(argv) {
 
 /**
  * Run a program without a shell and return its stdout, or throw with its output.
- * @param {string} program @param {string[]} args @param {{ cwd?: string }} [options]
+ * @param {string} program @param {string[]} args @param {{ cwd?: string, windowsVerbatimArguments?: boolean }} [options]
  */
 function run(program, args, options = {}) {
 	const result = spawnSync(program, args, {
-		cwd: options.cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true
+		cwd: options.cwd,
+		encoding: 'utf8',
+		maxBuffer: 256 * 1024 * 1024,
+		windowsHide: true,
+		...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {})
 	});
 	if (result.error) throw new Refusal(program + ' could not start: ' + result.error.message);
 	if (result.status !== 0) {
@@ -93,11 +101,30 @@ function run(program, args, options = {}) {
 	return result.stdout;
 }
 
+/** Quote one argument for Windows cmd.exe /d /s /c. @param {string} text */
+export function quoteCmdArg(text) {
+	const value = String(text);
+	if (/[\r\n]/.test(value)) throw new Refusal('Windows command argument cannot contain a line break');
+	if (value !== '' && !/[\s"^&|<>()%]/.test(value)) return value;
+	const escaped = value
+		.replace(/(\\*)"/g, '$1$1""')
+		.replace(/(\\*)(?=%|$)/g, '$1$1')
+		.replace(/%/g, '"^%"');
+	return '"' + escaped + '"';
+}
+
+/** Build the outer-quoted /c command line for running npm.cmd on Windows. @param {string[]} args */
+export function windowsNpmCommand(args) {
+	return '"' + ['npm.cmd', ...args].map(quoteCmdArg).join(' ') + '"';
+}
+
 /** npm is a .cmd on Windows and needs the command interpreter there. */
 function npm(args, cwd) {
 	if (!WINDOWS) return run('npm', args, { cwd });
-	const quote = (text) => (/[\s"^&|<>()]/.test(text) ? '"' + String(text).replace(/"/g, '""') + '"' : text);
-	return run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', ['npm.cmd', ...args].map(quote).join(' ')], { cwd });
+	return run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', windowsNpmCommand(args)], {
+		cwd,
+		windowsVerbatimArguments: true
+	});
 }
 
 /** @param {string} repo @param {string[]} args */
@@ -110,7 +137,7 @@ const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
  * The family packages a repository depends on, in dependency order.
  * @param {string} target
  */
-function siblingsOf(target) {
+export function siblingsOf(target) {
 	const manifestPath = join(target, 'package.json');
 	if (!existsSync(manifestPath)) throw new Refusal(target + ' has no package.json');
 	const manifest = readJson(manifestPath);
@@ -166,14 +193,97 @@ function cut(name, checkout, ref, store) {
 	return { name, version, commit, file, packed: true };
 }
 
-/** Keep the newest cuts of a package. @param {string} name @param {string} store @param {string} keep */
-function prune(name, store, keep) {
+/**
+ * The cuts that a checkout beside the store still has installed: the records of
+ * every worktree of every repository under `root`, and of its test fixtures.
+ * @param {string} root
+ */
+function installedCuts(root) {
+	const installed = new Set();
+	for (const repository of readdirSync(root)) {
+		if (!existsSync(join(root, repository, '.git'))) continue;
+		const trees = [join(root, repository)];
+		try {
+			for (const line of git(trees[0], ['worktree', 'list', '--porcelain']).split('\n')) {
+				if (line.startsWith('worktree ')) trees.push(line.slice(9).trim());
+			}
+		} catch { /* a damaged repository still has its own folder */ }
+		for (const tree of trees) {
+			const fixtures = join(tree, 'test', 'fixtures');
+			const targets = [tree, join(tree, 'test', 'fixture')];
+			if (existsSync(fixtures)) targets.push(...readdirSync(fixtures).map((entry) => join(fixtures, entry)));
+			for (const target of targets) {
+				const record = join(target, 'node_modules', '.siblings.json');
+				if (existsSync(record)) for (const { tarball } of Object.values(readJson(record))) installed.add(basename(tarball));
+			}
+		}
+	}
+	return installed;
+}
+
+/**
+ * Remove old cuts of a package, except the newest and those still installed.
+ * @param {string} name @param {string} store @param {string} keep
+ */
+export function prune(name, store, keep) {
 	const pattern = new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-\\d[^/]*-[0-9a-f]{12}\\.tgz$');
-	const cuts = readdirSync(store)
+	const old = readdirSync(store)
 		.filter((entry) => pattern.test(entry))
-		.map((entry) => ({ path: join(store, entry), time: statSync(join(store, entry)).mtimeMs }))
-		.sort((a, b) => b.time - a.time);
-	for (const old of cuts.slice(KEEP)) if (old.path !== keep) rmSync(old.path, { force: true });
+		.map((entry) => ({ entry, time: statSync(join(store, entry)).mtimeMs }))
+		.sort((a, b) => b.time - a.time)
+		.slice(KEEP)
+		.filter(({ entry }) => entry !== basename(keep));
+	if (old.length === 0) return;
+	let installed;
+	try { installed = installedCuts(dirname(store)); }
+	catch (error) {
+		console.log('kept every old cut of ' + name + ', the installed ones are unknown: ' + error.message);
+		return;
+	}
+	for (const { entry } of old) {
+		if (installed.has(entry)) continue;
+		rmSync(join(store, entry), { force: true });
+		console.log('removed old cut ' + entry);
+	}
+}
+
+/**
+ * Merge newly installed cuts over still-matching entries from node_modules/.siblings.json.
+ * @param {string} target
+ * @param {{ name: string, version: string, commit: string, file: string }[]} cuts
+ */
+export function mergeSiblingsRecord(target, cuts) {
+	const recordPath = join(target, 'node_modules', '.siblings.json');
+	/** @type {Record<string, { version: string, commit: string, tarball: string }>} */
+	const record = Object.create(null);
+	if (existsSync(recordPath)) {
+		try {
+			const previous = readJson(recordPath);
+			if (previous && typeof previous === 'object' && !Array.isArray(previous)) {
+				for (const [name, entry] of Object.entries(previous)) {
+					if (!FAMILY.includes(name)) continue;
+					if (!entry || typeof entry !== 'object' || typeof entry.version !== 'string' || typeof entry.commit !== 'string' || typeof entry.tarball !== 'string') continue;
+					const installedPath = join(target, 'node_modules', name, 'package.json');
+					if (!existsSync(installedPath)) continue;
+					try {
+						if (readJson(installedPath).version === entry.version) record[name] = entry;
+					} catch {
+						// Drop entries whose installed manifest cannot be read.
+					}
+				}
+			}
+		} catch {
+			// Ignore a malformed record and rebuild from the current cuts.
+		}
+	}
+	for (const entry of cuts) {
+		record[entry.name] = {
+			version: entry.version,
+			commit: entry.commit,
+			tarball: entry.file
+		};
+	}
+	return record;
 }
 
 /**
@@ -190,7 +300,9 @@ function install(target, cuts) {
 		.map((path) => ({ path, bytes: readFileSync(path) }));
 	try {
 		// With the lockfile in play npm keeps every other package where it is locked.
-		npm(['install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error',
+		// npm 11 can omit an explicit tarball when it is only an optional peer.
+		// Treat local cuts as development installs without saving the change.
+		npm(['install', '--save-dev', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error',
 			...cuts.map((entry) => entry.file)], target);
 	} finally {
 		for (const { path, bytes } of guarded) {
@@ -205,9 +317,7 @@ function install(target, cuts) {
 			throw new Refusal(entry.name + ' is installed as ' + installed.version + ', the cut is ' + entry.version);
 		}
 	}
-	const record = Object.fromEntries(cuts.map((entry) => [entry.name, {
-		version: entry.version, commit: entry.commit, tarball: entry.file
-	}]));
+	const record = mergeSiblingsRecord(target, cuts);
 	writeFileSync(join(target, 'node_modules', '.siblings.json'), JSON.stringify(record, null, '\t') + '\n');
 }
 
@@ -259,10 +369,22 @@ function main() {
 	if (!options.cutOnly) console.log('installed into ' + options.target + '; npm ci goes back to the registry versions');
 }
 
-try {
-	main();
-} catch (error) {
-	if (!(error instanceof Refusal)) throw error;
-	console.error('siblings: ' + error.message);
-	process.exitCode = 1;
+function isMain() {
+	if (typeof import.meta.main === 'boolean') return import.meta.main;
+	const arg = process.argv[1];
+	if (!arg) return false;
+	let entry;
+	try { entry = realpathSync.native(createRequire(import.meta.url).resolve(resolve(arg))); } catch { return false; }
+	const file = realpathSync.native(new URL(import.meta.url));
+	return WINDOWS ? entry.toLowerCase() === file.toLowerCase() : entry === file;
+}
+
+if (isMain()) {
+	try {
+		main();
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		console.error('siblings: ' + error.message);
+		process.exitCode = 1;
+	}
 }
