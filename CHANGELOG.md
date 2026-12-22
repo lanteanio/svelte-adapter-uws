@@ -176,6 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The migration guide says that the deprecated `failure.reason` works until the next
+  major version, like every deprecated name.
 - The protocol text allows the `gap` marker for every event a server lost on its own way
   to a topic's subscribers, not only for frames relayed between workers. The frame is
   the same.
