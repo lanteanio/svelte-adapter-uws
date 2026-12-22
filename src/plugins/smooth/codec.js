@@ -918,26 +918,10 @@ function sameFieldSlice(buf, start, len, b) {
 	return true;
 }
 
-/** @type {string[] | undefined} */
-let spareKeys;
-
-/** @param {string[]} keys */
-function releaseKeys(keys) {
-	keys.length = 0;
-	spareKeys = keys;
-}
-
 /** @param {any} state */
-function stateKeys(state, ack = false) {
+function stateKeys(state) {
 	if (state === null || typeof state !== 'object' || Array.isArray(state) || stateNeedsJSON(state)) return null;
-	if (ack) return Object.keys(state);
-	// Reserve the scratch before enumeration. Even ownKeys can send a frame.
-	const keys = spareKeys ?? [];
-	spareKeys = undefined;
-	for (const key in state) {
-		if (Object.hasOwn(state, key)) keys.push(key);
-	}
-	return keys;
+	return Object.keys(state);
 }
 
 /**
@@ -963,7 +947,6 @@ function clearFields(slot) {
 	const buf = slot.buffer;
 	if (buf) {
 		if (buf.keys && buf.keys.length <= 256 && buffers.length < 128) {
-			releaseKeys(buf.keys);
 			buf.keys = null;
 			for (let i = 0; i < buf.size; i++) {
 				buf.values[i] = undefined;
@@ -1494,7 +1477,6 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 				const keys = stateKeys(s);
 				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
-					releaseKeys(keys);
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
@@ -1622,7 +1604,6 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						const keys = stateKeys(s);
 						const xy = keys && readXY(s, slot, keys);
 						if (xy && !('fallback' in xy)) {
-							releaseKeys(keys);
 							slot.sub = OP_XY;
 							continue;
 						}
@@ -1757,7 +1738,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						}
 					}
 				}
-				const keys = stateKeys(s, true);
+				const keys = stateKeys(s);
 				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
 					const w = scratch ?? new ByteWriter(20);

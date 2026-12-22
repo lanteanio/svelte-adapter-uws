@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Smooth encodes updates and groups faster again: the fields of a state are
+  listed by the engine instead of being collected one by one.
 - `platform.requestTopic` arms one timer for a call, no longer one more for each
   subscriber.
 - A connection that keeps sending messages over a `messageAdmission` limit gets
