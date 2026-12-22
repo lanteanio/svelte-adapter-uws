@@ -482,9 +482,19 @@ export function cursorStore(topic, options) {
 }
 
 /**
+ * What `move()` keeps per topic: its latest data and the turn it moved in.
+ * @typedef {{ data: any, turn: number }} MovedTopic
+ */
+
+/** Counts every `move()`. */
+let moveTurn = 0;
+/** `moveTurn` at the last flush: a topic with a later turn is in `movePending`. */
+let flushedTurn = 0;
+
+/**
  * Internal coalesce buffer for `move()`. One entry per topic; latest-
  * wins inside a single animation frame. Flushed on the next rAF tick.
- * @type {Map<string, any>}
+ * @type {Map<string, MovedTopic>}
  */
 const movePending = /* @__PURE__ */ new Map();
 let moveScheduled = false;
@@ -493,9 +503,9 @@ let moveScheduled = false;
  * Topics `move()` has pinned a self-identity capture for. Bounded at
  * `MAX_MOVED_TOPICS` and released when a cursor store or canvas mount for the
  * topic unmounts, preventing unbounded listener growth across SPA navigation.
- * @type {Set<string>}
+ * @type {Map<string, MovedTopic>}
  */
-const movedTopics = /* @__PURE__ */ new Set();
+const movedTopics = /* @__PURE__ */ new Map();
 const MAX_MOVED_TOPICS = 64;
 
 /**
@@ -604,17 +614,17 @@ export function cancelFrame(handle) {
  */
 export function move(topic, data) {
 	if (typeof window === 'undefined') return;
-	if (!movedTopics.has(topic)) {
+	let moved = movedTopics.get(topic);
+	if (!moved) {
 		if (movedTopics.size >= MAX_MOVED_TOPICS) {
-			const oldest = movedTopics.values().next().value;
-			if (oldest !== undefined) releaseMovedTopic(oldest);
+			// Only a new topic at the cap looks for the one unused the longest.
+			let oldest = movedTopics.entries().next().value;
+			for (const entry of movedTopics) if (entry[1].turn < oldest[1].turn) oldest = entry;
+			releaseMovedTopic(oldest[0]);
 		}
-		movedTopics.add(topic);
+		moved = { data, turn: 0 };
+		movedTopics.set(topic, moved);
 		acquireSelf(topic);
-	} else {
-		// Refresh LRU recency for active topics.
-		movedTopics.delete(topic);
-		movedTopics.add(topic);
 	}
 	let queuedConn = null;
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
@@ -624,13 +634,15 @@ export function move(topic, data) {
 			ensureMoveBinding(queuedConn, topic);
 		}
 	}
-	movePending.set(topic, data);
+	if (moved.turn <= flushedTurn) movePending.set(topic, moved);
+	moved.data = data;
+	moved.turn = ++moveTurn;
 	if (moveScheduled) return;
 	moveScheduled = true;
 	scheduleFrame(() => {
 		moveScheduled = false;
 		const conn = clientConnection.get();
-		for (const [t, d] of movePending) {
+		for (const [t, { data: d }] of movePending) {
 			const binding = moveBindings.get(conn)?.get(t);
 			if (binding?.live()) {
 				const payload = encodeCursorMove(d);
@@ -641,6 +653,7 @@ export function move(topic, data) {
 			conn.send({ type: 'cursor', topic: t, data: d });
 		}
 		movePending.clear();
+		flushedTurn = moveTurn;
 	});
 }
 

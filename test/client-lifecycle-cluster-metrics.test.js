@@ -440,7 +440,13 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			unsub2();
 
 			for (let i = 0; i < 80; i++) storeMod.move('roam-' + i, { x: i, y: i });
-			expect(storeMod.selfChannels.size).toBeLessThanOrEqual(64);
+			const held = () => [...storeMod.selfChannels.keys()].sort();
+			const roams = (from) => Array.from({ length: 80 - from }, (_, i) => 'roam-' + (from + i));
+			expect(held()).toEqual(roams(16));
+			// A topic that moved again outlives the ones pinned after it.
+			storeMod.move('roam-16', { x: 0, y: 0 });
+			storeMod.move('roam-new', { x: 0, y: 0 });
+			expect(held()).toEqual(['roam-16', 'roam-new', ...roams(18)].sort());
 
 			conn.close();
 		});
