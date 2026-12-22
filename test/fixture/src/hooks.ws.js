@@ -129,10 +129,16 @@ export function authenticate({ cookies, headers, url, request }) {
 }
 
 export function upgrade({ headers, cookies, url }) {
+	if (globalThis.__stopHooks) return globalThis.__stopHooks.upgrade({ url });
 	const token = cookies?.token;
 	if (token === 'reject') return false;
 	if (token === 'error') throw new Error('auth error');
 	return token ? { token } : {};
+}
+
+/** A suite that stops the server in its own process decides what this waits for. */
+export function shutdown() {
+	return globalThis.__stopHooks?.shutdown();
 }
 
 export function subscribe(ws, topic, { platform }) {

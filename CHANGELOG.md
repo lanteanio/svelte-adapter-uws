@@ -517,6 +517,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
+  waiting for the `upgrade` hook then, now gets `503` with a varying
+  `Retry-After`. The server used to open it and close it again with 1001.
+  `upgrade_rejected_total` counts these under the new reason `shutdown`.
 - A renewed TLS certificate is served within about a minute when its key arrives
   later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
   folder, and when the folder cannot be watched. The server used to keep the old

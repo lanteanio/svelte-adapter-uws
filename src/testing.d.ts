@@ -131,7 +131,7 @@ export interface TestServerOptions<UserData = unknown> {
 	 * `metrics` option (and also attachable at runtime via
 	 * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:
 	 * `upgrade_admitted_total` and `upgrade_rejected_total` with reasons
-	 * `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
+	 * `shutdown`, `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
 	 * `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` and `deferred_overflow`, plus the
 	 * live `upgrade_inflight`, `upgrade_max_concurrent`,
 	 * `upgrade_per_tick_budget`, `upgrade_admission_saturated`,

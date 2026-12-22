@@ -504,6 +504,17 @@ export function beginDrain() {
 	return true;
 }
 
+let upgradesRefused = false;
+
+/**
+ * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
+ * started. Draining alone does not refuse them: until the balancer has noticed,
+ * a client has nowhere else to go.
+ */
+export function refusesUpgrades() {
+	return upgradesRefused;
+}
+
 /**
  * Resolve when `signal` aborts, never otherwise. The shutdown budget is one
  * AbortSignal shared by every phase, and a phase bounds itself by racing this
@@ -557,6 +568,7 @@ export async function start(host, port, opts) {
 	// A fresh boot of the same App must not inherit Connection: close
 	// from its previous shutdown. An in-progress drain still wins.
 	if (lifecycle_state === 'closed') setLifecycleState('starting');
+	upgradesRefused = false;
 	const doListen = !opts || opts.listen !== false;
 	const serves = opts?.serves ?? doListen;
 	/** @type {number | undefined} */
@@ -687,6 +699,7 @@ export async function shutdown(ctx) {
 	// before its load-balancer delay, so this only fires for callers that close
 	// the server directly.
 	beginDrain();
+	upgradesRefused = true;
 	const signal = ctx?.signal ?? null;
 	const hookContext = {
 		platform,

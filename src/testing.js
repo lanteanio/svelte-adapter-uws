@@ -14,7 +14,7 @@ import { now, monotonicNow, processMonotonicNow, wallEpoch, setTimer, clearTimer
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, createRequest, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -397,6 +397,8 @@ export async function createTestServer(input = {}) {
 	// the route without tearing the server down.
 	/** @type {'starting' | 'ready' | 'draining' | 'closed'} */
 	let lifecycleT = 'starting';
+	// Set when the shutdown hook starts, as in production; draining alone accepts upgrades.
+	let upgradesRefusedT = false;
 	// Mirror production: block client-initiated subscribes to `__`-prefixed
 	// system topics by default. A registered plugin namespace may reach its hook,
 	// but landing still requires tracked membership. Tests that intentionally
@@ -4075,23 +4077,28 @@ export async function createTestServer(input = {}) {
 					? WAITING_ROOM.jitteredRetryAfter(spread)
 					: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 			};
-			const serveUpgradeRefusal = () => {
+			const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
 				const retryAfter = refusalRetryAfter();
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end('Server is at upgrade capacity, please retry');
+					res.end(text);
 				});
 			};
-			const refuseDrainingUpgrade = (onRefuse) => {
-				if (lifecycleT !== 'draining' && lifecycleT !== 'closed') return false;
-				const reason = recordAdmissionRefusal(activePostureT, 'over_capacity');
-				mUpgradeRejectedT?.inc({ reason });
-				onRefuse();
-				try { serveUpgradeRefusal(); } catch { /* socket already closed or aborted during drain */ }
+			const refuseShutdownUpgrade = (onRefuse) => {
+				if (!upgradesRefusedT) return false;
+				mUpgradeRejectedT?.inc({ reason: 'shutdown' });
+				onRefuse?.();
+				try { serveUpgradeRefusal(SHUTDOWN_REFUSAL); } catch { /* socket already closed or aborted during drain */ }
 				return true;
 			};
+
+			// The app's shutdown hook is taking apart what a new connection would use.
+			if (upgradesRefusedT) {
+				if (!refuseWebSocketFraming(res, req, true)) refuseShutdownUpgrade();
+				return;
+			}
 
 			// Siege refuses every NEW upgrade at static-serve cost even while the
 			// gate has free slots - no slot is acquired, so an existing connection
@@ -4231,7 +4238,7 @@ export async function createTestServer(input = {}) {
 				}
 				const pacingOutcome = admission.admit(() => {
 					if (fastPathAborted) return;
-					if (refuseDrainingUpgrade(releaseInFlight)) return;
+					if (refuseShutdownUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
 							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, startedAt, requireGrants: false, permit: false });
@@ -4313,7 +4320,7 @@ export async function createTestServer(input = {}) {
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }
-						if (refuseDrainingUpgrade(releaseInFlight)) return;
+						if (refuseShutdownUpgrade(releaseInFlight)) return;
 						try {
 							responseStarted = true;
 							res.cork(() => {
@@ -5806,6 +5813,7 @@ export async function createTestServer(input = {}) {
 				// mirroring production's `beginDrain()` - the readiness route now
 				// reports 503 `draining` while we drain.
 				lifecycleT = 'draining';
+				upgradesRefusedT = true;
 				// Failed opens never joined wsConnections. Cancel their deferred close
 				// and terminate them explicitly when no earlier attempt is inside its
 				// retry deadline. Their weak marker suppresses every application hook,

@@ -1204,7 +1204,7 @@ export interface WebSocketOptions {
 	 *   exactly one key that is the base64 of 16 octets, or with a repeated
 	 *   version line or a query outside visible ASCII or carrying a `#`; 426
 	 *   with `Sec-WebSocket-Version: 13` for any version but 13). Then
-	 *   `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, and
+	 *   `shutdown` (from the start of the `shutdown` hook), `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, and
 	 *   then header collection, which answers either `ambiguous_framing` (for
 	 *   a framing header sent empty or sent twice) or `duplicate_header` (for
 	 *   a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization`,

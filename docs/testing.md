@@ -95,7 +95,7 @@ full SvelteKit app. Use the same `protection` and `metrics` options.
 
 | Signals | Harness coverage |
 | --- | --- |
-| `upgrade_admitted_total` and `upgrade_rejected_total{reason}` | `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `deferred_overflow`, `auth_rejected`, `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` |
+| `upgrade_admitted_total` and `upgrade_rejected_total{reason}` | `shutdown`, `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `deferred_overflow`, `auth_rejected`, `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` |
 | Pacing and limits | The three `upgrade_deferred_*` signals, live `upgrade_inflight`, `upgrade_max_concurrent`, `upgrade_per_tick_budget`, saturation and recovery |
 | Capacity | `ws_connection_headroom` when `maxConnections` is enabled |
 

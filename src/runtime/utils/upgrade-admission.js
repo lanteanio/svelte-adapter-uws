@@ -738,6 +738,9 @@ export function sendWaitingRoomPage(res, page, status = '200 OK') {
  */
 export const REFUSAL_RETRY_AFTER_SECONDS = 2;
 
+/** Body of the 503 for an upgrade that meets a running shutdown hook. */
+export const SHUTDOWN_REFUSAL = 'Server is shutting down, please retry';
+
 /**
  * One jittered `Retry-After` in whole seconds: the base plus a uniform draw
  * over a band of at least two values.
