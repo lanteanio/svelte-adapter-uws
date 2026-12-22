@@ -78,6 +78,17 @@ describe('cursor frame completion', () => {
 		expect(dict.slots.size).toBe(0);
 	});
 
+	it('decodes a single streamed position without copying the streams', () => {
+		const encoder = new CursorStreamEncodeDict(() => 1);
+		const dict = new CursorDecodeDict();
+		const decode = bytes => decodeCursor(bytes, dict, 4);
+		const point = x => ({ key: 'id', data: { x, y: 1 } });
+		decode(encodeCursor('update', point(1), encoder));
+		const live = dict.slots.get('id');
+		for (const x of [2, 4.5, 4.5]) expect(checkFrame(dict, decode, encodeCursor('update', point(x), encoder)).data).toEqual(point(x));
+		expect(dict.slots.get('id')).toBe(live);
+	});
+
 	it('preserves signed zero and permits only zero padding in streamed positions', () => {
 		const encoder = new CursorStreamEncodeDict(() => 1);
 		const dict = new CursorDecodeDict();

@@ -665,10 +665,10 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			if (key === null) return null;
 			let data;
 			if (streamed) {
-				const s = frame.stream(key);
-				const br = new BitReader(r._buf, r.pos);
-				data = { x: readStreamValue(br, s.x), y: readStreamValue(br, s.y) };
-				if (!br.done) return null;
+				// Rewinds the live streams on failure instead of staging a copy.
+				const row = { key, data: null };
+				if (!readPositions(new BitReader(r._buf, r.pos), frame, [row])) return null;
+				data = row.data;
 			} else {
 				data = readXYPair(r);
 				if (!data || !r.done) return null;

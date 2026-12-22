@@ -158,6 +158,35 @@ it('reuses stream lookups only while numeric groups repeat the same entities', (
 	group(keys, true);
 });
 
+it('reads a group once when an entity enters, leaves, returns or sends a plain position', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const lookups = vi.spyOn(dec.byId, 'get');
+	const known = (n) => ['a', 'b'].map(key => ({ key, data: { x: n, hp: 100 - n } }));
+	const state = () => structuredClone([dec.byId, dec.slots, dec.lastNum, dec.baseline]);
+	const read = (updates) => {
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		const before = state();
+		for (const bad of [bytes.slice(0, -1), Uint8Array.of(...bytes, 1)]) {
+			expect(decodeSmooth(bad, dec)).toBeNull();
+			expect(state()).toEqual(before);
+		}
+		lookups.mockClear();
+		expect(decodeSmooth(bytes, dec)?.data).toEqual({ updates });
+		return lookups.mock.calls.length;
+	};
+	for (const n of [1, 3, 6]) read(known(n));
+	const c = { x: 5, hp: 7 };
+	const counts = [];
+	for (const [n, row] of [{ data: c }, { remove: true }, { data: c }, { data: { hp: 7 } }, { data: { x: 1, y: 0.5 } }, { data: [3] }, { remove: true }].entries()) {
+		// One lookup for each row, and a second one to assign an id.
+		counts.push(read([known(10 + n)[0], { key: 'c', ...row }, known(20 + n)[1]]));
+	}
+	expect(counts).toEqual([4, 3, 3, 3, 3, 3, 3]);
+	expect(dec.baseline.has('c')).toBe(false);
+	expect(dec.slots.has('c')).toBe(false);
+});
+
 it('reuses live streams across mixed groups and retires fields only after the last bit', () => {
 	const enc = new SmoothEncodeDict(() => 1);
 	const dec = new SmoothDecodeDict();

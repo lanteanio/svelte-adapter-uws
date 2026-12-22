@@ -2143,43 +2143,79 @@ const numericOrders = /* @__PURE__ */ new WeakMap();
 // partial heads. A single update or reassignment breaks the sequence.
 const knownRows = /* @__PURE__ */ new WeakMap();
 
+// The row of an entity without streamed numbers in this group.
+const noStreams = { list: [], fields: [] };
+
 /**
- * For distinct known entities, stage only newly opened numeric streams.
- * Literals and removals retire streams once all trailing bits are valid.
- * Return undefined for a general frame, null for a malformed payload.
+ * Read a group of distinct entities in one pass. Known streams change in place
+ * and are restored on failure; everything else waits for the last bit. Return
+ * undefined for a group that needs the general decoder (a new field name, a
+ * reassigned id, a full dictionary, a repeated entity or a binary state), null
+ * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
  * @param {number} count
  */
 function readKnownBatch(r, dict, count) {
-	const prior = knownRows.get(dict);
+	const rows = knownRows.get(dict) ?? [];
 	knownRows.delete(dict);
-	const rows = prior?.length === count ? prior : new Array(count);
-	const updates = new Array(count);
+	if (rows.length !== count) rows.length = count;
+	// Not sized in advance: the app gets this list, and it should have no holes.
+	const updates = [];
 	const seen = {};
+	// Entities without streams, and the ids that this group assigns.
+	let opened;
+	let assigned;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
-		if (sub !== OP_STATE_DELTA && sub !== OP_STATE_DELTA_SAME) return;
 		const ref = r.varint();
-		if (ref < 2) return;
 		let order = rows[i];
-		if (!order || order.ref !== ref) {
-			const key = dict.byId.get(ref - 2);
-			if (key === undefined) return;
-			const streams = dict.slots.get(key);
-			if (!streams) return;
-			order = numericOrders.get(streams);
+		let key;
+		if (order?.ref === ref) key = order.key;
+		else {
+			order = undefined;
+			if (ref === 0) {
+				// A leading zero assigns an id. It is read again with its key.
+				r.pos--;
+				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
+				if (assigned.addedCount * 2 !== assigned.list.length) return;
+			} else {
+				key = dict.byId.get(ref - 2);
+				if (key === undefined) return;
+			}
+		}
+		if (sub === OP_XY || sub === OP_STATE) {
+			const data = sub === OP_XY ? readXYPair(r) : JSON.parse(r.str());
+			if (sub === OP_XY && data === null) return null;
+			updates[i] = { key, data };
+			rows[i] = noStreams;
+			continue;
+		}
+		if (!order) {
+			let streams = dict.slots.get(key);
+			if (streams) order = numericOrders.get(streams);
+			else {
+				// The streams of a new entity stay out of the dictionary until the end.
+				if (opened?.has(key) || dict.baseline.size + count > dict.maxEntries) return;
+				(opened ??= new Set()).add(key);
+			}
 			if (!order) {
-				order = { key, ref, streams, seen: null, fields: null, list: [], head: undefined };
-				numericOrders.set(streams, order);
-			} else order.ref = ref;
+				order = { key, ref: 0, streams: streams ?? new Map(), seen: null, fields: null, list: [], head: undefined };
+				if (streams) numericOrders.set(streams, order);
+			}
+			// A row that assigned its id never matches the next assignment.
+			order.ref = ref || -1;
 		}
 		if (order.seen === seen) return;
 		order.seen = seen;
-		const key = order.key;
+		if (sub === OP_REMOVE) {
+			updates[i] = { key, remove: true };
+			rows[i] = noStreams;
+			continue;
+		}
+		if (sub !== OP_STATE_DELTA && sub !== OP_STATE_DELTA_SAME) return;
 		let streams = order.streams;
 		const base = dict.baseline.get(key);
-		if (base === undefined) return;
 		let head;
 		if (sub === OP_STATE_DELTA) {
 			head = readDeltaHead(r, dict);
@@ -2195,9 +2231,11 @@ function readKnownBatch(r, dict, count) {
 				const field = fields[j];
 				let stream = streams.get(field);
 				if (!stream) {
-					if (!head || streams.size >= dict.fields.maxEntries) return null;
+					if (!head) return null;
+					// A full entity gets room when a later row reassigns its id.
+					if (streams.size >= dict.fields.maxEntries) return;
 					// Duplicate fields use the same provisional stream.
-					if (!(streams instanceof StagedMap)) streams = new StagedMap(streams);
+					if (!(streams instanceof StagedMap) && !opened?.has(key)) streams = new StagedMap(streams);
 					streams.set(field, stream = createStreamSlot());
 				}
 				list[j] = stream;
@@ -2209,12 +2247,18 @@ function readKnownBatch(r, dict, count) {
 		updates[i] = { key, data };
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
+	if (assigned) commitStagedKeys(dict, assigned);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
+		if (!streams) {
+			if (updates[i].remove) clearKeyState(dict, key);
+			continue;
+		}
 		if (head) {
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
+			else if (opened?.has(key) && streams.size) dict.slots.set(key, streams);
 			// Resolve a changed list again after the new streams take effect.
 			rows[i] = undefined;
 		}
