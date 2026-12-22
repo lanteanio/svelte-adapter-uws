@@ -764,10 +764,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still return the full file for immutable assets.
 - A download of a static file resumes with the `ETag` it was served with. The
   uncompressed file now has a strong `ETag` instead of a weak one.
-- A custom codec with a `schemaVersion` above 127 no longer drops the zero
-  sequence from frames to clients that expect one. The client still receives
-  the low seven bits, and the adapter now [reports](./docs/errors.md#adapter-err-wire-schema-version)
-  such a version once. Use 0 through 127.
+- A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
+  `RangeError`. Its frames reached the client decoder as another version, 128
+  as 0. [Pick a free number](./docs/plugins.md#binary-wire-mode-1) for both sides.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`
   results even inside nested state. The serializer sees the same property
   name in single updates, groups and JSON messages.

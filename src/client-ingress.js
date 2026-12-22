@@ -1,5 +1,5 @@
 import { SOCKET_OPEN } from './client-connection.js';
-import { WIRE_FLAG_NO_SEQ, WIRE_SCHEMA_VERSION_MASK, buildBinaryFrame } from './runtime/wire.js';
+import { buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
 const UNBOUND = 0;
@@ -108,9 +108,7 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false, flush
 				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				flushHeld();
-				// Only the negotiated layout may set the eighth bit.
-				const version = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
-				ws.send(buildBinaryFrame(noSeq() ? version | WIRE_FLAG_NO_SEQ : version, id, 0, payload));
+				ws.send(buildBinaryFrame(schemaVersion, id, 0, payload, undefined, noSeq()));
 				return true;
 			},
 			// The server acknowledges only the id. Wait for the earlier response

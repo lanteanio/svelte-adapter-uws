@@ -762,7 +762,7 @@ function assertFrameBuilderAuthority(source, builderName = 'buildBinaryFrame') {
 		if (isMemberCall(node, 'io', 'allocate')) { allocations++; return; }
 		if (isMemberCall(node, 'io', 'copy')) { copies++; return; }
 		if (isMemberCall(node, 'Math', 'floor')) return;
-		if (node.callee.type === 'Identifier' && (node.callee.name === 'lengthOfVarint' || node.callee.name === 'writeVarint')) return;
+		if (node.callee.type === 'Identifier' && ['lengthOfVarint', 'writeVarint', 'validateSchemaVersion'].includes(node.callee.name)) return;
 		throw new Error('binary frame builder contains an uncounted call');
 	});
 	if (allocations !== 1 || copies !== 1) {

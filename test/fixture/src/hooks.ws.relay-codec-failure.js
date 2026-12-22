@@ -4,12 +4,13 @@
 import { threadId } from 'node:worker_threads';
 const codecs = new Map();
 export function init({ platform }) {
-	for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid']) {
+	for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid', 'version']) {
 		const capability = 'relay.' + kind + '.' + failure + ':1';
 		const codec = {
 			capability, schemaVersion: 1,
 			encode(_event, data, state) {
-				if (data.fault && data.origin !== threadId && !state?.healthy) {
+				if (failure === 'version') (state ?? codec).schemaVersion = data.fault && data.origin !== threadId && !state?.healthy ? 128 : 1;
+				else if (data.fault && data.origin !== threadId && !state?.healthy) {
 					if (failure === 'throw') throw new Error('private payload must not be logged');
 					return { invalid: true };
 				}

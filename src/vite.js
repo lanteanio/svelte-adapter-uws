@@ -23,7 +23,7 @@ import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
-import { versionByte } from './runtime/utils/codec-version.js';
+import { validateSchemaVersion } from './runtime/wire.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
@@ -1268,6 +1268,7 @@ export default function uws(options = {}) {
 		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
 			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
 		}
+		validateSchemaVersion(wireOption?.schemaVersion);
 		const seq = resolveReceivedSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -1915,9 +1916,9 @@ export default function uws(options = {}) {
 			// because these lanes hand it to the delivery seam themselves - it is a
 			// wire-lane option, and `platform.publish` does not read it here any
 			// more than production's does. The codec's version is checked here as
-			// well, so one that production would shorten shows up in development.
+			// well, so one that production refuses shows up in development.
 			publishWire(topic, event, data, wire, options) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				const onCommit = readCommitHook(options, 'publishWire');
 				const wireOpts = options == null
 					? options
@@ -1926,7 +1927,7 @@ export default function uws(options = {}) {
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
 			sendWire(ws, topic, event, data, wire, options) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					const seq = resolveSendSeq(options?.seq);
 					const epochOpt = resolveSendEpoch(options?.epoch);
@@ -1942,7 +1943,7 @@ export default function uws(options = {}) {
 			// connection, so dev observes byte-identical envelopes. Per-entry
 			// sender exclusion flows through publishWire's options.
 			publishWireBatch(topic, event, entries, wire, options) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				// Same refusal as production and the harness, checked before the
 				// entries: dev routes every entry through the delivery seam with one
 				// shared options object, so a numeric seq would stamp them all
@@ -2074,7 +2075,7 @@ export default function uws(options = {}) {
 				return ok;
 			},
 			sendWireBatch(ws, topic, event, entries, wire) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					if (!Array.isArray(entries) || entries.length === 0) return 1;
 					const captured = entries.map((entry) => ({ data: entry.data }));
@@ -2102,7 +2103,9 @@ export default function uws(options = {}) {
 			// re-encode. Dev is single-process with no relay and delegates publishWire to
 			// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
 			// surface in parity (see the contract above) without dead machinery.
-			registerWireCodec(_wireOrPrefix, _maybeWire) {},
+			registerWireCodec(wireOrPrefix, maybeWire) {
+				validateSchemaVersion((typeof wireOrPrefix === 'string' ? maybeWire : wireOrPrefix)?.schemaVersion);
+			},
 			batch(messages, options) {
 				const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsWrappers);
 				if (deliveryAuthorization.deciding) {

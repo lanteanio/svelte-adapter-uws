@@ -17,7 +17,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
-import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
+import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, validateSchemaVersion, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from '../replay-generation.js';
 import { now, monotonicNow, clearTimer, setTimer, randomBytes, randomFloat, randomU32, randomUuid } from '../runtime.js';
@@ -52,28 +52,14 @@ const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, MAX_SHARED_TOPICS } from './shared-wire-id.js';
-import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeRelayWirePayload, encodeStatelessWirePayload, encodedVersion, RELAY_CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
-import { versionByte } from '../utils/codec-version.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { resolveTraceContext, trace } from '../tracing.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 import { createRelayCodecReporter } from '../utils/relay-codec-report.js';
-
-// A relayed wire publish re-encodes on this worker for its own capable
-// subscribers, and no application caller is on the stack to receive a codec
-// exception: it would escape into the relay dispatch and take the worker down.
-// The receive half therefore contains the codec: a throw or a non-Uint8Array
-// result is recorded and answered with this marker, and the affected
-// connections get this frame's JSON envelope. Only an encode against a
-// connection's own codec state also poisons that connection's capability until
-// reconnect, because that encode may have advanced the state for a frame the
-// client never decodes. A stateless or baseline encode keeps no state to fall
-// out of step, so the next frame is encoded again. Containment is decided
-// before anything is sent, so no recipient receives the frame twice.
-const RELAY_CODEC_FAILED = Symbol('adapter-uws.relay-codec-failed');
 
 /**
  * Consult a stateful wire codec's optional pure O(1) `canEncode(event, data)`
@@ -139,22 +125,6 @@ function directFrameEncoder(wire) {
 function directFrameWriter(scratch, payload) {
 	if (!scratch || payload.buffer !== scratch._buf.buffer || payload.byteOffset + payload.byteLength !== scratch.len) return;
 	if (!deliveryAuthorization.armed) return scratch;
-}
-
-/**
- * One relay-receive encode. An undefined state calls the stateless arity.
- * @param {any} wire @param {string} event @param {unknown} data @param {any} state
- * @param {{ failure: string | null, connections: number }} report
- */
-function encodeRelayWirePayload(wire, event, data, state, report) {
-	try {
-		const payload = state === undefined ? wire.encode(event, data) : wire.encode(event, data, state);
-		if (payload == null || isUint8Array(payload)) return payload;
-		report.failure = 'invalid-payload';
-	} catch {
-		report.failure = 'encode-threw';
-	}
-	return RELAY_CODEC_FAILED;
 }
 
 /**
@@ -688,6 +658,7 @@ export const platform = {
 		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
 			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
 		}
+		validateSchemaVersion(wireOption?.schemaVersion);
 		const seq = resolveReceivedSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -854,8 +825,9 @@ export const platform = {
 		const excludeOption = options != null ? options.excludeWs : undefined;
 		const isRelay = relayToken === RELAY_RECEIVE;
 		const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
-		/** @type {{ body: string | null, encoded: boolean, payload: Uint8Array | null | undefined } | null} */
+		/** @type {{ body: string | null, encoded: boolean, payload: Uint8Array | null | undefined, schemaVersion: number } | null} */
 		const prepared = relayToken === BATCH_PREPARED ? relaySeq : null;
+		if (!isRelay) validateSchemaVersion(wire.schemaVersion);
 		if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);
 		if (!isRelay) assertStampableSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
@@ -918,6 +890,7 @@ export const platform = {
 			// will send binary needs it; the JSON fast path below never calls the codec.
 			const statelessEncodes = !wire.state && (excludeWs !== null || capCounts.has(wire.capability));
 			const payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+			const { schemaVersion } = prepared ?? wire;
 			const statefulDeclined = Boolean(wire.state) && codecDeclinesWire(wire, event, data, isRelay);
 			const shared = !wire.state && wire.shared && excludeWs === null;
 			let sharedEntry;
@@ -1148,8 +1121,8 @@ export const platform = {
 						let frame = sharedFrameById.get(key);
 						if (!frame) {
 							frame = epoch !== null
-								? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, sharedPayload)
-								: buildBinaryFrame(versionByte(wire.schemaVersion, noSeq), id, seqOnWire, sharedPayload);
+								? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, sharedPayload)
+								: buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload, undefined, noSeq);
 							sharedFrameById.set(key, frame);
 						}
 						const abortsBefore = counters.closedWsAborts;
@@ -1172,7 +1145,7 @@ export const platform = {
 							}
 							if (payload == null) { sendJsonFallback(ws); continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-							const sv = versionByte(typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion);
+							const sv = encodedVersion(state, wire, ws, ud, poisonWireState);
 							const id = ensureWireId(ws, ud, topic);
 							if (id === -1) {
 								poisonWireState(ws, ud, wire.capability);
@@ -1185,7 +1158,7 @@ export const platform = {
 							const io = scratch && !deliveryAuthorization.armed ? scratch : undefined;
 							const frame = epoch !== null
 								? buildBinaryGenerationFrame(sv, id, seqOnWire, epoch, payload, io)
-								: buildBinaryFrame(versionByte(sv, noSeq), id, seqOnWire, payload, io);
+								: buildBinaryFrame(sv, id, seqOnWire, payload, io, noSeq);
 							let result;
 							try {
 								result = io
@@ -1296,7 +1269,6 @@ export const platform = {
 				// Every member of a binary cohort gets the same bytes, so a zero seq
 				// is omitted only when every connection negotiated wire.noseq:1.
 				const cohortNoSeq = seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
-				const cohortSchemaVersion = versionByte(wire.schemaVersion, cohortNoSeq);
 				const id = getSharedWireId(topic);
 				if (!isRelay) {
 					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch);
@@ -1309,8 +1281,8 @@ export const platform = {
 				let binaryResult = false;
 				if (id !== undefined) {
 					const binFrame = epoch !== null
-						? buildBinaryGenerationFrame(versionByte(wire.schemaVersion), id, seqOnWire, epoch, payload)
-						: buildBinaryFrame(cohortSchemaVersion, id, seqOnWire, payload);
+						? buildBinaryGenerationFrame(schemaVersion, id, seqOnWire, epoch, payload)
+						: buildBinaryFrame(schemaVersion, id, seqOnWire, payload, undefined, cohortNoSeq);
 					const binTargets = deliveryAuthorization.armed
 						? topicSubscribers.members(topic)
 						: wsConnections;
@@ -1340,7 +1312,7 @@ export const platform = {
 					envelope !== null ? envelope.length : binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, 1, epoch),
 					binaryBytes + chargeableBytes(envelope, jsonReaders));
 			const delivered = deliverStatelessWireFanout(wire, payload, {
-				charge,
+				charge, schemaVersion,
 				topic, envelope,
 				getEnvelope: envelope !== null ? undefined : fallbackEnvelope,
 				epoch,
@@ -1431,6 +1403,7 @@ export const platform = {
 	 * @returns {boolean}
 	 */
 	publishWireBatch(topic, event, entries, wire, options) {
+		validateSchemaVersion(wire.schemaVersion);
 		// The contract is checked before the data is: an invalid seq is invalid
 		// whether or not this particular call happens to carry entries, so an
 		// empty batch cannot silently accept options a full one refuses.
@@ -1597,7 +1570,8 @@ export const platform = {
 							? null
 							: preparedPrefix + (wireJson ? wireJson[i] : envelopeData(datas[i])),
 						encoded: encodes,
-						payload: encodedPayload
+						payload: encodedPayload,
+						schemaVersion: wire.schemaVersion
 					};
 				}
 				let ok = false;
@@ -1983,6 +1957,7 @@ export const platform = {
 	 * @returns {number} uWS send status (0/1/2), or 2 on a freed handle
 	 */
 	sendWire(ws, topic, event, data, wire, options) {
+		validateSchemaVersion(wire.schemaVersion);
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const prefix = envelopePrefix(topic, event);
@@ -2006,7 +1981,7 @@ export const platform = {
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			const compress = WS_COMPRESSION_ON && !!(options && options.compress === true);
 			let payload = null;
-			let schemaVersion = wire.schemaVersion;
+			let schemaVersion;
 			if (caps && caps.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
 				const stateful = wire.state;
 				const state = stateful ? ensureWireState(ws, ud, wire) : undefined;
@@ -2015,7 +1990,7 @@ export const platform = {
 				payload = scratch
 					? encoder.write(event, data, state, scratch)
 					: stateful ? wire.encode(event, data, state) : wire.encode(event, data);
-				if (state != null && typeof state.schemaVersion === 'number') schemaVersion = state.schemaVersion;
+				if (payload != null) schemaVersion = state != null ? encodedVersion(state, wire, ws, ud, poisonWireState) : wire.schemaVersion;
 			}
 			if (payload == null) {
 				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
@@ -2037,11 +2012,10 @@ export const platform = {
 				return result;
 			}
 			const generation = epoch !== null && seq !== null;
-			const version = versionByte(schemaVersion, !generation && caps.has(WIRE_NO_SEQ_CAP));
 			const writer = directFrameWriter(scratch, payload);
 			const frame = generation
-				? buildBinaryGenerationFrame(version, id, seq, epoch, payload, writer)
-				: buildBinaryFrame(version, id, seq === null ? 0 : seq, payload, writer);
+				? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload, writer)
+				: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload, writer, caps.has(WIRE_NO_SEQ_CAP));
 			let result;
 			try {
 				result = writer
@@ -2081,6 +2055,7 @@ export const platform = {
 	 * @returns {number} uWS send status of the LAST frame sent (0/1/2), or 2 on a freed handle
 	 */
 	sendWireBatch(ws, topic, event, entries, wire, options) {
+		validateSchemaVersion(wire.schemaVersion);
 		if (!Array.isArray(entries) || entries.length === 0) return 1;
 		const prefix = envelopePrefix(topic, event);
 		if (deliveryAuthorization.deciding) {
@@ -2136,7 +2111,6 @@ export const platform = {
 			// handed to the codec directly rather than copied into a second one.
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-			const schemaVersion = versionByte(typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion, caps.has(WIRE_NO_SEQ_CAP));
 			// Try the group first. Only a decline reaches the individual entries.
 			// Each attempt may replace the encoder, install a policy or reenter.
 			let result = 1;
@@ -2158,13 +2132,14 @@ export const platform = {
 						continue;
 					}
 					if (!isUint8Array(payload)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
+					const schemaVersion = encodedVersion(state, wire, ws, ud, poisonWireState);
 					const id = ensureWireId(ws, ud, topic);
 					if (id === -1) {
 						poisonWireState(ws, ud, wire.capability);
 						return sendJsonFrom(grouped ? 0 : i, datas);
 					}
 					const writer = directFrameWriter(scratch, payload);
-					const frame = buildBinaryFrame(schemaVersion, id, 0, payload, writer);
+					const frame = buildBinaryFrame(schemaVersion, id, 0, payload, writer, caps.has(WIRE_NO_SEQ_CAP));
 					try {
 						result = writer
 							? sendBorrowedFrame(ws, frame, compress, topic)

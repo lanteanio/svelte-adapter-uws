@@ -45,16 +45,16 @@ describe('short text reads', () => {
 describe('in-place frame assembly', () => {
 	it('prepends every header layout without overwriting borrowed bytes during reentry', () => {
 		const max = Number.MAX_SAFE_INTEGER;
-		for (const [schema, topic, seq, epoch] of [
-			[1, 2, 0], [1 | WIRE_FLAG_NO_SEQ, 2, 0], [1, max, max], [1, max, max, 0xffffffff]
+		for (const [omitZeroSeq, topic, seq, epoch] of [
+			[false, 2, 0], [true, 2, 0], [false, max, max], [false, max, max, 0xffffffff]
 		]) {
 			const writer = borrowFrameWriter();
 			try {
 				writer.str('x'.repeat(256));
 				const payload = writer.take();
 				const frame = epoch === undefined
-					? buildBinaryFrame(schema, topic, seq, payload, writer)
-					: buildBinaryGenerationFrame(schema, topic, seq, epoch, payload, writer);
+					? buildBinaryFrame(1, topic, seq, payload, writer, omitZeroSeq)
+					: buildBinaryGenerationFrame(1, topic, seq, epoch, payload, writer);
 				expect(frame.buffer).toBe(payload.buffer);
 				expect(borrowFrameWriter()).toBeNull();
 				const parsed = parseBinaryFrame(frame);
@@ -248,21 +248,21 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
 	});
 
-	it('writes a zero seq out unless the caller passes WIRE_FLAG_NO_SEQ for a wire.noseq:1 peer', () => {
+	it('writes a zero seq out unless the caller omits it for a wire.noseq:1 peer', () => {
 		// A peer that did not negotiate the short layout reads the seq varint
 		// unconditionally, so the default is the full header.
 		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
 		const legacy = buildBinaryFrame(1, 1, 0, payload);
 		expect(Buffer.from(legacy).toString('hex')).toBe('03010100aabbcc');
 		expect(parseBinaryFrame(legacy)).toMatchObject({ schemaVersion: 1, topicId: 1, seq: 0 });
-		// The flag only ever omits a zero seq; a stamped seq is written and the bit cleared.
-		const stamped = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 5, payload);
+		// Only a zero seq is ever omitted; a stamped seq is written and the bit clear.
+		const stamped = buildBinaryFrame(1, 1, 5, payload, undefined, true);
 		expect(Buffer.from(stamped).toString('hex')).toBe('03010105aabbcc');
 	});
 
 	it('omits the seq varint via WIRE_FLAG_NO_SEQ (0x80) when seq === 0 on 0x03 frames', () => {
 		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
-		const frame = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		const frame = buildBinaryFrame(1, 1, 0, payload, undefined, true);
 		expect(Buffer.from(frame).toString('hex')).toBe('038101aabbcc');
 		expect(frame[0]).toBe(WIRE_BINARY_TAG);
 		expect(frame[1]).toBe(1 | WIRE_FLAG_NO_SEQ);
@@ -288,9 +288,6 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 	it('rejects 0x04 frames with bit 7 set, seq === 0, epoch > uint32, or truncated epoch', () => {
 		const bit7OnGen = Buffer.from('0481010111aabbcc', 'hex');
 		expect(parseBinaryFrame(bit7OnGen)).toBeNull();
-		const masked = buildBinaryGenerationFrame(1 | WIRE_FLAG_NO_SEQ, 7, 1, 17, new Uint8Array([9]));
-		expect(masked[1]).toBe(1);
-		expect(parseBinaryFrame(masked)).toMatchObject({ schemaVersion: 1, topicId: 7, seq: 1, epoch: 17 });
 		const badSeq = buildBinaryGenerationFrame(1, 7, 0, 17, new Uint8Array([9]));
 		expect(parseBinaryFrame(badSeq)).toBeNull();
 		const badEpoch = buildBinaryGenerationFrame(1, 7, 1, 0x100000000, new Uint8Array([9]));

@@ -121,7 +121,6 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WORKER_EXIT_SIGKILL: 'ADAPTER-ERR-WORKER-EXIT-SIGKILL',
 	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
 	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
-	WIRE_SCHEMA_VERSION: 'ADAPTER-ERR-WIRE-SCHEMA-VERSION',
 	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN',
 	THROTTLE_PUBLISH: 'ADAPTER-ERR-THROTTLE-PUBLISH'
 });
@@ -319,10 +318,10 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'direct',
 		problemPrefix: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
 		messagePrefix: direct('runtime.relay', 'relay.codec.failed', 'error', 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.'),
-		cause: 'A publishWire from another worker carried a registered codec, and re-encoding it here for this worker\'s binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.',
+		cause: 'A publishWire from another worker carried a registered codec, and re-encoding it here for this worker\'s binary-capable subscribers threw, returned something other than a Uint8Array, null or undefined, or left a `schemaVersion` outside 0 through 127. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.',
 		consequence: 'The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection\'s own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.',
 		automaticRecovery: 'Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.',
-		nextAction: 'The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec\'s error message is not reported because it can echo the payload; reproduce with the same value in a test.',
+		nextAction: 'The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw, invalid-payload or invalid-version) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec\'s error message is not reported because it can echo the payload; reproduce with the same value in a test.',
 		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
 		anchor: 'adapter-err-relay-codec-failed',
 		help: 'docs/errors.md#adapter-err-relay-codec-failed'
@@ -1829,23 +1828,6 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
 		anchor: 'adapter-err-wire-fallback-unserializable',
 		help: 'docs/errors.md#adapter-err-wire-fallback-unserializable'
-	}),
-	Object.freeze({
-		id: ADAPTER_ERROR_IDS.WIRE_SCHEMA_VERSION,
-		code: null,
-		event: 'wire.schema-version.truncated',
-		component: 'runtime.wire',
-		severity: 'warn',
-		emission: 'direct',
-		problemPrefix: 'A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.',
-		messagePrefix: direct('runtime.wire', 'wire.schema-version.truncated', 'warn', 'A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.'),
-		cause: 'A codec passed to publishWire, publishWireBatch, sendWire or sendWireBatch, or the state it keeps for a connection, has a `schemaVersion` that is not an integer from 0 through 127. A binary frame has seven bits for it. The eighth bit marks a frame without a sequence number.',
-		consequence: 'The frame is delivered and the client decoder receives the remaining seven bits as its version: 128 arrives as 0, 200 as 72 and 255 as 127. A decoder that ignores the version reads the payload as before. One that compares it can refuse the frame or read it with another schema.',
-		automaticRecovery: 'None. Delivery continues, and the event is emitted once per thread.',
-		nextAction: 'Give the codec and the state from `onAttach` a version from 0 through 127, and use the same number in the client decoder. Use a new capability name once the numbers run out.',
-		sources: Object.freeze(['src/runtime/utils/codec-version.js']),
-		anchor: 'adapter-err-wire-schema-version',
-		help: 'docs/errors.md#adapter-err-wire-schema-version'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,

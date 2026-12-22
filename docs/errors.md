@@ -113,7 +113,6 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[primary] worker ` |
 | [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
 | [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
-| [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version) | `wire.schema-version.truncated` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 | [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
 
@@ -191,7 +190,6 @@ Indexed events:
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
 - `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
 - `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
-- `wire.schema-version.truncated` - [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 - `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
 
@@ -379,10 +377,10 @@ searchable log prefix is:
 
 - **Code/event:** `relay.codec.failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.`
-- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
+- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw, returned something other than a Uint8Array, null or undefined, or left a `schemaVersion` outside 0 through 127. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
 - **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.
 - **Automatic recovery:** Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.
-- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw, invalid-payload or invalid-version) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
 
@@ -1448,18 +1446,6 @@ searchable log prefix is:
 - **Next action:** Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-wire-fallback-unserializable`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
-
-<a id="adapter-err-wire-schema-version"></a>
-## `ADAPTER-ERR-WIRE-SCHEMA-VERSION`
-
-- **Code/event:** `wire.schema-version.truncated`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.`
-- **Cause:** A codec passed to publishWire, publishWireBatch, sendWire or sendWireBatch, or the state it keeps for a connection, has a `schemaVersion` that is not an integer from 0 through 127. A binary frame has seven bits for it. The eighth bit marks a frame without a sequence number.
-- **Consequence:** The frame is delivered and the client decoder receives the remaining seven bits as its version: 128 arrives as 0, 200 as 72 and 255 as 127. A decoder that ignores the version reads the payload as before. One that compares it can refuse the frame or read it with another schema.
-- **Automatic recovery:** None. Delivery continues, and the event is emitted once per thread.
-- **Next action:** Give the codec and the state from `onAttach` a version from 0 through 127, and use the same number in the client decoder. Use a new capability name once the numbers run out.
-- **Runtime help:** `docs/errors.md#adapter-err-wire-schema-version`
-- **Runtime sources:** [src/runtime/utils/codec-version.js](../src/runtime/utils/codec-version.js)
 
 <a id="adapter-err-group-async-on-join"></a>
 ## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`

@@ -1,3 +1,5 @@
+import { validateSchemaVersion } from '../wire.js';
+
 // Server-side wire-codec registry: capability -> codec. Populated once per
 // worker when a plugin's server factory builds its codec (the same place it
 // already calls platform.publishWire). Read on the cross-worker relay receive
@@ -24,6 +26,7 @@ const byCapability = new Map();
  * @param {{ capability: string, schemaVersion: number, encode: Function, state?: any }} wire
  */
 export function registerWireCodec(wire) {
+	validateSchemaVersion(wire?.schemaVersion);
 	if (wire && typeof wire.capability === 'string') byCapability.set(wire.capability, wire);
 }
 

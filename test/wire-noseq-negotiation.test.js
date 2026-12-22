@@ -76,7 +76,7 @@ async function checkVersions(url, short, jsonOnly = false) {
 		await until(() => peer.json.some(m => m.event === 'finished'), 'custom wire deliveries');
 		const binary = peer.binary.slice();
 		const json = peer.json.filter(m => m.event && m.event !== 'finished');
-		for (const version of [undefined, 0, 1, 127, 128, 255]) {
+		for (const version of [undefined, 0, 1, 127]) {
 			for (const seq of [0, 1]) {
 				const events = ['single', 'walk', 'batch', 'selected', 'selected-walk', 'selected-batch'];
 				if (!seq) events.push('target-batch');
@@ -92,8 +92,7 @@ async function checkVersions(url, short, jsonOnly = false) {
 						expect(message.epoch).toBe(stamped ? 9 : undefined);
 						continue;
 					}
-					// A frame carries seven bits, whatever the codec asks for.
-					const expected = (version ?? (event.startsWith('selected') || event === 'target-batch' ? 1 : 0)) & 127;
+					const expected = version ?? (event.startsWith('selected') || event === 'target-batch' ? 1 : 0);
 					const frame = binary.shift();
 					expect(frame[1], event).toBe(expected | (short && !seq ? 0x80 : 0));
 					const parsed = parseBinaryFrame(frame);
@@ -107,7 +106,7 @@ async function checkVersions(url, short, jsonOnly = false) {
 	} finally { peer.close(); }
 }
 
-it.each([false, true])('sends every ingress version without touching the negotiated layout (%s)', short => {
+it.each([false, true])('sends every valid ingress version without touching the negotiated layout (%s)', short => {
 	const sent = [];
 	const ws = { readyState: 1, send: frame => sent.push(frame) };
 	const plane = withIngress({ _ingress: create => create(() => ws, false, false, () => short) });
@@ -115,11 +114,13 @@ it.each([false, true])('sends every ingress version without touching the negotia
 	plane.available();
 	plane.settle(1, true);
 	sent.length = 0;
-	for (const version of [undefined, 0, 1, 127, 128, 255, 256, -1]) {
+	for (const version of [128, 256, -1]) expect(() => binding.send(version, Uint8Array.of(0x42))).toThrow(RangeError);
+	expect(sent).toEqual([]);
+	for (const version of [undefined, 0, 1, 127]) {
 		expect(binding.send(version, Uint8Array.of(0x42))).toBe(true);
 		const frame = sent.shift();
-		expect(frame[1]).toBe((version & 127) | (short ? 0x80 : 0));
-		expect(parseBinaryFrame(frame)).toMatchObject({ schemaVersion: version & 127, seq: 0, payload: Uint8Array.of(0x42) });
+		expect(frame[1]).toBe(version | (short ? 0x80 : 0));
+		expect(parseBinaryFrame(frame)).toMatchObject({ schemaVersion: version ?? 0, seq: 0, payload: Uint8Array.of(0x42) });
 	}
 });
 
