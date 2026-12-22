@@ -56,7 +56,7 @@ import { brandedInstance } from '../_shared/error-brand.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
 import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, afterServerGrant, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
@@ -1754,7 +1754,7 @@ export function createCursor(options = {}) {
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					observe(ws, parsed.topic, platform, true).catch(() => {});
+					afterServerGrant(ws, parsed.topic, () => observe(ws, parsed.topic, platform, true)).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {

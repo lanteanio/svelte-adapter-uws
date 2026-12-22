@@ -265,7 +265,7 @@ describe('grant-model wiring - source guards', () => {
 	// of these instead of silently reopening the hole.
 
 	it('platform.subscribe tracks the in-flight subscribe and discards a revoked grant', () => {
-		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held);', 'platform.subscribe opens the in-flight record');
+		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held, true);', 'platform.subscribe opens the in-flight record');
 		expect(/!settlePendingSubscribe\(ud, topic, pendingToken, true\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
 		// The held-at-landing branch reads the membership's provenance: a revoked
 		// attempt whose own hook installed it must not ack it.

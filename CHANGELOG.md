@@ -155,6 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
+- `afterServerGrant(ws, topic, serve)` from `svelte-adapter-uws/subscriptions` answers
+  a client request once a `platform.subscribe` that is still running for the topic has
+  its outcome, and drops it when the socket closes. For plugins that keep their own store.
 - Upgrade metrics now include live handshake counts, configured limits
   and recovery after a capacity refusal on the server and in tests.
 - `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and
@@ -527,6 +530,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client that asks for a topic while `platform.subscribe(ws, topic)` still waits for a
+  subscribe hook gets the outcome of that call. It was refused with `FORBIDDEN` for good,
+  so a page behind an `upgrade` hook could miss a topic granted in `open`. A presence or
+  cursor snapshot request waits the same way.
 - `vite dev` handles an application message before an unsubscribe that was sent after it,
   as the built server does.
 - `latest()`, the `.scan()` of a whole topic and of `onReplay()`, and `once(topic)` leave

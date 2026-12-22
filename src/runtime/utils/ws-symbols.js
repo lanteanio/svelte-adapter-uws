@@ -186,6 +186,10 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
 		|| (isPluginOwnedTopic(topic) && heldLandingWouldAck(ud, topic, token));
 }
 
+// Requests that may wait at once for the server grants of one topic, however many
+// of those overlap. This bounds what a client can park behind them.
+const MAX_GRANT_WAITERS = 16;
+
 /**
  * Open an in-flight subscribe for `topic`, returning the token the landing
  * must present to {@link settlePendingSubscribe}. The token is the topic's
@@ -202,16 +206,19 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
  * @param {any} ud - the connection's userData
  * @param {string} topic
  * @param {boolean} [held] - whether the connection already holds `topic`
+ * @param {boolean} [server] - whether this is a `platform.subscribe`, which a
+ * client request for the topic may wait for (see {@link runningServerGrants})
  * @returns {number} token to hand back on landing
  */
-export function beginPendingSubscribe(ud, topic, held = false) {
+export function beginPendingSubscribe(ud, topic, held = false, server = false) {
 	let pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) pending = ud[WS_PENDING_SUBSCRIBES] = new Map();
 	let entry = pending.get(topic);
 	if (!entry) {
-		entry = { epoch: 0, inflight: 0, granted: held === true };
+		entry = { epoch: 0, inflight: 0, granted: held === true, server: false };
 		pending.set(topic, entry);
 	}
+	if (server) entry.server = true;
 	entry.inflight++;
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0) + 1;
 	return entry.epoch;
@@ -265,12 +272,51 @@ export function waitForPendingSubscribe(ws, topic) {
 	/** @type {() => void} */
 	let resolve;
 	const promise = new Promise((r) => { resolve = r; });
-	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
+	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null), requests: 0 };
 	entry.settled = settled;
 	settled.stop = observeSubscriptionRemovals(ws, (removed) => {
 		if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
 	});
 	return promise;
+}
+
+/**
+ * What a refusal for lack of a grant has to wait for before it stands: the
+ * server grants still running for these topics. `undefined` when there are none.
+ * Ends with the socket. The caller judges the topics again afterwards.
+ * @param {any} ws @param {string[]} topics @param {boolean[]} [refused] which of them, all by default
+ * @returns {Promise<unknown> | undefined}
+ */
+export function runningServerGrants(ws, topics, refused) {
+	const pending = ws.getUserData()[WS_PENDING_SUBSCRIBES];
+	if (pending === undefined || pending.size === 0) return undefined;
+	const running = [];
+	for (let i = 0; i < topics.length; i++) {
+		const entry = refused === undefined || refused[i] ? pending.get(topics[i]) : undefined;
+		if (!entry?.server || entry.settled?.requests >= MAX_GRANT_WAITERS) continue;
+		running.push(waitForPendingSubscribe(ws, topics[i]));
+		// Counted on the wait itself, so the count ends with it.
+		if (entry.settled) entry.settled.requests++;
+	}
+	return running.length > 0 ? Promise.all(running) : undefined;
+}
+
+/**
+ * Serve a client's snapshot request, after a server grant that is still running
+ * for the topic. For message frames only: a subscribe hook that waited for the
+ * grant it decides would never end.
+ * @template T
+ * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
+ * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed
+ */
+export async function afterServerGrant(ws, topic, serve) {
+	if (isSubscriptionSettled(ws)) return undefined;
+	const grant = runningServerGrants(ws, [topic]);
+	if (grant !== undefined) {
+		await grant;
+		if (isSubscriptionSettled(ws)) return undefined;
+	}
+	return serve();
 }
 
 /**

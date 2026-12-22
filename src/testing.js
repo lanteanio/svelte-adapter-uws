@@ -36,7 +36,7 @@ import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWire
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -3378,7 +3378,7 @@ export async function createTestServer(input = {}) {
 			const pending = pendingSubscribeTotal(ud);
 			if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
 			if (!canSubscribeImmediately(topic, handler, held, pending)) {
-				const token = beginPendingSubscribe(ud, topic, held);
+				const token = beginPendingSubscribe(ud, topic, held, true);
 				const denial = await runUserSubscribeGateT(ws, topic, 'platform');
 				// A closed socket is a counted abort on the programmatic path.
 				if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
@@ -4579,7 +4579,16 @@ export async function createTestServer(input = {}) {
 								// landing re-check below re-tests real membership.
 								const hooks = readSubscribeHooks(handler);
 								let hasUserHook = hasUserSubscribeHookT(hooks);
-								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
+								const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic });
+								let refused = topicUngranted();
+								// A platform.subscribe that still waits for its hook decides instead.
+								const grant = refused ? runningServerGrants(ws, [msg.topic]) : undefined;
+								if (grant !== undefined) {
+									await grant;
+									if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) return;
+									refused = topicUngranted();
+								}
+								if (refused) {
 									sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 									noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);
 									return;
@@ -4926,9 +4935,14 @@ export async function createTestServer(input = {}) {
 								const hooks = readSubscribeHooks(handler);
 								let _hasUserHookT = hasUserSubscribeHookT(hooks);
 								const _wireAuthzT = wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT);
-								const authzDeniedT = _wireAuthzT
-									? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t }))
-									: null;
+								const ungranted = (/** @type {string} */ t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t });
+								const authzDeniedT = _wireAuthzT ? valid.map(ungranted) : null;
+								const grants = authzDeniedT !== null ? runningServerGrants(ws, valid, authzDeniedT) : undefined;
+								if (authzDeniedT !== null && grants !== undefined) {
+									await grants;
+									if (isSettledSubscriptionRegistry(udSubs) || !wsConnections.has(ws)) return;
+									for (let i = 0; i < valid.length; i++) authzDeniedT[i] = ungranted(valid[i]);
+								}
 								// Track every topic in this batch as in-flight, for the same reason
 								// the single path does: platform.unsubscribe cannot remove a
 								// membership that does not exist yet, so it tombstones the topic

@@ -41,7 +41,7 @@ import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
@@ -1692,7 +1692,7 @@ export function createPresence(options = {}) {
 					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
-					observe(ws, env.topic, platform, true).catch(() => {});
+					afterServerGrant(ws, env.topic, () => observe(ws, env.topic, platform, true)).catch(() => {});
 					return true;
 				}
 				if (env && env.type === 'presence-update' && typeof env.topic === 'string' && env.fields && typeof env.fields === 'object') {

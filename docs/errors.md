@@ -732,7 +732,7 @@ searchable log prefix is:
 - **Cause:** The handler exports upgrade, authorizeWireSubscribe is not set or armed, and no hook of the application decides who may subscribe. A client then needs a server grant for each topic, and one asked for a topic without a grant. A plugin hook that only keeps its own records does not decide.
 - **Consequence:** That subscription and every other one without a grant is refused with FORBIDDEN. The client gets no events for the topic unless the server joined it with ws.subscribe, which is not a grant.
 - **Automatic recovery:** None. The line is printed once per process at the first such refusal; later refusals are only reported to the client.
-- **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
+- **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook; call it there before anything you await. A client that asks while that call waits for a subscribe hook gets its answer. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-ungranted`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
 

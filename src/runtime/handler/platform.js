@@ -2762,7 +2762,7 @@ export const platform = {
 			// hook await can cancel it: platform.unsubscribe tombstones the topic
 			// in the pending set and the landing below discards the grant instead
 			// of subscribing (revocation TOCTOU).
-			const pendingToken = beginPendingSubscribe(ud, topic, held);
+			const pendingToken = beginPendingSubscribe(ud, topic, held, true);
 			const denial = await runUserSubscribeGate(ws, topic, 'platform');
 			// A closed socket is a counted abort on the programmatic path.
 			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
