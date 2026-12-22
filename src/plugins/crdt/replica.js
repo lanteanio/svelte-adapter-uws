@@ -1813,9 +1813,11 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDe
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i];
 			const end = item.clock + item.len;
+			let idx = -1;
 			if (item.clock < baseClock) {
 				deletesIntegrated = true;
-				const value = existing && existing.length > 0 && item.clock >= existing[0].id.clock ? existing[Y.findIndexSS(existing, item.clock)] : null;
+				if (existing && existing.length > 0 && item.clock >= existing[0].id.clock) idx = Y.findIndexSS(existing, item.clock);
+				const value = idx < 0 ? null : existing[idx];
 				if (value instanceof Y.Item && value.parentSub !== null && !value.deleted && value.id.clock === item.clock) {
 					const before = value.left;
 					if (before !== null && before.deleted && before.id.client === client && before.id.clock + before.length === item.clock) {
@@ -1845,12 +1847,11 @@ function classifyDeleteRanges(dsClients, doc, afterClockOf, placed, hasComplexDe
 				hasComplexDelete = true;
 				continue;
 			}
-			if (!existing || existing.length === 0 || item.clock < existing[0].id.clock) {
+			if (idx < 0) {
 				allDeletesAlreadyApplied = false;
 				hasComplexDelete = true;
 				continue;
 			}
-			let idx = Y.findIndexSS(existing, item.clock);
 			while (idx < existing.length) {
 				const st = existing[idx];
 				if (st.id.clock >= end) break;
@@ -1989,7 +1990,7 @@ function analyzeDeleteOnly(u8, doc) {
  *   neighbours?: (own: boolean) => FrameRepairs,
  *   released?: ReleasedRange | null,
  *   contradicted?: Map<number, number>,
- *   shared?: Map<number, number>,
+ *   shared?: Map<number, number> | null,
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
@@ -2082,23 +2083,23 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	/**
 	 * What the frame put directly behind a unit, by its holder and clock, or
 	 * at the start of a list, by container and key, while `order` is null.
-	 * @type {Map<any, Map<number | string | null, StructEntry>>}
+	 * @type {Map<any, Map<number | string | null, StructEntry>> | null}
 	 */
-	const fronts = new Map();
+	let fronts = null;
 	/** @type {FrameRepairs} */
 	const repairs = { own: null, parked: null };
 	/** How many of `placed` come from the frame itself, once the parked structs are tried. */
 	let ownPlaced = Infinity;
-	/** The structs of the frame that did not fit without the parked ones. @type {Set<string>} */
-	const waiting = new Set();
+	/** The structs of the frame that did not fit without the parked ones. @type {Set<string> | null} */
+	let waiting = null;
 	/** @type {ReleasedRange | null} */
 	let released = null;
 	/** Whether anything in the frame integrates in the list its sender put it into. */
 	let usable = false;
 	/** Clients whose structs in the frame contradict others under the same ids, by the first clock of those. @type {Map<number, number> | null} */
 	let contradicted = null;
-	/** Clients with waiting structs both in the frame and parked, by the first clock of those in the frame. @type {Map<number, number>} */
-	const shared = new Map();
+	/** Clients with waiting structs both in the frame and parked, by the first clock of those in the frame. @type {Map<number, number> | null} */
+	let shared = null;
 	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
 	let splitOff = null;
 	let hasComplexDelete = hasContentDoc;
@@ -2197,7 +2198,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		const { parentKey, parentSub } = /** @type {NonNullable<StructEntry['parentInfo']>} */ (entry.parentInfo);
 		const holder = left !== null ? left.docItem ?? left : parentKey;
 		const at = origin !== null ? origin.clock : parentSub;
-		let behind = fronts.get(holder);
+		let behind = fronts?.get(holder);
 		/** What lies behind the origin, or comes first. @type {AnchorId | null | undefined} */
 		let next = behind?.get(at);
 		if (next === undefined) {
@@ -2212,7 +2213,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			}
 		}
 		if (!sameId(next, rightOrigin)) return false;
-		if (behind === undefined) fronts.set(holder, behind = new Map());
+		if (behind === undefined) (fronts ??= new Map()).set(holder, behind = new Map());
 		behind.set(at, entry);
 		return true;
 	}
@@ -2359,7 +2360,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	 */
 	function addRepair(to, st, own, repair) {
 		const key = st.client + ':' + st.clock;
-		if (own || waiting.has(key)) (to.own ??= new Map()).set(key, repair);
+		if (own || waiting?.has(key)) (to.own ??= new Map()).set(key, repair);
 		if (!own) (to.parked ??= new Map()).set(key, repair);
 	}
 
@@ -2722,7 +2723,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			for (const [client, restList] of pass1.restByClient) {
 				const existing = retryByClient.get(client);
 				if (existing) {
-					shared.set(client, restList[0].clock);
+					(shared ??= new Map()).set(client, restList[0].clock);
 					const merged = mergeNormalizedClientLists(existing, restList);
 					if (merged !== null) {
 						retryByClient.set(client, merged);
@@ -2739,7 +2740,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			}
 			if (contradicted !== null) return { ...INVALID_UPDATE_ANALYSIS, contradicted };
 			ownPlaced = placed.length;
-			for (const rest of pass1.restByClient.values()) for (const st of rest) if (st.kind === 'item') waiting.add(st.client + ':' + st.clock);
+			for (const rest of pass1.restByClient.values()) for (const st of rest) if (st.kind === 'item') (waiting ??= new Set()).add(st.client + ':' + st.clock);
 			const before = new Map(virtualState);
 			const retried = simulateIntegrate(retryByClient, true);
 			if (!retried.ok) return INVALID_UPDATE_ANALYSIS;
@@ -2854,7 +2855,7 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 			}
 			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
 			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted);
-			if (analysis.valid || first.shared.size === 0) return { bytes, analysis };
+			if (analysis.valid || first.shared === null) return { bytes, analysis };
 		}
 		// A client sent different structs under one id, and another one waits here
 		// already. That one stays. The rest of the update does not depend on it: an
