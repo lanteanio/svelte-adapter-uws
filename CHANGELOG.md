@@ -90,8 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neighbours at each item's place as anchors. `maxSamePositionInserts` (256)
   times 64 sets that number.
 - CRDT updates that make Yjs copy long runs of array values over and over could
-  block a worker for minutes or take its process out of memory. A client update
-  that would copy more than `maxUpdateCopies` (134,217,728) values is refused
+  block a worker for minutes or take its process out of memory, also in two
+  halves sent to two instances. The authority now cuts such a run in halves
+  first. It also no longer moves all later items of a client for each of
+  thousands of changes. Browsers still do both, so a client update that
+  makes them copy more than `maxUpdateCopies` (268,435,456) values is refused
   with `UPDATE_TOO_COMPLEX`. The
   [CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence) say
   which edits get there.

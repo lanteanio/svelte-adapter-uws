@@ -77,15 +77,15 @@ const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
 /**
- * Default for how many array values Yjs may copy for one client update. It
- * copies a run of them wherever an update cuts it and wherever it merges two
- * parts, which takes gigabytes for thousands of places.
+ * Default for how many array values a browser may copy for one client update.
+ * Yjs copies the rest of a run at every place where an update cuts it, about a
+ * second for this many.
  */
-const DEFAULT_MAX_UPDATE_COPIES = 2 ** 27;
+const DEFAULT_MAX_UPDATE_COPIES = 2 ** 28;
 /** Weight of the copies Yjs holds until the whole update is done. The others are garbage at once. */
 const HELD_COPY = 4;
-/** Structs and delete ranges in one update that are not worth counting copies for. */
-const MAX_UNCOUNTED = 16;
+/** Places in runs of values, in one update, that are not worth a saving or a count. */
+const FEW_PLACES = 16;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -226,17 +226,119 @@ function suppressNestedEvents(transaction) {
 }
 
 /**
+ * Cut the items of a document at these places, the middle one first. Yjs copies
+ * a run of values at every cut, so in clock order thousands of places cost their
+ * number times its length. It also moves all later structs of the client, so
+ * each item is cut in an array of its own. What Yjs does not need cut it merges
+ * again.
+ * @param {Y.Transaction} transaction
+ * @param {Iterable<[number, number[]]>} places clocks by client, in any order
+ * @param {boolean} deleted cut deleted items as well
+ */
+function cutItems(transaction, places, deleted) {
+	const { clients } = transaction.doc.store;
+	for (const [client, all] of places) {
+		const structs = clients.get(client);
+		const clocks = [...new Set(all)].sort((a, b) => a - b);
+		if (clocks[0] >= Y.getState(transaction.doc.store, client)) continue;
+		/** @param {number} from @param {number} to */
+		const cut = (from, to) => {
+			if (from === to) return;
+			const middle = (from + to) >> 1;
+			Y.getItemCleanStart(transaction, Y.createID(client, clocks[middle]));
+			cut(from, middle);
+			cut(middle + 1, to);
+		};
+		const out = [];
+		let next = 0;
+		for (const st of structs) {
+			while (clocks[next] <= st.id.clock) next++;
+			const from = next;
+			while (clocks[next] < st.id.clock + st.length) next++;
+			if (from === next || !(st instanceof Y.Item) || (st.deleted && !deleted)) {
+				out.push(st);
+				continue;
+			}
+			const parts = [st];
+			clients.set(client, parts);
+			cut(from, next);
+			for (const part of parts) out.push(part);
+		}
+		clients.set(client, out);
+	}
+}
+
+/**
+ * Merge what a transaction deleted with the deleted items beside it. Yjs does
+ * that at the end of it, and moves all later structs of the client each time.
+ * @param {Y.Transaction} transaction
+ */
+function mergeDeleted({ doc, deleteSet }) {
+	const { store } = doc;
+	if (doc.gc) for (const client of deleteSet.clients.keys()) for (const st of store.clients.get(client)) {
+		if (st instanceof Y.Item && st.deleted && !st.keep) st.gc(store, false);
+	}
+	for (const client of deleteSet.clients.keys()) {
+		const out = [];
+		for (const st of store.clients.get(client)) {
+			const left = out.at(-1);
+			if (left?.deleted && st.deleted && left.constructor === st.constructor && !isValues(st.content) && left.mergeWith(st)) {
+				if (st instanceof Y.Item && st.parentSub !== null && st.parent._map.get(st.parentSub) === st) st.parent._map.set(st.parentSub, left);
+			} else out.push(st);
+		}
+		store.clients.set(client, out);
+	}
+}
+
+/**
+ * Apply an update that changes a document at many places, and the deletes that
+ * waited for it: its structs first and its deletes last, as Yjs does, with the
+ * items cut before each.
+ * @param {Y.Transaction} transaction
+ * @param {Uint8Array} bytes
+ * @param {Map<number, number[]> | null | undefined} cuts where its items cut the document
+ */
+function applyInParts(transaction, bytes, cuts) {
+	const { doc } = transaction;
+	const { deletesAt } = scanUpdateV1(bytes, undefined);
+	const waiting = doc.store.pendingDs;
+	doc.store.pendingDs = null;
+	if (cuts) cutItems(transaction, cuts, true);
+	const structs = bytes.slice(0, deletesAt + 1);
+	structs[deletesAt] = 0;
+	Y.applyUpdate(doc, structs, REMOTE_ORIGIN);
+	const deletes = new Uint8Array(1 + bytes.length - deletesAt);
+	deletes.set(bytes.subarray(deletesAt), 1);
+	/** @type {Map<number, number[]>} */
+	const ends = new Map();
+	for (const { clients } of [Y.decodeUpdate(deletes).ds, ...(waiting ? [Y.decodeUpdateV2(waiting).ds] : [])]) {
+		for (const [client, ranges] of clients) {
+			let at = ends.get(client);
+			if (at === undefined) ends.set(client, at = []);
+			for (const { clock, len } of ranges) at.push(clock, clock + len);
+		}
+	}
+	cutItems(transaction, ends, false);
+	doc.store.pendingDs = waiting;
+	Y.applyUpdate(doc, deletes, REMOTE_ORIGIN);
+	mergeDeleted(transaction);
+}
+
+/**
  * Capture visible changes before Yjs calls the listener that clears them.
  * Only a transaction with no visible changes or deletes needs a clock check:
  * integrating an already deleted struct can still advance a writer.
  * @param {Y.Doc} doc
  * @param {Uint8Array} bytes
+ * @param {{ cuts?: Map<number, number[]> | null, manyDeletes?: boolean }} [analysis] of an update that can be large
  */
-function applyAndDetectChange(doc, bytes) {
+function applyAndDetectChange(doc, bytes, analysis = undefined) {
 	let changed = false;
+	const inParts = analysis !== undefined && (analysis.cuts || analysis.manyDeletes || doc.store.pendingDs !== null);
 	const tx = Y.transact(doc, transaction => {
 		try {
-			Y.applyUpdate(doc, bytes, REMOTE_ORIGIN);
+			if (inParts) applyInParts(transaction, bytes, analysis.cuts);
+			else Y.applyUpdate(doc, bytes, REMOTE_ORIGIN);
 			changed = transaction.changed.size > 0;
 		} finally {
 			// The authority's untyped roots have no ancestor events. Install
@@ -533,8 +635,10 @@ function scanContentDocOpts(u8, state) {
  *   actual?: number,
  *   tooDeep?: boolean,
  *   newRoots?: Set<string> | null,
- *   covered?: Map<number, number> | null
- * }} `covered`: the document's clock of each client with structs it holds already
+ *   covered?: Map<number, number> | null,
+ *   deletesAt?: number
+ * }} `covered`: the document's clock of each client with structs it holds already.
+ *   `deletesAt`: where the delete set starts
  */
 function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	const state = { pos: 0 };
@@ -740,6 +844,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 			}
 		}
 	}
+	const deletesAt = state.pos;
 	const numDsClients = readStrictVarUint(u8, state);
 	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return { ok: false };
 	/** @type {Set<number> | null} */
@@ -774,7 +879,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 			}
 		}
 	}
-	return tooDeep ? { ok: false, tooDeep } : { ok: true, newRoots, covered };
+	return tooDeep ? { ok: false, tooDeep } : { ok: true, newRoots, covered, deletesAt };
 }
 
 /** @typedef {{ client: number, clock: number }} AnchorId */
@@ -789,6 +894,12 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
  * The repairs of an update and of the parked structs it releases. Both can hold
  * a struct with the same id, which the one of the update wins.
  * @typedef {{ own: AnchorRepairs | null, parked: AnchorRepairs | null }} FrameRepairs
+ */
+/**
+ * How the runs of values in a frame end up: which items continue the one before
+ * them, and at which clocks in an item, or behind it, others are inserted. Both
+ * by `client:clock` of the item.
+ * @typedef {{ joined: Set<string>, cuts: Map<string, Set<number>>, size: number }} FrameRuns
  */
 /**
  * The clocks per client between which parked structs integrate after an update.
@@ -807,33 +918,29 @@ function writeVarUint(out, pos, n) {
 }
 
 /**
- * Re-encode a frame with some of its items repaired and every other struct
- * unchanged, the clients in the order Yjs writes them, highest first:
- * `Y.mergeUpdates` loses structs of a frame in any other order. With `ends`
- * only the structs that start below their client's clock there, and no deletes.
- * With `cut` a client's structs from that clock on are left out.
+ * Re-encode a frame with some of its items repaired, its runs of values in the
+ * parts they end up in, and every other struct unchanged, the clients in the
+ * order Yjs writes them, highest first: `Y.mergeUpdates` loses structs of a
+ * frame in any other order. With `keep` only the structs it is true for.
  * @param {Uint8Array} u8 a frame `scanUpdateV1` accepts
- * @param {AnchorRepairs | null} repairs
- * @param {Map<number, number> | null} [ends]
- * @param {Map<number, number> | null} [cut]
+ * @param {{ repairs?: AnchorRepairs | null, runs?: FrameRuns | null, keep?: ((at: StructSpan) => boolean) | null, deletes?: boolean }} [change]
  */
-function rewriteFrame(u8, repairs, ends = null, cut = null) {
+function rewriteFrame(u8, { repairs = null, runs = null, keep = null, deletes = true } = {}) {
 	/** @type {StructSpan[]} */
 	const spans = [];
 	scanUpdateV1(u8, undefined, null, null, spans);
 	/** @type {StructSpan[][]} */
 	const sections = [];
 	for (const at of spans) {
-		if (ends !== null && at.clock >= (ends.get(at.client) ?? 0)) continue;
-		if (cut !== null && at.clock >= (cut.get(at.client) ?? Infinity)) continue;
+		if (keep !== null && !keep(at)) continue;
 		const section = sections.at(-1);
 		if (section !== undefined && section[0].client === at.client) section.push(at);
 		else sections.push([at]);
 	}
 	// A gap at the end says nothing.
-	if (ends !== null || cut !== null) for (const section of sections) while (section.at(-1)?.tag === 10) section.pop();
+	if (keep !== null) for (const section of sections) while (section.at(-1)?.tag === 10) section.pop();
 	const kept = sections.filter((section) => section.length > 0).sort((a, b) => b[0].client - a[0].client);
-	const out = new Uint8Array(u8.length + (repairs?.size ?? 0) * 64 + kept.length * 32 + 16);
+	const out = new Uint8Array(u8.length + (repairs?.size ?? 0) * 64 + (runs?.size ?? 0) * 64 + kept.length * 32 + 16);
 	let dst = writeVarUint(out, 0, kept.length);
 	/** @param {number} from @param {number} to */
 	const copy = (from, to) => {
@@ -845,13 +952,78 @@ function rewriteFrame(u8, repairs, ends = null, cut = null) {
 		for (const id of [origin, rightOrigin]) if (id !== null) dst = writeVarUint(out, writeVarUint(out, dst, id.client), id.clock);
 		return (origin !== null ? 128 : 0) | (rightOrigin !== null ? 64 : 0);
 	};
+	const repairOf = (at) => (repairs === null || at.tag === 0 || at.tag === 10 ? undefined : repairs.get(at.client + ':' + at.clock));
+	/**
+	 * Write items that make up one run, cut at `places`.
+	 * @param {StructSpan[]} items @param {number[]} places the last one is its end
+	 */
+	const writeRun = (items, places) => {
+		const { tag, client, start, anchorsEnd } = items[0];
+		const state = { pos: start + 1 };
+		const readId = () => ({ client: readStrictVarUint(u8, state), clock: readStrictVarUint(u8, state) });
+		if (u8[start] & 128) readId();
+		const rightOrigin = u8[start] & 64 ? readId() : null;
+		let { clock } = items[0];
+		let next = 0;
+		let left = 0;
+		copy(start, anchorsEnd);
+		for (const place of places) {
+			if (clock > items[0].clock) {
+				const infoAt = dst++;
+				out[infoAt] = tag | anchors({ client, clock: clock - 1 }, rightOrigin);
+			}
+			dst = writeVarUint(out, dst, place - clock);
+			while (clock < place) {
+				if (left === 0) {
+					state.pos = items[next++].anchorsEnd;
+					left = readStrictVarUint(u8, state);
+				}
+				const from = state.pos;
+				const taken = Math.min(left, place - clock);
+				if (taken === left) state.pos = items[next - 1].end;
+				else for (let i = 0; i < taken; i++) tag === 8 ? skipAny(u8, state) : skipVarBytes(u8, state);
+				copy(from, state.pos);
+				left -= taken;
+				clock += taken;
+			}
+		}
+	};
 	for (const section of kept) {
-		const repairOf = (at) => (repairs === null || at.tag === 0 || at.tag === 10 ? undefined : repairs.get(at.client + ':' + at.clock));
 		let count = section.length;
 		for (const at of section) if (at.tag === 8 && repairOf(at)?.lastOnly) count++;
+		/** By the first item of each. @type {Map<StructSpan, { items: StructSpan[], places: number[] }>} */
+		const changed = new Map();
+		if (runs !== null) {
+			let run = null;
+			/** Where others are inserted in the item before. @type {Set<number> | undefined} */
+			let cuts;
+			for (const at of section) {
+				const id = at.client + ':' + at.clock;
+				if ((at.tag !== 8 && at.tag !== 2) || repairOf(at) !== undefined) {
+					run = null;
+					continue;
+				}
+				if (run !== null && run.items[0].tag === at.tag && runs.joined.has(id) && !cuts?.has(at.clock)) run.places.pop();
+				else run = { items: [], places: [] };
+				run.items.push(at);
+				cuts = runs.cuts.get(id);
+				const end = at.clock + at.length;
+				if (cuts) for (const clock of [...cuts].sort((a, b) => a - b)) if (clock > at.clock && clock < end) run.places.push(clock);
+				run.places.push(end);
+				if (run.items.length + run.places.length > 2) changed.set(run.items[0], run);
+			}
+			for (const { items, places } of changed.values()) count += places.length - items.length;
+		}
 		dst = writeVarUint(out, writeVarUint(out, writeVarUint(out, dst, count), section[0].client), section[0].clock);
 		let src = section[0].start;
 		for (const at of section) {
+			const run = changed.get(at);
+			if (run !== undefined) {
+				copy(src, at.start);
+				writeRun(run.items, run.places);
+				src = /** @type {StructSpan} */ (run.items.at(-1)).end;
+				continue;
+			}
 			const next = repairOf(at);
 			if (next === undefined) continue;
 			copy(src, at.start);
@@ -885,7 +1057,7 @@ function rewriteFrame(u8, repairs, ends = null, cut = null) {
 		}
 		copy(src, /** @type {StructSpan} */ (section.at(-1)).end);
 	}
-	if (ends === null) copy(spans.length > 0 ? /** @type {StructSpan} */ (spans.at(-1)).end : 1, u8.length);
+	if (deletes) copy(spans.length > 0 ? /** @type {StructSpan} */ (spans.at(-1)).end : 1, u8.length);
 	else out[dst++] = 0;
 	return out.slice(0, dst);
 }
@@ -902,7 +1074,7 @@ function withoutDeepValues(u8) {
 	/** @type {AnchorRepairs} */
 	const repairs = new Map();
 	for (const at of spans) if (at.tooDeep) repairs.set(at.client + ':' + at.clock, { origin: null, rightOrigin: null, lastOnly: true });
-	return rewriteFrame(u8, repairs);
+	return rewriteFrame(u8, { repairs });
 }
 
 /**
@@ -2067,7 +2239,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
 		numDeleteRanges += numDels;
 	}
 	if (state.pos !== u8.length) return null;
-	if (maxCopies < Infinity && numDeleteRanges > MAX_UNCOUNTED) {
+	if (maxCopies < Infinity && numDeleteRanges > FEW_PLACES) {
 		const copies = copiesForDeletes(dsClients, doc, null);
 		if (copies > maxCopies) return tooManyCopies(copies, maxCopies);
 	}
@@ -2097,6 +2269,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
 		cascadeItems: dels.cascadeItems,
 		numStructs: 0,
 		numDeleteRanges,
+		manyDeletes: numDeleteRanges > FEW_PLACES,
 		minGrowthBytes: 0,
 		newRoots: null,
 		extraDeletes: dels.extraDeletes,
@@ -2135,8 +2308,11 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  * @param {boolean} [repaired] the frame is a repaired one: fail for what `repairs` would have to change
  * @param {boolean} [accepted] an authority accepted these structs before: a stored snapshot, or a relayed update
  * @param {boolean} [last] nothing more is tried: anchors of accepted structs that are still out of order stand
+ * @param {boolean} [shaped] the runs of values in the frame are in the parts they end up in
  * @returns {{
  *   valid: boolean,
+ *   runs?: FrameRuns | null,
+ *   cuts?: Map<number, number[]> | null,
  *   repairs?: FrameRepairs,
  *   crowded?: 'own' | 'parked' | null,
  *   neighbours?: (own: boolean) => FrameRepairs,
@@ -2154,11 +2330,12 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  *   cascadeItems?: number,
  *   numStructs: number,
  *   numDeleteRanges: number,
+ *   manyDeletes?: boolean,
  *   deleteBytes?: Uint8Array,
  *   extraDeletes?: DeleteRange[] | null
  * }}
  */
-function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired = false, accepted = false, last = false) {
+function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired = false, accepted = false, last = false, shaped = false) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
@@ -2255,21 +2432,20 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	let shared = null;
 	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
 	let splitOff = null;
+	/** How the runs of values in the frame end up. @type {FrameRuns} */
+	const runs = { joined: new Set(), cuts: new Map(), size: 0 };
+	/** Where the structs so far cut items of the document. @type {Map<number, number[]>} */
+	const docCuts = new Map();
+	let numDocCuts = 0;
 	/** Whether what Yjs copies is counted. A parked struct can be released by any update. */
 	const counting = maxCopies < Infinity &&
-		(decoded.structs.length + numDeleteRanges > MAX_UNCOUNTED || doc.store.pendingStructs !== null || doc.store.pendingDs !== null);
-	/** What Yjs copies for the structs so far, in array values. The next three are only there for a count. */
+		(decoded.structs.length + numDeleteRanges > FEW_PLACES || doc.store.pendingStructs !== null || doc.store.pendingDs !== null);
+	/** What Yjs copies for the structs so far, in array values. The next two are only there for a count. */
 	let copies = 0;
 	/** Where the structs so far cut runs of values, in the order they do. @type {Map<Y.Item | StructEntry, number[]> | null} */
 	const cutsOf = counting ? new Map() : null;
 	/** Those places. @type {Set<string> | null} */
 	const cuts = counting ? new Set() : null;
-	/**
-	 * The values that end up in one run and the parts Yjs merges it from. It
-	 * starts with the last one and copies all it has so far into each part.
-	 * @type {Map<Y.Item | StructEntry, { parts: number, length: number }> | null}
-	 */
-	const runs = counting ? new Map() : null;
 	let hasComplexDelete = hasContentDoc;
 	let implicitOverwriteCount = 0;
 	let minGrowthBytes = 0;
@@ -2570,24 +2746,33 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		return all;
 	}
 
-	/** @param {StructEntry} entry */
-	function runOf(entry) {
-		const key = entry.docItem ?? entry;
-		let run = runs.get(key);
-		if (run === undefined) runs.set(key, run = { parts: 1, length: entry.end - entry.clock });
-		return run;
-	}
-
 	/**
-	 * Charge the cut of a struct before a clock, for a run of values once.
+	 * Note the cut of a struct before a clock, and charge it. A run that comes
+	 * with the frame is sent in the parts instead.
 	 * @param {StructEntry} entry @param {number} clock
 	 * @param {boolean} stays the item that needs the cut goes there. Otherwise Yjs merges the parts again.
 	 */
 	function chargeCut(entry, clock, stays) {
-		if (!entry.isItem || clock <= entry.clock || clock >= entry.end) return;
 		const { docItem, struct } = entry;
+		if (!entry.isItem || clock <= entry.clock || clock > entry.end || (clock === entry.end && (docItem !== null || !stays))) return;
 		const key = docItem ?? entry;
 		const content = docItem !== null ? docItem.content : struct.content;
+		if (docItem === null && stays && isValues(content) && entry.parentInfo.parentSub === null) {
+			const id = entry.client + ':' + struct.clock;
+			const known = runs.cuts.get(id);
+			if (known === undefined) runs.cuts.set(id, new Set([clock]));
+			else known.add(clock);
+			if (clock < entry.end) runs.size++;
+			return;
+		}
+		if (clock === entry.end) return;
+		if (docItem !== null) {
+			const known = docCuts.get(entry.client);
+			if (known === undefined) docCuts.set(entry.client, [clock]);
+			else known.push(clock);
+			numDocCuts++;
+		}
+		if (!counting) return;
 		copies += entry.above / 8;
 		if (!isValues(content)) {
 			copies += copiesForCut(content, clock - (docItem !== null ? entry.clock : struct.contentClock), entry.end - entry.clock);
@@ -2601,27 +2786,26 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		const last = before.at(-1) ?? entry.clock;
 		before.push(clock);
 		copies += clock > last ? entry.end - last : last - entry.clock;
-		if (stays) return;
-		const run = runOf(entry);
-		run.parts++;
-		copies += run.length * HELD_COPY;
+		if (!stays) copies += (entry.end - entry.clock) * HELD_COPY;
 	}
 
 	/**
 	 * Charge what Yjs copies to integrate an item and to delete parts of it.
-	 * It cuts others at the anchors before it looks where the item goes.
+	 * It cuts others at the anchors before it looks where the item goes. Values
+	 * that continue the item before them are sent in one item with it.
 	 * @param {NormalizedStruct} st
 	 * @param {ReturnType<typeof vResolveItem>} res
 	 * @param {number} clock the first unit that is new
 	 */
 	function chargeItem(st, { resolvedParent, left, right }, clock) {
 		const { client, origin, rightOrigin, content } = st;
-		const stays = resolvedParent !== null && origin !== null && sameId(rightOrigin, { client: origin.client, clock: origin.clock + 1 });
+		const stays = resolvedParent !== null && origin !== null && rightOrigin !== null &&
+			rightOrigin.client === origin.client && rightOrigin.clock === origin.clock + 1;
 		if (left !== null) chargeCut(left, origin.clock + 1, stays);
 		if (right !== null) chargeCut(right, rightOrigin.clock, stays);
 		const end = st.clock + st.length;
-		if (resolvedParent === null) return null;
-		for (const ranges of [decoded.ds.clients.get(client), pendingDeletes()?.get(client)]) {
+		if (resolvedParent === null) return;
+		if (counting) for (const ranges of [decoded.ds.clients.get(client), pendingDeletes()?.get(client)]) {
 			let from = clock;
 			for (let i = firstDeleteEndingAfter(ranges, clock); i < (ranges?.length ?? 0) && ranges[i].clock < end; i++) {
 				for (const at of [ranges[i].clock, ranges[i].clock + ranges[i].len]) {
@@ -2631,14 +2815,14 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				}
 			}
 		}
-		if (resolvedParent.parentSub !== null || !isValues(content)) return null;
-		const before = clock > st.clock || sameId(origin, { client, clock: clock - 1 }) ? vLookupStruct(client, clock - 1) : null;
-		const merges = before !== null && sameId(before.rightOrigin, rightOrigin) && isValues((before.docItem ?? before.struct)?.content);
-		const run = merges ? runOf(before) : { parts: 0, length: 0 };
-		copies += (end - clock) * run.parts * HELD_COPY;
-		run.parts++;
-		run.length += end - clock;
-		return run;
+		if (!isValues(content)) return;
+		const before = left?.struct;
+		if (before && clock === st.clock && resolvedParent.parentSub === null && content.constructor === before.content.constructor &&
+			left.client === client && left.end === clock && origin.clock === clock - 1 && sameId(before.rightOrigin, rightOrigin) &&
+			isClockRangeDeleted(client, clock - 1, clock) === isClockRangeDeleted(client, clock, clock + 1)) {
+			runs.joined.add(client + ':' + clock);
+			runs.size++;
+		}
 	}
 
 	/** @param {number} client @param {number} clock @param {number} end @returns {StructEntry} */
@@ -2665,14 +2849,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		// Yjs puts an item between two lists into that of its origin. Its sender
 		// may have typed beside it there, so it stays.
 		if (!res.ok && (repaired || parentInfo === null)) return null;
-		let run = null;
-		if (counting) {
-			const before = copies;
-			run = chargeItem(st, res, clock);
-			// A parked item that costs too much is dropped: the update that
-			// released it can be somebody else's.
-			if (copies > before && copies > maxCopies && ownPlaced !== Infinity) return null;
-		}
+		const before = copies;
+		chargeItem(st, res, clock);
+		// A parked item that costs too much is dropped: the update that
+		// released it can be somebody else's.
+		if (copies > before && copies > maxCopies && ownPlaced !== Infinity) return null;
 		let { left } = res;
 		const { right } = res;
 		if (offset > 0) {
@@ -2713,7 +2894,6 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			right: null,
 			above: 0
 		};
-		if (run !== null) runs.set(entry, run);
 		let origin = st.origin;
 		let changed = lastOnly;
 		const beside = checkSamePos && order === null && res.ok && liesBeside(entry, left);
@@ -2724,7 +2904,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			// item picks the same pair.
 			if (left !== null) {
 				entry.rightOrigin = left.rightOrigin;
-				if (counting && left.rightOrigin !== null) chargeCut(vLookupStruct(left.rightOrigin.client, left.rightOrigin.clock), left.rightOrigin.clock, false);
+				if (left.rightOrigin !== null) chargeCut(vLookupStruct(left.rightOrigin.client, left.rightOrigin.clock), left.rightOrigin.clock, false);
 			} else entry.origin = leftOf(/** @type {AnchorId} */ (entry.rightOrigin), /** @type {StructEntry} */ (right));
 			if (offset === 0) origin = entry.origin;
 			if (origin === null && entry.rightOrigin === null) return null;
@@ -2922,6 +3102,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	// None of it fits here: the sender's replica has another history under the
 	// same ids. Dropped without a word, its edits would keep getting lost.
 	if (!accepted && !usable && pass1.integrated && pass1.restByClient.size === 0 && numDeleteRanges === 0) return INVALID_UPDATE_ANALYSIS;
+	if (runs.size > FEW_PLACES && !shaped && !repaired) return { ...INVALID_UPDATE_ANALYSIS, runs };
 
 	// Whether applying this update would touch the retained pending buffers
 	// or move past their charge (pendingChargeOf): a pending delete range
@@ -3022,7 +3203,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	if (repairs.own !== null || released !== null || crowded !== null) {
 		if (repaired) return INVALID_UPDATE_ANALYSIS;
-		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released, shared, covered: scan.covered };
+		return { ...INVALID_UPDATE_ANALYSIS, repairs, runs, crowded, neighbours, released, shared, covered: scan.covered };
 	}
 	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0 ? placed : null, hasComplexDelete);
 	if (splitOff !== null) dels.extraDeletes = splitOff.concat(dels.extraDeletes ?? []);
@@ -3047,9 +3228,12 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		cascadeItems,
 		numStructs: decoded.structs.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
+		manyDeletes: numDeleteRanges > FEW_PLACES,
 		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
 		newRoots: scan.newRoots ?? null,
 		covered: scan.covered,
+		runs: runs.size > FEW_PLACES && !shaped ? runs : null,
+		cuts: numDocCuts > FEW_PLACES ? docCuts : null,
 		extraDeletes: dels.extraDeletes
 	};
 }
@@ -3060,19 +3244,21 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
  * @param {FrameRepairs} repairs
- * @param {ReleasedRange | null | undefined} released
- * @param {Map<number, number> | null | undefined} covered
+ * @param {{ runs?: FrameRuns | null, released?: ReleasedRange | null, covered?: Map<number, number> | null }} analysis
  */
-function repairFrame(u8, doc, repairs, released, covered) {
-	let frame = rewriteFrame(u8, repairs.own);
+function repairFrame(u8, doc, repairs, { runs, released, covered }) {
+	let frame = rewriteFrame(u8, { repairs: repairs.own, runs });
 	// The new units of an item can get one of its first units as a neighbour,
 	// and an item that names itself is malformed.
 	if (covered) frame = Y.diffUpdate(frame, Y.encodeStateVector(covered));
 	if (!released) return frame;
-	const parked = rewriteFrame(Y.convertUpdateFormatV2ToV1(doc.store.pendingStructs.update), repairs.parked, released.to);
+	const { from, to } = released;
+	const parked = rewriteFrame(Y.convertUpdateFormatV2ToV1(doc.store.pendingStructs.update), {
+		repairs: repairs.parked, runs, keep: (at) => at.clock < (to.get(at.client) ?? 0), deletes: false
+	});
 	// Cut off what the update itself covers, so that a merge can never prefer
 	// a parked struct to one of the update with the same id.
-	return Y.mergeUpdates([frame, Y.diffUpdate(parked, Y.encodeStateVector(released.from))]);
+	return Y.mergeUpdates([frame, Y.diffUpdate(parked, Y.encodeStateVector(from))]);
 }
 
 /**
@@ -3096,7 +3282,7 @@ function withDeletes(u8, ranges) {
 		dst = writeVarUint(out, writeVarUint(out, dst, client), list.length);
 		for (const { clock, len } of list) dst = writeVarUint(out, writeVarUint(out, dst, clock), len);
 	}
-	return Y.mergeUpdates([rewriteFrame(u8, null), out.subarray(0, dst)]);
+	return Y.mergeUpdates([rewriteFrame(u8), out.subarray(0, dst)]);
 }
 
 /**
@@ -3112,28 +3298,46 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 	// Parked structs that travel with the update were held to its struct limit
 	// when they arrived.
 	const { maxRootTypes, maxSamePositionInserts } = limits;
+	/** @param {Uint8Array} bytes @param {AdmissionLimits} repairedLimits @param {boolean} last */
+	const check = (bytes, repairedLimits, last) => {
+		const analysis = analyzeUpdate(bytes, doc, repairedLimits, knownRoots, true, accepted, last);
+		if (analysis.valid && analysis.runs) {
+			// With their new anchors, items can make up runs they did not before.
+			const inParts = rewriteFrame(bytes, { runs: analysis.runs });
+			const again = analyzeUpdate(inParts, doc, repairedLimits, knownRoots, true, accepted, last, true);
+			if (again.valid) return { bytes: inParts, analysis: again };
+		}
+		return { bytes, analysis };
+	};
+	let shaped = false;
 	for (;;) {
-		const first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
+		const first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted, false, shaped);
 		if (first.tooDeep) {
 			u8 = withoutDeepValues(u8);
+			continue;
+		}
+		if (first.runs && !first.repairs) {
+			u8 = rewriteFrame(u8, { runs: first.runs });
+			shaped = true;
 			continue;
 		}
 		if (!first.contradicted) {
 			if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
 			for (const parked of [false, true]) {
 				if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
-				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released, first.covered);
-				const analysis = analyzeUpdate(bytes, doc, { maxRootTypes, maxSamePositionInserts }, knownRoots, true, accepted);
-				if (analysis.valid) return { bytes, analysis };
+				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first);
+				const result = check(bytes, { maxRootTypes, maxSamePositionInserts }, false);
+				if (result.analysis.valid) return result;
 			}
-			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released, first.covered);
-			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted, true);
-			if (analysis.valid || first.shared === null) return { bytes, analysis };
+			const bytes = repairFrame(u8, doc, first.neighbours(true), first);
+			const result = check(bytes, { maxRootTypes }, true);
+			if (result.analysis.valid || first.shared === null) return result;
 		}
 		// A client sent different structs under one id, and another one waits here
 		// already. That one stays. The rest of the update does not depend on it: an
 		// editor can carry such structs in the upload of its own work.
-		u8 = rewriteFrame(u8, null, null, first.contradicted ?? first.shared);
+		const from = first.contradicted ?? first.shared;
+		u8 = rewriteFrame(u8, { keep: (at) => at.clock < (from.get(at.client) ?? Infinity) });
 	}
 }
 
@@ -3857,7 +4061,7 @@ export function createCrdtAuthority(options = {}) {
 						);
 					}
 					try {
-						applyAndDetectChange(rec.doc, bytes);
+						applyAndDetectChange(rec.doc, bytes, loadAnalysis);
 					} catch {
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
@@ -4279,7 +4483,7 @@ export function createCrdtAuthority(options = {}) {
 				// buffer sits out and keeps exactly the bytes it was charged.
 				store.pendingDs = null;
 				try {
-					changed = applyAndDetectChange(rec.doc, u8);
+					changed = applyAndDetectChange(rec.doc, u8, analysis);
 				} catch {
 					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				} finally {
@@ -4408,7 +4612,7 @@ export function createCrdtAuthority(options = {}) {
 			const pendingDeletes = staged.store.pendingDs;
 			let changed;
 			try {
-				changed = applyAndDetectChange(staged, u8);
+				changed = applyAndDetectChange(staged, u8, analysis);
 			} catch {
 				return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}

@@ -236,12 +236,12 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxUpdateStructs?: number;
 	/**
-	 * How many array values Yjs may copy for a single client update. Yjs copies
-	 * long runs of plain array values at every place where an update changes
-	 * them. An update past it is refused with `UPDATE_TOO_COMPLEX`; values that
-	 * waited for an earlier update are dropped. Positive safe integer, or
-	 * `Infinity` for no limit. Default 134217728, which takes a server up to
-	 * about a second. Does not apply to `source: 'cluster'` or `persist.load`.
+	 * How many array values a browser may copy for a single client update. Yjs
+	 * copies long runs of plain array values at every place where an update
+	 * changes them. An update past it is refused with `UPDATE_TOO_COMPLEX`;
+	 * values that waited for an earlier update are dropped. Positive safe
+	 * integer, or `Infinity` for no limit. Default 268435456, which takes a
+	 * browser about a second. Does not apply to `source: 'cluster'` or `persist.load`.
 	 */
 	maxUpdateCopies?: number;
 	/**
