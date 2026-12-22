@@ -23,7 +23,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -877,7 +877,7 @@ if (WS_ENABLED) {
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
-	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, requireGrants: boolean, permit: boolean | string } | null} */
+	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, startedAt: number, requireGrants: boolean, permit: boolean | string } | null} */
 	let pendingUpgradeCarry = null;
 	const failedOpenConnections = new WeakSet();
 	const reportAttributionFailure = createAttributionFailureReporter();
@@ -2079,6 +2079,7 @@ if (WS_ENABLED) {
 	route('ws', WS_PATH, {
 		// Handle HTTP -> WebSocket upgrade with user-provided auth
 		upgrade: (res, req, context) => {
+			const startedAt = processMonotonicNow();
 			// AHEAD of every capacity answer below. The handshake does not go
 			// through the route wrapper - uWS takes an options object here, not
 			// a handler - and a refusal written by the siege, over-capacity or
@@ -2431,6 +2432,7 @@ if (WS_ENABLED) {
 								requestId: wsRequestId,
 								traceContext: connectionTraceContext,
 								upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: fastPathDeferred } : undefined,
+								startedAt,
 								requireGrants: false,
 								permit: false
 							};
@@ -2644,6 +2646,7 @@ if (WS_ENABLED) {
 									requestId: wsRequestId,
 									traceContext: connectionTraceContext,
 									upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' } : undefined,
+									startedAt,
 									requireGrants: !wsOptions.wireSubscribeStated,
 									permit: false
 								};
@@ -2713,6 +2716,7 @@ if (WS_ENABLED) {
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
+				userData[WS_UPGRADE_STARTED] = carry?.startedAt;
 			} catch (err) {
 				failOpen(ws, err, undefined);
 				return;

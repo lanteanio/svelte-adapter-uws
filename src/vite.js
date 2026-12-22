@@ -28,7 +28,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
@@ -632,7 +632,7 @@ import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from '
 import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { describeValue } from './runtime/utils/option-values.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { now, monotonicNow, wallEpoch, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+import { now, monotonicNow, processMonotonicNow, wallEpoch, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -5601,6 +5601,7 @@ export default function uws(options = {}) {
 			}
 
 			server.httpServer?.on('upgrade', async (req, socket, head) => {
+				const startedAt = processMonotonicNow();
 				// Node releases its socket error listener before an upgrade await.
 				socket.on('error', () => socket.destroy());
 				try {
@@ -5783,7 +5784,7 @@ export default function uws(options = {}) {
 						const remoteAddress = /** @type {any} */ (userData).remoteAddress
 							|| req.socket?.remoteAddress
 							|| '';
-						const merged = { remoteAddress, .../** @type {any} */ (userData), [WS_UPGRADE_GRANTS]: requireGrants };
+						const merged = { remoteAddress, .../** @type {any} */ (userData), [WS_UPGRADE_GRANTS]: requireGrants, [WS_UPGRADE_STARTED]: startedAt };
 						pendingUpgradeRequestIds.set(ws, wsRequestId);
 						/** @type {any} */ (ws).__userData = merged;
 						wss.emit('connection', ws, req, upgradeHandlers.instance);

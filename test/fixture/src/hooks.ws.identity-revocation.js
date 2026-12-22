@@ -8,8 +8,14 @@ const registry = createRevocation({
 	releaseHeld: identity => presence.releaseHeld(room, identity)
 });
 
-export function upgrade({ url }) {
+const endedSessions = new Set();
+let waiting = [];
+
+export async function upgrade({ url }) {
 	const params = new URL(url, 'http://fixture.invalid').searchParams;
+	if (endedSessions.has(params.get('session'))) return false;
+	// The session was read, and the rest of the hook takes its time.
+	if (params.has('slow')) await new Promise((resolve) => waiting.push(resolve));
 	// Exercise a misconfigured application selector with otherwise normal client input.
 	return { identity: params.has('selector-policy') ? 1 : params.get('id') };
 }
@@ -25,8 +31,11 @@ export function close(ws, ctx) {
 }
 
 export function message(ws, ctx) {
-	const { action, identity, reason, nonce } = JSON.parse(Buffer.from(ctx.data).toString());
+	const { action, identity, reason, session, nonce } = JSON.parse(Buffer.from(ctx.data).toString());
 	let result;
+	if (session) endedSessions.add(session);
+	if (action === 'waiting') result = waiting.length;
+	if (action === 'finish') for (const resolve of waiting.splice(0)) resolve();
 	if (action === 'revoke') result = registry.revoke(identity, { reason, keep: ws });
 	if (action === 'join') presence.join(ws, room, ctx.platform);
 	if (action === 'count') result = presence.count(room);

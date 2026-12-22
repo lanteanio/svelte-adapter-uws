@@ -30,7 +30,7 @@ describe('production connection context', () => {
 		const contract = readFileSync(new URL('../src/runtime/utils/close-contract.js', import.meta.url), 'utf8');
 		expect(contract).not.toMatch(/^\s*(import|export\s[^;]*\sfrom)\s/m);
 		expect(Object.keys(await import('../src/connection.js')).sort()).toEqual([
-			'LEAVE_CLOSE_CODE', 'REVOCATION_CLOSE_CODE', 'REVOCATION_REASONS', 'attribution', 'connectionSessionId', 'mayHoldAfterClose'
+			'LEAVE_CLOSE_CODE', 'REVOCATION_CLOSE_CODE', 'REVOCATION_REASONS', 'attribution', 'connectionSessionId', 'mayHoldAfterClose', 'upgradeStartedAt'
 		]);
 	});
 });

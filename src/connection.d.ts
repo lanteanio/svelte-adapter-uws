@@ -51,6 +51,19 @@ export declare function connectionSessionId(
 ): string | undefined;
 
 /**
+ * Read when a live connection's upgrade request arrived, before the `upgrade`
+ * hook ran, in milliseconds on the scale of `performance.now()`. All worker
+ * threads of a process share that scale; other processes have their own.
+ * Returns `undefined` when the native handle has already closed.
+ *
+ * If you end a session and the upgrade started later, the `upgrade` hook that
+ * admitted this connection could already see the session was gone.
+ */
+export declare function upgradeStartedAt(
+	connection: ConnectionSessionSource
+): number | undefined;
+
+/**
  * The close code a client sends when its user leaves for good
  * (`close({ leave: true })` in the bundled client). Every surface reports it
  * to the `close` hook as `ctx.leave === true`. It is the client's statement,

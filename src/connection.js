@@ -18,6 +18,7 @@ const SESSION_ID = Symbol.for('adapter-uws.ws.session-id');
 // The global symbol registry guarantees this is the same slot the runtime's
 // open callback stamped, however the runtime was bundled.
 const ATTRIBUTION = Symbol.for('adapter-uws.ws.attribution');
+const UPGRADE_STARTED = Symbol.for('adapter-uws.ws.upgrade-started');
 
 /**
  * Read the adapter-generated transport session id for a live connection.
@@ -32,6 +33,22 @@ export function connectionSessionId(connection) {
 	try {
 		const value = /** @type {any} */ (connection.getUserData())?.[SESSION_ID];
 		return typeof value === 'string' ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Read when a live connection's upgrade request arrived, before the `upgrade`
+ * hook ran, on the scale of `performance.now()`. All worker threads of a
+ * process share that scale. Returns undefined for a closed handle.
+ *
+ * @param {{ getUserData(): unknown }} connection
+ * @returns {number | undefined}
+ */
+export function upgradeStartedAt(connection) {
+	try {
+		return /** @type {any} */ (connection.getUserData())?.[UPGRADE_STARTED];
 	} catch {
 		return undefined;
 	}

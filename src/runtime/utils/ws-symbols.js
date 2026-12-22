@@ -42,6 +42,8 @@ import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubsc
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
 export const WS_UPGRADE_GRANTS = Symbol.for('adapter-uws.ws.upgradeGrants');
+/** When the connection's upgrade request arrived, before any application hook ran. Read through `upgradeStartedAt`. */
+export const WS_UPGRADE_STARTED = Symbol.for('adapter-uws.ws.upgrade-started');
 
 /**
  * Per-connection `Map<topic, { epoch: number, inflight: number }>` tracking
@@ -1926,6 +1928,7 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
 export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
 	WS_UPGRADE_GRANTS,
+	WS_UPGRADE_STARTED,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
 	WS_PENDING_RESUMES,

@@ -4,6 +4,8 @@ import * as runtime from '../src/runtime/runtime.js';
 
 const key = value => value;
 const socket = value => ({ getUserData: () => value, end: vi.fn() });
+/** A connection of `id` whose upgrade request arrived at `startedAt`. */
+const upgraded = (id, startedAt) => socket({ id, [Symbol.for('adapter-uws.ws.upgrade-started')]: startedAt });
 
 describe('local identity revocation', () => {
 	it('expires marks in deadline order, refreshes them and refuses overflow with a bounded token', () => {
@@ -35,6 +37,30 @@ describe('local identity revocation', () => {
 			now = 14;
 			for (const id of ['A', 'B', 'overflow', 'unrelated']) expect(r.hooks.open(socket(id))).toBe(true);
 		} finally { clock.mockRestore(); }
+	});
+
+	it('refuses only upgrades that were in flight, also for a revocation that no longer fit', () => {
+		let now = 5;
+		const clocks = ['monotonicNow', 'processMonotonicNow'].map((name) => vi.spyOn(runtime, name).mockImplementation(() => now));
+		try {
+			const r = createRevocation({ key: (data) => data.id, windowMs: 10, maxRecent: 1 });
+			const answers = (id, startedAt) => {
+				const ws = upgraded(id, startedAt);
+				return r.hooks.open(ws) || ws.end.mock.calls[0][1];
+			};
+			r.revoke('A', { reason: 'user_banned' });
+			expect([4, 5, 5.1].map((at) => answers('A', at))).toEqual(['user_banned', 'user_banned', true]);
+			expect(answers('B', 4)).toBe(true);
+			now = 7;
+			r.revoke('overflow');
+			expect([5, 7, 7.1].map((at) => answers('B', at))).toEqual(['policy', 'policy', true]);
+			expect([5, 6, 8].map((at) => answers('A', at))).toEqual(['user_banned', 'policy', true]);
+			now = 9;
+			r.revoke('A', { reason: 'replaced' });
+			expect([6, 8, 9.1].map((at) => answers('A', at))).toEqual(['replaced', 'replaced', true]);
+			now = 17;
+			expect([answers('B', 7), answers('A', 9)]).toEqual([true, 'replaced']);
+		} finally { for (const clock of clocks) clock.mockRestore(); }
 	});
 
 	it('rejects invalid arguments and selectors with fixed codes and observes rejected promises', async () => {

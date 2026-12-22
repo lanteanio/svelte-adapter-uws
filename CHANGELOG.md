@@ -509,6 +509,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After `registry.revoke()` a user can connect again at once with a new session. The
+  registry refused every connection of the identity for a minute with a final 4403,
+  and now only those whose upgrade was in flight. `upgradeStartedAt(ws)` from
+  `svelte-adapter-uws/connection` gives the instant it compares.
 - `throttle()` and `debounce()` stay within `maxTopics` when the send of an evicted
   value publishes to the same limiter. They kept one topic too many each time.
 - `onReplay()` fills the gap of [every reconnect](./docs/plugins.md#reconnects),

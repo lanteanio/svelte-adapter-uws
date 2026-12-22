@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import * as client from '../src/client.js';
 import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import * as handler from './fixture/src/hooks.ws.identity-revocation.js';
 
@@ -56,22 +57,48 @@ for (const [name, enabled, start] of surfaces) {
 			return frame.parsed.data.result;
 		}
 
-		it('keeps the responding socket, closes both matching siblings and refuses a late open', async () => {
+		it('keeps the responding socket, closes both matching siblings and refuses an upgrade in flight', async () => {
 			const identity = name + '-active';
 			const keeper = await open(identity);
 			const one = await open(identity);
 			const two = await open(identity);
 			const unrelated = await open(name + '-other');
+			const late = closed(new WebSocket(url(identity) + '&slow=1&session=' + identity));
+			await expect.poll(() => rpc(unrelated, 'waiting')).toBe(1);
 			const departures = Promise.all([closed(one.ws), closed(two.ws)]);
-			expect(await rpc(keeper, 'revoke', { identity, reason: 'user_banned' })).toBe(2);
+			expect(await rpc(keeper, 'revoke', { identity, reason: 'user_banned', session: identity })).toBe(2);
 			expect(await departures).toEqual([[4403, 'user_banned'], [4403, 'user_banned']]);
-			const late = new WebSocket(url(identity));
-			expect(await closed(late)).toEqual([4403, 'user_banned']);
+			await rpc(unrelated, 'finish');
+			expect(await late).toEqual([4403, 'user_banned']);
 			await rpc(unrelated, 'ping');
 			await rpc(await open(), 'ping');
 			const final = closed(keeper.ws);
 			expect(await rpc(unrelated, 'revoke', { identity })).toBe(1);
 			expect(await final).toEqual([4403, 'session_revoked']);
+		});
+
+		it('lets the user back in at once with a new session, and with one that was kept', async () => {
+			const identity = name + '-returns';
+			const lost = client.connect({ url: url(identity) + '&session=first-' + identity });
+			const seen = {};
+			lost.status.subscribe((value) => { seen.lost = value; });
+			lost.revoked.subscribe((value) => { seen.revoked = value; });
+			await expect.poll(() => seen.lost).toBe('open');
+			const keeper = await open(identity);
+			expect(await rpc(keeper, 'revoke', { identity, session: 'first-' + identity })).toBe(1);
+			await expect.poll(() => seen.revoked).toEqual({ code: 4403, reason: 'session_revoked' });
+
+			const refused = new WebSocket(url(identity) + '&session=first-' + identity);
+			await expect(new Promise((resolve, reject) => { refused.once('open', resolve); refused.on('error', reject); })).rejects.toThrow('401');
+			expect(seen.lost).toBe('failed');
+			lost.close();
+			const back = client.connect({ url: url(identity) + '&session=second' });
+			back.status.subscribe((value) => { seen.back = value; });
+			back.revoked.subscribe((value) => { seen.backRevoked = value; });
+			await expect.poll(() => seen.back).toBe('open');
+			await rpc(await open(identity), 'ping');
+			expect([seen.back, seen.backRevoked]).toEqual(['open', null]);
+			back.close();
 		});
 
 		it('reports policy on the wire when an application selector returns an invalid identity', async () => {

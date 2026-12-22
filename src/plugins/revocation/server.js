@@ -1,4 +1,5 @@
-import { monotonicNow } from '../../runtime/runtime.js';
+import { monotonicNow, processMonotonicNow } from '../../runtime/runtime.js';
+import { upgradeStartedAt } from '../../connection.js';
 import { REVOCATION_CLOSE_CODE, REVOCATION_REASONS, mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
 
 const DEFAULT_REASON = REVOCATION_REASONS[0];
@@ -45,7 +46,8 @@ export function createRevocation(options) {
 	const indexedIdentity = new WeakMap();
 	const revokedSockets = new WeakMap();
 	const recent = new Map();
-	let refuseUnknownUntil = 0;
+	// The latest revocation that did not fit into `recent`.
+	let unrecorded = { reason: POLICY_REASON, at: 0, until: 0 };
 
 	function expire(now) {
 		// Deadlines follow insertion order. A refreshed identity moves to the end.
@@ -109,7 +111,11 @@ export function createRevocation(options) {
 		if (!refusal) {
 			const now = monotonicNow();
 			expire(now);
-			refusal = recent.get(identity)?.reason ?? (now < refuseUnknownUntil ? POLICY_REASON : undefined);
+			// The hook of an upgrade that started later could already see the
+			// session was gone. One without the instant counts as in flight.
+			const started = upgradeStartedAt(ws);
+			const inFlight = (record) => record !== undefined && now < record.until && !(started > record.at);
+			refusal = [recent.get(identity), unrecorded].find(inFlight)?.reason;
 		}
 		if (refusal) {
 			try { ws.end(REVOCATION_CLOSE_CODE, refusal); }
@@ -129,12 +135,13 @@ export function createRevocation(options) {
 			const now = monotonicNow();
 			expire(now);
 			recent.delete(identity);
+			const at = processMonotonicNow();
 			if (recent.size < maxRecent) {
-				recent.set(identity, { reason, until: now + windowMs });
+				recent.set(identity, { reason, at, until: now + windowMs });
 			} else {
 				// Every unrecorded revocation gets a full window without evicting
 				// any unexpired identity or retaining another key.
-				refuseUnknownUntil = now + windowMs;
+				unrecorded = { reason: POLICY_REASON, at, until: now + windowMs };
 			}
 
 			let requested = 0;

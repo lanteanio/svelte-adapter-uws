@@ -133,6 +133,11 @@ import { connectionSessionId } from "svelte-adapter-uws/connection";
 const id = connectionSessionId(ws); // string | undefined
 ```
 
+`upgradeStartedAt(ws)` from the same subpath says when the upgrade request of
+the connection arrived, before the `upgrade` hook ran, on the scale of
+`performance.now()`. [Identity revocation](./plugins.md#identity-revocation)
+uses it to tell a new sign-in from an upgrade that was already in flight.
+
 The session id is client-visible resume
 metadata, changes with the transport session, and must not be treated as an
 application authentication identity. The subpath loads one import-free module beyond itself, the close contract it also exports: the leave and revocation codes and `mayHoldAfterClose(ctx)` ([held state](./plugins.md#leave-revocation-and-held-state)).
