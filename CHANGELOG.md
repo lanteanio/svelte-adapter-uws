@@ -519,6 +519,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `shared: true` codec registered for the prefix of another one no longer
+  sends its frames to clients that asked for the earlier capability. A topic
+  with readers stays with their codec, and other capabilities get JSON there.
 - A delivery policy on the built server sees a `JSON.rawJSON()` value inside a
   payload as the value the client reads, no longer as `{ rawJSON: '...' }`.
 - The health and readiness probes answer with `Cache-Control: no-store`.
