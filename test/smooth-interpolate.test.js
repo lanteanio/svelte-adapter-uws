@@ -638,9 +638,21 @@ describe('createSmoothChannel wiring', () => {
 	 * it through every sample pair in turn, the placement one included. A
 	 * second, stationary entity is fed at a fast cadence purely to keep the
 	 * render loop painting: the loop paints on inbound frames, and a real
-	 * deployment has them arriving continuously.
+	 * deployment has them arriving continuously. The clock is faked: on a real
+	 * one, a stalled event loop makes the channel extrapolate past x 300.
 	 */
 	async function renderedXs(extra) {
+		vi.useFakeTimers();
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() } });
+		try {
+			return await driveRendered(extra);
+		} finally {
+			resetRuntimeEnv();
+			vi.useRealTimers();
+		}
+	}
+
+	async function driveRendered(extra) {
 		const transport = makeTransport();
 		const ch = createSmoothChannel({
 			apply: (s) => s,
@@ -649,7 +661,7 @@ describe('createSmoothChannel wiring', () => {
 			interpolationMs: 250,
 			...extra
 		});
-		await settle(30);
+		await vi.advanceTimersByTimeAsync(30);
 		const xs = [];
 		ch.onFrame((_local, remote) => {
 			const o = remote.get('other');
@@ -666,7 +678,7 @@ describe('createSmoothChannel wiring', () => {
 		for (const x of [0, 100, 200, 5300, 5400, 5500, 5600, 5700]) {
 			emit('other', x);
 			for (let k = 0; k < 10; k++) {
-				await settle(10);
+				await vi.advanceTimersByTimeAsync(10);
 				emit('filler', 0);
 			}
 		}
