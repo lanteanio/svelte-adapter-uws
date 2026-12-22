@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
+- Topics, events and plugin keys that an application cuts out of a text message
+  with `slice` or `split` no longer keep the whole message in memory. A client
+  that sent large messages with new names could fill the heap.
 - `adapter({ out })` also refuses the project and working directories and
   their parents when they are written as another path to the same directory,
   such as `\\localhost\C$\app` or a mapped drive.

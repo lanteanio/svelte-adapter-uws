@@ -42,6 +42,7 @@
 
 import { monotonicNow } from '../runtime.js';
 import { isValidAttributionId } from './attribution.js';
+import { detachName } from './topic.js';
 
 export const EGRESS_DEFAULT_WINDOW_MS = 1000;
 
@@ -627,6 +628,7 @@ function createWindowLedger(ceilings, onEvict, maxKeys, evictionSample) {
 					if (map.size >= maxKeys) evictOne(nowMs, windowMs);
 				}
 				w = { at: nowMs, pu: 0, m: 0, b: 0, d: 0 };
+				detachName(key);
 				map.set(key, w);
 				return w;
 			}
@@ -887,6 +889,7 @@ export function createEgressAccount(io) {
 			}
 			if (memo !== null) {
 				if (memo.size >= config.maxKeys) memo.clear();
+				detachName(topic);
 				memo.set(topic, id);
 			}
 			return id;

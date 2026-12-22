@@ -5,6 +5,7 @@ import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
 import { demoteSharedCohorts } from './cohort.js';
 import { flushWireRetirements, retirementsFull } from '../utils/wire-retirement.js';
+import { detachName } from '../utils/topic.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
 const poisonedCapCounts = new Map();
@@ -48,6 +49,7 @@ export function hasPoisonedWireCap(capability) {
 export function ensureWireId(ws, ud, topic) {
 	const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
 	if (!isNew) return id;
+	detachName(topic);
 	flushWireRetirements(ws, sendControl);
 	if (retirementsFull(ws) || sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
 		retireWireId(ud, WS_TOPIC_IDS, topic, id);

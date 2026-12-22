@@ -19,6 +19,7 @@
  * @module svelte-adapter-uws/plugins/throttle
  */
 
+import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
 import { esc } from '../../runtime/utils.js';
@@ -445,6 +446,7 @@ export function throttle(interval, options) {
 					isNew = false;
 				} else {
 					state = { armed: false, pending: null, sending: false };
+					detachName(topic);
 					topics.set(topic, state);
 				}
 			}
@@ -527,7 +529,7 @@ export function debounce(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'debounce');
 	const maxTopicLength = resolveMaxTopicLength(options, 'debounce');
 
-	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
+	/** @type {Map<string, { topic: string, armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
 	const topics = new Map();
 	const queue = createFixedDelayQueue(interval, (topic, state) => {
 		if (topics.get(topic) !== state) return;
@@ -557,7 +559,8 @@ export function debounce(interval, options) {
 				evictions.forget(topic);
 				state = topics.get(topic);
 				if (!state) {
-					state = { armed: false, pending: null };
+					state = { topic, armed: false, pending: null };
+					detachName(topic);
 					topics.set(topic, state);
 				}
 			}
@@ -565,7 +568,8 @@ export function debounce(interval, options) {
 			// Always overwrite pending and refresh deadline in O(1)
 			state.pending = { platform, event, data, options: publishOptions };
 			state.armed = true;
-			queue.schedule(topic, state);
+			// Not `topic`: the queue would keep the message that name was cut from.
+			queue.schedule(state.topic, state);
 		},
 
 		flush(topic) {

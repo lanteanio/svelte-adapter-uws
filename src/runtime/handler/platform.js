@@ -15,7 +15,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, validateSchemaVersion, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
@@ -2195,9 +2195,9 @@ export const platform = {
 		// with a fresher write under the same key (or, with unbounded
 		// distinct keys, the caller is leaking and the oldest-pending
 		// is the most stale value to lose).
-		if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-			const oldest = pending.keys().next().value;
-			pending.delete(oldest);
+		if (!pending.has(key)) {
+			detachName(key);
+			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) pending.delete(pending.keys().next().value);
 		}
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);
@@ -2695,6 +2695,7 @@ export const platform = {
 		// non-ASCII topic names (`__signal:Jose`, presence rooms with
 		// localized labels) must not be blocked at the platform layer.
 		if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
+		detachName(topic);
 		// `ws.getUserData()` throws on a freed native handle. RPC and
 		// plugin code paths routinely `await` something else before
 		// reaching here, so the WS may already be closed by the time
@@ -2975,6 +2976,7 @@ export const platform = {
 		if (!isValidWireTopic(topic, true)) return false;
 		let ud;
 		try { ud = ws.getUserData(); } catch { counters.closedWsAborts++; return false; }
+		detachName(topic);
 		ud[WS_PUBLISH_GRANT] = topic;
 		return true;
 	},

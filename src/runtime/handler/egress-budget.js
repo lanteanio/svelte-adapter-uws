@@ -15,7 +15,7 @@
 // its own local recipients.
 
 import { now } from '../runtime.js';
-import { assert, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
+import { assert, detachName, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { normalizeEgressOptions, createEgressAccount } from '../utils/egress-account.js';
 import { counters, topicPublishStats } from './state.js';
 import { maybeWarnTopicRegistry } from './pressure-metrics.js';
@@ -102,6 +102,7 @@ function reportRefusal(scope, topic, dimension, limit) {
 		const oldest = refusalWarnAt.keys().next().value;
 		if (oldest !== undefined) refusalWarnAt.delete(oldest);
 	}
+	detachName(key);
 	refusalWarnAt.set(key, t);
 	emitOperationalEvent({
 		source: 'svelte-adapter-uws',
@@ -246,6 +247,7 @@ export function admitTenantEgress(tenantId, topic, messages, deliveries) {
 export function chargePublishEgress(topic, tenantId, messages, deliveries, messageSize, wireBytes) {
 	let s = topicPublishStats.get(topic);
 	if (!s) {
+		detachName(topic);
 		s = { m: 0, b: 0, d: 0 };
 		topicPublishStats.set(topic, s);
 		// Cold path: a brand-new topic just entered the registry - the cheap

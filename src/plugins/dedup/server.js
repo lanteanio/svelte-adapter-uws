@@ -24,6 +24,7 @@
  */
 
 import { now } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -168,6 +169,7 @@ export function createDedup(options) {
 			// Re-insert (delete + set) so insertion order tracks last-claim
 			// time for the LRU-ish hard eviction path.
 			if (prev !== undefined) seen.delete(id);
+			detachName(id);
 			seen.set(id, t + ttl);
 			pruneIfFull();
 			return true;

@@ -28,6 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { createReplayAuthority, envelopeData, explicitSeqValue, replayServers, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
@@ -1347,8 +1348,10 @@ export function createReplay(options = {}) {
 			const { epoch: initialEpoch, authority } = resolveVacant(topic, platform, firstSeq);
 			state = topics.get(topic);
 			if (state === undefined) {
+				detachName(topic);
+				detachName(event);
 				buf[0] = { seq: firstSeq, topic, event, data: captured };
-				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, event, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1371,10 +1374,13 @@ export function createReplay(options = {}) {
 		let slot, overwritten, oldEvent, oldData, oldSeq;
 		const next = seq !== undefined ? seq : prevSeq + 1;
 		state.seq = next;
+		// A repeated event is stored as the string that is kept already.
+		if (event === state.event) event = state.event;
+		else detachName(state.event = event);
 		if (prevLen < maxSize) {
 			slot = prevLen;
 			state.len = prevLen + 1;
-			state.buf[slot] = { seq: next, topic, event, data: captured };
+			state.buf[slot] = { seq: next, topic: state.topic, event, data: captured };
 		} else {
 			slot = prevStart;
 			overwritten = state.buf[slot];

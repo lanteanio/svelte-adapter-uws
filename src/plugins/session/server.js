@@ -14,6 +14,7 @@
  */
 
 import { now } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -143,6 +144,7 @@ export function createSession(options) {
 			// Re-insert to refresh insertion order for LRU-ish eviction
 			// when the map is over cap with no expired entries to prune.
 			if (entries.has(token)) entries.delete(token);
+			detachName(token);
 			entries.set(token, { data, expiresAt });
 			pruneIfFull();
 		},

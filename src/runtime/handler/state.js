@@ -12,6 +12,7 @@ import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic } from '../utils/pressure.js';
+import { detachName } from '../utils/topic.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
 export const statePool = [];
@@ -122,6 +123,7 @@ export function recordSeen(seenMap, topic, seq, bound) {
 	foreignSeqRecorded = true;
 	const prev = seenMap.get(topic);
 	if (prev === undefined) {
+		detachName(topic);
 		seenMap.set(topic, seq);
 		// A topic new to the map - the cold path; the bound caps the
 		// observational registry the same way the counter map is capped.

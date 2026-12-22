@@ -1,4 +1,5 @@
 import { processMonotonicNow } from '../runtime.js';
+import { detachName } from './topic.js';
 
 // Independent of sequence retention, including disabled or protected seq caps.
 export const MAX_RELAY_STREAMS = 4096;
@@ -32,6 +33,7 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 		if (generation === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
 		if (streams.size >= capacity) evict(streams);
 		const stream = { ord: 0, birth: now, generation: ++generation, scannedOrd: 1 };
+		detachName(topic);
 		streams.set(topic, stream);
 		return stream;
 	}
@@ -99,6 +101,7 @@ export function createRelayOrdinalStreams(capacity = MAX_RELAY_STREAMS, nowFn = 
 						}
 						if (simGen === Number.MAX_SAFE_INTEGER) throw new RangeError('Relay stream generation exhausted');
 						stream = { ord: 1, birth: nowFn(), generation: ++simGen, scannedOrd: 1 };
+						detachName(topic);
 						movedToTail?.push(topic);
 						liveSize++;
 					}

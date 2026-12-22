@@ -36,6 +36,7 @@
  */
 
 import { now, monotonicNow, wallEpoch } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
@@ -756,6 +757,7 @@ export function createRateLimit(options) {
 				if (buckets.size >= maxBuckets) cleanup(t, true);
 				if (buckets.size >= maxBuckets) evicted = evictOne(t);
 				bucket = { points, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
+				detachName(key);
 				buckets.set(key, bucket);
 			}
 
@@ -863,6 +865,7 @@ export function createRateLimit(options) {
 				// No window is running, so none may outlast the ban. An expired
 				// bucket that no sweep has removed yet behaves the same.
 				bucket = { points, resetAt: -Infinity, bannedUntil: 0, prev: 0, banSeq: 0 };
+				detachName(bk);
 				buckets.set(bk, bucket);
 			}
 			bucket.bannedUntil = epoch + dur;

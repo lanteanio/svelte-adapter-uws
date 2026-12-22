@@ -1,4 +1,4 @@
-import { esc } from '../utils.js';
+import { detachName, esc } from '../utils.js';
 import { envelopePrefixCache } from './state.js';
 
 // Two-level cache for pre-built envelope prefixes: Map<event, Map<topic, string>>.
@@ -95,7 +95,9 @@ export function envelopePrefix(topic, event) {
 		}
 		totalSize--;
 	}
+	detachName(topic);
 	if (byTopic === undefined) {
+		detachName(event);
 		byTopic = new Map();
 		envelopePrefixCache.set(event, byTopic);
 	}

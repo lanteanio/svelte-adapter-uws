@@ -37,7 +37,7 @@ import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
 import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, subscribeRecorded, unsubscribeRecorded, isValidSubscriptionTopic, receivedTopics, receivesTopic } from './subscription-topics.js';
-import { isValidWireTopic } from './topic.js';
+import { detachName, isValidWireTopic } from './topic.js';
 import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -1058,6 +1058,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 export function joinedDirectly(ws, ud, topic) {
 	const subs = ud?.[WS_SUBSCRIPTIONS];
 	if (!subs || subs.recording === topic || !subs.addDirect(topic)) return;
+	detachName(topic);
 	ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 }
 
@@ -1128,6 +1129,7 @@ export function trackedSubscribe(ws, topic) {
  * @returns {{ ok: true } | { ok: false, reason: 'invalid-topic' | 'closed' | 'subscription-cap' | 'native-error' }}
  */
 export function attemptTrackedSubscribe(ws, topic) {
+	detachName(topic);
 	if (!isValidSubscriptionTopic(topic)) return { ok: false, reason: 'invalid-topic' };
 	let ud;
 	try { ud = ws.getUserData(); } catch { return { ok: false, reason: 'closed' }; }
