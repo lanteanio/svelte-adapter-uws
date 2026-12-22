@@ -242,13 +242,12 @@ function measureDocument(doc) {
 /**
  * Yjs collects an event at every ancestor of each changed container. A
  * deeply nested edit can take gigabytes. The server has no type observers.
+ * Without its event a text also does not clean up its formatting. That copies
+ * all active formats for every item, and what it deletes would stay on this
+ * instance. The editors do it and send what they deleted.
  * @param {Y.Transaction} transaction
  */
 function suppressNestedEvents(transaction) {
-	// With its event a text also asks for the cleanup of its formatting.
-	if (!transaction.local) for (const type of transaction.changed.keys()) {
-		if (type instanceof Y.Text && type._hasFormatting && !type._item?.deleted) transaction._needFormattingCleanup = true;
-	}
 	transaction.changed.clear();
 }
 
@@ -370,8 +369,7 @@ function applyAndDetectChange(doc, bytes, analysis = undefined) {
 		} finally {
 			// The authority's untyped roots have no ancestor events. Install
 			// the listener on the first nested change, before Yjs cleans up
-			// this transaction. Its listener set keeps one copy per document,
-			// including for follow-up transactions that clean up formatting.
+			// this transaction. Its listener set keeps one copy per document.
 			for (const type of transaction.changed.keys()) {
 				if (type._item === null) continue;
 				doc.on('beforeObserverCalls', suppressNestedEvents);

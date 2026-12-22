@@ -105,6 +105,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused with `UPDATE_TOO_COMPLEX`, or applied without them if the rest fits.
   Array values that waited are no longer dropped once they fit, which could
   leave two instances with different documents.
+- A 158 KB CRDT update with thousands of formats and embedded types in a nested
+  text could block a server for 5 seconds. The authority no longer cleans up
+  formatting itself, which could also leave nested text bold on one instance
+  and plain on another. Editors clean it up and send that, as for root texts.
 - A 32 KB CRDT update for thousands of nested containers could take a server
   process out of memory. The authority builds no change events for its own
   copy of a document any more and recognizes typing without a second scan of
