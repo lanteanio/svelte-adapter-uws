@@ -241,5 +241,26 @@ for (const surface of surfaces) {
 			await expect.poll(() => leavesOf(watcher, 'bob'), { timeout: GRACE_MS + 3000 }).toBe(1);
 			expect(performance.now() - droppedAt, 'the leave waited for the window').toBeGreaterThanOrEqual(GRACE_MS - 50);
 		}, 30_000);
+
+		it.each([
+			['subscribe', 1, ['full-a']],
+			['subscribe-batch', 2, ['full-a', 'full-b']],
+			['server-subscribe', 1, ['full-a']]
+		])('takes a member back whose room the adapter refused for capacity (%s)', async (lane, slots, topics) => {
+			const p = await peer('full-' + lane, []);
+			p.send({ type: 'hold', count: 65_536 - slots });
+			expect(await p.waitFor((f) => f?.event === 'held', 15_000)).not.toBeNull();
+			p.send(lane === 'subscribe-batch' ? { type: lane, topics, ref: 1 } : { type: lane, topic: topics[0], ref: 1 });
+			const expected = [];
+			for (const topic of topics) {
+				const answer = await p.waitFor((f) => (f?.type?.startsWith('subscribe') && f.topic === topic) || f?.event === 'server-subscribed', 3000);
+				const refused = (answer?.parsed.reason ?? answer?.parsed.data) === 'RATE_LIMITED';
+				expected.push({ members: refused ? 0 : 1, tap: !refused });
+			}
+			// Taking the first one back makes room for the second one of a batch.
+			expect(expected.map((room) => room.members)).toEqual([0, 1].slice(0, topics.length));
+			p.send({ type: 'roster', topics });
+			expect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual(expected);
+		}, 30_000);
 	});
 }

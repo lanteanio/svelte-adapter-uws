@@ -3405,7 +3405,14 @@ export async function createTestServer(input = {}) {
 					return 'FORBIDDEN';
 				}
 				if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, token); return null; }
-				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, token); return 'RATE_LIMITED'; }
+				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+					// The hook admitted the topic and may have set up state for it (a
+					// plugin join, whose tap can take the last slot), so it is told.
+					if (settleDeniedSubscribe(ud, topic, token, true) === 'deny-unwind') {
+						runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
+					return 'RATE_LIMITED';
+				}
 				// Revoked while parked: discard the grant rather than installing it.
 				if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
 			} else if (isClosePending(ws)) return null;
@@ -4650,7 +4657,11 @@ export async function createTestServer(input = {}) {
 									return;
 								}
 								if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-									settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+									// The hook admitted the topic and may have set up state for it (a
+									// plugin join, whose tap can take the last slot), so it is told.
+									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, true) === 'deny-unwind') {
+										runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+									}
 									returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 									sendDeniedT(ws, msg.topic, ref, 'RATE_LIMITED');
 									return;
@@ -5092,8 +5103,11 @@ export async function createTestServer(input = {}) {
 												// standing: the held branch below defers to a sibling attempt still in
 												// flight, so when that sibling's hook denies too, every attempt leaves
 												// through this exit and nothing remains to judge the membership.
-												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held) === 'deny-unwind') {
-													unwindRevokedMembership(ws, topic);
+												// Refused for capacity after the hook admitted it: no membership,
+												// but state the hook may have set up.
+												const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
+												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped) === 'deny-unwind') {
+													if (held) unwindRevokedMembership(ws, topic);
 													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 												}
 												if (_keptAll !== null) _handBack.push([topic, denial]);
@@ -5122,7 +5136,9 @@ export async function createTestServer(input = {}) {
 												continue;
 											}
 											if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], true) === 'deny-unwind') {
+													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
+												}
 												if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
 												if (!controlGone && sendDeniedT(ws, topic, ref, 'RATE_LIMITED') === CONTROL_GONE_T) controlGone = true;
 												continue;

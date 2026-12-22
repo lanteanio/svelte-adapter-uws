@@ -568,6 +568,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- A room refused with `RATE_LIMITED` on a connection's last subscription no longer
+  leaves the user in the presence roster. The `unsubscribe` hook now runs for a
+  topic that the subscribe hook admitted and the adapter refused for capacity.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

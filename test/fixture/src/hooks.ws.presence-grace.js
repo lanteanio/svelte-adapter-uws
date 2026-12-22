@@ -6,6 +6,7 @@
 // parameter, so each real client picks its own presence key. The heartbeat is
 // off so every roster change reaches a peer as exactly one diff.
 import { createPresence } from 'svelte-adapter-uws/plugins/presence';
+import { trackedSubscribe } from 'svelte-adapter-uws/subscriptions';
 
 export const GRACE_MS = 1500;
 
@@ -34,6 +35,22 @@ export function message(ws, ctx) {
 		ctx.platform.send(ws, 'audit', 'released', {
 			released, members: presence.list('release-room'), count: presence.count('release-room')
 		});
+		return;
+	}
+	// Hold topics until the connection has only a few subscription slots left.
+	if (env?.type === 'hold') {
+		for (let i = 0; i < env.count; i++) trackedSubscribe(ws, 'held-' + i);
+		ctx.platform.send(ws, 'audit', 'held', null);
+		return;
+	}
+	if (env?.type === 'server-subscribe') {
+		ctx.platform.subscribe(ws, env.topic).then((denied) => ctx.platform.send(ws, 'audit', 'server-subscribed', denied));
+		return;
+	}
+	if (env?.type === 'roster') {
+		ctx.platform.send(ws, 'audit', 'roster', env.topics.map((topic) => ({
+			members: presence.count(topic), tap: ws.isSubscribed('__presence:' + topic)
+		})));
 		return;
 	}
 	if (env && env.type === 'kick' && Number.isInteger(env.code)) ws.end(env.code, env.reason || 'kicked');

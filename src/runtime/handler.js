@@ -3042,7 +3042,11 @@ if (WS_ENABLED) {
 						// already a membership, and refusing that would answer
 						// RATE_LIMITED to a connection that is not growing at all.
 						if (exceedsSubscriptionCap({ held: heldNow, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-							settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+							// The hook admitted the topic and may have set up state for it (a
+							// plugin join, whose tap can take the last slot), so it is told.
+							if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, true) === 'deny-unwind') {
+								runUnsubscribeHook(wsModule.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+							}
 							returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 							sendSubscribeDenied(ws, msg.topic, ref, 'RATE_LIMITED');
 							return;
@@ -3589,8 +3593,11 @@ if (WS_ENABLED) {
 										// standing: the held branch below defers to a sibling attempt still in
 										// flight, so when that sibling's hook denies too, every attempt leaves
 										// through this exit and nothing remains to judge the membership.
-										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held) === 'deny-unwind') {
-											unwindRevokedMembership(ws, topic);
+										// Refused for capacity after the hook admitted it: no membership,
+										// but state the hook may have set up.
+										const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
+										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped) === 'deny-unwind') {
+											if (held) unwindRevokedMembership(ws, topic);
 											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 										}
 										if (_keptAll !== null) _handBack.push([topic, denial]);
@@ -3621,7 +3628,9 @@ if (WS_ENABLED) {
 										continue;
 									}
 									if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-										settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], true) === 'deny-unwind') {
+											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
+										}
 										if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
 										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'RATE_LIMITED') === CONTROL_GONE) controlGone = true;
 										continue;

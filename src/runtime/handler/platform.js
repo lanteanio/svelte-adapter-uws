@@ -2802,7 +2802,14 @@ export const platform = {
 				return 'FORBIDDEN';
 			}
 			if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, pendingToken); return null; }
-			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, pendingToken); return 'RATE_LIMITED'; }
+			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+				// The hook admitted the topic and may have set up state for it (a
+				// plugin join, whose tap can take the last slot), so it is told.
+				if (settleDeniedSubscribe(ud, topic, pendingToken, true) === 'deny-unwind') {
+					runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return 'RATE_LIMITED';
+			}
 			// Revocation tombstone: platform.unsubscribe ran while the hook
 			// awaited, so the grant was revoked before it materialized - discard
 			// it. No further await follows before ws.subscribe, so this single
