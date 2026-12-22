@@ -176,6 +176,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The protocol text allows the `gap` marker for every event a server lost on its own way
+  to a topic's subscribers, not only for frames relayed between workers. The frame is
+  the same.
 - The authentication guide shows how to sign out and switch accounts, and the platform
   page names all seven pressure reasons in their order.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
