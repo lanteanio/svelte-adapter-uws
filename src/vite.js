@@ -28,7 +28,7 @@ import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.j
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
@@ -1720,10 +1720,6 @@ export default function uws(options = {}) {
 	// silently-undefined properties become "Cannot read properties of
 	// undefined (reading 'bind')" on the first message. Missing surface in
 	// dev defeats the dev/prod parity contract.
-	// Per-dev-server LRU cache of scoped topic helpers, bound to this closure's
-	// publish on first platform.topic() call (see createTopicHelperCache).
-	/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */
-	let _topicHelperCache = null;
 	// --- Resume-cutover live-frame barrier (dev twin of handler/resume-buffer.js) ---
 	// Dev mode stamps no per-topic seq on ordinary publishes, so this holds the live
 	// frames a topic misses during an async resume await and flushes them on cutover
@@ -2630,10 +2626,7 @@ export default function uws(options = {}) {
 					return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
 				} catch { return 0; }
 			},
-			topic(name) {
-				if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);
-				return _topicHelperCache(name);
-			},
+			topic: createTopicHelperCache((topic, event, data, options) => epoch.platform.publish(topic, event, data, options)),
 			/**
 			 * Current generation of a topic's seq space, mirroring production.
 			 * Single dev process: every topic shares the one process generation,

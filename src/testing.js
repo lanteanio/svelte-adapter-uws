@@ -1778,10 +1778,6 @@ export async function createTestServer(input = {}) {
 		return retiredId;
 	}
 
-	// Per-test-server LRU cache of scoped topic helpers (module-global would bind
-	// helpers to the wrong publish across concurrent test servers).
-	/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */
-	let _topicHelperCache = null;
 	// --- Resume-cutover live-frame barrier (harness twin of handler/resume-buffer.js) ---
 	// The test server is single-process and configures no compressor, so buffered
 	// frames flush uncompressed. See src/runtime/handler/resume-buffer.js for the
@@ -3727,10 +3723,7 @@ export async function createTestServer(input = {}) {
 			}
 			return Promise.all(requests);
 		},
-		topic(name) {
-			if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(platform.publish);
-			return _topicHelperCache(name);
-		},
+		topic: createTopicHelperCache((topic, event, data, options) => platform.publish(topic, event, data, options)),
 		/**
 		 * Current generation of a topic's seq space, mirroring the production
 		 * platform. Single worker: every topic shares the one process

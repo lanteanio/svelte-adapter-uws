@@ -631,7 +631,7 @@ The per-topic counter mutates two integer fields in place per `platform.publish(
 
 ## `platform.topic(name)` - scoped helper
 
-Reduces repetition when publishing multiple events to the same topic:
+Reduces repetition when publishing multiple events to the same topic. Each event goes through the current `platform.publish`, also when a library wraps it later:
 
 ```js
 // src/routes/todos/+page.server.js

@@ -614,6 +614,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each reader is sent, JSON or binary.
 - Clients joined with `ws.subscribe` now count against the `egress` ceilings of
   the built server, as they did in `createTestServer` and `vite dev`.
+- Events from `platform.topic(name)` go through a `platform.publish` that a
+  library replaced, so they also run effects and reach a Redis bus.
 - Events published from a timer or an immediate leave for the other workers at
   once. On a quiet worker they waited up to a second for the next timer.
 - When the network drops before the server's `welcome` arrives, the client

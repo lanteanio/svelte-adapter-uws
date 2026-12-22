@@ -658,13 +658,13 @@ describe('development handler lifecycle', () => {
 		const httpServer = createServer();
 		const server = viteServer(httpServer, 2, async () => versions[0]);
 		const plugin = uws({ handler: './handler.js' });
-		const publishHits = () => { ensureWrapped(current()); hits = 0; current().publish('wrapped', 'event', 1); return hits; };
+		const publishHits = () => { const helper = current().topic('wrapped'); ensureWrapped(current()); hits = 0; current().publish('wrapped', 'event', 1); helper.publish('event', 1); return hits; };
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);
 			await vi.waitFor(() => expect(versions[0].init).toHaveBeenCalledOnce());
-			expect(publishHits()).toBe(1);
-			await reloadThrough(plugin, server, versions.slice(1), () => expect(publishHits()).toBe(1));
+			expect(publishHits()).toBe(2);
+			await reloadThrough(plugin, server, versions.slice(1), () => expect(publishHits()).toBe(2));
 		} finally {
 			await closeLifecycle(plugin, server);
 			await close(httpServer, []);
