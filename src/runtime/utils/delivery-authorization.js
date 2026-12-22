@@ -223,7 +223,7 @@ function describe(payload, binary, topic) {
  *   onDrop?: (ws: any, bytes: number) => void
  * }} [surface] the surface's transport bound (its maxBackpressure), whether
  *   that bound closes a connection, a callback for a socket whose held frames
- *   drained, and one for a frame dropped past the bound
+ *   drained or that has room again for a control frame it refused, and one for a frame dropped past the bound
  */
 export function createDeliveryAuthorization(surface = {}) {
 	const defaultMaxPendingBytes = Number.isSafeInteger(surface.maxPendingBytes) && surface.maxPendingBytes > 0
@@ -348,7 +348,7 @@ export function createDeliveryAuthorization(surface = {}) {
 	// holds: what bufferedAmount reports.
 	function open(ws) {
 		const backlog = {
-			queue: [], head: 0, bytes: 0, held: 0, waiting: false, pumping: false, closed: false, failed: false,
+			queue: [], head: 0, bytes: 0, held: 0, waiting: false, pumping: false, closed: false, failed: false, refused: false,
 			timer: null, ending: null, endTimer: null
 		};
 		backlogs.set(ws, backlog);
@@ -618,6 +618,11 @@ export function createDeliveryAuthorization(surface = {}) {
 			backlog.pumping = false;
 		}
 		if (drained) retire(ws, backlog);
+		else if (backlog.refused && !backlog.closed && ws.getBufferedAmount() + backlog.bytes <= maxPendingBytes) {
+			// Under a steady stream the queue may never run empty.
+			backlog.refused = false;
+			try { onIdle?.(ws); } catch {}
+		}
 	}
 
 	function dropPendingReceipt(receipt) {
@@ -680,6 +685,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		// is already held, counted with the unflushed transport bytes, exceeds it.
 		if (ws.getBufferedAmount() + backlog.bytes > maxPendingBytes) {
 			if (backlog.head === backlog.queue.length) backlogs.delete(ws);
+			else if (kind === CONTROL) backlog.refused = true;
 			if (onDrop !== null) {
 				try { onDrop(ws, binary ? payload.byteLength : Buffer.byteLength(payload)); } catch {}
 			}

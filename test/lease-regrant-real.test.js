@@ -174,4 +174,34 @@ describe.each(serverSurfaces)('a lease window refused behind held frames on %s',
 		const after = client.frames.slice(seen).map((raw) => JSON.parse(raw));
 		expect(after.map((frame) => frame.event ?? frame.type)).toEqual(['app', 'lease', 'latest']);
 	}, REAL_BOOT_BUDGET_MS + 10_000);
+
+	it('sends it once there is room, even if the stream never pauses', async () => {
+		const server = await boot();
+		teardown.push(() => server.stop());
+		const client = await connectRealClient(server.wsUrl);
+		teardown.push(() => client.close());
+		client.send({ type: 'hello', caps: ['lease'] });
+		client.send({ type: 'subscribe', topic: 'stream', ref: 1 });
+		expect(await client.waitFor((frame) => frame?.type === 'subscribed', 2000)).not.toBeNull();
+		let socket;
+		server.platform.forEachSubscriber('stream', (ws) => { socket = ws; });
+
+		const decisions = [];
+		server.platform.authorizeDelivery(() => new Promise((resolve) => decisions.push(resolve)), { maxPendingBytes: 2000 });
+		const seen = client.frames.length;
+		server.platform.send(socket, 'stream', 'big', 'x'.repeat(850));
+		server.platform.send(socket, 'stream', 'tick', 1);
+		client.send({ type: 'request-n', n: 256, queued: 1 });
+		client.ws.ping();
+		await new Promise((resolve) => client.ws.once('pong', resolve));
+		for (let tick = 2; tick < 5; tick++) {
+			decisions.at(-1)(true);
+			expect(await client.waitFor((frame) => frame?.event === (tick === 2 ? 'big' : 'tick'), 2000)).not.toBeNull();
+			server.platform.send(socket, 'stream', 'tick', tick);
+			await until(() => decisions.length === tick);
+		}
+		// The last tick is still held.
+		const sent = client.frames.slice(seen).map((raw) => JSON.parse(raw)).map((frame) => frame.event ?? frame.type);
+		expect(sent).toEqual(['big', 'tick', 'lease', 'tick']);
+	}, REAL_BOOT_BUDGET_MS + 10_000);
 });
