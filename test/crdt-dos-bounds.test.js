@@ -1141,17 +1141,27 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			return doc;
 		};
 
-		it.each(kinds)('refuses %s from a client and keeps the document', async (_, tag, content) => {
+		it.each(kinds)('takes %s from a client as deleted, and what came with it', async (_, tag, content) => {
 			let stored = null;
 			const auth = createCrdtAuthority({ persist: { load: () => null, store: (_topic, bytes) => { stored = bytes; } } });
 			await auth.acquire('doc');
 			try {
 				const at = (client, json) => update(section(client, [tag, 1, ...string('t'), ...content(json)]));
+				const own = (client) => section(client, [4, 1, ...string('mine'), ...string('x')]);
 				expect(auth.admitUpdate('doc', update(typed('ab')))).toMatchObject({ applied: true });
+				let client = 10;
 				for (const levels of [513, 20_000]) {
-					expect(auth.admitUpdate('doc', at(2, nested(levels)))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
-					expect(auth.admitUpdate('doc', at(2, '{"a":'.repeat(levels) + '1' + '}'.repeat(levels)))).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+					for (const json of [nested(levels), '{"a":'.repeat(levels) + '1' + '}'.repeat(levels)]) {
+						// An editor can hold it from an older server and upload it with its own work.
+						const upload = update(own(client + 1), section(client, [tag, 1, ...string('t'), ...content(json)]));
+						const { applied, bytes } = auth.admitUpdate('doc', upload);
+						expect(applied).toBe(true);
+						expect(Y.decodeUpdate(bytes).structs.map((s) => s.content.constructor.name)).toEqual(['ContentString', 'ContentDeleted']);
+						expect(auth.admitUpdate('doc', upload)).toMatchObject({ code: 'DUPLICATE' });
+						client += 2;
+					}
 				}
+				expect(joined(auth).getText('mine').toString()).toBe('xxxx');
 				expect(auth.admitUpdate('doc', at(2, nested(512)))).toMatchObject({ applied: true });
 				const brackets = JSON.stringify({ '[\\': '"' + '[{'.repeat(1000), list: Array.from({ length: 1000 }, () => [{}]) });
 				expect(auth.admitUpdate('doc', at(3, brackets))).toMatchObject({ applied: true });

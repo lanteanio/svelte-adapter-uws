@@ -3114,7 +3114,7 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 	const { maxRootTypes, maxSamePositionInserts } = limits;
 	for (;;) {
 		const first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
-		if (first.tooDeep && accepted) {
+		if (first.tooDeep) {
 			u8 = withoutDeepValues(u8);
 			continue;
 		}
