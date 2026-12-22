@@ -74,11 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Y.UndoManager` emits such items too. The authority gives them anchors that
   are in order, the same ones on every instance, and applies, stores and fans
   out that update. Stored snapshots load the same way. Broadcast the `bytes`
-  of an applied result, not the input. An update that would park clocks the
-  document already covers is refused.
-- A struct one client parked can no longer get another client's update
-  refused. If an update releases a struct that can never integrate, that
-  struct is dropped, and a stored document holding one opens without it.
+  of an applied result, not the input.
+- A CRDT struct that can never integrate no longer gets another client's
+  update refused, whether it is parked in the document or came back in the
+  upload of an editor that reconnects. The authority drops it and applies the
+  rest. A client update with nothing else in it is still refused. A stored
+  document holding such a struct opens without it.
 - Small crafted CRDT updates could keep a worker busy for seconds. The cost of
   placing the items of an update now grows with the update, not with the
   document. An update that takes more than 16,384 comparisons gets the

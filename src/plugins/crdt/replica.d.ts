@@ -341,12 +341,13 @@ export interface CrdtAuthority {
 	/**
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
-	 * document budget refusals (`DOCUMENT_TOO_LARGE`), malformed payloads
-	 * (`MALFORMED_UPDATE`), and unloaded/destroyed topics. Enforces the exact
+	 * document budget refusals (`DOCUMENT_TOO_LARGE`), payloads that are
+	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
+	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
 	 * Fan out `bytes` from an applied result, not the input: an item whose
 	 * anchors are out of order, as `Y.UndoManager` can emit, gets new ones
-	 * before it is applied.
+	 * before it is applied, and a struct that can never integrate is dropped.
 	 */
 	admitUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): CrdtApplyResult;
 	/**

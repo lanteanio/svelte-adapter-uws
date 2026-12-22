@@ -299,17 +299,16 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		const structCapped = createCrdtAuthority({ maxUpdateStructs: 10, maxSamePositionInserts: Infinity });
 		await structCapped.acquire('doc');
 		try {
-			const big = buildSamePositionBomb(12, 10, 's');
-			expect(structCapped.admitUpdate('doc', big)).toMatchObject({
-				ok: false,
-				applied: false,
-				code: 'UPDATE_TOO_COMPLEX',
-				limit: 10
-			});
-			expect(structCapped.admitUpdate('doc', big, { source: 'cluster' })).toMatchObject({
-				ok: true,
-				applied: true
-			});
+			for (const [structs, first] of [[12, 10], [60, 100]]) {
+				const big = buildSamePositionBomb(structs, first, 's');
+				const refused = { ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 10 };
+				expect(structCapped.admitUpdate('doc', big)).toMatchObject(refused);
+				expect(structCapped.admitUpdate('doc', big, { source: 'cluster' })).toMatchObject({ ok: true, applied: true });
+				// Each source gets the answer it got before, also for bytes the other one sent again.
+				expect(structCapped.admitUpdate('doc', big)).toMatchObject(refused);
+				expect(structCapped.admitUpdate('doc', big, { source: 'cluster' })).toMatchObject({ ok: true, code: 'DUPLICATE' });
+				expect(structCapped.admitUpdate('doc', big)).toMatchObject(refused);
+			}
 		} finally {
 			structCapped.destroy();
 		}

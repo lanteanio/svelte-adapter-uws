@@ -171,10 +171,12 @@ const PINNED_SEQUENCES = {
 describe('CRDT authority subscriber-vs-diff equivalence', () => {
 	it.each(Object.entries(PINNED_SEQUENCES))('maintains subscriber === diff() across pinned crafted sequence %s', async (_name, frames) => {
 		const codes = await verifyEquivalenceSequence(frames);
-		expect(codes.some((c) => c === 'MALFORMED_UPDATE')).toBe(true);
+		expect(codes).not.toContain('MALFORMED_UPDATE');
 	});
 
-	it('refuses all six cross-parent and non-container frames both direct and parked while admitting valid frames', async () => {
+	it.each([0, 1])('puts an item between two lists beside its origin and drops one whose parent is no container (clock %i)', async (clock) => {
+		// Alone at clock 0 nothing of the update fits and it is refused. With
+		// another client's work it is not, and at clock 1 it waits behind a gap first.
 		const seed = new Y.Doc();
 		seed.clientID = 1;
 		seed.getText('notes').insert(0, 'ab'); // 1:0-1
@@ -210,39 +212,47 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			return Uint8Array.from(o);
 		}
 
-		const invalidCases = [
-			{ left: [1], right: [2] }, // anchors in two roots
-			{ left: [1], right: [8] }, // anchors in root and nested map
-			{ left: [4], right: [5] }, // anchors under two keys of one map
-			{ left: [8], right: [9] }, // anchors in two nested maps, same key
-			{ parent: 4, sub: 'z' },   // parent is a map value, not a container
-			{ parent: 0, sub: 'z' }    // parent is a text character
+		const beside = (clock) => ({ origin: [1, clock], rightOrigin: null });
+		const cases = [
+			[{ left: [1], right: [2] }, beside(1)], // anchors in two roots
+			[{ left: [1], right: [8] }, beside(1)], // anchors in root and nested map
+			[{ left: [4], right: [5] }, beside(4)], // anchors under two keys of one map
+			[{ left: [8], right: [9] }, beside(8)], // anchors in two nested maps, same key
+			[{ parent: 4, sub: 'z' }, 'dropped'], // parent is a map value, not a container
+			[{ parent: 0, sub: 'z' }, 'dropped'], // parent is a text character
+			[{ parent: 6, sub: 'z' }, 'unchanged'],
+			[{ root: 'm', sub: 'z' }, 'unchanged'],
+			[{ left: [0], right: [1] }, 'unchanged']
 		];
-		const validCases = [
-			{ parent: 6, sub: 'z' },
-			{ root: 'm', sub: 'z' },
-			{ left: [0], right: [1] }
-		];
-
-		for (const clock of [0, 1]) {
-			for (const c of invalidCases) {
-				const auth = createCrdtAuthority({ persist: { load: () => state } });
-				await auth.acquire('t');
-				try {
-					expect(auth.admitUpdate('t', buildFrame(clock, c))).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
+		const other = anyFrame([[clock === 1 ? 2 : 3, 0, [{ any: ['first'] }]]]);
+		for (const [item, expected] of cases) {
+			const auth = createCrdtAuthority({ persist: { load: () => state } });
+			await auth.acquire('t');
+			const sub = new Y.Doc();
+			const replica = new Y.Doc();
+			try {
+				Y.applyUpdate(sub, state);
+				if (clock === 0 && expected !== 'unchanged') {
+					expect(auth.admitUpdate('t', buildFrame(clock, item)), JSON.stringify(item)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
 					expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(state))).toBe(0);
-				} finally {
-					auth.destroy();
 				}
-			}
-			for (const c of validCases) {
-				const auth = createCrdtAuthority({ persist: { load: () => state } });
-				await auth.acquire('t');
-				try {
-					expect(auth.admitUpdate('t', buildFrame(clock, c))).toMatchObject({ ok: true, applied: true });
-				} finally {
-					auth.destroy();
+				let bytes = null;
+				for (const frame of clock === 1 ? [buildFrame(clock, item), other] : [Y.mergeUpdates([other, buildFrame(clock, item)])]) {
+					const res = auth.admitUpdate('t', frame);
+					expect(res, JSON.stringify(item)).toMatchObject({ ok: true, applied: true });
+					Y.applyUpdate(sub, bytes = res.bytes);
 				}
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(rawView(sub), JSON.stringify(item)).toBe(rawView(replica));
+				const written = Y.decodeUpdate(bytes).structs.find((s) => s.id.client === 2 && s.id.clock + s.length > clock);
+				if (expected === 'dropped') expect(written).toBeInstanceOf(Y.GC);
+				else expect(anchorsOf(bytes, 2, clock)).toEqual(expected === 'unchanged'
+					? { origin: item.left ? [1, item.left[0]] : null, rightOrigin: item.right ? [1, item.right[0]] : null }
+					: expected);
+			} finally {
+				auth.destroy();
+				sub.destroy();
+				replica.destroy();
 			}
 		}
 	});
@@ -1187,11 +1197,10 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			};
 
 			let applied = 0;
-			let refused = 0;
 			for (let it = 0; it < 300; it++) {
 				const cand = genUpdate(subscriber);
 				const res = auth.admitUpdate('t', cand);
-				if (!res.applied) { refused++; continue; }
+				if (!res.applied) continue;
 				applied++;
 				expect(() => Y.applyUpdate(subscriber, res.bytes)).not.toThrow();
 				const rebuilt = new Y.Doc();
@@ -1202,8 +1211,7 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 					rebuilt.destroy();
 				}
 			}
-			expect(applied).toBeGreaterThan(10);
-			expect(refused).toBeGreaterThan(10);
+			expect(applied).toBeGreaterThan(200);
 		} finally {
 			auth.destroy();
 			subscriber.destroy();
@@ -1838,23 +1846,63 @@ describe('CRDT authority items whose origin equals their rightOrigin', () => {
 });
 
 describe('CRDT authority covered structs that wait on a dependency', () => {
-	it('refuses a second struct under held clocks that waits, in an update of its own', async () => {
+	it('leaves out a second struct under held clocks that waits, in an update of its own', async () => {
 		// A:1-2 overlaps the integrated A:1 and names B:0, sent after it, as origin.
 		const A = 12; const B = 11;
 		const codes = await verifyEquivalenceSequence([
 			anyFrame([[A, 0, [{ any: [1, 2] }]]]),
 			anyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]])
 		].map(toHex));
-		expect(codes).toEqual(['applied', 'MALFORMED_UPDATE']);
+		expect(codes).toEqual(['applied', 'applied']);
+	});
+
+	it('leaves the clocks that such a struct claims on top to the client whose they are', async () => {
+		const [V, E] = [101, 202];
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const replica = new Y.Doc();
+		try {
+			auth.admitUpdate('t', anyFrame([[V, 0, [{ any: ['a', 'b'] }]]]));
+			for (const second of [{ any: ['x', 'y'], o: [77, 0] }, { any: ['x', 'y'], parent: 'elsewhere' }]) {
+				const E0 = Y.decodeStateVector(auth.stateVector('t')).get(E) ?? 0;
+				const res = auth.admitUpdate('t', anyFrame([[E, E0, [{ any: ['mine'], parent: 'own' }]], [V, 1, [second]]]));
+				expect(res.applied).toBe(true);
+				expect(Y.decodeUpdate(res.bytes).structs.map((s) => s.id.client)).toEqual([E]);
+			}
+			expect(auth.admitUpdate('t', anyFrame([[V, 2, [{ any: ['c'], o: [V, 1] }]]])).applied).toBe(true);
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getArray('arr').toJSON()).toEqual(['a', 'b', 'c']);
+			expect(replica.getArray('own').toJSON()).toEqual(['mine', 'mine']);
+		} finally {
+			auth.destroy();
+			replica.destroy();
+		}
 	});
 
 	it('admits a GC struct over the start of a parked item and drops the rest of the item', async () => {
+		for (const frames of [
+			[
+				[[10, 0, [{ any: ['kept'] }]]],
+				[[2, 1, [{ any: ['parked', 'too'], o: [10, 0] }]]],
+				[[10, 1, [{ any: ['typed'], o: [10, 0] }]], [2, 0, [{ gc: 2 }]]]
+			],
+			// The rest waits in the update as well.
+			[
+				[[2, 0, [{ any: ['parked', 'too'], o: [10, 0], r: [11, 0] }]]],
+				[[2, 0, [{ gc: 1 }, { any: ['too'], o: [2, 0], r: [11, 0] }]]]
+			]
+		]) {
+			const codes = await verifyEquivalenceSequence(frames.map((frame) => toHex(anyFrame(frame))));
+			expect(codes).toEqual(frames.map(() => 'applied'));
+		}
+	});
+
+	it('drops the new units of an item that lost its list while its first units kept theirs', async () => {
 		const codes = await verifyEquivalenceSequence([
-			anyFrame([[10, 0, [{ any: ['kept'] }]]]),
-			anyFrame([[2, 1, [{ any: ['parked', 'too'], o: [10, 0] }]]]),
-			anyFrame([[10, 1, [{ any: ['typed'], o: [10, 0] }]], [2, 0, [{ gc: 2 }]]])
-		].map(toHex));
-		expect(codes).toEqual(['applied', 'applied', 'applied']);
+			'02020c01880b03037d007d017d02880b01027d007d01020a010001c80c030a00037d007d017d0200',
+			'02020c0008010161017d00880c00027d007d01020a00880c01027d007d0108010161027d007d0100'
+		]);
+		expect(codes).toEqual(['applied', 'applied']);
 	});
 
 	it('sends a parked struct along that fits by now although Yjs would not try it again yet', async () => {
@@ -1871,21 +1919,57 @@ describe('CRDT authority covered structs that wait on a dependency', () => {
 	it('drops one that was parked, so subscribers that joined meanwhile stay equal to diff()', async () => {
 		// The last frame of each sequence lets a parked struct come back over
 		// clocks that another struct with the same id has taken meanwhile.
-		for (const frames of [
-			[
+		// The third frame of the first one contradicts a parked struct, which stays.
+		for (const [frames, third] of [
+			[[
 				'02010d00840c0003797a61010b0024000d04016b017a00',
 				'01010c00810b000100',
 				'01020d02480d00037d8f0f7db71e7d9f2e080103617272037d900f7db81e7da02e00',
 				'01020d000002840d00017500'
-			],
-			[
+			], 'DUPLICATE'],
+			[[
 				'01010b00830d0101d400',
 				'01030d00440b000177c30d000d0001d7c30d010d0101d800',
 				'01020d00080103617272017d9f070701036172720000'
-			]
+			], 'applied']
 		]) {
 			const codes = await verifyEquivalenceSequence(frames);
-			expect(codes).toEqual(frames.map(() => 'applied'));
+			expect(codes).toEqual(frames.map((_, i) => (i === 2 ? third : 'applied')));
+		}
+	});
+});
+
+describe('CRDT authority values under a map key', () => {
+	it('keeps what an editor sets after it saw a multi-unit item there', async () => {
+		const [W, E, Z] = [900, 100, 3];
+		for (const item of [{ str: 'abc' }, { any: [1, 2, 3] }]) {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const editor = new Y.Doc();
+			const replica = new Y.Doc();
+			const send = (update) => {
+				const res = auth.admitUpdate('t', update);
+				expect(res.applied).toBe(true);
+				return res.bytes;
+			};
+			try {
+				Y.applyUpdate(editor, send(anyFrame([[1, 0, [{ any: ['old'], parent: 'm', key: 'k' }]]])), 'remote');
+				editor.clientID = E;
+				editor.on('update', (update, origin) => { if (origin !== 'remote') send(update); });
+				// Waits for the first unit of the editor, whose Yjs only tries it again with the next update it receives.
+				Y.applyUpdate(editor, send(anyFrame([[W, 0, [{ any: [0], o: [E, 0] }, { ...item, o: [1, 0] }]]])), 'remote');
+				editor.getArray('arr').insert(0, ['first']);
+				Y.applyUpdate(editor, send(anyFrame([[Z, 0, [{ any: [0], parent: 'other' }]]])), 'remote');
+				expect(editor.getMap('m').get('k')).toBe(item.str ? 'c' : 3);
+				editor.getMap('m').set('k', 'mine');
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(replica.getMap('m').toJSON()).toEqual({ k: 'mine' });
+				expect(replica.getArray('arr').toJSON()).toEqual(editor.getArray('arr').toJSON());
+			} finally {
+				auth.destroy();
+				editor.destroy();
+				replica.destroy();
+			}
 		}
 	});
 });
@@ -2221,28 +2305,38 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 		}
 	});
 
-	it('still refuses crafted single-client covered misfits and non-container parents even with unrelated parked structs', async () => {
+	it('changes nothing for a covered struct that waits, and drops a waiting item without a container once its gap closes', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');
+		const sub = new Y.Doc();
+		const replica = new Y.Doc();
 		try {
 			expect(auth.admitUpdate('t', anyFrame([[10, 0, [{ str: 'abcd', parent: 'x' }]]])).applied).toBe(true);
 			// Park an unrelated struct so doc.store.pendingStructs is non-null.
 			expect(auth.admitUpdate('t', anyFrame([[99, 5, [{ any: ['p'] }]]])).applied).toBe(true);
 			const before = auth.diff('t');
 
-			// Single-client covered misfit (not in pendingStructs) must still be refused.
 			const coveredMisfit = anyFrame([[10, 1, [{ any: ['x'], o: [77, 0] }]]]);
-			expect(auth.admitUpdate('t', coveredMisfit)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
-
-			// Multi-client frame with a fresh non-container parent behind a gap must still be refused.
-			const nonContainer = anyFrame([
-				[20, 0, [{ any: ['ok'] }]],
-				[30, 1, [{ any: ['bad'], parentId: [10, 0] }]]
-			]);
-			expect(auth.admitUpdate('t', nonContainer)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
+			expect(auth.admitUpdate('t', coveredMisfit)).toMatchObject({ ok: true, applied: false, bytes: null, code: 'DUPLICATE' });
 			expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(before))).toBe(0);
+
+			Y.applyUpdate(sub, before);
+			for (const frame of [
+				anyFrame([[20, 0, [{ any: ['ok'] }]], [30, 1, [{ any: ['bad'], parentId: [10, 0] }]]]),
+				anyFrame([[30, 0, [{ any: ['first'] }]]]),
+				anyFrame([[30, 2, [{ any: ['next'], o: [30, 0] }]]])
+			]) {
+				const res = auth.admitUpdate('t', frame);
+				expect(res).toMatchObject({ ok: true, applied: true });
+				Y.applyUpdate(sub, res.bytes);
+			}
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getArray('arr').toJSON()).toEqual(['ok', 'first', 'next']);
+			expect(rawView(sub)).toBe(rawView(replica));
 		} finally {
 			auth.destroy();
+			sub.destroy();
+			replica.destroy();
 		}
 	});
 
@@ -2378,58 +2472,7 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 		}
 	});
 
-	it('refuses multi-struct span forgery in isAlreadyParked so an unrelated parked struct is never destroyed', async () => {
-		const auth = createCrdtAuthority();
-		await auth.acquire('t');
-		const sub = new Y.Doc();
-		const V = 101;
-		const E = 202;
-		const W = 900;
-		const Z = 901;
-		try {
-			const seed = anyFrame([[V, 0, [{ str: 'a', parent: 'x' }]]]);
-			expect(auth.admitUpdate('t', seed).applied).toBe(true);
-			Y.applyUpdate(sub, seed);
-
-			// Park two contiguous structs under W: W:0 has non-container parentId [E,0],
-			// while W:1 is an independent valid item waiting on [Z,0] (not origin W:0).
-			const parked = anyFrame([[W, 0, [
-				{ any: ['bad'], parentId: [E, 0] },
-				{ any: ['good'], o: [Z, 0] }
-			]]]);
-			const pr = auth.admitUpdate('t', parked);
-			expect(pr.applied).toBe(true);
-			Y.applyUpdate(sub, pr.bytes);
-
-			const before = auth.diff('t');
-			// Attacker merges W:0 and W:1 into one 2-unit struct so drop(W:0..1) would wipe W:1.
-			const forgedSpan = anyFrame([
-				[E, 0, [{ str: 'e', parent: 'x' }]],
-				[W, 0, [{ any: ['bad', 'good'], parentId: [E, 0] }]]
-			]);
-			expect(auth.admitUpdate('t', forgedSpan)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
-			expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(before))).toBe(0);
-
-			// Legitimate E:0 and Z:0 arrive later: W:0 drops cleanly, while W:1 survives and integrates.
-			const legE = auth.admitUpdate('t', anyFrame([[E, 0, [{ str: 'e', parent: 'x' }]]]));
-			expect(legE.applied).toBe(true);
-			Y.applyUpdate(sub, legE.bytes);
-			const legZ = auth.admitUpdate('t', anyFrame([[Z, 0, [{ any: ['z0'], parent: 'arr' }]]]));
-			expect(legZ.applied).toBe(true);
-			Y.applyUpdate(sub, legZ.bytes);
-
-			const rebuilt = new Y.Doc();
-			Y.applyUpdate(rebuilt, auth.diff('t'));
-			expect(rebuilt.getArray('arr').toJSON()).toEqual(['z0', 'good']);
-			expect(rawView(sub)).toBe(rawView(rebuilt));
-			rebuilt.destroy();
-		} finally {
-			auth.destroy();
-			sub.destroy();
-		}
-	});
-
-	it('refuses single-struct and merged-span content substitution against parked structs', async () => {
+	it('keeps a parked struct when others with its anchors but another content are sent', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');
 		const sub = new Y.Doc();
@@ -2466,98 +2509,35 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 			Y.applyUpdate(sub, e0.bytes);
 
 			const before = auth.diff('t');
-			// Exploit 1B (different content class): substitute ContentString('EVIL') for ContentAny(['s','a','f','e']).
-			const wrongTag = anyFrame([[W, 1, [{ str: 'EVIL', o: [E, 0], r: [V, 1] }]]]);
-			expect(auth.admitUpdate('t', wrongTag)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
+			for (const [client, item] of [
+				[W, { str: 'EVIL' }], // another content type
+				[W, { any: ['E', 'V', 'I', 'L'] }], // other values
+				[W2, { any: ['ok1', 'EVIL'] }], // other values in what the two parked ones merge to
+				[W, { any: ['s', 'a', 'f', 'e'] }],
+				[W2, { any: ['ok1', 'ok2'] }]
+			]) {
+				const again = anyFrame([[client, 1, [{ ...item, o: [E, 0], r: [V, 1] }]]]);
+				expect(auth.admitUpdate('t', again), JSON.stringify(item)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+				expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(before))).toBe(0);
+			}
 
-			// Exploit 1B (same content class, different payload): substitute ContentAny(['E','V','I','L']).
-			const wrongPayload = anyFrame([[W, 1, [{ any: ['E', 'V', 'I', 'L'], o: [E, 0], r: [V, 1] }]]]);
-			expect(auth.admitUpdate('t', wrongPayload)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
-
-			// Merged-span payload forgery on W2:1..2 (anchors match, concatenated payload forged).
-			const wrongMerged = anyFrame([[W2, 1, [{ any: ['ok1', 'EVIL'], o: [E, 0], r: [V, 1] }]]]);
-			expect(auth.admitUpdate('t', wrongMerged)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
-
-			expect(Buffer.compare(Buffer.from(auth.diff('t')), Buffer.from(before))).toBe(0);
-
-			// Exact content match on W:1 and exact merged content on W2:1..2 remain accepted as DUPLICATE.
-			const exactSingle = anyFrame([[W, 1, [{ any: ['s', 'a', 'f', 'e'], o: [E, 0], r: [V, 1] }]]]);
-			expect(auth.admitUpdate('t', exactSingle)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
-			const exactMerged = anyFrame([[W2, 1, [{ any: ['ok1', 'ok2'], o: [E, 0], r: [V, 1] }]]]);
-			expect(auth.admitUpdate('t', exactMerged)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+			for (const client of [W, W2]) {
+				const res = auth.admitUpdate('t', anyFrame([[client, 0, [{ any: ['gap'], parent: 'l' }]]]));
+				expect(res.applied).toBe(true);
+				Y.applyUpdate(sub, res.bytes);
+			}
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getArray('x').toJSON().join('')).toBe('hesafeok1ok2');
+			expect(rawView(sub)).toBe(rawView(replica));
+			replica.destroy();
 		} finally {
 			auth.destroy();
 			sub.destroy();
 		}
 	});
 
-	it('never parks or integrates fresh cross-list items smuggled alongside a dummy client on a clean document', async () => {
-		const auth = createCrdtAuthority();
-		await auth.acquire('t');
-		const sub = new Y.Doc();
-		const V = 101;
-		const D = 202;
-		const C1 = 900;
-		const C2 = 901;
-		try {
-			const v = new Y.Doc();
-			v.clientID = V;
-			v.getText('x').insert(0, 'hello'); // V:0..4 in 'x'
-			v.getArray('l').insert(0, [1]);    // V:5 in 'l'
-			const start = Y.encodeStateAsUpdate(v);
-			v.destroy();
-			expect(auth.admitUpdate('t', start).applied).toBe(true);
-			Y.applyUpdate(sub, start);
-
-			// Attack 2A: smuggle a fresh parked cross-list item C1:1 (gap at C1:0) alongside dummy D:0.
-			const parkedSmuggle = anyFrame([
-				[D, 0, [{ str: 'd', parent: 'x' }]],
-				[C1, 1, [{ any: ['smuggled-parked'], o: [V, 0], r: [V, 5] }]]
-			]);
-			const r1 = auth.admitUpdate('t', parkedSmuggle);
-			expect(r1.ok).toBe(true);
-			expect(r1.applied).toBe(true);
-			// C1:1 must be stripped from fan-out bytes and never parked in pendingStructs.
-			expect(Y.decodeUpdate(r1.bytes).structs.some((s) => s.id.client === C1)).toBe(false);
-			Y.applyUpdate(sub, r1.bytes);
-			expect(sub.store.pendingStructs).toBeNull();
-			const check1 = new Y.Doc();
-			Y.applyUpdate(check1, auth.diff('t'));
-			expect(check1.store.pendingStructs).toBeNull();
-			expect(check1.store.clients.has(C1)).toBe(false);
-			check1.destroy();
-
-			// Attack 2B: smuggle a fresh integrating cross-list item C2:0 alongside dummy D:1.
-			const integratingSmuggle = anyFrame([
-				[D, 1, [{ str: '2', o: [D, 0] }]],
-				[C2, 0, [{ any: ['smuggled-live'], o: [V, 0], r: [V, 5] }]]
-			]);
-			const r2 = auth.admitUpdate('t', integratingSmuggle);
-			expect(r2.ok).toBe(true);
-			expect(r2.applied).toBe(true);
-			// C2:0 must be stripped from fan-out bytes and never integrated into the document.
-			expect(Y.decodeUpdate(r2.bytes).structs.some((s) => s.id.client === C2)).toBe(false);
-			Y.applyUpdate(sub, r2.bytes);
-			const check2 = new Y.Doc();
-			Y.applyUpdate(check2, auth.diff('t'));
-			expect(check2.store.pendingStructs).toBeNull();
-			expect(check2.store.clients.has(C2)).toBe(false);
-			expect(rawView(sub)).toBe(rawView(check2));
-			check2.destroy();
-
-			// Attack 2C: dummy client that does not integrate (already covered) must be refused outright.
-			const coveredDummy = anyFrame([
-				[D, 0, [{ str: 'd', parent: 'x' }]],
-				[C2, 0, [{ any: ['smuggled-again'], o: [V, 0], r: [V, 5] }]]
-			]);
-			expect(auth.admitUpdate('t', coveredDummy)).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
-		} finally {
-			auth.destroy();
-			sub.destroy();
-		}
-	});
-
-	it('does not poison the duplicate cache when a contradicted parked upload strips to a no-op and isolates small repeats by source', async () => {
+	it('does not poison the duplicate cache when a contradicted parked upload strips to a no-op', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');
 		const V = 101;
@@ -2596,13 +2576,6 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 			Y.applyUpdate(checkA2, auth.diff('t'));
 			expect(checkA2.getArray('arr2').toJSON()).toContain('LEGIT_5');
 			checkA2.destroy();
-
-			// Small-repeat source isolation: a <=256-byte covered misfit accepted as a cluster
-			// no-op must not allow a subsequent untrusted client call with identical bytes to
-			// bypass MALFORMED_UPDATE via rec.lastNoop.
-			const coveredMisfit = anyFrame([[V, 5, [{ any: ['misfit'], o: [7, 7] }]]]);
-			expect(auth.admitUpdate('t', coveredMisfit, { source: 'cluster' })).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
-			expect(auth.admitUpdate('t', coveredMisfit, { source: 'client' })).toMatchObject({ ok: false, applied: false, code: 'MALFORMED_UPDATE' });
 		} finally {
 			auth.destroy();
 		}

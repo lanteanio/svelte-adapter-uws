@@ -726,7 +726,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 /**
  * By `client:clock` of the item: its anchors, or null for an item that can
  * never integrate and becomes a GC struct. Without an anchor it keeps its
- * parent. With `lastOnly` every value but the last goes out as deleted.
+ * parent. With `lastOnly` every value but the last goes out as deleted, and
+ * all of it if it holds something else than values.
  * @typedef {Map<string, { origin: AnchorId | null, rightOrigin: AnchorId | null, lastOnly?: boolean } | null>} AnchorRepairs
  */
 /**
@@ -807,20 +808,19 @@ function rewriteFrame(u8, repairs, ends = null, cut = null) {
 			}
 			const infoAt = dst++;
 			const info = u8[at.start];
-			// A struct the client sent twice can hold something else here.
-			const lastOnly = next.lastOnly && at.tag === 8;
-			const kind = lastOnly ? 1 : info & 31;
+			const kind = next.lastOnly ? 1 : info & 31;
 			if (next.origin !== null || next.rightOrigin !== null) {
 				out[infoAt] = (info & 32) | kind | anchors(next.origin, next.rightOrigin);
 			} else {
 				out[infoAt] = (info & ~31) | kind;
 				copy(at.start + 1, at.anchorsEnd);
 			}
-			if (!lastOnly) {
+			if (!next.lastOnly) {
 				copy(at.anchorsEnd, at.end);
 				continue;
 			}
-			dst = writeVarUint(out, dst, at.length - 1);
+			dst = writeVarUint(out, dst, at.tag === 8 ? at.length - 1 : at.length);
+			if (at.tag !== 8) continue;
 			const state = { pos: at.anchorsEnd };
 			for (let left = readStrictVarUint(u8, state); left > 1; left--) skipAny(u8, state);
 			const lastAt = dst++;
@@ -892,58 +892,8 @@ function resolveDocItemParent(item) {
  *   isDeletedContent: boolean,
  *   minBytes: number,
  *   mergeableContent: boolean,
- *   isAnyContent?: boolean,
- *   raw?: Y.Item | null
  * }} NormalizedStruct
  */
-
-/** @param {any} content */
-function encodeItemContent(content) {
-	const enc = new Y.UpdateEncoderV1();
-	content.write(enc, 0);
-	return enc.toUint8Array();
-}
-
-/** @param {any} a @param {any} b */
-function sameItemContent(a, b) {
-	if (a.constructor !== b.constructor) return false;
-	if (a instanceof Y.ContentDeleted) return a.len === b.len;
-	if (a instanceof Y.ContentString) return a.str === b.str;
-	if (a instanceof Y.ContentBinary) return sameBytes(a.content, b.content);
-	return sameBytes(encodeItemContent(a), encodeItemContent(b));
-}
-
-/**
- * Whether the concatenated contents of `parts` (length >= 2) equal `target`
- * and belong to a Yjs content class whose `mergeWith` merges items.
- * @param {NormalizedStruct[]} parts
- * @param {any} target
- */
-function sameMergedItemContent(parts, target) {
-	if (target instanceof Y.ContentDeleted) return true;
-	if (target instanceof Y.ContentString) {
-		let s = '';
-		for (let i = 0; i < parts.length; i++) s += parts[i].raw.content.str;
-		return s === target.str;
-	}
-	if (target instanceof Y.ContentAny || target instanceof Y.ContentJSON) {
-		const isAny = target instanceof Y.ContentAny;
-		const enc = new Y.UpdateEncoderV1();
-		enc.writeLen(target.arr.length);
-		for (let i = 0; i < parts.length; i++) {
-			const arr = parts[i].raw.content.arr;
-			for (let k = 0; k < arr.length; k++) {
-				const v = arr[k];
-				if (isAny) enc.writeAny(v);
-				else enc.writeString(v === undefined ? 'undefined' : JSON.stringify(v));
-			}
-		}
-		return sameBytes(enc.toUint8Array(), encodeItemContent(target));
-	}
-	return false;
-}
-
-const CUT_CARRIED = Symbol('cut');
 
 /** @param {number} n */
 function varUintLen(n) {
@@ -1404,7 +1354,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'skip', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false, raw: null
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
 			});
 			continue;
 		}
@@ -1415,7 +1365,7 @@ function normalizeStructsByClient(structs, filterSkips) {
 			list.push({
 				kind: 'gc', client, clock, length: len,
 				origin: null, rightOrigin: null, parent: null, parentSub: null,
-				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false, raw: null
+				isContentType: false, isDeletedContent: false, minBytes: 0, mergeableContent: false
 			});
 			continue;
 		}
@@ -1455,7 +1405,6 @@ function normalizeStructsByClient(structs, filterSkips) {
 			parent,
 			parentSub: s.parentSub ?? null,
 			isContentType: s.content instanceof Y.ContentType,
-			isAnyContent: s.content instanceof Y.ContentAny,
 			isDeletedContent: s.content instanceof Y.ContentDeleted,
 			minBytes: itemMinContentBytes(s),
 			mergeableContent: (
@@ -1463,7 +1412,6 @@ function normalizeStructsByClient(structs, filterSkips) {
 				s.content instanceof Y.ContentAny ||
 				s.content instanceof Y.ContentJSON
 			) && s.parentSub === null,
-			raw: s
 		});
 	}
 	return byClient;
@@ -1474,7 +1422,7 @@ function normalizeStructsByClient(structs, filterSkips) {
  * clock ascending, discard consistent duplicates covered by an earlier struct,
  * slice consistent partially overlapping entries with origin pointing to the
  * previous end, and return `null` on equivocating overlaps (conflicting kind,
- * parent, or same-start anchors).
+ * parent or anchors).
  * @param {NormalizedStruct[]} left
  * @param {NormalizedStruct[]} right
  * @returns {NormalizedStruct[] | null}
@@ -1503,10 +1451,7 @@ function mergeNormalizedClientLists(left, right) {
 					) {
 						return null;
 					}
-				} else if (
-					s.parent !== null &&
-					(!sameParent(s.parent, prev.parent) || s.parentSub !== prev.parentSub)
-				) {
+				} else if (!sameId(s.origin, { client: s.client, clock: s.clock - 1 }) || !sameId(s.rightOrigin, prev.rightOrigin)) {
 					return null;
 				}
 			}
@@ -2006,15 +1951,15 @@ function analyzeDeleteOnly(u8, doc) {
  * update also gets new anchors when Yjs would have to compare too many items
  * for it. `analyzeAndRepair` admits the repaired frame in place of this one.
  *
- * The frame itself is refused for a struct that can never integrate. Structs
- * parked earlier, which another client's update may be the one to unblock, and
- * `accepted` ones are not refused any more: such a struct is dropped.
+ * A struct Yjs could never integrate becomes a GC struct there. It does not
+ * fail the rest of the frame: an editor uploads everything its replica holds,
+ * foreign structs included, together with its own work.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
  * @param {AdmissionLimits} [limits]
  * @param {Set<string> | null} [knownRoots] root names the document already holds
- * @param {boolean} [repaired] refuse what `repairs` would have to change
+ * @param {boolean} [repaired] the frame is a repaired one: fail for what `repairs` would have to change
  * @param {boolean} [accepted] an authority accepted these structs before: a stored snapshot, or a relayed update
  * @returns {{
  *   valid: boolean,
@@ -2023,6 +1968,7 @@ function analyzeDeleteOnly(u8, doc) {
  *   neighbours?: (own: boolean) => FrameRepairs,
  *   released?: ReleasedRange | null,
  *   contradicted?: Map<number, number>,
+ *   shared?: Map<number, number>,
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
@@ -2126,6 +2072,12 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const waiting = new Set();
 	/** @type {ReleasedRange | null} */
 	let released = null;
+	/** Whether anything in the frame integrates in the list its sender put it into. */
+	let usable = false;
+	/** Clients whose structs in the frame contradict others under the same ids, by the first clock of those. @type {Map<number, number> | null} */
+	let contradicted = null;
+	/** Clients with waiting structs both in the frame and parked, by the first clock of those in the frame. @type {Map<number, number>} */
+	const shared = new Map();
 	/** What an item inserted between two values of a map key splits off. @type {DeleteRange[] | null} */
 	let splitOff = null;
 	let hasComplexDelete = hasContentDoc;
@@ -2428,113 +2380,22 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		};
 	}
 
-	/** @type {Map<number, NormalizedStruct[]> | null | undefined} */
-	let cachedPendingByClient = undefined;
-	/** Lazily decode retained pending structs when needed by validation or retry. */
-	function getPendingByClient() {
-		if (cachedPendingByClient !== undefined) return cachedPendingByClient;
-		const p = doc.store.pendingStructs;
-		if (!p) return cachedPendingByClient = null;
-		try {
-			cachedPendingByClient = normalizeStructsByClient(Y.decodeUpdateV2(p.update).structs, true);
-		} catch {
-			cachedPendingByClient = null;
-		}
-		return cachedPendingByClient;
-	}
-
-	/**
-	 * Whether `st` (or the contiguous parked structs it merged on an editor) is
-	 * already retained in `doc.store.pendingStructs`. Yjs includes parked
-	 * structs in every `encodeStateAsUpdate(doc, sv)` upload, so re-uploading
-	 * them must be treated like any other already-parked struct.
-	 * @param {NormalizedStruct} st
-	 */
-	function isAlreadyParked(st) {
-		const map = getPendingByClient();
-		const list = map?.get(st.client);
-		if (!list) return false;
-		const isItem = st.kind === 'item';
-		const stContent = isItem ? st.raw?.content ?? null : null;
-		if (isItem && stContent === null) return false;
-		const stMergeable = isItem && (
-			stContent instanceof Y.ContentString ||
-			stContent instanceof Y.ContentDeleted ||
-			stContent instanceof Y.ContentAny ||
-			stContent instanceof Y.ContentJSON
-		);
-		for (let i = 0; i < list.length; i++) {
-			const p = list[i];
-			if (p.clock > st.clock) break;
-			if (
-				p.clock === st.clock &&
-				p.kind === st.kind &&
-				sameId(p.origin, st.origin) &&
-				sameId(p.rightOrigin, st.rightOrigin) &&
-				sameParent(p.parent, st.parent) &&
-				p.parentSub === st.parentSub &&
-				p.isContentType === st.isContentType &&
-				p.isDeletedContent === st.isDeletedContent
-			) {
-				if (isItem) {
-					const pContent = p.raw?.content ?? null;
-					if (pContent === null || pContent.constructor !== stContent.constructor) continue;
-				}
-				let covered = p.clock + p.length;
-				const target = st.clock + st.length;
-				if (covered === target) {
-					return !isItem || sameItemContent(p.raw.content, stContent);
-				}
-				if (covered > target) return false;
-				if (isItem && !stMergeable) return false;
-				const parts = isItem ? [p] : null;
-				for (let j = i + 1; covered < target && j < list.length; j++) {
-					const q = list[j];
-					if (q.clock !== covered || q.kind !== st.kind) break;
-					if (isItem) {
-						const qContent = q.raw?.content ?? null;
-						if (
-							qContent === null ||
-							qContent.constructor !== stContent.constructor ||
-							q.parent !== null ||
-							q.parentSub !== null ||
-							!sameId(q.origin, { client: st.client, clock: q.clock - 1 }) ||
-							!sameId(q.rightOrigin, st.rightOrigin)
-						) break;
-						parts.push(q);
-					}
-					covered = q.clock + q.length;
-				}
-				if (covered === target) {
-					return !isItem || sameMergedItemContent(/** @type {NormalizedStruct[]} */ (parts), stContent);
-				}
-			}
-		}
-		return false;
-	}
-
 	/**
 	 * Dry-run `Item.integrate` for one item whose references are all there.
 	 * @param {NormalizedStruct} st
 	 * @param {number} offset units of it the replica already holds
 	 * @param {boolean} parked the item was accepted before
-	 * @param {boolean} [allowCut] cut an unaccepted cross-list item instead of admitting it in a multi-client upload
-	 * @returns {StructEntry | typeof CUT_CARRIED | null} null when the item cannot be admitted
+	 * @returns {StructEntry | null} null for an item to drop, and in a repaired frame for one that needs another repair
 	 */
-	function integrateItem(st, offset, parked, allowCut = false) {
+	function integrateItem(st, offset, parked) {
 		const { client } = st;
 		const clock = st.clock + offset;
 		const end = st.clock + st.length;
 		const res = vResolveItem(st);
 		const parentInfo = res.resolvedParent;
 		// Yjs puts an item between two lists into that of its origin. Its sender
-		// may have typed beside it there, so a parked one is not dropped.
-		if (!res.ok) {
-			if (repaired || parentInfo === null) return null;
-			if (!parked && !isAlreadyParked(st)) {
-				return allowCut ? CUT_CARRIED : null;
-			}
-		}
+		// may have typed beside it there, so it stays.
+		if (!res.ok && (repaired || parentInfo === null)) return null;
 		let { left } = res;
 		const { right } = res;
 		if (offset > 0) {
@@ -2545,18 +2406,26 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				tail.parentInfo.parentSub !== parentInfo.parentSub
 			))) return null;
 		}
+		if (parentInfo === null) {
+			// Cut to the units that are new, it would take the parent of the unit
+			// before them and be an item after all.
+			if (offset > 0 && !repaired) addRepair(repairs, st, ownPlaced === Infinity, null);
+			usable = true;
+			return gcEntry(client, clock, end);
+		}
+		if (res.ok) usable = true;
 		// A map shows the last value of an item that has several for one key.
 		// Y.UndoManager restores such items, and Yjs breaks on one that another
 		// item splits, so the other values go out as deleted.
-		const lastOnly = parentInfo !== null && parentInfo.parentSub !== null && end - clock > 1 &&
+		const lastOnly = parentInfo.parentSub !== null && end - clock > 1 &&
 			!st.isDeletedContent && !isClockRangeDeleted(client, clock, end);
-		if (lastOnly && (repaired || !st.isAnyContent)) return null;
+		if (lastOnly && repaired) return null;
 		/** @type {StructEntry} */
 		const entry = {
 			client, clock, end,
-			isItem: parentInfo !== null,
-			isContentType: parentInfo !== null && st.isContentType,
-			isDeletedContent: parentInfo !== null && st.isDeletedContent,
+			isItem: true,
+			isContentType: st.isContentType,
+			isDeletedContent: st.isDeletedContent,
 			parentInfo,
 			// Yjs takes a covered prefix as the origin whatever the frame says.
 			origin: offset > 0 ? { client, clock: clock - 1 } : st.origin,
@@ -2566,7 +2435,6 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			left: null,
 			right: null
 		};
-		if (parentInfo === null) return entry;
 		let origin = st.origin;
 		let changed = lastOnly;
 		const beside = checkSamePos && order === null && res.ok && liesBeside(entry, left);
@@ -2616,7 +2484,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				}
 			}
 		}
-		if (!parked && offset === 0 && parentInfo !== null && !st.isDeletedContent && st.minBytes > 0) {
+		if (!parked && offset === 0 && !st.isDeletedContent && st.minBytes > 0) {
 			const liveParent = resolveLiveType(parentInfo.parentKey, doc);
 			const parentDeleted = liveParent !== null && isTypeOrAncestorDeleted(liveParent, deletedParents);
 			const parentIsNewNested = typeof parentInfo.parentKey === 'string' && parentInfo.parentKey.startsWith('i:') && liveParent === null;
@@ -2634,25 +2502,14 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	}
 
 	/**
-	 * Mirror Yjs `integrateStructs` against the virtual overlay, checking
-	 * every partial overlap against the existing tail (rejecting live-parent
-	 * overlaps over GC tails and cross-parent/cross-parentSub overlaps over
-	 * Item tails while allowing legitimate GC conversions) and rejecting
-	 * undeleted multi-unit keyed items of any content but plain values (which
-	 * Yjs does not produce, and which can crash ContentType.gc if split).
+	 * Mirror Yjs `integrateStructs` against the virtual overlay. A struct over
+	 * stored units of another list, or over units that turned into a GC struct,
+	 * is dropped. `ok` is false for a repaired frame that still holds one.
 	 * @param {Map<number, NormalizedStruct[]>} byClient
 	 * @param {boolean} parked the structs were accepted before: parked, stored, or relayed
-	 * @returns {{ ok: boolean, integrated: boolean, restByClient: Map<number, NormalizedStruct[]>, cut?: Map<number, number> | null }}
+	 * @returns {{ ok: boolean, integrated: boolean, restByClient: Map<number, NormalizedStruct[]> }}
 	 */
 	function simulateIntegrate(byClient, parked) {
-		const drops = parked && !repaired;
-		const allowCarried = !parked && !repaired && byClient.size > 1;
-		/** @type {Set<number> | null} */
-		const carriedClients = allowCarried ? new Set() : null;
-		/** @type {Set<number> | null} */
-		const integratedClients = allowCarried ? new Set() : null;
-		/** @type {Map<number, number> | null} */
-		let carriedCut = null;
 		let integrated = false;
 		/** @param {NormalizedStruct} st */
 		const drop = (st) => addRepair(repairs, st, ownPlaced === Infinity, null);
@@ -2722,36 +2579,17 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 						}
 					}
 					// A struct over clocks the replica holds cannot honestly wait:
-					// its first unit integrated, so its anchors did too. Another
-					// struct under the same id would wait, and a subscriber that
-					// joined while both were parked would keep a different one
-					// than diff(). A parked one the update covers is dropped.
+					// its first unit integrated, so its anchors did too. It is a
+					// second struct under the same id and is dropped, or a
+					// subscriber that joined while both were parked would keep a
+					// different one than diff().
 					// The neighbours this module gives a partially covered struct
 					// can come later in the repaired frame, where Yjs finds them;
 					// a completely covered one never integrates again.
 					const dep = missing !== null ? clientRefs.get(missing) : undefined;
 					const follows = dep !== undefined && dep.i < dep.refs.length;
 					const misfit = missing !== null && offset > 0 && !(repaired && follows && offset < stackHead.length);
-					const stDrops = drops || (!repaired && misfit && isAlreadyParked(stackHead));
-					if (misfit && !stDrops && !((accepted || parked) && offset >= stackHead.length)) {
-						// An editor reconnecting after another client advanced this
-						// clock can still carry the parked struct in its upload.
-						// Cut that client's tail if another client in the upload
-						// actually integrates its own edits.
-						if (allowCarried && (offset >= stackHead.length || !follows)) {
-							(carriedCut ??= new Map()).set(client, stackHead.clock);
-							carriedClients.add(client);
-							const skipped = clientRefs.get(client);
-							if (skipped) {
-								clientRefs.delete(client);
-								skipped.i = 0;
-								skipped.refs = [];
-							}
-							if (stack.length > 0) parkStack();
-						} else {
-							return { ok: false, integrated, restByClient };
-						}
-					} else if (missing !== null && !misfit) {
+					if (missing !== null && !misfit) {
 						stack.push(stackHead);
 						if (!follows) {
 							parkStack();
@@ -2761,32 +2599,25 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 						}
 					} else if (offset < stackHead.length) {
 						const end = stackHead.clock + stackHead.length;
-						let entry = null;
-						if (stackHead.kind === 'gc') entry = gcEntry(client, localClock, end);
-						else if (!misfit) entry = integrateItem(stackHead, offset, parked, allowCarried);
-						if (entry === CUT_CARRIED) {
-							if (!carriedCut?.has(client)) (carriedCut ??= new Map()).set(client, stackHead.clock);
-							carriedClients.add(client);
-							const skipped = clientRefs.get(client);
-							if (skipped) {
-								clientRefs.delete(client);
-								skipped.i = 0;
-								skipped.refs = [];
-							}
-							if (stack.length > 0) parkStack();
+						if (stackHead.kind === 'gc') usable = true;
+						const entry = stackHead.kind === 'gc' ? gcEntry(client, localClock, end)
+							: misfit ? null : integrateItem(stackHead, offset, parked);
+						if (entry === null && repaired) return { ok: false, integrated, restByClient };
+						if (entry === null && offset > 0 && !parked) {
+							// Dropped, it would still take the clocks the replica does
+							// not hold, which its real author may be using by now.
+							(contradicted ??= new Map()).set(client, stackHead.clock);
+							const rest = clientRefs.get(client);
+							if (rest) rest.i = rest.refs.length;
 						} else {
-							if (entry === null) {
-								if (!drops && !(!repaired && isAlreadyParked(stackHead))) return { ok: false, integrated, restByClient };
-								drop(stackHead);
-							}
+							if (entry === null) drop(stackHead);
 							let list = virtualAdded.get(client);
 							if (!list) { list = []; virtualAdded.set(client, list); }
 							list.push(entry ?? gcEntry(client, localClock, end));
 							virtualState.set(client, end);
 							integrated = true;
-							integratedClients?.add(client);
 						}
-					} else if (misfit && stDrops && ownPlaced === Infinity) {
+					} else if (misfit && !repaired && ownPlaced === Infinity) {
 						drop(stackHead);
 					}
 				}
@@ -2801,66 +2632,15 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				stackHead = curTarget.refs[curTarget.i++];
 			}
 		}
-		// A gap can park a whole suffix before Yjs inspects any of its
-		// parents. Reject any parked struct whose clock is already covered by
-		// live state (which mergeUpdates drops differently from incremental
-		// subscribers), and check references already available now.
-		for (const suffix of restByClient.values()) {
-			for (const item of suffix) {
-				if (item.kind !== 'skip' && item.clock < vGetState(item.client)) {
-					if (!drops) {
-						if (!repaired && isAlreadyParked(item)) {
-							drop(item);
-							continue;
-						}
-						if (allowCarried) {
-							if (!carriedCut?.has(item.client)) (carriedCut ??= new Map()).set(item.client, item.clock);
-							carriedClients.add(item.client);
-							continue;
-						}
-						return { ok: false, integrated, restByClient };
-					}
-					drop(item);
-					continue;
-				}
-				if (item.kind !== 'item') continue;
-				const parent = item.parent;
-				if (parent !== null && typeof parent !== 'string') {
-					if (parent.clock >= vGetState(parent.client)) continue;
-				} else if (item.origin && item.rightOrigin) {
-					if (item.origin.clock >= vGetState(item.origin.client) ||
-						item.rightOrigin.clock >= vGetState(item.rightOrigin.client)) continue;
-				} else continue;
-				const res = vResolveItem(item);
-				if (!res.ok) {
-					// One accepted before is repaired once its gap closes. Until
-					// then every replica holds the same copy of it.
-					if (parked || repaired || isAlreadyParked(item)) continue;
-					if (allowCarried && res.resolvedParent !== null) {
-						if (!carriedCut?.has(item.client)) (carriedCut ??= new Map()).set(item.client, item.clock);
-						carriedClients.add(item.client);
-						continue;
-					}
-					return { ok: false, integrated, restByClient };
-				}
-			}
-		}
-		if (carriedClients !== null && carriedClients.size > 0) {
-			let hasOtherIntegrated = false;
-			for (const c of /** @type {Set<number>} */ (integratedClients)) {
-				if (!carriedClients.has(c)) {
-					hasOtherIntegrated = true;
-					break;
-				}
-			}
-			if (!hasOtherIntegrated) return { ok: false, integrated, restByClient };
-		}
-		return { ok: true, integrated, restByClient, cut: carriedCut };
+		return { ok: true, integrated, restByClient };
 	}
 
 	const pass1 = simulateIntegrate(incomingByClient, accepted);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
-	if (pass1.cut) return { ...INVALID_UPDATE_ANALYSIS, contradicted: pass1.cut };
+	if (contradicted !== null) return { ...INVALID_UPDATE_ANALYSIS, contradicted };
+	// None of it fits here: the sender's replica has another history under the
+	// same ids. Dropped without a word, its edits would keep getting lost.
+	if (!accepted && !usable && pass1.integrated && pass1.restByClient.size === 0 && numDeleteRanges === 0) return INVALID_UPDATE_ANALYSIS;
 
 	// Whether applying this update would touch the retained pending buffers
 	// or move past their charge (pendingChargeOf): a pending delete range
@@ -2913,14 +2693,15 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			if (clock < vGetState(client)) touchesPending = mayFit = true;
 		}
 		if (mayFit) {
-			const pendingMap = getPendingByClient();
-			if (pendingMap === null) return INVALID_UPDATE_ANALYSIS;
-			const retryByClient = new Map(pendingMap);
-			/** @type {Map<number, number> | null} */
-			let contradicted = null;
+			let retryByClient = null;
+			try {
+				retryByClient = normalizeStructsByClient(Y.decodeUpdateV2(pending.update).structs, true);
+			} catch { /* refused below */ }
+			if (retryByClient === null) return INVALID_UPDATE_ANALYSIS;
 			for (const [client, restList] of pass1.restByClient) {
 				const existing = retryByClient.get(client);
 				if (existing) {
+					shared.set(client, restList[0].clock);
 					const merged = mergeNormalizedClientLists(existing, restList);
 					if (merged !== null) {
 						retryByClient.set(client, merged);
@@ -2955,7 +2736,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	if (repairs.own !== null || released !== null || crowded !== null) {
 		if (repaired) return INVALID_UPDATE_ANALYSIS;
-		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released };
+		return { ...INVALID_UPDATE_ANALYSIS, repairs, crowded, neighbours, released, shared };
 	}
 	const dels = classifyDeleteRanges(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0 ? placed : null, hasComplexDelete);
 	if (splitOff !== null) dels.extraDeletes = splitOff.concat(dels.extraDeletes ?? []);
@@ -3037,28 +2818,28 @@ function withDeletes(u8, ranges) {
  * @param {boolean} accepted
  */
 function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
-	let first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
-	while (first.contradicted) {
-		// Another instance got something else from a client under ids that wait
-		// here as well, or an editor re-uploaded a parked struct after another
-		// client advanced its clock. The rest of what it sends must not wait for that.
-		const next = rewriteFrame(u8, null, null, first.contradicted);
-		if (next.length >= u8.length) break;
-		u8 = next;
-		first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
-	}
-	if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
 	// Parked structs that travel with the update were held to its struct limit
 	// when they arrived.
 	const { maxRootTypes, maxSamePositionInserts } = limits;
-	for (const parked of [false, true]) {
-		if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
-		const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released);
-		const analysis = analyzeUpdate(bytes, doc, { maxRootTypes, maxSamePositionInserts }, knownRoots, true, accepted);
-		if (analysis.valid) return { bytes, analysis };
+	for (;;) {
+		const first = analyzeUpdate(u8, doc, limits, knownRoots, false, accepted);
+		if (!first.contradicted) {
+			if (!first.repairs) return { bytes: first.deleteBytes ?? u8, analysis: first };
+			for (const parked of [false, true]) {
+				if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
+				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first.released);
+				const analysis = analyzeUpdate(bytes, doc, { maxRootTypes, maxSamePositionInserts }, knownRoots, true, accepted);
+				if (analysis.valid) return { bytes, analysis };
+			}
+			const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
+			const analysis = analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted);
+			if (analysis.valid || first.shared.size === 0) return { bytes, analysis };
+		}
+		// A client sent different structs under one id, and another one waits here
+		// already. That one stays. The rest of the update does not depend on it: an
+		// editor can carry such structs in the upload of its own work.
+		u8 = rewriteFrame(u8, null, null, first.contradicted ?? first.shared);
 	}
-	const bytes = repairFrame(u8, doc, first.neighbours(true), first.released);
-	return { bytes, analysis: analyzeUpdate(bytes, doc, { maxRootTypes }, knownRoots, true, accepted) };
 }
 
 /**

@@ -193,11 +193,11 @@ it(`keeps the retained-byte bound, the ceiling and convergence over ${CASES} see
 					const { frames, fills } = pendingFrame(kind, rand, nextClient, seedClient, seedLength);
 					if (kind === 'inside run') {
 						// Forged equivocating structs at already-integrated clocks with
-						// missing dependencies are refused without mutating the replica.
+						// missing dependencies change nothing.
 						const beforeDiff = authority.diff('t');
 						for (const frame of frames) {
 							expect(authority.admitUpdate('t', frame), `case ${c} step ${step} ${kind}`).toMatchObject({
-								ok: false, applied: false, code: 'MALFORMED_UPDATE'
+								ok: true, applied: false, code: 'DUPLICATE'
 							});
 						}
 						expect(Buffer.compare(authority.diff('t'), beforeDiff), `case ${c} step ${step} ${kind} unchanged`).toBe(0);

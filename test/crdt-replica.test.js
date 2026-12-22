@@ -273,11 +273,14 @@ it.each(['text', 'nested'])('requires matching %s containers across restored his
 	const authority = createCrdtAuthority({ persist: { load: () => initial } });
 	try {
 		await authority.acquire('room');
-		for (const deferred of [false, true]) {
+		for (const after of [false, true]) {
 			const editor = new Y.Doc();
 			try {
 				Y.applyUpdate(editor, Y.encodeStateAsUpdate(older));
-				if (deferred) editor.getMap('metadata').set('author', 'team');
+				if (after) {
+					expect(authority.applyUpdate('room', captureUpdate(editor, () => editor.getMap('metadata').set('author', 'team')))).not.toBeNull();
+				}
+				const before = authority.diff('room');
 				const update = captureUpdate(editor, () => {
 					if (kind === 'text') editor.getText('notes').insert(1, 'b');
 					else editor.getMap('root').get('draft').set('name', 'Agenda');
@@ -285,8 +288,8 @@ it.each(['text', 'nested'])('requires matching %s containers across restored his
 				expect(authority.admitUpdate('room', update)).toMatchObject({
 					ok: false, code: 'MALFORMED_UPDATE', bytes: null
 				});
-				expect(authority.diff('room')).toEqual(initial);
-				expect(authority.documentBytes('room')).toBe(initial.byteLength);
+				expect(authority.diff('room')).toEqual(before);
+				expect(authority.documentBytes('room')).toBe(before.byteLength);
 			} finally { editor.destroy(); }
 		}
 	} finally {
@@ -818,8 +821,7 @@ describe('persistence schedule', () => {
 
 			for (const [label, malformed] of [
 				['zero-length delete', zeroLenDelete],
-				['same-client self reference', selfRefItem],
-				['partial overlap over GC tail', overlapGc]
+				['same-client self reference', selfRefItem]
 			]) {
 				expect(auth.applyUpdate('t', malformed), label).toBeNull();
 				expect(Array.from(auth.diff('t')), label + ' diff').toEqual(Array.from(beforeDiff));
@@ -829,8 +831,8 @@ describe('persistence schedule', () => {
 			await vi.advanceTimersByTimeAsync(6000);
 			expect(stores).toHaveLength(1);
 
-			// Subsequent complete valid update still applies and persists cleanly.
-			expect(auth.applyUpdate('t', valid)).not.toBeNull();
+			// The valid entry still applies and persists, without the item that overlaps the GC tail.
+			expect(auth.applyUpdate('t', overlapGc)).toEqual(valid);
 			expect(readState(auth, 't')).toEqual({ k: 'v' });
 			await vi.advanceTimersByTimeAsync(2100);
 			expect(stores).toHaveLength(2);
@@ -884,7 +886,7 @@ describe('persistence schedule', () => {
 		}
 	});
 
-	it('rejects cross-parent overlaps, hostile ContentDoc opts, overlong varints, trailing bytes, and invalid struct/delete sections', async () => {
+	it('rejects hostile ContentDoc opts, overlong varints, trailing bytes, and invalid struct/delete sections', async () => {
 		const enc = new TextEncoder();
 		const writeVarUint = (out, n) => {
 			let v = n;
@@ -960,31 +962,7 @@ describe('persistence schedule', () => {
 			const beforeSv = auth.stateVector('t');
 			const beforeDiff = auth.diff('t');
 
-			// 1. Cross-parent partial overlap over client 7's Item tail into a newly created + deleted Y.Map.
-			const crossParent = [];
-			writeVarUint(crossParent, 2); // 2 clients: 8 (new YMap) and 7 (overlap)
-			writeVarUint(crossParent, 1);
-			writeVarUint(crossParent, 8);
-			writeVarUint(crossParent, 0);
-			crossParent.push(0x07); // ContentType, root parent
-			writeVarUint(crossParent, 1);
-			writeStr(crossParent, 'temp');
-			writeVarUint(crossParent, 1); // YMap
-			writeVarUint(crossParent, 1);
-			writeVarUint(crossParent, 7);
-			writeVarUint(crossParent, 1);
-			crossParent.push(0x04); // ContentString, parent ID(8, 0)
-			writeVarUint(crossParent, 0);
-			writeVarUint(crossParent, 8);
-			writeVarUint(crossParent, 0);
-			writeStr(crossParent, 'xy');
-			writeVarUint(crossParent, 1); // DS deletes (8, 0)
-			writeVarUint(crossParent, 8);
-			writeVarUint(crossParent, 1);
-			writeVarUint(crossParent, 0);
-			writeVarUint(crossParent, 1);
-
-			// 2. Cross-parentSub partial overlap over client 9's keyed Item tail (root['k1'] vs root['k2']).
+			// 1. Cross-parentSub partial overlap over client 9's keyed Item tail (root['k1'] vs root['k2']).
 			const crossSub = [];
 			writeVarUint(crossSub, 1);
 			writeVarUint(crossSub, 1);
@@ -1000,7 +978,7 @@ describe('persistence schedule', () => {
 			const c10Edit = captureUpdate(c10, () => c10.getMap('root').set('poison', 'no'));
 			const c10Section = c10Edit.subarray(1, -1);
 
-			// 3. Crafted ContentDoc with hostile opts ({ guid: { toString: 1 } }, { gcFilter: 123 }, null opts).
+			// 2. Crafted ContentDoc with hostile opts ({ guid: { toString: 1 } }, { gcFilter: 123 }, null opts).
 			const makeBadDoc = (optsBytes) => {
 				const out = [];
 				writeVarUint(out, 1);
@@ -1030,14 +1008,14 @@ describe('persistence schedule', () => {
 			writeStr(protoMetaOpts, '__proto__');
 			protoMetaOpts.push(116, 0);
 
-			// 4. Overlong varints (155x 0x80 + 0x00 -> NaN in lib0) and trailing garbage bytes.
+			// 3. Overlong varints (155x 0x80 + 0x00 -> NaN in lib0) and trailing garbage bytes.
 			const nanVarint = new Uint8Array(156).fill(0x80);
 			nanVarint[155] = 0x00;
 			const nanStructs = new Uint8Array([2, ...c10Section, ...nanVarint, 50, 0, 0]);
 			const nanDs = new Uint8Array([...c10Edit.subarray(0, -1), ...nanVarint]);
 			const trailingGarbage = new Uint8Array([...c10Edit, 0x00]);
 
-			// 5. Duplicate struct client, zero numberOfStructs, duplicate/unsorted/overlapping DeleteSet.
+			// 4. Duplicate struct client, zero numberOfStructs, duplicate/unsorted/overlapping DeleteSet.
 			const dupStructClient = new Uint8Array([2, ...c10Section, ...c10Section, 0]);
 			const zeroStructs = new Uint8Array([1, 0, 50, 0, 0]);
 			const dupDsClient = new Uint8Array([...c10Edit.subarray(0, -1), 2, 10, 1, 0, 1, 10, 1, 2, 1]);
@@ -1045,7 +1023,6 @@ describe('persistence schedule', () => {
 			const overlapDs = new Uint8Array([...c10Edit.subarray(0, -1), 1, 10, 2, 0, 3, 2, 2]);
 
 			for (const [label, malformed] of [
-				['cross-parent overlap into deleted Y.Map', new Uint8Array(crossParent)],
 				['cross-parentSub overlap', new Uint8Array(crossSub)],
 				['ContentDoc hostile guid opts', makeBadDoc(badGuidOpts)],
 				['ContentDoc hostile gcFilter opts', makeBadDoc(badFilterOpts)],
@@ -1101,7 +1078,7 @@ describe('persistence schedule', () => {
 		}
 	});
 
-	it('rejects undeleted multi-unit keyed items (origin-split, delete-split, and inherited parentSub) while accepting merged deleted keyed items', async () => {
+	it('stores a multi-unit string under a map key as deleted, however a later item or delete splits it', async () => {
 		const enc = new TextEncoder();
 		const writeVarUint = (out, n) => {
 			let v = n;
@@ -1209,27 +1186,33 @@ describe('persistence schedule', () => {
 		writeVarUint(variantC, 1);
 		writeVarUint(variantC, 1);
 
-		auth = makeAuth();
-		await auth.acquire('t');
-		const beforeSv = auth.stateVector('t');
-		const beforeDiff = auth.diff('t');
-
+		// Yjs throws while it applies any of the three.
 		for (const [label, payload] of [
 			['origin-split keyed item', new Uint8Array(variantA)],
 			['delete-split keyed item', new Uint8Array(variantB)],
 			['inherited parentSub split keyed item', new Uint8Array(variantC)]
 		]) {
-			expect(auth.applyUpdate('t', payload), label).toBeNull();
-			expect(Array.from(auth.stateVector('t')), label + ' sv').toEqual(Array.from(beforeSv));
-			expect(Array.from(auth.diff('t')), label + ' diff').toEqual(Array.from(beforeDiff));
-			expect(readState(auth, 't'), label + ' state').toEqual({});
+			const plain = new Y.Doc();
+			expect(() => Y.applyUpdate(plain, payload), label).toThrow();
+			plain.destroy();
+			const authority = createCrdtAuthority();
+			await authority.acquire('t');
+			const viewer = new Y.Doc();
+			try {
+				Y.applyUpdate(viewer, authority.applyUpdate('t', payload));
+				const next = captureUpdate(viewer, () => viewer.getMap('root').set('next', 1));
+				expect(authority.applyUpdate('t', next), label).not.toBeNull();
+				expect(readState(authority, 't'), label).toEqual({ hacked: 'yes', next: 1 });
+				expect(Buffer.compare(authority.diff('t'), Y.encodeStateAsUpdate(viewer)), label).toBe(0);
+			} finally {
+				authority.destroy();
+				viewer.destroy();
+			}
 		}
-		const emptyFlush = await auth.persistNow('t');
-		expect(emptyFlush.ok).toBe(true);
-		expect(stores).toHaveLength(0);
 
-		// Legitimate gc:false merged deleted keyed items (covered by DeleteSet) remain accepted
-		// and confirm the replica is completely healthy (unbricked transactions).
+		// Merged deleted keyed items of a gc:false editor (covered by its delete set) stay as they are.
+		auth = makeAuth();
+		await auth.acquire('t');
 		const noGcClient = new Y.Doc({ gc: false });
 		const restored = new Y.Doc();
 		try {
