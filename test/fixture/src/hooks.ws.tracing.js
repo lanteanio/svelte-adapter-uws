@@ -10,6 +10,7 @@ export function init({ platform }) {
 		if (frame.topic === 'traced') seen.push([frame.event, platform.trace.current()]);
 		if (frame.event === 'trigger') {
 			platform.trace.withContext(deferredContext, () => platform.publish('traced', 'deferred-single', 5, { seq: false }));
+			platform.trace.withContext(deferredContext, () => platform.relayCoalesced('traced', 'deferred-coalesced', 7, 'later'));
 			platform.trace.withContext(null, () => platform.publish('traced', 'deferred-latest', 6, { seq: false }));
 		}
 		return true;
@@ -26,7 +27,8 @@ export async function message(ws, { data, platform }) {
 		platform.trace.withContext(b, () => platform.relayCoalesced('traced', 'latest', 2, 'point'));
 		platform.trace.withContext(null, () => platform.publish('traced', 'detached', 3, { seq: false }));
 		platform.trace.withContext(a, () => platform.publishBatched([{ topic: 'traced', event: 'group', data: 4, options: { seq: false } }]));
-		platform.trace.withContext(a, () => platform.publish('traced', 'trigger', null, { seq: false }));
+		// Decided on this worker only, so what the policy publishes reaches the other one by relay.
+		platform.trace.withContext(a, () => platform.send(ws, 'probe', 'trigger', null));
 	}
 	if (msg.type === 'rpc') {
 		await Promise.resolve();
