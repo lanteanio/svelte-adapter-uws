@@ -521,6 +521,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   different value on `uws()` still wins in development and prints a warning.
 - The one-time warning about clients that all share the address of a proxy also
   appears when `upgradeAdmission.maxConnectionsPerIp` refuses such a client.
+- A route that returns a `Response` whose body was already sent or read now
+  answers `500` with the "already read" message. One kept from an earlier
+  request used to answer an empty `200`, and one the route had started to read
+  itself sent only the rest. A `Response` without content can still be returned
+  any number of times.
 - `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
   substitution. The startup check used to read the pipe empty.
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a

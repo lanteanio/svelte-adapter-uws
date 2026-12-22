@@ -1,5 +1,5 @@
 import { responseChunkBytes } from './response-body.js';
-import { readReady, releaseReadAllowance } from './response-read.js';
+import { noteEmptyBody, readReady, releaseReadAllowance } from './response-read.js';
 import { monotonicNow } from '../runtime.js';
 
 // The list members the sharing decision reads, one bit each. Any other
@@ -449,6 +449,8 @@ export async function readBodyUpTo(body, cap, state) {
 			const { done, value } = next;
 			if (done) {
 				reader.releaseLock();
+				// Zero bytes after a disconnect say nothing about the body.
+				if (total === 0 && !state?.aborted) noteEmptyBody(body);
 				const bytes = new Uint8Array(total);
 				let offset = 0;
 				for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }

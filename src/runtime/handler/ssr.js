@@ -13,7 +13,7 @@ const BR_ASYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }
 const GZ_SYNC_OPTIONS = { level: 1 };
 const GZ_ASYNC_OPTIONS = { level: 6 };
 import { responseChunkBytes } from './response-body.js';
-import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
+import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { server } from '../_init.js';
@@ -947,7 +947,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				if (state.aborted) {
 					if (depart !== null) depart();
 					else settle(null);
-					response.body?.cancel().catch(() => {});
+					void discardBody(response.body);
 					return;
 				}
 
@@ -964,7 +964,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				// Skip buffering altogether for non-shareable answers (e.g. private,
 				// Set-Cookie, non-200) and never-ending streams (SSE), avoiding
 				// double ReadableStream construction and body copying on the hot path.
-				if (!response.body || response.body.locked || !responseMayBeShared(response) ||
+				if (!response.body || response.body.locked || !responseMayBeShared(response) || response.bodyUsed ||
 					!isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
 					note(false);
 					settle(null);
@@ -1041,7 +1041,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 
 		// Credentialed requests and other methods, written as they stream.
 		const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
-		if (state.aborted) { response.body?.cancel().catch(() => {}); return; }
+		if (state.aborted) { void discardBody(response.body); return; }
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 	} catch (err) {
 		recordTraceException(span, err);
@@ -1681,7 +1681,7 @@ function closeAtCheckPhase(res, state) {
  */
 export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '', shared = null, bufferedBody = null) {
 	assertResponseStatus(response.status);
-	const preRead = shared ? shared.body : bufferedBody;
+	let preRead = shared ? shared.body : bufferedBody;
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
 	// counts - is endBodyless's rule.
@@ -1701,30 +1701,35 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		return;
 	}
 
-	if (preRead === null && response.body.locked) {
+	// The application answered with this Response before, or read it itself.
+	if (preRead === null && (response.body.locked || response.bodyUsed)) {
+		const spent = await bodyIsSpent(response.body);
 		if (state.aborted) return;
-		let close = answerBody(state);
-		if (close !== false) {
-			close = await close;
-			if (close === null || state.aborted) return;
+		if (spent) {
+			let close = answerBody(state);
+			if (close !== false) {
+				close = await close;
+				if (close === null || state.aborted) return;
+			}
+			state.responseStarted = true;
+			res.cork(() => {
+				res.writeStatus('500 Internal Server Error');
+				res.writeHeader('content-type', 'text/plain');
+				endText(res,
+					'Fatal error: Response body is locked. ' +
+						"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').",
+					headOnly, close);
+			});
+			return;
 		}
-		state.responseStarted = true;
-		res.cork(() => {
-			res.writeStatus('500 Internal Server Error');
-			res.writeHeader('content-type', 'text/plain');
-			endText(res,
-				'Fatal error: Response body is locked. ' +
-					"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').",
-				headOnly, close);
-		});
-		return;
+		preRead = EMPTY;
 	}
 
 	// HEAD: SvelteKit renders it as the GET - its endpoint lane routes HEAD to
 	// the GET handler and hands that Response back unchanged, and pages render
 	// in full - and leaves dropping the body to the server (adapter-node gets
 	// that from node:http, which uWS does not replicate). The body is never
-	// read; endBodyless reports a declared Content-Length or none. No encoding
+	// sent; endBodyless reports a declared Content-Length or none. No encoding
 	// is negotiated for it either, a trade taken deliberately: the length
 	// named is the identity one and no Content-Encoding or Vary of the
 	// adapter's own accompanies it, so a HEAD sent with Accept-Encoding sees a
@@ -1739,7 +1744,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			writeHeaders(res, response, false, false, shared);
 			endBodyless(res, response.status, cl, true);
 		});
-		if (preRead === null) response.body.cancel().catch(() => {});
+		if (preRead === null) void discardBody(response.body);
 		return;
 	}
 
@@ -1765,6 +1770,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const first = reader ? await reader.read() : { done: false, value: preRead };
 		if (first.done || state.aborted) {
 			if (!state.aborted) {
+				noteEmptyBody(response.body);
 				let close = answerBody(state);
 				if (close !== false) {
 					close = await close;

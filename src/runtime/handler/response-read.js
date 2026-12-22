@@ -56,6 +56,45 @@ export async function readReady(reader, allowance) {
 	}
 }
 
+/** Bodies that held nothing. A Response with one can be answered again. */
+const emptyBodies = new WeakSet();
+
+/** @param {ReadableStream<unknown>} body */
+export function noteEmptyBody(body) {
+	emptyBodies.add(body);
+}
+
+/**
+ * Whether a body that is locked or was read before held something, which no
+ * later answer can send. Another request may be finding out right now that it
+ * is empty, so an unknown body gets one check phase.
+ *
+ * @param {ReadableStream<unknown>} body
+ */
+export async function bodyIsSpent(body) {
+	if (!emptyBodies.has(body)) await new Promise((resolve) => setImmediateTimer(() => resolve(undefined)));
+	return !emptyBodies.has(body);
+}
+
+/**
+ * Cancel a body that is not sent. An empty one is noted first, since its
+ * Response can still be answered again. Finding out takes a read, so it is
+ * done for byte streams, which Fetch makes of a string or bytes; a default
+ * stream comes from the application and is not pulled.
+ *
+ * @param {ReadableStream<unknown> | null} body
+ */
+export async function discardBody(body) {
+	if (body === null || body.locked) return;
+	try {
+		body.getReader({ mode: 'byob' }).releaseLock(); // throws for a default stream
+		const reader = body.getReader();
+		if ((await readReady(reader)).done) noteEmptyBody(body);
+		reader.releaseLock();
+	} catch { /* a failed body is cancelled as well */ }
+	body.cancel().catch(() => {});
+}
+
 // Chunks below this size are copied together, so a body written in many small
 // pieces costs its bytes and not one object for each piece.
 const SMALL_CHUNK = 1024;
