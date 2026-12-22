@@ -159,6 +159,8 @@ function snapshotValue(value, depth) {
 	if (Array.isArray(value) || types.isProxy(value)) return UNSNAPSHOTTABLE;
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return UNSNAPSHOTTABLE;
+	// What JSON.rawJSON() returns looks like an object with one string field.
+	if (proto === null && /** @type {any} */ (JSON).isRawJSON?.(value)) return UNSNAPSHOTTABLE;
 	if ('toJSON' in value) return UNSNAPSHOTTABLE;
 	const keys = Object.keys(value);
 	if (keys.length > MAX_SNAPSHOT_KEYS) return UNSNAPSHOTTABLE;

@@ -515,6 +515,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A delivery policy on the built server sees a `JSON.rawJSON()` value inside a
+  payload as the value the client reads, no longer as `{ rawJSON: '...' }`.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.
