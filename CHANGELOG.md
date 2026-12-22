@@ -546,7 +546,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself sent only the rest. A `Response` without content can still be returned
   any number of times.
 - `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
-  substitution. The startup check used to read the pipe empty.
+  substitution. The startup check used to read the pipe empty. A named pipe
+  made with `mkfifo` stops the start with an error instead of hanging it.
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
   file path is no longer printed when startup refuses it. If this happened to
   you, treat the key in the deploy log as leaked and replace it.

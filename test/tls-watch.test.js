@@ -241,6 +241,22 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		}
 	}, 60000);
 
+	it.skipIf(process.platform === 'win32').each(['SSL_CERT', 'SSL_KEY'])('refuses a named pipe in %s instead of waiting for a writer', (name) => {
+		const pipe = join(dir, name + '-pipe');
+		const link = pipe + '-link';
+		execFileSync('mkfifo', [pipe]);
+		symlinkSync(pipe, link);
+		for (const file of [pipe, link]) for (const workers of ['', '2']) {
+			const result = spawnSync(process.execPath, [builtEntry], {
+				cwd: fixtureDir, timeout: 15000, encoding: 'utf8',
+				env: childEnv({ HOST: '127.0.0.1', PORT: '0', CLUSTER_WORKERS: workers, SSL_CERT: certs.A.crt, SSL_KEY: certs.A.key, [name]: file })
+			});
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain(`${name} at ${JSON.stringify(file)} is a named pipe. It is opened more than once, so a regular file is needed.`);
+		}
+	}, 60000);
+
 	// A pipe gives its bytes once, so the check must leave them to the listener.
 	it.skipIf(process.platform === 'win32')('starts from a certificate and key handed over as pipes', async () => {
 		const port = await freePort();

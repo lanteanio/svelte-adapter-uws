@@ -1,5 +1,5 @@
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 
 // Keep the boot, cluster acceptor and renewed SNI contexts on one policy.
 // TLS 1.3 cipher selection is separate and stays with the native TLS library.
@@ -38,10 +38,22 @@ function looksLikePath(value) {
 		/^(?:[/.~]|[A-Za-z]:[\\/])[^\r\n:]*$|^[^\r\n:]*\.[^\r\n:]*$/.test(value);
 }
 
-/** Null for a pipe: it gives its bytes once, and they are the listener's. */
+/**
+ * Whether a pipe has a place in the file system, unlike one of the shell under
+ * /dev/fd. Linux finds no path for that one, but only the native call asks it.
+ */
+function hasName(path) {
+	try { return !realpathSync.native(path).startsWith('/dev/fd/'); } catch { return false; }
+}
+
+/**
+ * Null for a pipe of the shell: it gives its bytes once, and they are the
+ * listener's. A named pipe would block the second time it is opened.
+ */
 function readTlsFile(name, path) {
 	try {
-		return statSync(path).isFIFO() ? null : readFileSync(path, 'utf8');
+		if (!statSync(path).isFIFO()) return readFileSync(path, 'utf8');
+		if (!hasName(path)) return null;
 	} catch (error) {
 		const code = ' (' + (error.code ?? 'read failed') + '). ';
 		if (!looksLikePath(path) && !existsSync(path)) {
@@ -49,6 +61,7 @@ function readTlsFile(name, path) {
 		}
 		throw new Error(name + ' cannot read ' + JSON.stringify(path) + code + 'Check the path and read permissions.');
 	}
+	throw new Error(name + ' at ' + JSON.stringify(path) + ' is a named pipe. It is opened more than once, so a regular file is needed.');
 }
 
 /** Fail before native listener construction, without printing certificate or key data. */
