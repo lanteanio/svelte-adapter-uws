@@ -858,6 +858,33 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
+	it.each([[20, 0], [70, 1]])('reads a character without decoding it when others typed %i at the same place first', async (others, decodes) => {
+		for (const source of /** @type {const} */ (['client', 'cluster'])) {
+			for (const at of [0, 1, 2]) {
+				const auth = createCrdtAuthority();
+				const [seed, first, second] = [1, 2, 3].map((id) => { const d = new Y.Doc(); d.clientID = id; return d; });
+				try {
+					await auth.acquire('t');
+					seed.getText('t').insert(0, 'a');
+					seed.getText('t').insert(0, 'b');
+					const start = Y.encodeStateAsUpdate(seed);
+					for (const d of [first, second]) Y.applyUpdate(d, start);
+					const late = captureUpdate(second, () => second.getText('t').insert(at, 'z'));
+					auth.admitUpdate('t', start);
+					for (let i = 0; i < others; i++) auth.admitUpdate('t', captureUpdate(first, () => first.getText('t').insert(at, 'x')));
+					const before = counters.decodeCalls;
+					expect(auth.admitUpdate('t', late, { source })).toMatchObject({ applied: true, bytes: late });
+					expect(counters.decodeCalls - before).toBe(decodes);
+					Y.applyUpdate(first, late);
+					expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(first));
+				} finally {
+					auth.destroy();
+					for (const d of [seed, first, second]) d.destroy();
+				}
+			}
+		}
+	});
+
 	it('counts an offline edit in a deleted parent even when only the clock advances', async () => {
 		const auth = createCrdtAuthority();
 		const editor = new Y.Doc();

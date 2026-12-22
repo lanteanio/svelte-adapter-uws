@@ -1697,18 +1697,22 @@ function textInsertAnalysis(minGrowthBytes) {
 	return analysis;
 }
 
+/** Items between the anchors of a text insert that are not worth the general scanner, never more than the smallest comparison budget. */
+const MAX_TEXT_INSERT_RIVALS = 64;
+
 /**
  * Validate the complete single-item V1 encoding of an anchored text insert.
- * The anchors must be integrated list neighbors in the same container, so Yjs
- * has nothing to compare the item with. Returns a provable lower bound on V1
- * encoded byte growth (> 0), or 0 when the general scanner must run instead.
+ * The anchors must be integrated in the same list and have been neighbours
+ * there, with few items or none between them by now. Returns a provable lower
+ * bound on V1 encoded byte growth (> 0), or 0 when the general scanner must
+ * run instead.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
  * @returns {number}
  */
 function isAnchoredTextInsert(u8, doc) {
-	// Exactly one client section and one struct, with no pending retry work.
-	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
+	// Exactly one client section and one struct.
+	if (u8[0] !== 1 || u8[1] !== 1) return 0;
 	const state = { pos: 2, clock: -1 };
 	const client = readStrictVarUint(u8, state);
 	const clock = readStrictVarUint(u8, state);
@@ -1734,7 +1738,16 @@ function isAnchoredTextInsert(u8, doc) {
 		? lClock + 1 === rClock
 		: (lItem !== null ? lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem : rItem.left === null) &&
 			(rItem === null || rClock === rItem.id.clock);
-	if (!neighbours) return 0;
+	if (!neighbours) {
+		// What others typed at the same place arrived first. The later one of two
+		// neighbours names the other one.
+		const left = lItem && { client: lItem.id.client, clock: lClock };
+		const right = rItem && { client: rItem.id.client, clock: rClock };
+		const leftOfRight = rItem && rClock > rItem.id.clock ? { client: rItem.id.client, clock: rClock - 1 } : rItem?.origin ?? null;
+		if (!(lItem !== null && sameId(lItem.rightOrigin, right)) && !(rItem !== null && sameId(leftOfRight, left))) return 0;
+		let between = lItem !== null ? lItem.right : rItem.parent._start;
+		for (let steps = 0; between !== rItem; between = between.right) if (between === null || ++steps > MAX_TEXT_INSERT_RIVALS) return 0;
+	}
 	const parent = lItem !== null ? lItem.parent : rItem.parent;
 	if (isTypeOrAncestorDeleted(parent)) return 0;
 	const length = readStrictVarUint(u8, state);
@@ -1742,6 +1755,14 @@ function isAnchoredTextInsert(u8, doc) {
 	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
 	// The only byte after the string is the zero DeleteSet client count.
 	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return 0;
+	const { pendingStructs, pendingDs } = doc.store;
+	if (pendingStructs || pendingDs) {
+		// Nothing held back may wait for these clocks or hold them itself.
+		/** @param {Map<number, number> | null} floor */
+		const reaches = (floor) => floor === null || clock + length > (floor.get(client) ?? Infinity);
+		if (pendingStructs && (pendingStructs.missing.has(client) || reaches(pendingFloor(pendingStructs.update, false)))) return 0;
+		if (pendingDs && reaches(pendingFloor(pendingDs, true))) return 0;
+	}
 	const validUtf8 = length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
 	if (!validUtf8) return 0;
 	let canMerge = false;
