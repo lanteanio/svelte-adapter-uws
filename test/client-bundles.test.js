@@ -37,7 +37,7 @@ const BROTLI_BYTES = {
 	status: 6621,
 	connect: 14170,
 	connectCore: 8322,
-	'reserved events': 6381,
+	'reserved events': 6648,
 	on: 12529,
 	crud: 13229,
 	'namespace connect + status': 14324,

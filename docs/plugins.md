@@ -1430,7 +1430,7 @@ What the worker does for you:
 - **Decodes off the main thread.** The worker uses the same measured binary codec path documented above, and moves that decode cost off the app's main thread.
 - **Renders through a density-aware backend.** Canvas2D below 500 in-view cursors (zero GPU setup for quiet boards), automatic promotion to an instanced WebGL2 renderer at the threshold - one draw call per frame at any count. Crossing back down never thrashes backends.
 - **Culls and reports the viewport.** The worker tracks your `viewport` source (or the canvas element itself), paints only the in-view subset, and reports the rect on its own socket so [server-side culling](#cutting-cursor-volume-opt-in-reducers) also shrinks the wire.
-- **Reconnects independently.** The cursor socket has its own backoff and liveness check; a cursor-stream hiccup never disturbs your main connection, and vice versa.
+- **Reconnects independently.** The cursor socket has its own backoff and liveness check; a cursor-stream hiccup never disturbs your main connection, and vice versa. It does follow the app: `connect().close()` ends the cursor socket too, with `leave` if you passed it, and empties the feed; the next `connect()` starts it again on the same canvas.
 
 Options, all opt-in:
 

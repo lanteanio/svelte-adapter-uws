@@ -2022,6 +2022,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			closedSessions++;
 		}
 		intentionallyClosed = true;
+		connection._leaving = leave;
 		cancelAttempt();
 		clearReconnect();
 		permaClosedStore.set(true);
@@ -2220,6 +2221,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		_hasUrl: hasExplicitTarget,
 		_plane: attachPlane,
 		_start: doConnect,
+		// Whether close({ leave: true }) ended this connection.
+		_leaving: false,
 		send,
 		sendSerialized,
 		sendQueued,

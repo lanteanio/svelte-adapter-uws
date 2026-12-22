@@ -226,6 +226,8 @@ function cursorOnCanvas(topic, options) {
 
 	// Worker-mode internals.
 	let initSent = false;
+	/** The main connection the worker was started for. */
+	let served = null;
 	let statusUnsub = null;
 	let workerAckUnsub = null;
 	let endPump = null;
@@ -353,7 +355,8 @@ function cursorOnCanvas(topic, options) {
 	}
 
 	function workerSink(msg) {
-		if (msg === null || typeof msg !== 'object') return;
+		// A paused worker may still have posted what it knew before.
+		if (!initSent || msg === null || typeof msg !== 'object') return;
 		if (msg.type === 'wire-mismatch' && msg.topic === topic && msg.mountId === host.mountId) {
 			const revision = msg.wireMismatch?.serverRevision ?? msg.serverRevision ?? null;
 			wireMismatch.set(msg.wireMismatch);
@@ -414,6 +417,7 @@ function cursorOnCanvas(topic, options) {
 		} else {
 			worker.postMessage(init);
 		}
+		served = connection;
 		initSent = true;
 		pushConfig();
 		startPump();
@@ -444,20 +448,25 @@ function cursorOnCanvas(topic, options) {
 	/** @type {(() => void) | null} */
 	let pageLifecycleCleanup = null;
 
-	function stopWorkerMount() {
+	/** Stop the worker's pipeline and socket. The next init starts it on the same canvas. */
+	function pauseWorker(leave = false) {
 		stopPump();
+		workerAckUnsub?.();
+		workerAckUnsub = null;
+		if (host.worker && initSent) {
+			try { host.worker.postMessage({ type: 'pause', leave }); } catch { /* worker already failed */ }
+		}
+		initSent = false;
+	}
+
+	function stopWorkerMount() {
+		pauseWorker();
 		if (pageLifecycleCleanup) { pageLifecycleCleanup(); pageLifecycleCleanup = null; }
 		pageHidden = false;
 		pendingPageShow = false;
 		unwatchMotionPreference();
 		unwatchSelf();
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
-		workerAckUnsub?.();
-		workerAckUnsub = null;
-		if (host.worker && initSent) {
-			try { host.worker.postMessage({ type: 'pause' }); } catch { /* worker already failed */ }
-		}
-		initSent = false;
 		host.activeTopic = null;
 		host.activeSink = null;
 		wireMismatch.set(null);
@@ -548,6 +557,15 @@ function cursorOnCanvas(topic, options) {
 		let initialFailed = false;
 		statusUnsub = status.subscribe((s) => {
 			lastMainStatus = s;
+			if (s === 'failed' || (initSent && served !== clientConnection.get())) {
+				// The app closed the connection, or the server refused it for good. The
+				// worker's own socket carries the same user, so it ends as well, and
+				// what the user saw of others goes with it. When another subscriber
+				// connects again on that news, only the new connection is seen here.
+				pauseWorker(served?._leaving);
+				roster = new Map();
+				feedStore?.set(new Map());
+			}
 			if (s !== 'open' || pageHidden) return;
 			activateWorkerOnOpen(subscribing);
 		});

@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A canvas cursor follows `connect().close()` and the next `connect()`. Its worker
+  used to keep a socket open as the user who had signed out.
 - A client reply above 8191 bytes rejects `platform.request()` at once with its size
   and the limit. The request used to wait for its timeout.
 - The browser client no longer drops a message above 1 MiB in silence. The console

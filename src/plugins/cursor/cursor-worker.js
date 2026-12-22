@@ -56,6 +56,7 @@
 import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
+import { LEAVE_CLOSE_CODE } from '../../runtime/utils/close-contract.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
@@ -766,7 +767,7 @@ export function attachCursorWorker(scope) {
 		}
 
 		if (msg.type === 'pause') {
-			if (phase === 'running') stopRuntime();
+			if (phase === 'running') stopRuntime(msg.leave ? LEAVE_CLOSE_CODE : undefined);
 			phase = 'paused';
 			return;
 		}
