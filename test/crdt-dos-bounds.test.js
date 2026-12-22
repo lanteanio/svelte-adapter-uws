@@ -13,6 +13,25 @@ function captureUpdate(doc, fn) {
 	return out;
 }
 
+/**
+ * One client section of a raw Yjs update: single characters directly after the
+ * first character of client 1, each naming its own right neighbour.
+ * @param {number} client @param {number} clock @param {Array<[number, number]>} rights
+ */
+function insertsAfterFirst(client, clock, rights) {
+	const bytes = [];
+	const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+	varUint(rights.length);
+	varUint(client);
+	varUint(clock);
+	for (const right of rights) {
+		bytes.push(4 | 0x80 | 0x40, 1, 0);
+		right.forEach(varUint);
+		bytes.push(1, 97);
+	}
+	return bytes;
+}
+
 /** Build one Yjs update containing `count` distinct root types starting at `offset`. */
 function buildRootTypesUpdate(count, offset = 0, clientID = 100) {
 	const doc = new Y.Doc();
@@ -221,6 +240,263 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 			plain.destroy();
 			viewer.destroy();
+		}
+	});
+
+	it.each([64, 65])('places a waiting insert once its gap closes across %i edits', async count => {
+		const seed = new Y.Doc();
+		const writer = new Y.Doc();
+		const peer = new Y.Doc();
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 1 });
+		try {
+			seed.clientID = 1;
+			writer.clientID = 2;
+			peer.clientID = 3;
+			seed.getText('t').insert(0, 'ac');
+			const initial = Y.encodeStateAsUpdate(seed);
+			Y.applyUpdate(writer, initial);
+			Y.applyUpdate(peer, initial);
+			const gap = captureUpdate(writer, () => writer.getMap('meta').set('title', 1));
+			const parked = captureUpdate(writer, () => writer.getText('t').insert(1, 'b'));
+			const typing = captureUpdate(peer, () => {
+				for (let i = 0; i < count; i++) peer.getText('t').insert(1, 'x');
+			});
+			await auth.acquire('t');
+			const history = Y.mergeUpdates([initial, parked, typing]);
+			expect(auth.admitUpdate('t', history, { source: 'cluster' }).applied).toBe(true);
+			const { applied, bytes } = auth.admitUpdate('t', gap);
+			expect(applied).toBe(true);
+			// At 65 edits the comparisons run out and it goes out with its neighbours as anchors.
+			const moved = Y.decodeUpdate(bytes).structs.find((st) => st.content instanceof Y.ContentString);
+			expect([moved.origin.client, moved.rightOrigin.client]).toEqual(count === 64 ? [1, 1] : [1, 3]);
+			for (const update of [typing, bytes]) Y.applyUpdate(seed, update);
+			Y.applyUpdate(writer, typing);
+			expect(seed.getText('t').toString()).toBe(writer.getText('t').toString());
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(seed));
+		} finally {
+			auth.destroy();
+			peer.destroy();
+			writer.destroy();
+			seed.destroy();
+		}
+	});
+
+	it.each(['text', 'array'])('accepts any number of %s inserts at one index in a single update', async kind => {
+		const seed = new Y.Doc();
+		const editor = new Y.Doc();
+		const auth = createCrdtAuthority();
+		const insert = (doc, index, value) => kind === 'text' ? doc.getText('t').insert(index, value) : doc.getArray('t').insert(index, [value]);
+		try {
+			seed.clientID = 1;
+			editor.clientID = 2;
+			insert(seed, 0, 'a');
+			insert(seed, 1, 'b');
+			const initial = Y.encodeStateAsUpdate(seed);
+			Y.applyUpdate(editor, initial);
+			const typed = captureUpdate(editor, () => editor.transact(() => {
+				for (let i = 0; i < 1000; i++) insert(editor, 1, 'x');
+			}));
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', initial).applied).toBe(true);
+			expect(auth.admitUpdate('t', typed)).toMatchObject({ ok: true, applied: true });
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(editor));
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			seed.destroy();
+		}
+	});
+
+	it.each([[1, 1], [0, 1], [2, 1], [1, 100]])('places 1,000 inserts of one update at index %i next to %i of another editor', async (index, others) => {
+		const seed = new Y.Doc();
+		const other = new Y.Doc();
+		const editor = new Y.Doc();
+		const auth = createCrdtAuthority();
+		try {
+			seed.clientID = 1;
+			other.clientID = 5;
+			editor.clientID = 9;
+			seed.getText('t').insert(0, 'ab');
+			const initial = Y.encodeStateAsUpdate(seed);
+			Y.applyUpdate(other, initial);
+			Y.applyUpdate(editor, initial);
+			const theirs = captureUpdate(other, () => other.transact(() => {
+				for (let i = 0; i < others; i++) other.getText('t').insert(index, 'o');
+			}));
+			const typed = captureUpdate(editor, () => editor.transact(() => {
+				for (let i = 0; i < 1000; i++) editor.getText('t').insert(index, 'x');
+			}));
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', initial).applied).toBe(true);
+			expect(auth.admitUpdate('t', theirs).applied).toBe(true);
+			const { applied, bytes } = auth.admitUpdate('t', typed);
+			expect(applied).toBe(true);
+			expect(bytes === typed || Buffer.compare(bytes, typed) === 0).toBe(others === 1);
+			for (const update of [theirs, bytes]) Y.applyUpdate(seed, update);
+			Y.applyUpdate(editor, theirs);
+			// Past the comparison limit the editor can show the two groups in another order than everybody else.
+			const shown = [seed, editor].map((d) => d.getText('t').toString()).map((t) => (others === 1 ? t : [...t].sort().join('')));
+			expect(shown[0]).toBe(shown[1]);
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(seed));
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			other.destroy();
+			seed.destroy();
+		}
+	});
+
+	it('accepts typing in front of a character written before the first sync', async () => {
+		const other = new Y.Doc();
+		const editor = new Y.Doc();
+		const auth = createCrdtAuthority();
+		try {
+			other.clientID = 5;
+			editor.clientID = 9;
+			other.getText('t').insert(0, 'Hello');
+			editor.getText('t').insert(0, '!');
+			const theirs = Y.encodeStateAsUpdate(other);
+			Y.applyUpdate(editor, theirs);
+			for (let i = 0; i < 1000; i++) editor.getText('t').insert(5, 'x');
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', theirs).applied).toBe(true);
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(editor, Y.encodeStateVector(other)))).toMatchObject({ ok: true, applied: true });
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(editor));
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			other.destroy();
+		}
+	});
+
+	it('places rivals that each name a different insert of the same update as their neighbour', async () => {
+		const count = 400;
+		const chain = Array.from({ length: count }, (_, i) => i === 0 ? [1, 1] : [40, i - 1]);
+		const rivals = Array.from({ length: count }, (_, i) => [40, count - 1 - i]);
+		const update = new Uint8Array([2, ...insertsAfterFirst(80, 0, rivals), ...insertsAfterFirst(40, 0, chain), 0]);
+		const seed = new Y.Doc();
+		const auth = createCrdtAuthority();
+		try {
+			seed.clientID = 1;
+			seed.getText('t').insert(0, 'ab');
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(seed)).applied).toBe(true);
+			const { applied, bytes } = auth.admitUpdate('t', update);
+			expect(applied).toBe(true);
+			const plain = new Y.Doc();
+			for (const known of [Y.encodeStateAsUpdate(seed), update]) Y.applyUpdate(plain, known);
+			Y.applyUpdate(seed, bytes);
+			expect(seed.getText('t').toString()).toBe(plain.getText('t').toString());
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(seed));
+			plain.destroy();
+		} finally {
+			auth.destroy();
+			seed.destroy();
+		}
+	});
+
+	it('places an insert next to a waiting one inside a nested text', async () => {
+		const author = new Y.Doc();
+		const peer = new Y.Doc();
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 1 });
+		try {
+			author.clientID = 1;
+			peer.clientID = 2;
+			const title = new Y.Text('ac');
+			author.getMap('notes').set('title', title);
+			const seed = Y.encodeStateAsUpdate(author);
+			Y.applyUpdate(peer, seed);
+			const earlier = captureUpdate(peer, () => peer.getMap('notes').set('author', 'team'));
+			const waiting = captureUpdate(peer, () => peer.getMap('notes').get('title').insert(1, 'b'));
+			const append = captureUpdate(author, () => title.insert(title.length, 'd'));
+			const competing = captureUpdate(author, () => title.insert(1, 'x'));
+
+			await auth.acquire('t');
+			for (const bytes of [seed, waiting, append]) expect(auth.admitUpdate('t', bytes).applied).toBe(true);
+			expect(auth.admitUpdate('t', competing)).toMatchObject({ applied: true, bytes: competing });
+			expect(auth.admitUpdate('t', earlier).applied).toBe(true);
+			for (const bytes of [append, competing]) Y.applyUpdate(peer, bytes);
+			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(peer));
+		} finally {
+			auth.destroy();
+			peer.destroy();
+			author.destroy();
+		}
+	});
+
+	it('takes a two-character edit in front of 17,000 characters typed in turn', async () => {
+		const editor = new Y.Doc();
+		const text = editor.getText('t');
+		for (let i = 0; i < 17000; i++) {
+			editor.clientID = 1 + i % 2;
+			text.insert(i, 'x');
+		}
+		const auth = createCrdtAuthority({ persist: { load: () => Y.encodeStateAsUpdate(editor) } });
+		await auth.acquire('doc');
+		try {
+			const edit = captureUpdate(editor, () => {
+				text.insert(5, 'b');
+				text.insert(5, 'a');
+			});
+			const admitted = auth.admitUpdate('doc', edit);
+			expect(admitted).toMatchObject({ ok: true, applied: true });
+			expect(admitted.bytes).toEqual(edit);
+			expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(editor));
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('takes 300 inserts each of six people who wrote in the same text offline', async () => {
+		let seed = 11;
+		const below = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % n;
+		const base = new Y.Doc();
+		base.clientID = 1;
+		base.getText('t').insert(0, 'lorem ips '.repeat(40));
+		const before = Y.encodeStateAsUpdate(base);
+		const plain = new Y.Doc();
+		Y.applyUpdate(plain, before);
+		const auth = createCrdtAuthority();
+		await auth.acquire('doc');
+		try {
+			auth.admitUpdate('doc', before);
+			for (let person = 0; person < 6; person++) {
+				const doc = new Y.Doc();
+				doc.clientID = 10 + person;
+				Y.applyUpdate(doc, before);
+				for (let i = 0; i < 300; i++) doc.getText('t').insert(below(doc.getText('t').length), String.fromCharCode(65 + person));
+				const upload = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(base));
+				expect(auth.admitUpdate('doc', upload)).toMatchObject({ ok: true, applied: true });
+				Y.applyUpdate(plain, upload);
+				doc.destroy();
+			}
+			expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(plain));
+		} finally {
+			auth.destroy();
+			plain.destroy();
+			base.destroy();
+		}
+	});
+
+	it('takes the rest of a word it holds the first letter of, at the strictest limit', async () => {
+		const auth = createCrdtAuthority({ maxSamePositionInserts: 1 });
+		await auth.acquire('doc');
+		const words = [[1, 'ab'], [2, 'xy']].map(([clientID, word]) => {
+			const doc = Object.assign(new Y.Doc(), { clientID });
+			doc.getText('t').insert(0, word[0]);
+			const first = Y.encodeStateAsUpdate(doc);
+			doc.getText('t').insert(1, word[1]);
+			return [first, Y.encodeStateAsUpdate(doc)];
+		});
+		try {
+			for (const [first] of words) expect(auth.admitUpdate('doc', first)).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('doc', Y.mergeUpdates(words.map(([, all]) => all)))).toMatchObject({ applied: true });
+			const loaded = new Y.Doc();
+			Y.applyUpdate(loaded, auth.diff('doc'));
+			expect(loaded.getText('t').toString()).toBe('abxy');
+		} finally {
+			auth.destroy();
 		}
 	});
 
@@ -459,54 +735,42 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('bounds deterministic sync and save work within configured caps and keeps 256-root duplicate admission clean', async () => {
-		const savedSnapshots = [];
+	it('bounds the root lookups of a sync and a save at the default root limit', async () => {
+		const roots = 1024;
+		const update = buildRootTypesUpdate(roots);
+		const saved = [];
 		const auth = createCrdtAuthority({
-			maxRootTypes: 256,
-			maxSamePositionInserts: 32,
-			maxUpdateBytes: 256 * 1024,
-			maxDocumentBytes: 512 * 1024,
-			persist: {
-				load: async () => null,
-				store: async (_docId, bytes) => { savedSnapshots.push(bytes.byteLength); }
-			}
+			persist: { load: async () => null, store: async (_topic, bytes) => { saved.push(bytes.byteLength); } }
 		});
+		// Yjs finds the name of a root by walking the root types with Map.entries().
+		let lookups = 0;
+		const entries = Map.prototype.entries;
+		const count = async (work) => {
+			lookups = 0;
+			Map.prototype.entries = function () {
+				const iterator = entries.call(this);
+				const next = iterator.next.bind(iterator);
+				iterator.next = () => { lookups++; return next(); };
+				return iterator;
+			};
+			try { await work(); } finally { Map.prototype.entries = entries; }
+			return lookups;
+		};
+		const encode = roots * (roots + 1) / 2;
 		await auth.acquire('bounded');
 		try {
-			// Build a 256-root document with one insert per root (at the configured maxRootTypes cap).
-			const doc = new Y.Doc();
-			doc.clientID = 77;
-			for (let i = 0; i < 256; i++) {
-				doc.getText('r_' + i).insert(0, 'v');
-			}
-			const fullUpdate = Y.encodeStateAsUpdate(doc);
-			doc.destroy();
-
-			const first = auth.admitUpdate('bounded', fullUpdate);
-			expect(first).toMatchObject({ ok: true, applied: true });
-
-			// Repeated duplicate admission across all 256 roots must classify as DUPLICATE without re-applying.
-			for (let k = 0; k < 5; k++) {
-				const dup = auth.admitUpdate('bounded', fullUpdate);
-				expect(dup).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
-			}
-
-			// Deterministic counting bound on sync (state vector + diff) and save (snapshot):
-			// Every encoded root + item stays strictly bounded by the admitted root/struct count.
-			const sv = auth.stateVector('bounded');
-			const diff = auth.diff('bounded', new Uint8Array([0]));
-			const decoded = new Y.Doc();
-			Y.applyUpdate(decoded, diff);
-			expect(decoded.share.size).toBe(256);
-			let syncedStructs = 0;
-			for (const structs of decoded.store.clients.values()) syncedStructs += structs.length;
-			expect(syncedStructs).toBeLessThanOrEqual(256);
-			expect(sv.byteLength).toBeLessThan(64);
-			decoded.destroy();
-
-			await auth.persistNow('bounded');
-			expect(savedSnapshots.length).toBe(1);
-			expect(savedSnapshots[0]).toBeLessThanOrEqual(fullUpdate.byteLength + 64);
+			expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThan(roots);
+			expect(await count(() => expect(auth.admitUpdate('bounded', update.slice()).code).toBe('DUPLICATE'))).toBe(0);
+			let full;
+			const sync = await count(() => { auth.stateVector('bounded'); full = auth.diff('bounded', new Uint8Array([0])); });
+			expect(sync).toBeGreaterThanOrEqual(encode);
+			expect(sync).toBeLessThanOrEqual(2 * encode + roots);
+			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode + roots);
+			expect(saved).toEqual([update.byteLength]);
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, full);
+			expect(replica.share.size).toBe(roots);
+			replica.destroy();
 		} finally {
 			auth.destroy();
 		}
