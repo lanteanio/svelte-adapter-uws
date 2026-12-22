@@ -30,7 +30,9 @@
  *   - After every apply the channel checks the replica's pending-structs
  *     gauge: a dependency gap means a frame was lost somewhere (backpressure,
  *     a dropped JSON fallback, anything) and schedules a debounced resync -
- *     the CRDT analog of ack-famine recovery. The detector needs a causally
+ *     the CRDT analog of ack-famine recovery. A gap that the server's answer
+ *     leaves open is one the server has too, so it is not asked for again
+ *     until the background reconcile. The detector needs a causally
  *     LATER struct to arrive and reference the missing one, so it cannot see
  *     a TERMINAL drop (the lost update was the last edit to reach this
  *     replica); a low-frequency background reconcile on the healthy channel
@@ -47,6 +49,7 @@
 import * as Y from 'yjs';
 import { restoreSnapshot } from './rollback.js';
 import { on, status, bindIngress } from '../../client.js';
+import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
 import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, encodeCrdtIngressUpdate } from './decode.js';
@@ -223,6 +226,9 @@ export function createCrdtChannel(options) {
 	let retryTimer = null;
 	/** @type {any} */
 	let pendingResyncTimer = null;
+	/** What the server's last answer left open. @type {Set<string>} */
+	let unanswered = new Set();
+	let gapReported = false;
 	/** @type {any} */
 	let reconcileTimer = null;
 	/**
@@ -299,10 +305,41 @@ export function createCrdtChannel(options) {
 	}
 
 	/**
+	 * What shows that something is missing: the start of each parked run of a
+	 * client, and each parked delete behind what that client has parked. Edits on
+	 * top of a parked run leave this as it is, a hole behind the run adds to it.
+	 * @returns {Set<string>}
+	 */
+	function gaps() {
+		const found = new Set();
+		/** @type {Map<number, number>} */
+		const ends = new Map();
+		for (const update of [doc.store.pendingStructs?.update, doc.store.pendingDs]) {
+			if (!update) continue;
+			const { structs, ds } = Y.decodeUpdateV2(update);
+			for (const { id: { client, clock }, length, constructor } of structs) {
+				if (constructor === Y.Skip) continue;
+				if (ends.get(client) !== clock) found.add(client + ':' + clock);
+				ends.set(client, clock + length);
+			}
+			for (const [client, ranges] of ds.clients) {
+				for (const { clock, len } of ranges) {
+					// The end of a range: its start moves with every struct that arrives.
+					if (!(clock + len <= ends.get(client))) found.add(client + '-' + (clock + len));
+				}
+			}
+		}
+		return found;
+	}
+
+	/** Whether something is missing that the server's last answer did not leave open. @param {Set<string>} found */
+	const isNewGap = (found) => [...found].some((gap) => !unanswered.has(gap));
+
+	/**
 	 * A non-null pending set after an apply means a dependency gap: some
 	 * earlier update never arrived. Schedule one debounced resync; the
 	 * state-vector diff supplies the missing structs regardless of what was
-	 * lost or where.
+	 * lost or where, unless the server lacks them too.
 	 */
 	function checkPending() {
 		if (destroyed || pendingResyncTimer !== null) return;
@@ -310,7 +347,19 @@ export function createCrdtChannel(options) {
 		pendingResyncTimer = setTimer(() => {
 			pendingResyncTimer = null;
 			if (destroyed) return;
-			if (doc.store.pendingStructs || doc.store.pendingDs) resync();
+			const found = gaps();
+			if (found.size === 0) return;
+			if (isNewGap(found)) return resync();
+			if (gapReported) return;
+			gapReported = true;
+			console.warn(formatDiagnostic({
+				source: 'svelte-adapter-uws',
+				component: 'client.crdt',
+				event: 'client.crdt.gap',
+				severity: 'warn',
+				message: 'A shared document refers to an edit that the server does not have. What depends on it stays hidden.',
+				attributes: { topic: wireTopic }
+			}));
 		}, PENDING_RESYNC_DEBOUNCE_MS);
 	}
 
@@ -398,6 +447,7 @@ export function createCrdtChannel(options) {
 		} catch {
 			sv = [];
 		}
+		const asked = gaps();
 		let sent = false;
 		Promise.resolve()
 			.then(() => {
@@ -471,6 +521,7 @@ export function createCrdtChannel(options) {
 				}
 				const diff = toBytes(reply.diff);
 				const vector = toBytes(reply.sv);
+				let before = new Set();
 				if (replacing()) {
 					const changed = synced || accessChanged;
 					synced = false;
@@ -490,8 +541,15 @@ export function createCrdtChannel(options) {
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
 				} else if (diff !== null) {
+					before = gaps();
 					applyRemote(diff);
 					if (destroyed) return;
+				}
+				if (diff !== null) {
+					// The server lacks what it was asked for and did not send, and
+					// what its own answer waits for. A frame that got lost since
+					// the question is neither.
+					unanswered = new Set([...gaps()].filter((gap) => asked.has(gap) || !before.has(gap)));
 				}
 				// Replay anything that raced past the diff while the topic was
 				// unknown; overlap is a no-op (idempotent merge).
@@ -572,7 +630,7 @@ export function createCrdtChannel(options) {
 		}
 		if (s === 'open') {
 			if (prev === 'suspended' && synced) {
-				if (degraded || doc.store.pendingStructs || doc.store.pendingDs) {
+				if (degraded || isNewGap(gaps())) {
 					syncGen++;
 					resync();
 				}

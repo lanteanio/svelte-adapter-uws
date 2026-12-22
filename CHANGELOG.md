@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `UPDATE_TOO_COMPLEX`; stored documents with more still open. Set
   `maxSubdocuments` on `createCrdtAuthority` if your app keeps one subdocument
   per record.
+- A CRDT document that refers to an edit the server never got made every open
+  tab sync four times a second for good. A tab now asks once, then at
+  `reconcileIntervalMs`, and writes one `client.crdt.gap` warning.
 - CRDT containers nested thousands of levels deep could be added but not
   deleted again. A client's update with more than 512 levels is refused with
   `UPDATE_TOO_COMPLEX`.

@@ -7,7 +7,7 @@
 // replies, recorded uploads); inbound frames are driven through the singleton
 // connection's mocked socket, the same harness shape as smooth-channel.test.js.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as Y from 'yjs';
 
 class MockWebSocket {
@@ -275,6 +275,19 @@ describe('sync lifecycle', () => {
 			expect(ch.degraded).toBe(false);
 			expect(ch.synced).toBe(true);
 			expect(s.syncs).toHaveLength(4);
+
+			// The server lacks the first of these two as well. Asked once, then not at every return.
+			const other = new Y.Doc();
+			captureUpdate(other, () => other.getMap('root').set('never', 1));
+			const orphan = captureUpdate(other, () => other.getMap('root').set('never', 2));
+			Y.applyUpdate(s.doc, orphan);
+			MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(orphan) } });
+			for (let i = 0; i < 3; i++) {
+				emit(true);
+				emit(false);
+				await flush();
+				expect(s.syncs).toHaveLength(5);
+			}
 		} finally {
 			ch.destroy();
 			if (previousDocument === undefined) delete globalThis.document;
@@ -423,6 +436,163 @@ describe('steady state', () => {
 		expect(s.syncs.length).toBe(2);
 		expect(ch.map().get('step')).toBe(2); // the sync diff healed the gap
 		ch.destroy();
+	});
+});
+
+describe('a gap the server cannot fill', () => {
+	/** Two edits of one client, the second on top of the first. @param {(root: Y.Map<any>) => void} first @param {(root: Y.Map<any>) => void} second */
+	const pair = (first, second) => {
+		const peer = new Y.Doc();
+		return [first, second].map((edit) => captureUpdate(peer, () => edit(peer.getMap('root'))));
+	};
+	const send = (s, update) => MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(update) } });
+	const kinds = [
+		['an edit', () => pair((root) => root.set('late', 'secret'), (root) => root.set('late', 'secret 2')), 'secret 2'],
+		['a delete', () => pair((root) => root.set('late', 'secret'), (root) => root.delete('late')), undefined]
+	];
+	let warnings;
+	beforeEach(() => {
+		warnings = [];
+		vi.spyOn(console, 'warn').mockImplementation((line) => { warnings.push(line); });
+	});
+	afterEach(() => { vi.restoreAllMocks(); });
+
+	it.each(kinds)('asks once for %s without its predecessor, reports it once, and heals when it comes', async (_, edits, healed) => {
+		const s = makeServer();
+		const [lost, waits] = edits();
+		Y.applyUpdate(s.doc, waits);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			await flush(600);
+			expect(s.syncs).toHaveLength(1);
+			// Somebody else goes on typing. Each frame leaves the same gap.
+			for (let i = 0; i < 3; i++) {
+				const typed = captureUpdate(s.doc, () => s.doc.getMap('root').set('typed', i));
+				send(s, typed);
+				await flush(300);
+				expect(ch.map().get('typed')).toBe(i);
+			}
+			expect(s.syncs).toHaveLength(1);
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('event=client.crdt.gap');
+			expect(warnings[0]).toContain(JSON.stringify({ topic: wire(s) }));
+			expect(warnings[0]).not.toContain('secret');
+
+			send(s, lost);
+			await flush(2);
+			expect(ch.map().get('late')).toBe(healed);
+			await flush(300);
+			expect(s.syncs).toHaveLength(1);
+			expect(warnings).toHaveLength(1);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it.each(kinds)('still asks at once for a frame that got lost beside %s', async (_, edits) => {
+		const s = makeServer();
+		Y.applyUpdate(s.doc, edits()[1]);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			await flush(300);
+			expect(s.syncs).toHaveLength(1);
+			for (let round = 1; round <= 2; round++) {
+				// The first frame of a new client is lost, then a later one of the same client.
+				const updates = pair((root) => root.set('step' + round, 'first'), (root) => root.set('step' + round, 'second'));
+				for (const update of updates) Y.applyUpdate(s.doc, update);
+				send(s, updates[1]);
+				await flush(300);
+				expect(ch.map().get('step' + round)).toBe('second');
+				expect(s.syncs).toHaveLength(1 + round);
+			}
+			for (let i = 0; i < 2; i++) {
+				// And again for a client whose frames were lost before.
+				captureUpdate(s.doc, () => s.doc.getMap('root').set('own', 'lost ' + i));
+				send(s, captureUpdate(s.doc, () => s.doc.getMap('root').set('own', i)));
+				await flush(300);
+				expect(ch.map().get('own')).toBe(i);
+				expect(s.syncs).toHaveLength(4 + i);
+			}
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it('asks at once when the edit reaches the server but its frame got lost, and not for edits on top of the gap', async () => {
+		const s = makeServer();
+		const peer = new Y.Doc();
+		const root = peer.getMap('root');
+		const [known, late] = ['known', 'late'].map((key) => captureUpdate(peer, () => root.set(key, 1)));
+		const other = new Y.Doc();
+		Y.applyUpdate(other, Y.encodeStateAsUpdate(peer));
+		for (const update of [known, captureUpdate(other, () => other.getMap('root').set('late', 2))]) Y.applyUpdate(s.doc, update);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		const edit = async (doc, key, value) => {
+			const update = captureUpdate(doc, () => doc.getMap('root').set(key, value));
+			Y.applyUpdate(s.doc, update);
+			send(s, update);
+			await flush(300);
+		};
+		try {
+			await flush(300);
+			expect(ch.map().toJSON()).toEqual({ known: 1 });
+			// Every one of these also deletes the value before it, which waits as well.
+			for (let i = 3; i < 6; i++) await edit(other, 'late', i);
+			expect(s.syncs).toHaveLength(1);
+
+			Y.applyUpdate(s.doc, late);
+			await edit(peer, 'more', 1);
+			expect(s.syncs).toHaveLength(2);
+			expect(ch.map().toJSON()).toEqual({ known: 1, late: 5, more: 1 });
+			await edit(peer, 'more', 2);
+			expect(s.syncs).toHaveLength(2);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it('asks again when the frame got lost after the server had answered', async () => {
+		let hold = null;
+		const s = makeServer({
+			sync(sv) {
+				const reply = { topic: s.name, access: s.access, diff: Array.from(Y.encodeStateAsUpdate(s.doc, new Uint8Array(sv))), sv: Array.from(Y.encodeStateVector(s.doc)) };
+				return hold ? hold.then(() => reply) : Promise.resolve(reply);
+			}
+		});
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			await flush();
+			let answer;
+			hold = new Promise((resolve) => { answer = resolve; });
+			ch.resync();
+			await flush(2);
+			expect(s.syncs).toHaveLength(2);
+			const [lost, later] = pair((root) => root.set('step', 1), (root) => root.set('step', 2));
+			for (const update of [lost, later]) Y.applyUpdate(s.doc, update);
+			send(s, later);
+			await flush(2);
+			hold = null;
+			answer();
+			await flush(300);
+			expect(s.syncs).toHaveLength(3);
+			expect(ch.map().get('step')).toBe(2);
+			expect(warnings).toEqual([]);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it('asks at the interval of the background reconcile', async () => {
+		const s = makeServer();
+		Y.applyUpdate(s.doc, kinds[0][1]()[1]);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 400 });
+		try {
+			await flush(1000);
+			expect(s.syncs.length).toBeGreaterThanOrEqual(2);
+			expect(s.syncs.length).toBeLessThanOrEqual(3);
+		} finally {
+			ch.destroy();
+		}
 	});
 });
 
