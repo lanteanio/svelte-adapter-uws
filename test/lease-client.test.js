@@ -80,10 +80,11 @@ function openWindow(sock, count, ttlMs = 10_000) {
 }
 
 // Subscribe to one fresh topic and let its microtask flush run, so each call
-// produces one discrete flow-controlled send.
+// produces one discrete flow-controlled send. A timer per call would make the
+// long runs below as slow as the machine's timers.
 async function subscribeOne(conn, topic) {
 	const unsub = conn.on(topic).subscribe(() => {});
-	await flush();
+	await Promise.resolve();
 	return unsub;
 }
 
