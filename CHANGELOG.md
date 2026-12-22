@@ -513,6 +513,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A renewed TLS certificate is served within about a minute when its key arrives
+  later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
+  folder, and when the folder cannot be watched. The server used to keep the old
+  certificate until a restart. See [rotating certificates](./docs/environment.md#rotate-tls-certificates).
 - A request head may have 16,384 bytes instead of 4,096, as in Node. A login that
   splits its session over two cookies used to lock the signed-in visitor out. Set
   [`UWS_HTTP_MAX_HEADERS_SIZE`](./docs/environment.md#request-head-size) for another limit.

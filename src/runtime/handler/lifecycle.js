@@ -218,7 +218,12 @@ export function reloadTls() {
 	let swappedHosts = null;
 	try {
 		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS', cipherPolicy: ssl_cipher_policy }, tlsState);
-		if (!result.changed) return;
+		if (!result.changed) {
+			// The certificate being served is the one on disk, also after a
+			// refused pair was taken back.
+			tlsRecovered();
+			return;
+		}
 		swappedHosts = result.hosts;
 		// The swap just replaced each host's SNI domain router with a fresh empty
 		// one; mirror the app's full route set onto them before any handshake
@@ -271,8 +276,8 @@ export function reloadTls() {
 			}
 		} else {
 			// Validation threw before the app was touched (half-written cert, key
-			// mismatch): the previous cert is fully intact, and the file write that
-			// completes the renewal fires the watcher again.
+			// mismatch): the previous cert is fully intact, and the change that
+			// completes the renewal is seen by the watch or the check of the files.
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
 				component: 'runtime.tls',
@@ -323,12 +328,13 @@ function initTlsReload() {
 		try {
 			certWatcher = createCertWatcher({
 				certPath: ssl_cert,
+				keyPath: ssl_key,
 				debounceMs: ssl_reload_debounce_ms,
 				onChange: reloadTls,
 				// A watch that dies AFTER starting arrives as an event, not a
 				// throw, so the catch below never sees it. Same consequence as a
-				// watch that never started - no renewal will be seen again - and
-				// sticky for the same reason, but reported under its own id
+				// watch that never started - only the check of the files is left -
+				// and sticky for the same reason, but reported under its own id
 				// because the causes and the operator's next move differ. A
 				// replaced directory is read once more after this report; the
 				// watcher owns that timer and `stop()` clears it.
@@ -340,10 +346,10 @@ function initTlsReload() {
 						event: 'tls.watch-lost',
 						severity: 'error',
 						dataClass: 'pseudonymous',
-						message: 'The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.',
+						message: 'The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.',
 						attributes: { error: diagnosticError(err) }
 					});
-					tlsWatchDegraded('the certificate directory watch stopped, so no further renewal will be seen');
+					tlsWatchDegraded('the certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute');
 				}
 			});
 			certWatcher.start();
@@ -353,21 +359,20 @@ function initTlsReload() {
 				{ threadId, directory },
 				() => console.log(`[tls] watching ${directory} for certificate renewals`));
 		} catch (err) {
-			certWatcher = null;
+			// The watcher is kept: it goes on checking the files.
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
 				component: 'runtime.tls',
 				event: 'tls.watch-failed',
 				severity: 'error',
 				dataClass: 'pseudonymous',
-				message: 'The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.',
+				message: 'The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.',
 				attributes: { error: diagnosticError(err) }
 			});
-			// Nothing will ever retry this: without a watcher no renewal is seen, so
-			// this instance will serve its current certificate until it expires.
-			// Sticky - the arm-time catch-up below may still swap a renewal that
-			// was already on disk, and that success must not read as recovery.
-			tlsWatchDegraded('the certificate directory watch failed to start, so no renewal will be seen');
+			// Nothing will ever retry this. Sticky - the arm-time catch-up below may
+			// still swap a renewal that was already on disk, and that success must
+			// not read as recovery.
+			tlsWatchDegraded('the certificate directory watch failed to start, so a renewal is noticed only by the check of the files every minute');
 		}
 	}
 	// Arm-time catch-up: swap now if the cert on disk already differs from the

@@ -178,9 +178,14 @@ connections open.
 3. In a cluster, the primary broadcasts the reload. Each worker checks
    the files and fingerprint again before switching.
 
+A change in the folder of `SSL_CERT` is seen at once. The status of both files
+is also compared once a minute. That covers a key in another folder, links to
+files in another folder and network folders, so certificate and key can arrive
+in either order. Reading a file's status needs no right to list its folder.
+
 Allow filesystem watching on both the certificate directory and its
 parent. The parent watch detects directory removal, movement or replacement.
-If watching fails, fix the path or permissions and restart.
+If watching fails, the server reports it and relies on the check every minute.
 
 A failed validation or swap keeps the previous certificate in service.
 Readiness stays unchanged. If watching or reloading is degraded and the

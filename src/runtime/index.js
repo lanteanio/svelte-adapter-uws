@@ -1382,11 +1382,12 @@ if (is_primary) {
 		// Guard the watcher start: fs.watch throws ENOENT synchronously when the
 		// cert's parent directory does not exist (a not-yet-mounted secret volume,
 		// a mistyped path). Single-process degrades gracefully here (its cert-read
-		// gates the watcher), so the cluster primary must too - log and disable
-		// hot-reload rather than crash-loop the whole process at boot.
+		// gates the watcher), so the cluster primary must too - log and rely on
+		// the check of the files rather than crash-loop the whole process at boot.
 		try {
 			primaryCertWatcher = createCertWatcher({
 				certPath: ssl_cert,
+				keyPath: ssl_key,
 				debounceMs: ssl_reload_debounce_ms,
 				onChange: onCertChange,
 				// A watch that dies AFTER starting arrives as an event, not a
@@ -1400,7 +1401,7 @@ if (is_primary) {
 				// inside the debounce window must still be able to reach it.
 				onError: (err) => {
 					console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH_LOST), err && err.message ? err.message : err);
-					primaryTlsWatchDegraded('the primary certificate directory watch stopped, so no worker will be told to reload');
+					primaryTlsWatchDegraded('the primary certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute');
 				}
 			});
 			primaryCertWatcher.start();
@@ -1409,14 +1410,12 @@ if (is_primary) {
 				{ directory },
 				() => console.log(`[tls] primary watching ${directory} for certificate renewals (cluster broadcast reload)`));
 		} catch (err) {
-			primaryCertWatcher = null;
+			// The watcher is kept: it goes on checking the files.
 			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH), err && err.message ? err.message : err);
-			// Nothing retries this: with no watcher on the primary, no worker is ever
-			// told to reload, so the whole cluster serves its current certificate
-			// until it expires. Sticky, because no later success can resurrect a
+			// Nothing retries the watch. Sticky, because no later success can resurrect a
 			// watcher - a read that works proves a certificate was readable and
 			// proves nothing about the watch.
-			primaryTlsWatchDegraded('the primary certificate directory watch failed to start, so no worker will be told to reload');
+			primaryTlsWatchDegraded('the primary certificate directory watch failed to start, so a renewal is noticed only by the check of the files every minute');
 		}
 	}
 

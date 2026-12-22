@@ -31,7 +31,7 @@ import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, copyFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -335,6 +335,79 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		const plainPostSwap = await httpsGet(port, '/healthz', false);
 		expect(plainPostSwap.status).toBe(200);
 	}, 90000);
+
+	// The check every minute runs every 200 ms here. The boot deadline of a
+	// worker is a minute as well and is moved out of the way.
+	const hurried = 'const start = setTimeout; globalThis.setTimeout = (run, ms, ...rest) => start(run, ms === 60000 ? 200 : ms, ...rest);';
+
+	/** Start with these certificate settings and resolve once each process has armed its reload. */
+	async function boot(settings, workers) {
+		const port = await freePort();
+		let out = '';
+		child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(hurried), builtEntry], {
+			cwd: fixtureDir, stdio: ['ignore', 'pipe', 'pipe'],
+			env: childEnv({
+				HOST: '127.0.0.1', PORT: String(port), SSL_RELOAD_DEBOUNCE_MS: '50', WORKER_BOOT_TIMEOUT_MS: '59000',
+				...settings, ...(workers > 1 && { CLUSTER_WORKERS: String(workers) })
+			})
+		});
+		child.stdout.on('data', (chunk) => { out += chunk; });
+		child.stderr.on('data', (chunk) => { out += chunk; });
+		const output = () => out;
+		const count = (text) => out.split(text).length - 1;
+		await expect.poll(() => httpsGet(port, '/readyz', true).then((r) => r.status, () => 0), { timeout: 30000 }).toBe(200);
+		if (workers > 1) await expect.poll(() => out.match(/Worker thread \d+ (?:registered|listening on )/g)?.length ?? 0, { timeout: 30000 }).toBeGreaterThanOrEqual(workers);
+		return { port, output, count };
+	}
+
+	/** New connections on every worker get this certificate. */
+	async function expectServed(server, cert) {
+		let run = 0;
+		await expect.poll(async () => {
+			run = await servedFingerprint(server.port, true).catch(() => null) === cert.fingerprint ? run + 1 : 0;
+			return run;
+		}, { timeout: 20000, interval: 20, message: server.output() }).toBeGreaterThanOrEqual(10);
+	}
+
+	it.each([1, 2])('serves a renewal whose key arrives later in another directory (%i workers)', async (workers) => {
+		const root = mkdtempSync(join(dir, 'split-'));
+		for (const name of ['certs', 'private']) mkdirSync(join(root, name));
+		const [crt, key] = [join(root, 'certs/site.pem'), join(root, 'private/site.key')];
+		copyFileSync(certs.A.crt, crt);
+		copyFileSync(certs.A.key, key);
+		const server = await boot({ SSL_CERT: crt, SSL_KEY: key }, workers);
+		const refused = () => server.count('event=tls.reload-skipped');
+
+		copyFileSync(certs.B.crt, crt);
+		await expect.poll(refused, { timeout: 20000 }).toBeGreaterThanOrEqual(workers);
+		// Taking the pair back ends the degraded state.
+		copyFileSync(certs.A.crt, crt);
+		await expect.poll(() => server.count('certificate reload recovered (was: '), { timeout: 20000 }).toBe(workers);
+		const before = refused();
+		copyFileSync(certs.B.crt, crt);
+		await expect.poll(refused, { timeout: 20000 }).toBeGreaterThanOrEqual(before + workers);
+		await expectServed(server, certs.A);
+
+		copyFileSync(certs.B.key, key);
+		await expectServed(server, certs.B);
+	}, 120000);
+
+	it.skipIf(process.platform === 'win32').each([1, 2])('serves a renewal behind links into another directory (%i workers)', async (workers) => {
+		const root = mkdtempSync(join(dir, 'links-'));
+		for (const name of ['certs', 'live']) mkdirSync(join(root, name));
+		const names = [['site.pem', 'crt'], ['site.key', 'key']];
+		for (const [name, half] of names) {
+			copyFileSync(certs.A[half], join(root, 'live', name));
+			symlinkSync('../live/' + name, join(root, 'certs', name));
+		}
+		const server = await boot({ SSL_CERT: join(root, 'certs/site.pem'), SSL_KEY: join(root, 'certs/site.key') }, workers);
+		await expectServed(server, certs.A);
+		for (const [name, half] of names) {
+			copyFileSync(certs.B[half], join(root, 'live/new'));
+			renameSync(join(root, 'live/new'), join(root, 'live', name));
+		}
+		await expectServed(server, certs.B);
+	}, 120000);
 
 	it('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {
 		// The primary registers NO server names and never touches its acceptor

@@ -45,8 +45,9 @@ export type { WebSocket } from 'uWebSockets.js';
  * This uses uWebSockets.js `SSLApp` - HTTPS and WSS with zero proxy overhead.
  *
  * A renewed cert on disk (certbot / cert-manager) is picked up automatically: the
- * server watches the cert directory and swaps the SNI server name in place, so a
- * fresh cert is served without dropping the listen socket or live connections.
+ * server watches the cert directory, compares the status of both files once a
+ * minute and swaps the SNI server name in place, so a fresh cert is served
+ * without dropping the listen socket or live connections.
  * Set `SSL_WATCH=0` to opt out. A non-SNI / unmatched-SNI client keeps the boot
  * cert until a restart (the SSLApp default context is static). In clustered modes
  * the primary watches the cert directory and broadcasts the reload to every
