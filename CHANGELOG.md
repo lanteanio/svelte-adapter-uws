@@ -176,6 +176,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Transient presence fields such as `typing` stay set over a heartbeat, which used
+  to clear them on every screen, and end with the tab that sent them last. An app
+  that only ever sends `typing: true` has to [send `false` as well](./docs/plugins.md#field-level-updates-and-transient-fields).
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on

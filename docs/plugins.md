@@ -625,7 +625,7 @@ A `presence-snapshot` request names the base topic, which must be a string of 1 
 
 A deployment with public topics can serve unheld observers when it exports no subscription hooks or opts in via `markSideEffectHooks(hooks, names, { observerCheck: true })`. An opted-in hook may return a denial. It must skip joins, tap installation, and other side effects when `ctx.authorizationOnly` is true. The bundled presence and cursor hooks implement this check, so a wrapper must pass the complete context to the plugin hook. A missing `checkSubscribe` method denies observation.
 
-`grace` (default 0) holds a member whose last connection dropped for that many milliseconds before its `leave` goes out. A connection that joins the topic under the same presence key inside the window takes the member back with no leave and no join diff, so a reload or a network blip does not flap everyone's roster. The key is the `key` field of what your `select` returns from the server-side `userData`, so only a connection your `upgrade` hook authenticated as that user can take the member back; no token travels on the wire. Grace applies through `presence.hooks.close` (pass it the whole close context), and only to a close whose code a reload, a navigation, a network drop, a server fault or a server restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such as a throwing hook), 1012 or 1014. The native runtime also holds a 1013 with `ctx.recovery === true` when it could not complete a resume or signal a relay gap. Every other close leaves at once: the client's `close({ leave: true })` (4410, `ctx.leave`), a refusal or revocation such as 1008, 4401 or 4403, and any other code the server or the app chose, so a user the server refuses or revokes leaves at once; `ws.end(1000)` and `ws.close()` read as a navigation and a drop and are held (see [leave, revocation and held state](#leave-revocation-and-held-state)). That decision is `mayHoldAfterClose(ctx)` from `svelte-adapter-uws/connection`, the rule for per-user state held across a reconnect; a plugin of your own that holds such state calls it the same way. An explicit `presence.leave()`, an unsubscribe and a connection whose selected data has no key field leave at once too. Held members count against `maxConnections` together with live connections; at the cap the oldest hold sends its leave early. While held, the member still shows in snapshots, heartbeats, `list()` and `count()`, and its transient fields stay as last sent. The window is per process: a reconnect that lands on another worker is a fresh join there. `presence.releaseHeld(topic, key)` takes the string key used in the roster. It returns `true` when it removes a hold from this tracker and frees its capacity. It attempts to publish the leave before returning. It returns `false` for a missing key or a member with a live connection. For a deployment-wide removal, invoke it on each tracker that can own the hold.
+`grace` (default 0) holds a member whose last connection dropped for that many milliseconds before its `leave` goes out. A connection that joins the topic under the same presence key inside the window takes the member back with no leave and no join diff, so a reload or a network blip does not flap everyone's roster. The key is the `key` field of what your `select` returns from the server-side `userData`, so only a connection your `upgrade` hook authenticated as that user can take the member back; no token travels on the wire. Grace applies through `presence.hooks.close` (pass it the whole close context), and only to a close whose code a reload, a navigation, a network drop, a server fault or a server restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011 (a server fault such as a throwing hook), 1012 or 1014. The native runtime also holds a 1013 with `ctx.recovery === true` when it could not complete a resume or signal a relay gap. Every other close leaves at once: the client's `close({ leave: true })` (4410, `ctx.leave`), a refusal or revocation such as 1008, 4401 or 4403, and any other code the server or the app chose, so a user the server refuses or revokes leaves at once; `ws.end(1000)` and `ws.close()` read as a navigation and a drop and are held (see [leave, revocation and held state](#leave-revocation-and-held-state)). That decision is `mayHoldAfterClose(ctx)` from `svelte-adapter-uws/connection`, the rule for per-user state held across a reconnect; a plugin of your own that holds such state calls it the same way. An explicit `presence.leave()`, an unsubscribe and a connection whose selected data has no key field leave at once too. Held members count against `maxConnections` together with live connections; at the cap the oldest hold sends its leave early. While held, the member still shows in snapshots, heartbeats, `list()` and `count()`, and its transient fields stay as last sent until it returns, which ends them, or leaves. The window is per process: a reconnect that lands on another worker is a fresh join there. `presence.releaseHeld(topic, key)` takes the string key used in the roster. It returns `true` when it removes a hold from this tracker and frees its capacity. It attempts to publish the leave before returning. It returns `false` for a missing key or a member with a live connection. For a deployment-wide removal, invoke it on each tracker that can own the hold.
 
 Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat`, `topicThrottle` and `grace` stop at the 2147483647 ms timer ceiling.
 
@@ -782,18 +782,29 @@ A browser can push its own fields directly with `presenceUpdate(topic, fields)` 
   import { presence, presenceUpdate } from 'svelte-adapter-uws/plugins/presence/client';
 
   const users = presence('doc-1');
-  // Toggle a transient typing flag as the user types.
-  function onInput() { presenceUpdate('doc-1', { typing: true }); }
+  let idle;
+  function stop() {
+    clearTimeout(idle);
+    presenceUpdate('doc-1', { typing: false });
+  }
+  // Set the typing flag as the user types, and end it 2 s after the last key.
+  function onInput() {
+    presenceUpdate('doc-1', { typing: true });
+    clearTimeout(idle);
+    idle = setTimeout(stop, 2000);
+  }
 </script>
+
+<textarea oninput={onInput} onblur={stop}></textarea>
 ```
 
-Fields named in the `transient` option are broadcast live to the subscribers connected at the moment they change, but are **excluded from the `state` snapshot and the heartbeat roster**. So a (re)joining or swept-then-readded client never inherits a possibly-stale transient value - a disconnected typer leaves no stuck indicator. Identity fields (from `select`) and durable `update()` fields not listed in `transient` ride the snapshot normally.
+Fields named in the `transient` option belong to the connection that sent them last. A field that is set stays set, so send `false` or `null` when it ends. When that connection leaves the topic and the user still has another one, the server drops the field and everybody receives `null` for it, so a closed tab leaves no stuck indicator. Transient fields are broadcast live and repeated by the heartbeat, which repairs a client that missed a change. They are **excluded from the `state` snapshot and `list()`**: somebody who joins sees one with the next change or heartbeat. Identity fields (from `select`) and durable `update()` fields not listed in `transient` ride the snapshot normally.
 
 ```js
 const presence = createPresence({
   key: "id",
   select: (ud) => ({ id: ud.id, name: ud.name }),
-  transient: ["typing", "selection"], // live-only; never in the snapshot
+  transient: ["typing", "selection"], // end with the tab; never in the snapshot
 });
 ```
 

@@ -2117,7 +2117,7 @@ describe('presence plugin - field-level update + transient', () => {
 		expect(lastDiff().updates).toEqual({ '1': { typing: true, selection: { start: 1, end: 5 } } });
 	});
 
-	it('collapses an update into a same-tick join (one join diff, transient excluded, no updates)', () => {
+	it('sends a transient field set in the tick of the join as an update of the same diff', () => {
 		const ws = mockWs({ id: '1', name: 'Alice' });
 		presence.join(ws, 'room', platform);
 		presence.update(ws, 'room', { typing: true }, platform); // same tick as the join
@@ -2125,7 +2125,44 @@ describe('presence plugin - field-level update + transient', () => {
 
 		const diff = lastDiff();
 		expect(diff.joins).toEqual({ '1': { id: '1', name: 'Alice' } }); // no typing in the join
-		expect(diff.updates).toBeUndefined();
+		expect(diff.updates).toEqual({ '1': { typing: true } });
+	});
+
+	it('a transient field ends with the connection that sent it last, also when it repeated the value', () => {
+		const [tabA, tabB, tabC] = [1, 2, 3].map(() => mockWs({ id: '1', name: 'Alice' }));
+		for (const tab of [tabA, tabB, tabC]) presence.join(tab, 'room', platform);
+		presence.update(tabA, 'room', { typing: true, selection: 4, status: 'away' }, platform);
+		presence.update(tabB, 'room', { typing: true }, platform);
+		presence.flushDiffs();
+		platform.reset();
+
+		presence.leave(tabA, platform);
+		presence.flushDiffs();
+		expect(platform.published.map((e) => e.data)).toEqual([{ joins: {}, leaves: {}, updates: { '1': { selection: null } } }]);
+		presence.hooks.unsubscribe(tabB, 'room', { platform });
+		presence.flushDiffs();
+		expect(lastDiff().updates).toEqual({ '1': { typing: null } });
+		// The value is gone on the server too, so setting it again goes out.
+		presence.update(tabC, 'room', { typing: true }, platform);
+		presence.flushDiffs();
+		expect(lastDiff().updates).toEqual({ '1': { typing: true } });
+		expect(presence.list('room')).toEqual([{ id: '1', name: 'Alice', status: 'away' }]);
+	});
+
+	it('ended transient fields give their share of the budget back', () => {
+		const p = createPresence({ transient: ['selection'], heartbeat: 0, maxTotalFieldsBytes: 40 });
+		const stay = mockWs({ id: '1' });
+		p.join(stay, 'room', platform);
+		for (let i = 0; i < 5; i++) {
+			const tab = mockWs({ id: '1' });
+			p.join(tab, 'room', platform);
+			platform.reset();
+			p.update(tab, 'room', { selection: 'twenty-characters-' + i }, platform);
+			p.flushDiffs();
+			expect(lastDiff()?.updates).toEqual({ '1': { selection: 'twenty-characters-' + i } });
+			p.leave(tab, platform);
+			p.flushDiffs();
+		}
 	});
 
 	it('drops an update that collapses with a same-tick leave', () => {
