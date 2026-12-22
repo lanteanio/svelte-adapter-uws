@@ -3,6 +3,7 @@
 // unit-testable in isolation - the runtime build flow in index.js wires their
 // output into the placeholder replace map.
 
+import { parseArgs } from 'node:util';
 import { RESERVED_STATIC_HEADER_KEYS } from './runtime/utils/static-headers.js';
 // The SAME predicates the handshake lane uses, imported rather than restated.
 // That module is the single definition on purpose, and its own history is the
@@ -34,6 +35,17 @@ export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
 		declarations.push(`export const ${name} = ${JSON.stringify(value)};`);
 	}
 	return declarations.join('\n') || 'export {};';
+}
+
+/**
+ * The mode of the running build. SvelteKit 2 does not tell an adapter, so it is
+ * read from the command line of the Vite CLI. A script that calls Vite's
+ * `build()` counts as production, Vite's default.
+ */
+export function viteCliMode(argv = process.argv) {
+	if (!/[\\/]vite(?:\.js)?$/.test(argv[1] ?? '')) return 'production';
+	const { mode } = parseArgs({ args: argv.slice(2), options: { mode: { type: 'string', short: 'm' } }, strict: false }).values;
+	return typeof mode === 'string' && mode ? mode : 'production';
 }
 
 /** The builder replaces globals in comments as well as in executable code. */

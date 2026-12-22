@@ -135,6 +135,10 @@ top level of `uws({ ... })`. For example, `adapter({ websocket: {
 messageAdmission: limits } })` and `uws({ messageAdmission: limits })`
 can share the same `limits` object. The last three options apply only to dev.
 
+A build without the plugin bundles the handler on its own. `$env/static` then
+follows the mode of the `vite build --mode` command. Add the plugin if a script
+calls Vite's `build()` with another mode.
+
 | Plugin option | Where to configure it | Production key | Development behavior |
 | --- | --- | --- | --- |
 | `handler` | Read from the adapter config | `websocket.handler` | Loads the handler module. By default looks for `src/hooks.ws` with a supported extension. |

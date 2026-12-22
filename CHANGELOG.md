@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A WebSocket handler built without the `uws()` Vite plugin gets `$env/static`
+  values of the mode given to `vite build --mode`. It always got the ones of
+  `.env.production`.
 - The Vite dev server reads `websocket.authorizeWireSubscribe` from the adapter
   options. An app that set it only there developed without the subscription
   check its build enforces, and was told to set the option it had set. A

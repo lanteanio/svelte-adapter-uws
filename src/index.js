@@ -6,7 +6,7 @@ import { randomUuid } from './runtime/runtime.js';
 import { rollup } from 'rollup';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
-import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral } from './build-config.js';
+import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral, viteCliMode } from './build-config.js';
 import { listExcludedDotPaths } from './static-scan.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import {
@@ -971,7 +971,7 @@ export default function (opts = {}) {
 					// Like SvelteKit, resolve env.dir from the working directory.
 					const envDir = path.resolve(kitConfig.env?.dir ?? '');
 					const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
-						? viteMod.loadEnv('production', envDir, '')
+						? viteMod.loadEnv(viteCliMode(), envDir, '')
 						: { ...process.env };
 					const version = kitConfig.version?.name ?? '';
 					const aliasMap = { '$lib': libDir };

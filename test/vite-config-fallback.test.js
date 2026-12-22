@@ -218,6 +218,31 @@ describe.runIf(hasUWS)('$env/static in server modules bundled without the Vite p
 	}, 60000);
 });
 
+describe.runIf(hasUWS)('the build mode without the Vite plugin', () => {
+	// SvelteKit 2 with Vite's own command line, inside the fixture so that its
+	// packages resolve.
+	it.each([[['--mode', 'staging'], 'staging'], [['--mode=staging'], 'staging'], [[], 'production']])(
+		'reads the env files of vite build %j', async (args, source) => {
+			const root = mkdtempSync(resolve('test/fixture/build-mode-'));
+			try {
+				mkdirSync(join(root, 'src/routes'), { recursive: true });
+				for (const mode of ['staging', 'production']) writeFileSync(join(root, '.env.' + mode), `BUILD_MODE_SOURCE=${mode}\n`);
+				writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+				writeFileSync(join(root, 'vite.config.js'), "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { plugins: [sveltekit()] };\n");
+				writeFileSync(join(root, 'svelte.config.js'), "import adapter from 'svelte-adapter-uws';\nexport default { kit: { adapter: adapter({ precompress: false, websocket: true }) } };\n");
+				writeFileSync(join(root, 'src/app.html'), '%sveltekit.head%%sveltekit.body%');
+				writeFileSync(join(root, 'src/routes/+server.js'), "import { BUILD_MODE_SOURCE } from '$env/static/private';\nexport const GET = () => new Response(BUILD_MODE_SOURCE);\n");
+				writeFileSync(join(root, 'src/hooks.ws.js'), "export { BUILD_MODE_SOURCE as source } from '$env/static/private';\n");
+				const { NODE_ENV: _test, ...env } = process.env;
+				execFileSync(process.execPath, [resolve('test/fixture/node_modules/vite/bin/vite.js'), 'build', ...args], { cwd: root, env, stdio: 'pipe' });
+				const built = await import(pathToFileURL(join(root, 'build/server/ws-handler.js')).href);
+				expect(built.source).toBe(source);
+			} finally {
+				rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			}
+		}, 120000);
+});
+
 const kit3Dir = resolve('test/fixtures/kit3');
 const kit3ViteCli = join(kit3Dir, 'node_modules/vite/bin/vite.js');
 const kit2Dir = resolve('test/fixture');
