@@ -1,5 +1,6 @@
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
-import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
@@ -863,58 +864,6 @@ export async function createTestServer(input = {}) {
 
 	/** @param {unknown} ref @returns {ref is number | string} */
 	function hasRefT(ref) { return typeof ref === 'number' || typeof ref === 'string'; }
-	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @param {true} [authorizationOnly] @param {any} [hooks] @returns {Promise<string | null>} */
-	async function runSubscribeHookT(ws, topic, wireTopic = topic, authorizationOnly, hooks = handler) {
-		if (!hooks.subscribe) return null;
-		try {
-			const result = await hooks.subscribe.call(handler, ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
-			if (result === false) return 'FORBIDDEN';
-			if (typeof result === 'string') return result;
-			return null;
-		} catch (err) {
-			reportSubscribeHookError(err);
-			return 'INTERNAL_ERROR';
-		}
-	}
-	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @param {true} [authorizationOnly] @param {any} [hooks] @returns {Promise<Record<string, string> | null>} */
-	async function runSubscribeBatchHookT(ws, topics, wireTopics, authorizationOnly, hooks = handler) {
-		if (!hooks.subscribeBatch) return null;
-		let result;
-		try {
-			result = await hooks.subscribeBatch.call(handler, ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
-		} catch (err) {
-			reportSubscribeBatchHookError(err);
-			/** @type {Record<string, string>} */
-			const failed = Object.create(null);
-			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
-			return failed;
-		}
-		// Null-prototype for the same reason as production: an empty `{}` reads back
-		// every Object.prototype member name as truthy, so a topic named `toString`
-		// or `constructor` would be DENIED here while production allows it, and a
-		// `__proto__` key would reach the inherited setter and store nothing.
-		/** @type {Record<string, string>} */
-		const denials = Object.create(null);
-		if (!result || typeof result !== 'object') return denials;
-		// Reading the hook RESULT can throw - a getter, a Proxy, a lazy row -
-		// and this sits between the pending-subscribe begin and settle. An escape
-		// would leak the pending entry forever, so every later unsubscribe on that
-		// topic would falsely report cancelling an in-flight grant and the map would
-		// grow unbounded. Fail closed on the whole batch instead.
-		try {
-			for (const [topic, val] of Object.entries(result)) {
-				if (val === false) denials[topic] = 'FORBIDDEN';
-				else if (typeof val === 'string') denials[topic] = val;
-			}
-		} catch (err) {
-			reportSubscribeBatchResultError(err);
-			/** @type {Record<string, string>} */
-			const broken = Object.create(null);
-			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
-			return broken;
-		}
-		return denials;
-	}
 	/** @param {any} ws @param {string} topic @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane] @param {any} [hooks] @returns {Promise<string | null>} */
 	async function runUserSubscribeGateT(ws, topic, lane = 'wire', hooks = readSubscribeHooks(handler)) {
 		let hookTopic = topic;
@@ -926,11 +875,11 @@ export async function createTestServer(input = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
+		const batchDenials = await runSubscribeBatchHook(handler, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly, hooks);
+		return await runSubscribeHook(handler, hooks, ws, hookTopic, topic, authorizationOnly);
 	}
 	const CONTROL_DELIVERED_T = 0;
 	const CONTROL_REFUSED_T = 1;
@@ -5025,14 +4974,14 @@ export async function createTestServer(input = {}) {
 									}
 								}
 								const batchDenials = hookTopics.length > 0
-									? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics, undefined, hooks)
+									? await runSubscribeBatchHook(handler, hooks, ws, hookTopics, hookWireTopics)
 									: null;
 								if (stopClosedBatch()) return;
 								const perTopicDenials = batchDenials === null && hooks.subscribe
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 											? null
-											: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t, undefined, hooks)))
+											: runSubscribeHook(handler, hooks, ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 									: null;
 								if (perTopicDenials !== null && stopClosedBatch()) return;
 								_hasUserHookT = _hasUserHookT && hasUserSubscribeHookT();

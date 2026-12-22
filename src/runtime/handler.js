@@ -1,5 +1,6 @@
 import { reportRecoverHookError } from './utils/recover-hook-diagnostic.js';
 import { reportResumeHookError, reportSubscribeHookError } from './utils/hook-failure-diagnostic.js';
+import { runSubscribeHook, runSubscribeBatchHook } from './utils/subscribe-hook-runner.js';
 import 'SHIMS';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
 import { isSet } from 'node:util/types';
@@ -49,7 +50,7 @@ import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_head
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
-import { hasRef, runSubscribeHook, runSubscribeBatchHook, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
+import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
@@ -3400,7 +3401,7 @@ if (WS_ENABLED) {
 							}
 						}
 						const batchDenials = hookTopics.length > 0
-							? await runSubscribeBatchHook(ws, hookTopics, hookWireTopics, undefined, hooks)
+							? await runSubscribeBatchHook(wsModule, hooks, ws, hookTopics, hookWireTopics)
 							: null;
 						if (hookTopics.length > 0 && (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws))) {
 							abortBatchPending();
@@ -3412,7 +3413,7 @@ if (WS_ENABLED) {
 							? await Promise.all(valid.map((t, i) =>
 								(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 									? null
-									: runSubscribeHook(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t, undefined, hooks)))
+									: runSubscribeHook(wsModule, hooks, ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 							: null;
 						if (isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) || !wsConnections.has(ws)) {
 							abortBatchPending();

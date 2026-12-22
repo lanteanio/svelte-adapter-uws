@@ -12,10 +12,7 @@
 //   read throws (an enumerable getter), which is the post-hook failure the
 //   batch-result entry documents.
 // - any topic `array-shape:*` - the hook returns an ARRAY of denial reasons,
-//   the shape the batch-result entry's guidance used to prescribe. Arrays are
-//   read as index-keyed records, so these denials name topics '0' and '1' and
-//   the real topics land unopposed - the case that keeps the corrected
-//   guidance honest.
+//   which is no answer about the topics, so the whole batch is denied.
 // - `deny:*` - denied via the documented record shape (the control that
 //   proves this hook's decisions normally land per topic).
 // - anything else - allow.

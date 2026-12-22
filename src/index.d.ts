@@ -2700,7 +2700,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   recognises `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
 	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'` as the canonical codes. Other
 	 *   strings are forwarded verbatim to the client.
-	 * - Anything else - allow.
+	 * - `true`, `null`, `undefined` or no return - allow.
+	 * - Anything else, such as a number, an object, a `Response` or an `Error` -
+	 *   deny with `'INTERNAL_ERROR'` and report the type of the answer.
 	 *
 	 * Without a `subscribe` or `subscribeBatch` export, connections accepted by
 	 * an `upgrade` hook need a server grant for each topic, unless
@@ -2727,8 +2729,8 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * ```
 	 */
 	subscribe?: (ws: WebSocket<UserData>, topic: string, ctx: SubscribeContext) =>
-		| boolean | void | SubscribeDenialReason | string
-		| Promise<boolean | void | SubscribeDenialReason | string>;
+		| boolean | null | void | SubscribeDenialReason | string
+		| Promise<boolean | null | void | SubscribeDenialReason | string>;
 
 	/**
 	 * Optional batch variant of `subscribe`. Called once when a client
@@ -2753,10 +2755,14 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   codes are `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
 	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'`. Other strings are forwarded
 	 *   verbatim to the client.
-	 * - Omit a topic, return `true`, or return `undefined` for it -> allow.
+	 * - Omit a topic, or give it `true`, `null` or `undefined` -> allow.
+	 * - Any other value, such as a number, an object or a promise -> deny
+	 *   with `'INTERNAL_ERROR'`.
 	 *
-	 * Returning `undefined` or `{}` from the hook means "allow
-	 * everything". May be async: the returned promise is awaited before
+	 * Returning `undefined`, `null` or `{}` from the hook means "allow
+	 * everything". Any other answer that is not a plain object, such as
+	 * `false`, a string, an array or a `Map`, denies the whole batch with
+	 * `'INTERNAL_ERROR'`. May be async: the returned promise is awaited before
 	 * its entries are read, and a rejection denies the whole batch with
 	 * `'INTERNAL_ERROR'` exactly like a throw.
 	 *
@@ -2782,8 +2788,8 @@ export interface WebSocketHandler<UserData = unknown> {
 		topics: string[],
 		ctx: SubscribeContext
 	) =>
-		| Record<string, boolean | SubscribeDenialReason | string> | void
-		| Promise<Record<string, boolean | SubscribeDenialReason | string> | void>;
+		| Record<string, boolean | null | undefined | SubscribeDenialReason | string> | null | void
+		| Promise<Record<string, boolean | null | undefined | SubscribeDenialReason | string> | null | void>;
 
 	/**
 	 * Called with the wire topic when a client unsubscribes (ref count reached zero).

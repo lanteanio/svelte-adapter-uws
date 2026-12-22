@@ -245,9 +245,14 @@ export function subscribe(ws, topic, { platform }) {
   if (topic.startsWith("admin") && role !== "admin") {
     return "FORBIDDEN";
   }
-  // omit / return undefined / return true -> subscribed
+  // omit / return undefined, null or true -> subscribed
 }
 ```
+
+Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
+`Error`, is refused with `INTERNAL_ERROR`. The server
+[reports its type](./errors.md#adapter-err-subscribe-hook), at most once a
+minute for each hook.
 
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store
@@ -294,7 +299,10 @@ export async function subscribeBatch(ws, topics, { platform }) {
 
 The framework awaits `subscribeBatch` before applying its decisions. If the
 hook throws or its promise rejects, every topic passed to it is denied with
-`INTERNAL_ERROR`. If you export only `subscribe`, the framework calls it once
+`INTERNAL_ERROR`. The same happens when it returns anything but a plain object,
+`null` or `undefined`: `false`, a string, an array or a `Map` allows nothing.
+The values in the object follow the same rule as the answers of `subscribe`,
+one topic at a time. If you export only `subscribe`, the framework calls it once
 per topic.
 
 ## Message protocol

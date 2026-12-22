@@ -3,11 +3,9 @@
 //
 // Both entries promise the same fail-closed collapse - every topic in the
 // batch denied INTERNAL_ERROR - from two different failure points: the hook
-// throwing, and the hook's RESULT throwing while its properties are read. The
-// second entry additionally carries repair guidance, and guidance is exactly
-// what a counting gate cannot judge: advice that names a return shape the
-// normalization does not honor would disarm authorization while reading as a
-// fix. The array case below pins that the entry never gives that advice.
+// throwing, and the hook's RESULT that cannot be read. The second entry
+// additionally carries repair guidance, and the array case below pins that it
+// names a shape the runtime accepts.
 //
 // Real runtime, real socket: src/testing.js reimplements this path by hand and
 // does not emit the operational events at all. The fixture variant exports
@@ -134,25 +132,18 @@ describeUWS('subscribeBatch failure entries', () => {
 			expect(events.slice(before).filter((r) => r.event === 'subscribe.batch-hook-failed')).toEqual([]);
 		});
 
-		it('silently allows everything when the hook returns an array, which is why the guidance must not prescribe one', async () => {
-			// The contract shape is a record keyed by topic. An array is read
-			// index-keyed - these two denials name topics '0' and '1' - so every
-			// real topic lands unopposed, with no error and no event: authorization
-			// disarmed by the exact value the repair guidance used to recommend.
+		it('denies every topic when the hook returns an array, and names the shape to return', async () => {
 			const before = events.length;
 			const topics = ['array-shape:a', 'array-shape:b'];
 			client.send({ type: 'subscribe-batch', topics, ref: 205 });
 			expect(await outcomesFor(205, topics)).toEqual({
-				'array-shape:a': 'subscribed',
-				'array-shape:b': 'subscribed'
+				'array-shape:a': 'INTERNAL_ERROR',
+				'array-shape:b': 'INTERNAL_ERROR'
 			});
-			expect(events.slice(before).filter((r) =>
-				r.event === 'subscribe.batch-hook-failed' || r.event === 'subscribe.batch-result-read-failed'
-			)).toEqual([]);
+			const mine = events.slice(before).filter((r) => r.event === 'subscribe.batch-result-read-failed');
+			expect(mine.length).toBe(1);
+			expect(mine[0].message.startsWith(resultEntry.problemPrefix + ' It returned an array.')).toBe(true);
 
-			// Bind the guidance to what just happened, in both directions: it must
-			// name the shape the normalization honors, and it must never again
-			// offer the one it ignores.
 			expect(resultEntry.nextAction).toMatch(/plain object keyed by topic/);
 			expect(resultEntry.nextAction).not.toMatch(/object or array/);
 			expect(resultEntry.nextAction).toMatch(/free of side effects/);

@@ -1,4 +1,5 @@
-import { reportShutdownHookError, reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
@@ -2817,78 +2818,6 @@ export default function uws(options = {}) {
 	}
 
 	/**
-	 * @param {object} wrapped
-	 * @param {string} topic
-	 * @param {any} [handlers]
-	 * @param {string} [wireTopic]
-	 * @param {true} [authorizationOnly]
-	 * @param {any} [hooks]
-	 * @returns {Promise<string | null>}
-	 */
-	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly, hooks = handlers) {
-		if (!hooks.subscribe) return null;
-		try {
-			const result = await hooks.subscribe.call(handlers, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
-			if (result === false) return 'FORBIDDEN';
-			if (typeof result === 'string') return result;
-			return null;
-		} catch (err) {
-			reportSubscribeHookError(err);
-			return 'INTERNAL_ERROR';
-		}
-	}
-
-	/**
-	 * @param {object} wrapped
-	 * @param {string[]} topics
-	 * @param {any} [handlers]
-	 * @param {string[]} [wireTopics]
-	 * @param {true} [authorizationOnly]
-	 * @param {any} [hooks]
-	 * @returns {Promise<Record<string, string> | null>}
-	 */
-	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics, authorizationOnly, hooks = handlers) {
-		if (!hooks.subscribeBatch) return null;
-		let result;
-		try {
-			result = await hooks.subscribeBatch.call(handlers, wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
-		} catch (err) {
-			reportSubscribeBatchHookError(err);
-			/** @type {Record<string, string>} */
-			const failed = Object.create(null);
-			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
-			return failed;
-		}
-		// Null-prototype for the same reason as production: an empty `{}` reads
-		// back every Object.prototype member name as truthy, so a topic named
-		// `toString` or `constructor` would be DENIED here while production
-		// allows it, and a `__proto__` key would reach the inherited setter and
-		// store nothing.
-		/** @type {Record<string, string>} */
-		const denials = Object.create(null);
-		if (!result || typeof result !== 'object') return denials;
-		// Reading the hook RESULT can throw - a getter, a Proxy, a lazy ORM row.
-		// This runs BETWEEN a batch's enrolment and its settle, so an escape here
-		// would strand every pending entry for the connection's life as well as
-		// leaving the client's ref'd frames unanswered. Fail closed
-		// on the whole batch instead, and keep the shape identical to production so
-		// the three surfaces stay comparable.
-		try {
-			for (const [topic, val] of Object.entries(result)) {
-				if (val === false) denials[topic] = 'FORBIDDEN';
-				else if (typeof val === 'string') denials[topic] = val;
-			}
-		} catch (err) {
-			reportSubscribeBatchResultError(err);
-			/** @type {Record<string, string>} */
-			const broken = Object.create(null);
-			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
-			return broken;
-		}
-		return denials;
-	}
-
-	/**
 	 * Run the user's subscribe-hook chain for a single topic, mirroring
 	 * production: subscribeBatch wins if exported, else fall back to
 	 * subscribe. Used by platform.subscribe, platform.checkSubscribe, and
@@ -2908,11 +2837,11 @@ export default function uws(options = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
+		const batchDenials = await runSubscribeBatchHook(handlers, hooks, wrapped, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic, authorizationOnly, hooks);
+		return await runSubscribeHook(handlers, hooks, wrapped, hookTopic, topic, authorizationOnly);
 	}
 
 	const CONTROL_DELIVERED_V = 0;
@@ -6453,14 +6382,14 @@ export default function uws(options = {}) {
 										}
 									}
 									const batchDenials = hookTopics.length > 0
-										? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics, undefined, hooks)
+										? await runSubscribeBatchHook(userHandlers, hooks, wrapped, hookTopics, hookWireTopics)
 										: null;
 									if (stopClosedBatch()) return;
 									const perTopicDenials = batchDenials === null && hooks.subscribe
 										? await Promise.all(valid.map((t, i) =>
 											(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 												? null
-												: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t, undefined, hooks)))
+												: runSubscribeHook(userHandlers, hooks, wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 										: null;
 									if (perTopicDenials !== null && stopClosedBatch()) return;
 									_hasUserHookV = _hasUserHookV && hasUserSubscribeHookV(userHandlers);

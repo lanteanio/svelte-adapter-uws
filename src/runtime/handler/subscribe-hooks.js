@@ -11,7 +11,8 @@ import { sendControl, sendControlBatch, CONTROL_DELIVERED } from './control-egre
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
-import { reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError } from '../utils/hook-failure-diagnostic.js';
+import { reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
+import { runSubscribeHook, runSubscribeBatchHook } from '../utils/subscribe-hook-runner.js';
 
 /**
  * True when `ref` is a usable handle for subscribe acks. Numeric refs
@@ -23,105 +24,6 @@ import { reportSubscribeHookError, reportSubscribeBatchHookError, reportSubscrib
  */
 export function hasRef(ref) {
 	return typeof ref === 'number' || typeof ref === 'string';
-}
-
-/**
- * Run the user's subscribe hook (if any) and translate its return value
- * into either `null` (allow) or a string denial reason. The hook may
- * return `false` (deny with the default `'FORBIDDEN'`), a string (use
- * that string verbatim as the reason - the framework recognises
- * `'UNAUTHENTICATED' | 'FORBIDDEN' | 'INVALID_TOPIC' | 'RATE_LIMITED'`
- * but does not enforce the enum), or anything else (allow). Async hooks
- * are supported: the return value is awaited before its truthiness is
- * inspected, so `async () => false` denies just like `() => false`.
- *
- * @param {import('uWebSockets.js').WebSocket<any>} ws
- * @param {string} topic
- * @param {string} [wireTopic]
- * @param {true} [authorizationOnly]
- * @param {any} [hooks]
- * @returns {Promise<string | null>}
- */
-export async function runSubscribeHook(ws, topic, wireTopic = topic, authorizationOnly, hooks = wsModule) {
-	if (!hooks.subscribe) return null;
-	try {
-		const result = await hooks.subscribe.call(wsModule, ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
-		if (result === false) return 'FORBIDDEN';
-		if (typeof result === 'string') return result;
-		return null;
-	} catch (err) {
-		// Fail closed: a hook that throws (or rejects) denies access
-		// rather than falling through to allow. Surfaces as a canonical
-		// 'INTERNAL_ERROR' reason on the wire so the client can distinguish
-		// it from 'FORBIDDEN' / 'UNAUTHENTICATED' / etc.
-		reportSubscribeHookError(err);
-		return 'INTERNAL_ERROR';
-	}
-}
-
-/**
- * Run the user's `subscribeBatch` hook (if any) once for an entire
- * batch of pre-validated topics. Returns a normalized denial map -
- * each entry is either a string denial reason or absent (= allow).
- * Returns `null` when no batch hook is exported, signalling the caller
- * to fall back to the per-topic `subscribe` hook (or open access).
- *
- * The user hook returns a `Record<string, boolean | string>` where
- * `false` means FORBIDDEN, a string is the verbatim reason, and any
- * other value (or absent key) means allow. Returning `undefined` or
- * an empty object both mean "allow everything". Async hooks are
- * supported: the returned map is awaited before its entries are read.
- *
- * @param {import('uWebSockets.js').WebSocket<any>} ws
- * @param {string[]} topics
- * @param {string[]} [wireTopics]
- * @param {true} [authorizationOnly]
- * @param {any} [hooks]
- * @returns {Promise<Record<string, string> | null>}
- */
-export async function runSubscribeBatchHook(ws, topics, wireTopics, authorizationOnly, hooks = wsModule) {
-	if (!hooks.subscribeBatch) return null;
-	let result;
-	try {
-		result = await hooks.subscribeBatch.call(wsModule, ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
-	} catch (err) {
-		// Fail closed: deny every topic in the group with 'INTERNAL_ERROR'
-		// so a throwing (or rejecting) hook cannot let unauthorized
-		// subscribes through.
-		reportSubscribeBatchHookError(err);
-		// Null-prototype: the keys are client-supplied topic names, and
-		// `failed['__proto__'] = '...'` on a normal object hits the inherited
-		// setter and stores nothing. The lookup then reads Object.prototype
-		// back, which happens to fail closed here, but it means a topic named
-		// `__proto__` can never be ALLOWED even when the hook allows it, and
-		// the denial reason serializes to `{}` on the wire.
-		/** @type {Record<string, string>} */
-		const failed = Object.create(null);
-		for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
-		return failed;
-	}
-	/** @type {Record<string, string>} */
-	const denials = Object.create(null);
-	if (!result || typeof result !== 'object') return denials;
-	// Reading the hook RESULT can throw - a getter, a Proxy, a lazy ORM row - and
-	// this sits between the pending-subscribe begin and settle. An escape would
-	// leak the pending entry forever, so every later unsubscribe on that topic
-	// would falsely report cancelling an in-flight grant, and the map would grow
-	// unbounded. Fail closed on the whole batch instead.
-	try {
-		for (const [topic, val] of Object.entries(result)) {
-			if (val === false) denials[topic] = 'FORBIDDEN';
-			else if (typeof val === 'string') denials[topic] = val;
-			// truthy / true / undefined -> allow (skip)
-		}
-	} catch (err) {
-		reportSubscribeBatchResultError(err);
-		/** @type {Record<string, string>} */
-		const broken = Object.create(null);
-		for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
-		return broken;
-	}
-	return denials;
 }
 
 /**
@@ -153,11 +55,11 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire', hooks = rea
 		hookTopic = prefixResult.topic;
 	}
 	const authorizationOnly = lane === 'observer' ? true : undefined;
-	const batchDenials = await runSubscribeBatchHook(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly, hooks);
+	const batchDenials = await runSubscribeBatchHook(wsModule, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 	if (batchDenials !== null) {
 		return batchDenials[hookTopic] ?? null;
 	}
-	return await runSubscribeHook(ws, hookTopic, topic, authorizationOnly, hooks);
+	return await runSubscribeHook(wsModule, hooks, ws, hookTopic, topic, authorizationOnly);
 }
 
 /**
