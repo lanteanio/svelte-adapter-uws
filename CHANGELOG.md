@@ -603,6 +603,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
+  `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
+  ignored until the canvas element was replaced. It warns when it cannot.
 - Canvas cursors are drawn on the main thread when the render worker cannot
   start, for example with the app's files on a CDN (`kit.paths.assets`) or a
   strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`

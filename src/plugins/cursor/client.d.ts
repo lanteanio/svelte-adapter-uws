@@ -131,7 +131,12 @@ export interface CursorStoreOptions {
 	viewport?: ViewportSource;
 }
 
-/** Options accepted when a `canvas` is supplied. */
+/**
+ * Options accepted when a `canvas` is supplied. A later call for the same
+ * canvas and topic returns the same handle; the options it names apply from
+ * the next `mount()` on. While the handle is mounted they are not taken over,
+ * and `gpu` and `rendering` stay with a canvas that was used. Both warn once.
+ */
 export interface CursorCanvasOptions extends CursorStoreOptions {
 	/** Render target. Its drawing surface is transferred to a dedicated
 	 * worker when the browser supports it. */

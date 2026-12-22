@@ -519,6 +519,148 @@ describe('worker mount', () => {
 	});
 });
 
+describe('options of a later call for the same canvas and topic', () => {
+	const other = {
+		hideSelf: true, smooth: { interpolationMs: 120 }, maxAge: 30000, gpuThreshold: 7, mainThreadFeed: { rate: 5 }
+	};
+	const inInit = {
+		hideSelf: true, smooth: expect.objectContaining({ delayMs: 120 }), maxAge: 30000, gpuThreshold: 7, feedRate: 5
+	};
+	const defaults = { hideSelf: false, smooth: null, maxAge: 0, gpuThreshold: 500, feedRate: 0 };
+	let warn;
+	beforeEach(async () => {
+		warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await flush();
+		return () => warn.mockRestore();
+	});
+
+	it('apply to the next mount in the worker, and only those it names', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const inits = [];
+		const steps = [
+			[{}, defaults],
+			[other, inInit],
+			[{}, inInit],
+			[{ hideSelf: false }, { ...inInit, hideSelf: false }],
+			[{ smooth: false, maxAge: 0, gpuThreshold: 500, mainThreadFeed: false }, defaults]
+		];
+		let handle;
+		for (const [options, expected] of steps) {
+			const now = cursorClient.cursor(topic, { canvas, ...options });
+			handle ??= now;
+			expect(now).toBe(handle);
+			// A call that only looks for the handle, before and during the mount.
+			cursorClient.cursor(topic, { canvas });
+			const teardown = handle.mount();
+			await flush();
+			cursorClient.cursor(topic, { canvas });
+			inits.push(expected);
+			const sent = initsOf(MockWorker.instances[0]);
+			expect(sent).toHaveLength(inits.length);
+			expect(sent.at(-1).msg).toMatchObject(expected);
+			teardown();
+		}
+		expect(MockWorker.instances).toHaveLength(1);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it('add and remove handle.feed on the same handle', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas });
+		handle.mount()();
+		expect(handle.feed).toBeUndefined();
+		cursorClient.cursor(topic, { canvas, mainThreadFeed: true });
+		const teardown = handle.mount();
+		await flush();
+		MockWorker.instances.at(-1).emit({ type: 'feed', keys: ['k'], positions: new Float32Array([1, 2]), colors: new Uint32Array([3]) });
+		expect(get(handle.feed).size).toBe(1);
+		teardown();
+		cursorClient.cursor(topic, { canvas });
+		expect(handle.feed).toBeDefined();
+		cursorClient.cursor(topic, { canvas, mainThreadFeed: false });
+		expect(handle.feed).toBeUndefined();
+	});
+
+	it('apply to the next mount on the main thread, with a new store for another maxAge', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas, rendering: 'main' });
+		const { store } = handle;
+		const paint = async () => {
+			const teardown = handle.mount();
+			await flush();
+			canvas.ctx.ops.length = 0;
+			for (const [event, data] of [
+				['you', { key: 'me' }],
+				['catalog', [{ key: 'me', user: {} }, { key: 'u1', user: {} }]],
+				['bulk', [{ key: 'me', data: { x: 10, y: 10 } }, { key: 'u1', data: { x: 40, y: 50 } }]]
+			]) MockWebSocket._last.emit({ topic: '__cursor:' + topic, event, data });
+			await expect.poll(() => arcsOf(canvas)).toContainEqual([80, 100]);
+			teardown();
+			return arcsOf(canvas).some(([x]) => x === 20);
+		};
+		expect(await paint()).toBe(true);
+		cursorClient.cursor(topic, { canvas, hideSelf: true });
+		expect(await paint()).toBe(false);
+		cursorClient.cursor(topic, { canvas, hideSelf: true, maxAge: 60 });
+		expect(handle.store).not.toBe(store);
+		const teardown = handle.mount();
+		await flush();
+		peerMoves(topic, 40, 50);
+		expect(get(handle.store).size).toBe(1);
+		// A store looks for expired cursors once a second.
+		await expect.poll(() => get(handle.store).size, { timeout: 5000 }).toBe(0);
+		teardown();
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it('leave a mounted handle as it is and warn once', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas });
+		const teardown = handle.mount();
+		await flush();
+		for (let i = 0; i < 2; i++) {
+			expect(cursorClient.cursor(topic, { canvas, ...other })).toBe(handle);
+			cursorClient.cursor(topic, { canvas, hideSelf: false, smooth: false });
+		}
+		expect(handle.feed).toBeUndefined();
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toContain('keeps its gpuThreshold,hideSelf,maxAge,mainThreadFeed,smooth while mounted');
+		teardown();
+		const again = handle.mount();
+		await flush();
+		expect(initsOf(MockWorker.instances[0]).at(-1).msg).toMatchObject(defaults);
+		again();
+	});
+
+	it.each([['gpu', 'canvas2d', 'auto'], ['rendering', 'main', undefined]])('never change %s of a used canvas and warn once', async (name, value, sent) => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas });
+		// Nothing is tied to the canvas before the first mount.
+		cursorClient.cursor(topic, { canvas, [name]: value });
+		cursorClient.cursor(topic, { canvas, [name]: 'auto' });
+		expect(handle.store).toBeUndefined();
+		expect(warn).not.toHaveBeenCalled();
+		const first = handle.mount();
+		await flush();
+		first();
+		for (let i = 0; i < 2; i++) cursorClient.cursor(topic, { canvas, [name]: value, hideSelf: true });
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toMatch(new RegExp('keeps its ' + name + ' .*new canvas element'));
+		expect(handle.store).toBeUndefined();
+		const teardown = handle.mount();
+		await flush();
+		const last = initsOf(MockWorker.instances[0]).at(-1).msg;
+		expect(last.hideSelf).toBe(true);
+		if (sent) expect(last[name]).toBe(sent);
+		teardown();
+	});
+});
+
 describe('a render worker that does not start', () => {
 	/** The two ways a browser reports it: an exception from the constructor, or an event later. */
 	const failures = {
