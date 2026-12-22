@@ -15,7 +15,8 @@ import { WS_REPLAY_AUTHORITY, replayServers } from '../src/runtime/utils/epoch.j
 const wrappers = {
 	'the platform itself': (platform) => platform,
 	'a bound publish': (platform) => ({ publish: platform.publish.bind(platform) }),
-	'a forwarding publish with its own options': (platform) => ({ publish: (topic, event, data, options) => platform.publish(topic, event, data, { ...options, compress: false }) })
+	'a forwarding publish with its own options': (platform) => ({ publish: (topic, event, data, options) => platform.publish(topic, event, data, { ...options, compress: false }) }),
+	'a wrapper with publish and topicEpoch': (platform) => ({ publish: platform.publish.bind(platform), topicEpoch: platform.topicEpoch.bind(platform) })
 };
 
 describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
@@ -41,9 +42,8 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 		for (const server of Object.values(servers)) await server.close();
 	});
 
-	/** Subscribe a client to a fresh topic and return its answer. */
-	async function subscriber(name) {
-		const topic = 'two-servers-' + ++topics;
+	/** Subscribe a client, to a fresh topic if none is given, and return its answer. */
+	async function subscriber(name, topic = 'two-servers-' + ++topics) {
 		const client = await connectRealClient(servers[name].url);
 		clients.push(client);
 		client.send({ type: 'subscribe', topic, ref: 1 });
@@ -79,6 +79,33 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 		});
 		const names = order === 'the test server first' ? ['test server', 'built server', 'vite dev'] : ['test server', 'built server'];
 		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('gives a client of the %s the epoch of its server through %s', (name, wrapper) => expectOneEpoch(name, wrappers[wrapper]));
+	});
+
+	it.each(['test server', 'built server'].flatMap((name) => Object.keys(wrappers).flatMap((wrapper) => [1, 2].map((row) => [name, wrapper, row]))))('names one new epoch on the %s after %s threw twice from row %i on', async (name, wrapper, row) => {
+		const { topic, platform, ...first } = await subscriber(name);
+		let { epoch } = first;
+		const replay = createReplay();
+		const inner = wrappers[wrapper](platform);
+		let fails = false;
+		const target = Object.assign(Object.create(inner), { publish(...args) {
+			const sent = inner.publish(...args);
+			if (fails) throw new Error('after sending');
+			return sent;
+		} });
+		for (let i = 1; i < row; i++) replay.publish(target, topic, 'row', i);
+		for (const after of ['after the first', 'after the second']) {
+			fails = true;
+			expect(replay.publish(target, topic, 'row', 'lost').outcome).toBe('indeterminate');
+			fails = false;
+			const { client, epoch: next } = await subscriber(name, topic);
+			expect(next).not.toBe(epoch);
+			expect(replay.currentEpoch(topic)).toBe(next);
+			const { seq } = replay.publish(target, topic, 'row', after);
+			expect((await client.waitFor((f) => f?.data === after, 5000)).parsed).toMatchObject({ seq, epoch: next });
+			expect(platform.topicEpoch(topic)).toBe(next);
+			expect(replay.read(topic, seq - 1, next)).toMatchObject({ complete: true, events: [{ data: after }] });
+			epoch = next;
+		}
 	});
 
 	it('stays with the first server when a wrapper publishes to both', async () => {

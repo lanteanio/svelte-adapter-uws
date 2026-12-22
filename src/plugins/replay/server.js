@@ -888,16 +888,18 @@ export function createReplay(options = {}) {
 
 	function syncPlatformEpoch(platform, topic, epoch, state = undefined, reservation = undefined) {
 		try {
-			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
 			// A provider getter can replace the topic or rotate its epoch.
+			const direct = platform?.[WS_SYNC_TOPIC_EPOCH];
 			const live = state ?? topics.get(topic);
+			// A wrapper cannot set it, the server its frames reached can.
+			const sync = direct ?? live?.authority?.sync;
 			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return false;
 			if (typeof sync === 'function') {
 				if (live) {
 					const skipLookup = resolvingEpochs.includes(topic);
 					rememberDelivery(live, live.seq, platform, skipLookup);
 					if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
-					const authority = authorityFor(platform, true);
+					const authority = authorityFor(platform, typeof direct === 'function');
 					if (authority !== null && authority !== live.authority) {
 						const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
 						const answered = !keepEnded && authority.deliveries.has(topic) ? answeredFor(authority, topic, platform) : undefined;

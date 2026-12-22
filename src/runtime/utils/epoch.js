@@ -109,6 +109,7 @@ export function createTopicEpochs() {
 		owners: new Map(),
 		authority: createReplayAuthority({
 			topicEpoch: (topic) => topicEpochValue(topic, epochs),
+			sync: (topic, epoch) => overrideTopicEpoch(topic, epoch, epochs),
 			bump: (topic) => mintTopicEpoch(topic, epochs),
 			forget: (topic) => forgetTopicEpoch(topic, epochs)
 		}, false, earlier)
@@ -243,7 +244,7 @@ const MAX_ENDED_DELIVERIES = 4096;
  * map is therefore bounded by the live rings.
  * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
  *
- * @param {{ topicEpoch: (topic: string) => number, bump?: (topic: string) => void, forget: (topic: string) => void } | null} source
+ * @param {{ topicEpoch: (topic: string) => number, sync?: (topic: string, epoch: number) => void, bump?: (topic: string) => void, forget: (topic: string) => void } | null} source
  * @param {boolean} [borrowed] A standalone publisher cannot advance the worker's generation.
  * @param {Map<string, ReplayDelivery>} [earlier] What the servers before this one delivered.
  */
@@ -309,6 +310,8 @@ export function createReplayAuthority(source, borrowed = false, earlier = undefi
 
 	return {
 		topicEpoch: source?.topicEpoch,
+		/** Set the epoch for a ring whose publisher has only `publish`. */
+		sync: source?.sync,
 		deliveries,
 		/** Its server has closed, so another one may answer for the topic. */
 		closed: false,

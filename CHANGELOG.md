@@ -509,6 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After a `publish` wrapper given to `replay.publish()` has thrown, the buffer and the
+  server name the same new epoch. Clients that subscribed later were sent to a full
+  reload until the topic was cleared.
 - When the in-memory session store is over `maxEntries`, it evicts the session that went
   unused longest. It evicted the oldest one, also while its user was active. `drain()`
   of the queue plugin works without its object, as in `const { drain } = queue`.

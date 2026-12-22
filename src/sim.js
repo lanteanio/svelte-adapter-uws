@@ -596,6 +596,7 @@ async function runClusterSim(config) {
 			};
 			server.platform[WS_REPLAY_AUTHORITY] = createReplayAuthority({
 				topicEpoch: server.platform.topicEpoch,
+				sync: server.platform[WS_SYNC_TOPIC_EPOCH],
 				forget: server.platform.bumpTopicEpoch
 			});
 			releaseAdvertisedReplayAuthority(server.platform);
