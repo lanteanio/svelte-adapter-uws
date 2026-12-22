@@ -28,6 +28,42 @@ function trimAsciiWs(str) {
 	return start === 0 && end === str.length ? str : str.slice(start, end);
 }
 
+/** @param {string} pair @returns {string} the cookie's name, '' without a `=` */
+function cookieName(pair) {
+	return trimAsciiWs(pair.slice(0, Math.max(0, pair.indexOf('='))));
+}
+
+/**
+ * Join the Cookie lines of a request and leave out look-alikes of `__Host-`
+ * cookies.
+ *
+ * uWebSockets.js removes bytes >= 0x80 from the start of a header value, so
+ * `\u00a0__Host-sid`, which a sibling subdomain may set, reads `__Host-sid`
+ * when it opens a line. Every other name arrives as the browser sent it, and
+ * only the host itself can set those that start with `__Host-`. A `__Host-`
+ * cookie that opens a line is therefore dropped when its name occurs again.
+ *
+ * @param {string[]} lines
+ * @returns {string}
+ */
+export function joinCookieLines(lines) {
+	const header = lines.length === 1 ? lines[0] : lines.join('; ');
+	const first = header.indexOf('__Host-');
+	if (first === -1 || header.indexOf('__Host-', first + 1) === -1) return header;
+	/** @type {string[] | undefined} */
+	let names;
+	const kept = lines.map((line) => {
+		if (!line.startsWith('__Host-')) return line;
+		const name = cookieName(line);
+		if (header.indexOf(name, header.indexOf(name) + 1) === -1) return line;
+		names ??= header.split(';').map(cookieName);
+		if (names.indexOf(name) === names.lastIndexOf(name)) return line;
+		const end = line.indexOf(';');
+		return end === -1 ? '' : trimAsciiWs(line.slice(end + 1));
+	});
+	return names === undefined ? header : kept.filter(Boolean).join('; ');
+}
+
 /**
  * Parse cookies from a Cookie header string. As in SvelteKit, the first value
  * for each name wins. Leading and trailing whitespace trimming always strips
@@ -64,6 +100,10 @@ export function parseCookies(cookieHeader) {
 			// Strip RFC 6265 optional quotes (matches `cookie` 0.6.x and 0.7.x)
 			const unquoted = value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"'
 				? value.slice(1, -1) : value;
+			if (!unquoted.includes('%')) {
+				cookies[name] = unquoted;
+				continue;
+			}
 			try {
 				cookies[name] = decodeURIComponent(unquoted);
 			} catch {

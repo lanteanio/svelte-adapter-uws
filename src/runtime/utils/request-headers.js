@@ -27,6 +27,7 @@
  *   - `cookie` joins with "; ", not ", ". Several `Cookie` lines are what an
  *     HTTP/2 to HTTP/1.1 downgrade at an edge proxy produces, and a comma join
  *     would fold every cookie after the first into the last cookie's VALUE.
+ *     `joinCookieLines` also drops look-alikes of `__Host-` cookies.
  *
  *   - `set-cookie` is never joined. It is not a list header (a comma is legal
  *     inside an `Expires` date), so joining corrupts the cookies rather than
@@ -46,6 +47,8 @@
  * replaces had already drifted apart, which is how the same defect in each of
  * them stayed invisible.
  */
+
+import { joinCookieLines } from '../cookies.js';
 
 /**
  * Headers where a second line refuses the request rather than being merged or
@@ -290,6 +293,8 @@ export function collectRequestHeaders(req, headers, onLine) {
 	let ambiguous = null;
 	/** @type {string | null} */
 	let framingRepeat = null;
+	/** @type {string[] | undefined} */
+	let cookieLines;
 	req.forEach((key, value) => {
 		if (onLine !== undefined) onLine(key, value);
 		const previous = headers[key];
@@ -316,10 +321,12 @@ export function collectRequestHeaders(req, headers, onLine) {
 			headers[key] = value;
 			return;
 		}
-		headers[key] = key === 'cookie'
-			? previous + '; ' + value
-			: previous + ', ' + value;
+		if (key === 'cookie') (cookieLines ??= [previous]).push(value);
+		else headers[key] = previous + ', ' + value;
 	});
+	if (cookieLines !== undefined || headers.cookie?.startsWith('__Host-')) {
+		headers.cookie = joinCookieLines(cookieLines ?? [headers.cookie]);
+	}
 	// A framing answer comes FIRST, ahead of any other repeat the walk found.
 	// Both name a header the caller refuses, but only a framing one tells it the
 	// connection can no longer be read, and any other repeated single-valued

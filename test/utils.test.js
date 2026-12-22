@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { hasUWS } from './helpers/real-runtime.js';
-import { parseCookies, serializeCookie, createCookies } from '../src/runtime/cookies.js';
+import { parseCookies, serializeCookie, createCookies, joinCookieLines } from '../src/runtime/cookies.js';
 import { contentDispositionValue } from '../src/runtime/utils/static-headers.js';
 import { parseRange } from '../src/runtime/utils/byte-range.js';
 import {
@@ -264,6 +264,31 @@ describe('parseCookies', () => {
 			expect(lone.session).toBeUndefined();
 			expect(lone[`${ws}session`]).toBe('padded');
 		}
+	});
+});
+
+describe('joinCookieLines', () => {
+	it.each([
+		[['__Host-sid=evil; __Host-sid=real; a=1'], '__Host-sid=real; a=1'],
+		[['__Host-sid \t ="evil";b=2; \t __Host-sid="real"'], 'b=2; \t __Host-sid="real"'],
+		[['a=1', '__Host-sid=evil; b=2', 'c=3; __Host-sid=real'], 'a=1; b=2; c=3; __Host-sid=real'],
+		// Both open a line, so either can be the look-alike.
+		[['__Host-sid=evil', 'a=1', '__Host-sid=real'], 'a=1'],
+		// The next name keeps its padding.
+		[['__Host-a=1;\u00a0__Host-sid=evil; __Host-a=2'], '\u00a0__Host-sid=evil; __Host-a=2']
+	])('drops an opening __Host- cookie whose name occurs again in %j', (lines, expected) => {
+		expect(joinCookieLines(lines)).toBe(expected);
+	});
+
+	it.each([
+		[['']],
+		[['a=1; a=2; __Host-a=1; __Host-b=2']],
+		[['__Host-a=1;  __Host-b=2 ;; __Host-ab=__Host-a']],
+		[['__Host-sid; __Host-sid=real', '__Host-csrf=1']],
+		[['a=1; __Host-sid=1; __Host-sid=2']],
+		[['__Secure-sid=1; __Secure-sid=2', '__host-sid=1', '__host-sid=2']]
+	])('only joins %j', (lines) => {
+		expect(joinCookieLines(lines)).toBe(lines.join('; '));
 	});
 });
 

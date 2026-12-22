@@ -10,6 +10,8 @@ SvelteKit 3 routes using `cookie` 2.x preserve surrounding double quotes in a co
 
 A `__Host-` prefixed session cookie with `Secure`, `Path=/` and no `Domain` attribute keeps the browser's cookie scope on the issuing host. In the native runtime, uWebSockets.js normalizes the header value before the JavaScript cookie parser runs, including removing leading non-ASCII whitespace at the start of the header value. The preservation rule above applies to the header string that reaches the parser.
 
+A cookie named U+00A0 followed by `__Host-sid`, which a sibling subdomain can set, therefore reads as `__Host-sid` when it comes first. The native runtime and `createTestServer` drop the first cookie of a `Cookie` line when it has a `__Host-` name that occurs again in the request, so the real cookie is used. If only the look-alike is sent, it is still read as `__Host-sid`: issue a new session ID at login. Do not store a `Partitioned` and an unpartitioned cookie under the same `__Host-` name: the browser sends both, and their order decides which one is read.
+
 Use your account service in `src/lib/server/auth.js`. Here `authenticate`
 checks credentials, `createSession` stores a session and returns its ID, and
 `getSession` returns a user with `id`, `name` and `role` or a falsy value

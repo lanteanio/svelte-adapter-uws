@@ -83,6 +83,15 @@ function decodeUnmaskedTextFrames(buf) {
 	return frames;
 }
 
+// uWebSockets.js removes the bytes >= 0x80 at the start of a header value, so
+// each padded name here arrives as `__Host-sid`. In the last header the real
+// cookie opens a line too, and nothing tells the two apart.
+const lookAlikes = ['\u00a0', '\u2000', '\u3000'].flatMap(pad => [
+	[pad + '__Host-sid=evil; __Host-sid=real; other=keep', 'real'],
+	['other=keep; __Host-sid=real\r\nCookie: ' + pad + '__Host-sid=evil', 'real'],
+	[pad + '__Host-sid=evil\r\nCookie: __Host-sid=real; other=keep', undefined]
+]);
+
 function rawUpgradeChoice(port, cookieHeader, cookieName, encoding = 'utf8') {
 	return new Promise((resolve, reject) => {
 		let bytes = Buffer.alloc(0);
@@ -316,6 +325,20 @@ for (const surface of ['built', 'vite']) {
 				expect(enQuadBag['\u2000__Host-sid'], 'leading U+2000').toBe('padded-only');
 			}
 		});
+		if (surface === 'built') it('never reads a look-alike that opens the Cookie header as __Host-sid', async () => {
+			for (const [cookie, sid] of lookAlikes) {
+				const bag = { other: 'keep', ...(sid && { '__Host-sid': sid }) };
+				const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=__Host-sid', ['Cookie: ' + cookie]);
+				expect([route.status, route.body], cookie).toEqual([200, sid ?? '']);
+				const auth = await rawHttp(server.port, 'POST', '/__ws/auth', [
+					'X-Requested-With: XMLHttpRequest',
+					'X-Cookie-Case: read-all',
+					'Cookie: ' + cookie
+				]);
+				expect(JSON.parse(auth.body), cookie).toEqual(bag);
+				expect(await rawUpgradeChoice(server.port, cookie, '*'), cookie).toEqual(bag);
+			}
+		});
 		it.each(invalid)('refuses %s before it reaches response headers', async mode => {
 			const answer = await request(server.port, mode);
 			expect(answer.status).toBe(500);
@@ -354,6 +377,13 @@ for (const surface of ['built', 'vite']) {
 	it('does not alias U+00A0 or U+2000 prefixed cookie names onto __Host-sid during upgrade', async () => {
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u00a0__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u2000__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
+	});
+
+	it('never reads a look-alike that opens the Cookie header as __Host-sid', async () => {
+		for (const [cookie, sid] of lookAlikes) {
+			expect(await rawUpgradeChoice(testServer.port, cookie, '*'), cookie)
+				.toEqual({ other: 'keep', ...(sid && { '__Host-sid': sid }) });
+		}
 	});
 
 	it('trims ASCII space and tab but keeps lone U+00A0 and U+2000 padded names untrimmed during upgrade', async () => {

@@ -126,6 +126,12 @@ describe('collectRequestHeaders applies the cookie rules', () => {
 		expect(headers.cookie).not.toContain(',');
 	});
 
+	it('drops a __Host- cookie that opens a line when its name occurs again', () => {
+		expect(collect([['cookie', '__Host-sid=evil; __Host-sid=real']]).headers.cookie).toBe('__Host-sid=real');
+		expect(collect([['cookie', 'a=1'], ['cookie', '__Host-sid=evil'], ['cookie', 'b=2; __Host-sid=real']]).headers.cookie)
+			.toBe('a=1; b=2; __Host-sid=real');
+	});
+
 	it('keeps the first set-cookie line and never joins them', () => {
 		// Not a list header - a comma is legal inside an Expires date - so a
 		// join corrupts rather than concatenates. It means nothing on a request,
