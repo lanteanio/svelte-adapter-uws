@@ -532,8 +532,9 @@ function scanContentDocOpts(u8, state) {
  *   limit?: number,
  *   actual?: number,
  *   tooDeep?: boolean,
- *   newRoots?: Set<string> | null
- * }}
+ *   newRoots?: Set<string> | null,
+ *   covered?: Map<number, number> | null
+ * }} `covered`: the document's clock of each client with structs it holds already
  */
 function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	const state = { pos: 0 };
@@ -551,6 +552,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	let deferredCoveredRoots = null;
 	let hasUncoveredStruct = false;
 	let tooDeep = false;
+	/** @type {Map<number, number> | null} */
+	let covered = null;
 	let totalStructs = 0;
 	/** @type {Set<number> | null} */
 	const seenStructClients = numClients > 1 ? new Set() : null;
@@ -567,6 +570,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 		let clock = readStrictVarUint(u8, state);
 		if (clock < 0) return { ok: false };
 		const baseClock = docStore ? Y.getState(docStore, client) : 0;
+		if (clock < baseClock) (covered ??= new Map()).set(client, baseClock);
 		for (let i = 0; i < numberOfStructs; i++) {
 			if (state.pos >= u8.length) return { ok: false };
 			const infoPos = state.pos;
@@ -770,7 +774,7 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 			}
 		}
 	}
-	return tooDeep ? { ok: false, tooDeep } : { ok: true, newRoots };
+	return tooDeep ? { ok: false, tooDeep } : { ok: true, newRoots, covered };
 }
 
 /** @typedef {{ client: number, clock: number }} AnchorId */
@@ -2140,6 +2144,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  *   contradicted?: Map<number, number>,
  *   tooDeep?: boolean,
  *   shared?: Map<number, number> | null,
+ *   covered?: Map<number, number> | null,
  *   noop: boolean,
  *   createsPending: boolean,
  *   touchesPending: boolean,
@@ -3038,6 +3043,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
 		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
 		newRoots: scan.newRoots ?? null,
+		covered: scan.covered,
 		extraDeletes: dels.extraDeletes
 	};
 }
@@ -4205,6 +4211,9 @@ export function createCrdtAuthority(options = {}) {
 			if (u8 === norm.bytes) rememberDuplicate(rec, source, norm.bytes);
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
+		// A client can use its ids twice. A viewer that still lacks what the
+		// document holds would take the struct of the update in its place.
+		if (analysis.covered) u8 = Y.diffUpdate(u8, Y.encodeStateVector(analysis.covered));
 		// Fast path: when the update neither creates pending structs/deletes
 		// nor retries or applies retained ones, cascading deletes have a
 		// conservative bound, and the post-merge upper bound stays within

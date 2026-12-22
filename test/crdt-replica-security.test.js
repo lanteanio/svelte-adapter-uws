@@ -1845,6 +1845,57 @@ describe('CRDT authority items whose origin equals their rightOrigin', () => {
 	});
 });
 
+describe('CRDT authority structs the document holds already', () => {
+	it.each([
+		['with other text', { str: 'other', parent: 'x' }],
+		['that waits', { str: 'other', o: [77, 0] }]
+	])('does not pass on a second one %s, which a viewer that is behind would take', async (_name, second) => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const viewer = new Y.Doc();
+		const replica = new Y.Doc();
+		try {
+			auth.admitUpdate('t', anyFrame([[50, 0, [{ str: 'hello', parent: 'x' }]]]));
+			const res = auth.admitUpdate('t', anyFrame([[50, 0, [second]], [10, 0, [{ any: ['new'] }]]]));
+			expect(res.applied).toBe(true);
+			expect(Y.decodeUpdate(res.bytes).structs.map((s) => s.id.client)).toEqual([10]);
+			// It missed the text and hears this before the answer to its sync.
+			Y.applyUpdate(viewer, res.bytes);
+			Y.applyUpdate(viewer, auth.diff('t'));
+			expect(viewer.getText('x').toString()).toBe('hello');
+			// What it uploads must not delete the text for everybody either.
+			auth.admitUpdate('t', Y.encodeStateAsUpdate(viewer, auth.stateVector('t')));
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getText('x').toString()).toBe('hello');
+			expect(replica.getArray('arr').toJSON()).toEqual(['new']);
+		} finally {
+			auth.destroy();
+			viewer.destroy();
+			replica.destroy();
+		}
+	});
+
+	it('passes on the new part of an update that starts with what the document holds', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editor = new Y.Doc();
+		const viewer = new Y.Doc();
+		try {
+			editor.getText('x').insert(0, 'hel');
+			Y.applyUpdate(viewer, auth.admitUpdate('t', Y.encodeStateAsUpdate(editor)).bytes);
+			editor.getText('x').insert(3, 'lo');
+			const res = auth.admitUpdate('t', Y.encodeStateAsUpdate(editor));
+			expect(Y.decodeUpdate(res.bytes).structs.map((s) => [s.id.clock, s.length])).toEqual([[3, 2]]);
+			Y.applyUpdate(viewer, res.bytes);
+			expect(viewer.getText('x').toString()).toBe('hello');
+		} finally {
+			auth.destroy();
+			editor.destroy();
+			viewer.destroy();
+		}
+	});
+});
+
 describe('CRDT authority covered structs that wait on a dependency', () => {
 	it('leaves out a second struct under held clocks that waits, in an update of its own', async () => {
 		// A:1-2 overlaps the integrated A:1 and names B:0, sent after it, as origin.
