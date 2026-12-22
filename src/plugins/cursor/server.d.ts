@@ -492,7 +492,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 */
 	hooks: {
 		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
+		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; isBinary?: boolean; platform: Platform }): boolean | void;
 		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }

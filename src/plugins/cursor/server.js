@@ -1741,11 +1741,13 @@ export function createCursor(options = {}) {
 				// lazy so this hot path performs zero JSON serialization or parse.
 				// `msg` is absent exactly where it cannot help - a binary frame, one
 				// over 8 KiB, one not starting `{"type":`, a parse failure, or a value
-				// that is not a plain object - so the fallback still handles those.
+				// that is not a plain object - so the fallback still handles those. An
+				// app that routes its own parsed frames may pass one as `data`.
 				const { msg, platform } = ctx;
 				let parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
 				if (parsed === null) {
-					try { parsed = JSON.parse(FALLBACK_DECODER.decode(ctx.data)); } catch { return; }
+					const { data } = ctx;
+					try { parsed = typeof data?.type === 'string' ? data : JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
 					// `null` parses successfully, and the type reads below are outside
 					// the catch: without this the frame `null` throws TypeError here.
 					if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;

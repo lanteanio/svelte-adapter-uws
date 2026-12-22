@@ -72,7 +72,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		server = null;
 	});
 
-	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false } = {}) {
+	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false, cursorContext = (_, data) => ({ data }) } = {}) {
 		const { createTestServer } = await import('../src/testing.js');
 		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
 		const presence = createPresence(options);
@@ -108,7 +108,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 					if (m.type === 'presence-leave') { presence.hooks.unsubscribe(ws, m.topic, { platform }); return; }
 					if (m.type === 'presence-snapshot') { presence.hooks.message(ws, { data, msg: m, platform }); return; }
 					if (m.type === 'cursor' || m.type === 'cursor-snapshot' || m.type === 'cursor-viewport') {
-						cursor.hooks.message(ws, { data, platform });
+						cursor.hooks.message(ws, { ...cursorContext(m, data), platform });
 						return;
 					}
 				},
@@ -154,6 +154,33 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		c.send({ type: 'presence-snapshot', topic });
 		c.send({ type: 'cursor-snapshot', topic });
 	}
+
+	it.each([
+		['the parsed msg', msg => ({ msg, data: undefined })],
+		['a parsed object in data', msg => ({ data: msg })],
+		['an ArrayBuffer', (_, data) => ({ data })],
+		['a Uint8Array', (_, data) => ({ data: new Uint8Array(data) })]
+	])('routes every cursor frame an app forwards as %s', async (_form, cursorContext) => {
+		const { cursor, sockets } = await startServer(false, { cursorContext });
+		const mover = await client('mover'), watcher = await client('member');
+		mover.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 1 } });
+		await mover.sync();
+		expect(cursor.list('private'), 'a move without the tap').toEqual([]);
+		for (const c of [mover, watcher]) {
+			await subscribeBase(c, 'private');
+			await cursorSnapshot(c, 'private');
+		}
+		mover.send({ type: 'cursor', topic: 'private', data: { x: 7, y: 8 } });
+		await watcher.waitForFrame('__cursor:private', 'update', data => data.data.x === 7);
+		watcher.send({ type: 'cursor-viewport', topic: 'private', rect: { x: 0, y: 0, w: 10, h: 10 } });
+		await watcher.sync();
+		expect(sockets.map(ws => cursor.viewportFor(ws, 'private')?.w)).toEqual([undefined, 10]);
+
+		const stranger = await client('stranger');
+		stranger.send({ type: 'cursor-snapshot', topic: 'private' });
+		await stranger.sync();
+		expect(stranger.frames).toEqual([]);
+	});
 
 	it('serves every room on both sockets when a 100-room gallery reconnects', async () => {
 		await startServer();

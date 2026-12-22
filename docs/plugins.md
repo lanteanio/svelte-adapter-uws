@@ -1238,6 +1238,8 @@ export function message(ws, ctx) {
 export const close = cursors.hooks.close;
 ```
 
+A router that parsed the frame already can pass it on as `cursors.hooks.message(ws, { data: msg, platform })`, as with the presence hook. Hand it every frame your app does not handle itself: the client sends `cursor`, `cursor-snapshot` and `cursor-viewport`.
+
 For custom topic filtering, keep snapshot requests on the [same limits as presence](#presence).
 
 ```js

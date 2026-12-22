@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cursors.hooks.message()` takes a parsed frame in `data`, as the presence hook does.
+  It used to drop it without a word.
 - A user who leaves a page while the WebSocket stays open takes their cursor along,
   and the page's cursor and presence traffic ends. `cursors.detach()` removes the
   cursor too, and `cursors.remove()` takes a topic.
