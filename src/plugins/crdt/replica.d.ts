@@ -359,6 +359,7 @@ export interface CrdtAuthority {
 	 * Fan out `bytes` from an applied result, not the input: an item whose
 	 * anchors are out of order, as `Y.UndoManager` can emit, gets new ones
 	 * before it is applied, and a struct that can never integrate is dropped.
+	 * Send them to the sender too when they differ from the input.
 	 */
 	admitUpdate(topic: string, bytes: Uint8Array | number[], options?: CrdtApplyOptions): CrdtApplyResult;
 	/**

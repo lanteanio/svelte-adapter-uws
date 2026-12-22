@@ -1884,6 +1884,35 @@ describe('CRDT authority items whose origin equals their rightOrigin', () => {
 });
 
 describe('CRDT authority structs the document holds already', () => {
+	it('keeps what an editor types under ids another client parked something for, once the editor gets the changed bytes', async () => {
+		const [E, X] = [500, 100];
+		for (const [clock, anchors] of [[5, { o: [9, 9] }], [6, { o: [E, 4] }], [5, { o: [E, 4], r: [9, 9] }]]) {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const editor = new Y.Doc();
+			editor.clientID = E;
+			const replica = new Y.Doc();
+			editor.on('update', (update, origin) => {
+				if (origin === 'remote') return;
+				const { bytes } = auth.admitUpdate('t', update);
+				if (bytes !== null && toHex(bytes) !== toHex(update)) Y.applyUpdate(editor, bytes, 'remote');
+			});
+			try {
+				const text = editor.getText('x');
+				text.insert(0, 'hello');
+				expect(auth.admitUpdate('t', anyFrame([[E, clock, [{ str: 'taken'.repeat(20), ...anchors }]], [X, 0, [{ any: [0] }]]])).applied).toBe(true);
+				for (const char of ' world') text.insert(text.length, char);
+				Y.applyUpdate(replica, auth.diff('t'));
+				expect(replica.getText('x').toString()).toBe(text.toString());
+				expect(text.toString().replaceAll('taken', '')).toBe('hello world');
+			} finally {
+				auth.destroy();
+				editor.destroy();
+				replica.destroy();
+			}
+		}
+	});
+
 	it.each([
 		['with other text', { str: 'other', parent: 'x' }],
 		['that waits', { str: 'other', o: [77, 0] }]
