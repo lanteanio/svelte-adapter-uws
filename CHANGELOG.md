@@ -468,6 +468,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frames is sent again once those frames have gone out. Without a drain event
   the client could keep its queued sends indefinitely. The Vite dev server now
   also sends a window again that a full socket refused.
+- A smooth channel whose join was refused or lost asks again on its own with
+  growing pauses. A viewer without input used to see an empty room until the
+  next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
 - The viewport loop of a cursor store or canvas ends when its own `viewport`
   getter unmounts it, and in a browser without `cancelAnimationFrame`. It could
   go on and report a viewport for a topic nobody held.

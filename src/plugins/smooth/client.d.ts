@@ -118,7 +118,9 @@ export interface SmoothChannelTransport<Command = any> {
 	 * Request the authoritative catalog: the resolved topic name, the server
 	 * time stamp (the clock seed), the caller's own entity key, its ack
 	 * watermark, and every entity's state. Runs on every connection 'open'
-	 * and once per overflow recovery. `lc` advertises that the topic runs lag
+	 * and once per overflow recovery. A failed request is repeated with growing
+	 * pauses, except after a rejection whose `code` is `'FORBIDDEN'` or
+	 * `'UNAUTHENTICATED'`. `lc` advertises that the topic runs lag
 	 * compensation (its `hitTest`), the cue for `shoot` to stamp its render-time.
 	 */
 	sync(): Promise<{

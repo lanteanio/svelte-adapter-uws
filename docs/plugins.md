@@ -1562,6 +1562,8 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
 
+**Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'` or `'UNAUTHENTICATED'` is final until the next connection or an explicit `resync()`.
+
 **Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application can supply a safe absolute movement ceiling. Use a numeric world-units-per-second ceiling to add that limit, or `0` for pure interpolation.
 
 **Why:** A server-side teleport, respawn, or placement can arrive on the ordinary cadence, so `snapGapMs` does not see it. The speed check detects that jump from neighbouring samples and also applies during dead reckoning and resume easing.

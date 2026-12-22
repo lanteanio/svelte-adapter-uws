@@ -6,7 +6,7 @@
 // are driven through the singleton connection's mocked socket, the same
 // harness shape as cursor-handle.test.js.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 class MockWebSocket {
@@ -348,7 +348,7 @@ describe('commands during sync', () => {
 			ch.sample();
 			expect(t.sent).toEqual([]);
 			expect(replies).toHaveLength(1);
-			mono += 1000;
+			mono += 1250;
 			ch.sample();
 			await flush();
 			replies[1].resolve(reply);
@@ -359,6 +359,70 @@ describe('commands during sync', () => {
 			ch.destroy();
 			resetRuntimeEnv();
 		}
+	});
+});
+
+describe('a failed sync', () => {
+	/** A channel whose first `failures.length` syncs fail that way, on fake time. */
+	async function failing(failures, options, start = () => {}) {
+		vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() }, rng: { float: () => 0.5 } });
+		vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(callback, 10));
+		onTestFinished(() => { vi.unstubAllGlobals(); resetRuntimeEnv(); vi.useRealTimers(); });
+		const t = makeTransport();
+		const answer = t.sync;
+		const began = Date.now();
+		const attempts = [];
+		t.sync = () => {
+			attempts.push(Date.now() - began);
+			const failure = failures[attempts.length - 1];
+			if (failure === undefined) return answer();
+			return failure === null ? Promise.resolve(null) : Promise.reject(Object.assign(new Error(failure), { code: failure }));
+		};
+		const ch = makeChannel(t, options);
+		onTestFinished(() => ch.destroy());
+		start(ch);
+		await vi.advanceTimersByTimeAsync(0);
+		return { t, ch, attempts };
+	}
+	const consumers = {
+		frames: [{}, (ch) => ch.onFrame(() => {})],
+		none: [{}],
+		pull: [{ mode: 'pull' }, (ch) => {
+			const frames = setInterval(() => ch.sample(), 10);
+			onTestFinished(() => clearInterval(frames));
+		}]
+	};
+
+	it.each(['frames', 'none', 'pull'])('is repeated with growing pauses until a viewer has the room (consumer: %s)', async (consumer) => {
+		const { ch, attempts } = await failing(['RATE_LIMITED', 'UNAVAILABLE', null, 'TIMEOUT', 'TIMEOUT', 'TIMEOUT'], ...consumers[consumer]);
+		await vi.advanceTimersByTimeAsync(80_000);
+		const pauses = attempts.slice(1).map((at, i) => Math.floor((at - attempts[i]) / 100) / 10);
+		expect(pauses).toEqual([1, 2.2, 4.8, 10.6, 15, 15]);
+		expect(ch.self).toBe('me');
+		expect(ch.stats().remoteCount).toBe(1);
+	});
+
+	it.each(['FORBIDDEN', 'UNAUTHENTICATED'])('is not repeated after %s, also with input waiting', async (code) => {
+		const { t, ch, attempts } = await failing([code], ...consumers.frames);
+		for (let i = 0; i < 300; i++) {
+			ch.command({ dx: 1 });
+			await vi.advanceTimersByTimeAsync(100);
+		}
+		expect(ch.overflowed).toBe(true);
+		expect(attempts).toHaveLength(1);
+		ch.resync();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(attempts).toHaveLength(2);
+		expect(t.sent.flat()).toHaveLength(256);
+	});
+
+	it('is not repeated once the channel is destroyed', async () => {
+		const { ch, attempts } = await failing(['UNAVAILABLE'], ...consumers.none);
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+		ch.destroy();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts).toHaveLength(1);
 	});
 });
 

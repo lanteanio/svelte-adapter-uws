@@ -49,7 +49,7 @@ import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { followStore } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
-import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
+import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
@@ -738,6 +738,11 @@ export function createSmoothChannel(options) {
 		}
 	}
 
+	// Without a sync to replace, the next one is already due or was refused.
+	function recoverOverflow() {
+		if (synced || syncInFlight) resync();
+	}
+
 	function notifyOverflow(state) {
 		wasOverflowed = state;
 		if (overflowCb) overflowCb(state);
@@ -788,7 +793,10 @@ export function createSmoothChannel(options) {
 	let synced = false;
 	let hasRoster = false;
 	let syncInFlight = false;
-	let lastSyncAttemptMono = -Infinity;
+	// When to ask again after a failed sync. A permanent refusal leaves it at
+	// Infinity: only a new connection or an explicit resync() asks again.
+	let syncRetryAt = Infinity;
+	let syncFailures = 0;
 	// Whether the topic advertised lag compensation on its sync reply. Gates the
 	// renderTime stamp on `shoot` so a non-hit-testing topic sends a byte-identical,
 	// stampless shot frame (and so a stale flag never survives a reconnect onto a
@@ -824,12 +832,13 @@ export function createSmoothChannel(options) {
 		}
 		synced = false;
 		syncInFlight = true;
-		lastSyncAttemptMono = monotonicNow();
-		const sendMono = lastSyncAttemptMono;
+		syncRetryAt = Infinity;
+		const sendMono = monotonicNow();
 		Promise.resolve()
 			.then(() => !destroyed && current === binding ? transport.sync() : null)
 			.then((reply) => {
-				if (destroyed || current !== binding || reply === null || typeof reply !== 'object') return;
+				if (destroyed || current !== binding) return;
+				if (reply === null || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
 				const recvMono = monotonicNow();
 				if (tapUnsub === null && typeof reply.topic === 'string') {
 					// First successful sync names the wire topic; the tap binds
@@ -894,15 +903,17 @@ export function createSmoothChannel(options) {
 				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
 				synced = current === binding;
 				if (synced) hasRoster = true;
+				syncFailures = 0;
 			})
-			.catch(() => {
-				// A failed sync leaves the channel on its current basis. Retry
-				// when there is input to deliver or the connection reopens.
+			.catch((error) => {
+				// A failed sync leaves the channel on its current basis.
+				if (destroyed || current !== binding || error?.code === 'FORBIDDEN' || error?.code === 'UNAUTHENTICATED') return;
+				syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
 			})
 			.finally(() => {
 				if (destroyed || current !== binding) return;
 				syncInFlight = false;
-				if (outQueue.length > 0) scheduleFlush();
+				if (outQueue.length > 0 || !synced) scheduleFlush();
 			});
 	}
 
@@ -912,11 +923,11 @@ export function createSmoothChannel(options) {
 	let flushTimer = null;
 
 	function flush(monoNow) {
-		if (outQueue.length === 0) return;
 		if (!synced) {
-			if (!syncInFlight && monoNow - lastSyncAttemptMono >= 1000) resync();
+			if (monoNow >= syncRetryAt) resync();
 			return;
 		}
+		if (outQueue.length === 0) return;
 		if (monoNow - lastFlushMono < minFlushMs) return;
 		lastFlushMono = monoNow;
 		if (flushTimer !== null) {
@@ -939,13 +950,15 @@ export function createSmoothChannel(options) {
 	}
 
 	function scheduleFlush() {
-		if (pullMode || raf !== null || flushTimer !== null || destroyed || syncInFlight || prevStatus !== 'open') return;
+		if (pullMode || raf !== null || flushTimer !== null || destroyed || prevStatus !== 'open') return;
+		const wait = synced ? Math.max(minFlushMs, 16) : syncRetryAt - monotonicNow();
+		if (wait === Infinity) return;
 		flushTimer = setTimer(() => {
 			flushTimer = null;
 			const mono = monotonicNow();
 			flush(mono);
-			if (outQueue.length > 0) scheduleFlush();
-		}, synced ? Math.max(minFlushMs, 16) : 1000);
+			if (outQueue.length > 0 || !synced) scheduleFlush();
+		}, wait);
 	}
 
 	/**
@@ -971,18 +984,12 @@ export function createSmoothChannel(options) {
 					revision++;
 				}
 			}
-			if (predictor.checkOverflow(mono)) {
+			if (predictor.checkOverflow(mono) && !wasOverflowed) {
 				// The server went silent past the window bound: surface it and
-				// run a recovery sync - retried at a modest cadence while the
-				// episode persists, so a sync that failed during the same stall
-				// does not strand the channel on a healthy connection.
-				if (!wasOverflowed) {
-					notifyOverflow(true);
-					if (destroyed) return false;
-					resync();
-				} else if (!syncInFlight && mono - lastSyncAttemptMono > 1000) {
-					resync();
-				}
+				// run a recovery sync.
+				notifyOverflow(true);
+				if (destroyed) return false;
+				recoverOverflow();
 			}
 			// Capture the last frame's motion verdict BEFORE beginFrame resets the
 			// accumulator: the getter answers for the sampling the PREVIOUS frame
@@ -1043,6 +1050,8 @@ export function createSmoothChannel(options) {
 		binding++;
 		synced = false;
 		syncInFlight = false;
+		syncRetryAt = Infinity;
+		syncFailures = 0;
 		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
 		else if (s !== 'suspended') hasRoster = false;
 	});
@@ -1060,7 +1069,7 @@ export function createSmoothChannel(options) {
 			const id = predictor.command(cmd, mono);
 			if (predictor.overflowed && !wasOverflowed) {
 				notifyOverflow(true);
-				resync();
+				recoverOverflow();
 			}
 			// Queue and schedule the transmit BEFORE delivering local events. A
 			// command issued from inside an onEvent handler then enqueues strictly
