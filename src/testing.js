@@ -35,7 +35,7 @@ import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWire
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -3480,9 +3480,8 @@ export async function createTestServer(input = {}) {
 			let observerRequiresMembership = false;
 			if (requireGrant) {
 				observerRequiresMembership = requiresObserverMembership(handler.subscribe, handler.subscribeBatch);
-				let granted;
-				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-				catch { closedWsAbortsT++; return 'FORBIDDEN'; }
+				const granted = observableSubscriptions(ws, topic);
+				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
 				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}
@@ -3492,9 +3491,8 @@ export async function createTestServer(input = {}) {
 			if (requireGrant) {
 				// Re-read after the async hook: a grant revoked inside that await must
 				// not produce an allow answer after it is gone.
-				let granted;
-				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-				catch { closedWsAbortsT++; return 'FORBIDDEN'; }
+				const granted = observableSubscriptions(ws, topic);
+				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
 				if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_T, observerRequiresMembership, granted, topic)) {
 					return 'FORBIDDEN';
 				}

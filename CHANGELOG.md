@@ -436,6 +436,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.checkSubscribe(ws, topic, { requireGrant: true })` answers
+  `FORBIDDEN` for a socket that has closed, before the `subscribe` hook runs
+  and again after it, and counts it in `platform.closedWsAborts`. A closed
+  socket that had held the topic was still allowed.
 - Server modules bundled without the Vite plugin read `$env/static/*` from
   `kit.env.dir`. They always used the working directory.
 - `uws({ devSkipOriginCheck: 'false' })` now fails at startup. Any value other

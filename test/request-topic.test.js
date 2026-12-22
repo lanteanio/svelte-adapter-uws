@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { connectRealClient, hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
-import { variantOut } from './fixture/variants.js';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
 
 // platform.requestTopic: broadcast a request to every subscriber of a topic and
 // aggregate per-subscriber replies, with partial success (a non-replying
@@ -68,50 +67,7 @@ describeUWS('platform.requestTopic', () => {
 	});
 });
 
-async function bootBuiltRequestSurface() {
-	const runtime = await startRealRuntime();
-	const path = (file) => new URL('./fixture/' + variantOut('default') + '/handler/' + file, import.meta.url).href;
-	try {
-		const { platform } = await import(path('platform.js'));
-		const { deliveryAuthorization } = await import(path('delivery-authorization.js'));
-		return {
-			platform,
-			wsUrl: runtime.wsUrl,
-			async stop() {
-				deliveryAuthorization.reset();
-				await runtime.stop();
-			}
-		};
-	} catch (error) {
-		await runtime.stop();
-		throw error;
-	}
-}
-
-const requestPolicySurfaces = [
-	...(hasUWS ? [
-		['built production', bootBuiltRequestSurface],
-		['createTestServer', async () => {
-			const { createTestServer } = await import('../src/testing.js');
-			const instance = await createTestServer();
-			return { platform: instance.platform, wsUrl: instance.wsUrl, stop: () => instance.close() };
-		}]
-	] : []),
-	['Vite dev', async () => {
-		let platform;
-		const dev = await bootViteDev({
-			pluginOptions: { allowedOrigins: '*' },
-			handler: { init(context) { platform = context.platform; } }
-		});
-		return {
-			get platform() { return platform; },
-			wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws',
-			stop: () => dev.close()
-		};
-	}]
-];
-
-it.each(requestPolicySurfaces)('keeps request delivery addresses on %s', async (_surface, boot) => {
+it.each(serverSurfaces)('keeps request delivery addresses on %s', async (_surface, boot) => {
 	const instance = await boot();
 	let peer;
 	let release;
@@ -178,7 +134,7 @@ it.each(requestPolicySurfaces)('keeps request delivery addresses on %s', async (
 	}
 }, REAL_BOOT_BUDGET_MS + 10_000);
 
-it.each(requestPolicySurfaces)('returns the replies at the deadline although one subscriber is silent on %s', async (_surface, boot) => {
+it.each(serverSurfaces)('returns the replies at the deadline although one subscriber is silent on %s', async (_surface, boot) => {
 	const instance = await boot();
 	const topic = 'room:silent';
 	const peers = [];

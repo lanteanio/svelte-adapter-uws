@@ -34,7 +34,7 @@ import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js'
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -2388,9 +2388,8 @@ export default function uws(options = {}) {
 				let observerRequiresMembership = false;
 				if (requireGrant) {
 					observerRequiresMembership = requiresObserverMembership(handlers.subscribe, handlers.subscribeBatch);
-					let granted;
-					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-					catch { return 'FORBIDDEN'; }
+					const granted = observableSubscriptions(ws, topic);
+					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
 					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}
@@ -2400,9 +2399,8 @@ export default function uws(options = {}) {
 				if (requireGrant) {
 					// Re-read after the async hook: a grant revoked inside that await must
 					// not produce an allow answer after it is gone.
-					let granted;
-					try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-					catch { return 'FORBIDDEN'; }
+					const granted = observableSubscriptions(ws, topic);
+					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
 					if (deniesUngrantedObserve(SUBSCRIBE_AUTHZ_V, observerRequiresMembership, granted, topic)) {
 						return 'FORBIDDEN';
 					}

@@ -795,6 +795,20 @@ export function isSubscriptionSettled(ws) {
 }
 
 /**
+ * The subscriptions an observer check of `topic` may rely on: `null` while the
+ * topic is unconfirmed, `undefined` once the socket has closed. A closed socket
+ * still answers `getUserData()`, so reading it alone would not tell.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {Set<string> | null | undefined}
+ */
+export function observableSubscriptions(ws, topic) {
+	if (isSubscriptionSettled(ws)) return undefined;
+	const ud = ws.getUserData();
+	return membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS];
+}
+
+/**
  * Observe actual subscription removals for one connection. `listener` runs
  * after logical membership and accounting are updated: with the removed
  * `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`,
