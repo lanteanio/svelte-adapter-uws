@@ -1091,6 +1091,9 @@ export const counters = {
 	// queue-depth sampler these are event counters and cannot miss short spikes.
 	droppedFramesWindow: 0,
 	droppedBytesWindow: 0,
+	// Close hooks on the stack: their sockets are off every topic natively, but
+	// still in the topic index.
+	closeHooks: 0,
 	// Live total subscriptions across all connections (for the subscriber-ratio pressure signal).
 	totalSubscriptions: 0,
 	// Sum across live connections of max(0, connSubs - LEASE_SUB_CONTRIBUTION_CAP),

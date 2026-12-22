@@ -852,8 +852,7 @@ export default function uws(options = {}) {
 	 * `excludeWs` withholds one connection, matched as either the uWS-shaped
 	 * wrapper a handler receives or the underlying raw socket - the same pair
 	 * `deliver` matches, so an admission counts exactly the recipients the
-	 * delivery will charge. `publishWireBatch` hands its exclusion to both;
-	 * `publishWire` counts inside `deliver` itself; `publish` has none to hand.
+	 * delivery will charge.
 	 *
 	 * @param {string} topic
 	 * @param {object} [excludeWs]
@@ -1193,11 +1192,7 @@ export default function uws(options = {}) {
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
 			// envelope ahead of the decision moves nothing authoritative.
 			if (egressAccountV.enabled) {
-				let recipients = 0;
-				for (const [ws, topics] of subscriptions) {
-					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-					if (topics.has(topic) && ws.readyState === 1) recipients++;
-				}
+				const recipients = countEgressRecipientsV(topic, excludeWs);
 				const egressTenant = egressTenantForV(topic);
 				// The admitted marker names an event whose call already decided for the
 				// whole batch (publishBatched's slow path below). It still charges -
@@ -1853,10 +1848,7 @@ export default function uws(options = {}) {
 			let egressRecipients = 0;
 			let egressTenant = null;
 			if (egressAccountV.enabled) {
-				for (const [ws, topics] of subscriptions) {
-					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
-				}
+				egressRecipients = countEgressRecipientsV(topic, senderWs);
 				if (egressAccountV.tenantEnabled) {
 					let att = null;
 					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }

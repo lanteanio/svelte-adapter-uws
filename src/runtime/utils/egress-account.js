@@ -42,7 +42,6 @@
 
 import { monotonicNow } from '../runtime.js';
 import { isValidAttributionId } from './attribution.js';
-import { WS_SUBSCRIPTIONS } from './ws-symbols.js';
 
 export const EGRESS_DEFAULT_WINDOW_MS = 1000;
 
@@ -774,23 +773,17 @@ export function envelopeWireBytes(envelope, recipients, exact) {
 }
 
 /**
- * Whether an excluded socket actually holds the topic, i.e. whether the
- * exclusion reduces the recipient count by one. A socket that never
- * subscribed (or whose native handle already closed) was never a recipient,
- * so excluding it must not discount the charge.
+ * Whether `app.numSubscribers(topic)` counts `ws`, so that excluding it takes
+ * one recipient off the charge. Ask the transport as well: it lets go of a
+ * closing socket before the close hook runs, while the socket's subscriptions
+ * stay readable there.
  *
- * @param {{ getUserData(): any } | null | undefined} ws
+ * @param {any} ws
  * @param {string} topic
  * @returns {boolean}
  */
 export function excludedRecipient(ws, topic) {
-	if (ws === null || ws === undefined) return false;
-	try {
-		const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
-		return subs instanceof Set && subs.has(topic);
-	} catch {
-		return false;
-	}
+	try { return ws.isSubscribed(topic); } catch { return false; }
 }
 
 /**

@@ -606,6 +606,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Excluding a closed socket from `publishWire`, `publishWireBatch` or
   `publishGame` no longer lets the topic pass its `egress` delivery ceiling.
   `createTestServer` did the same for a socket excluded in its own close hook.
+- Clients joined with `ws.subscribe` now count against the `egress` ceilings of
+  the built server, as they did in `createTestServer` and `vite dev`.
 - When the network drops before the server's `welcome` arrives, the client
   reconnects on `online` even while the old socket is still closing. It used to
   report `open` on that socket and never dialed again.

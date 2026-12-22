@@ -4048,10 +4048,12 @@ if (WS_ENABLED) {
 				}
 				: { code: closeCode, message: closeMessage, leave: closeCode === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
 			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
+			counters.closeHooks++;
 			try {
 				// Only a connection that reached session setup can have run open.
 				if (userData[WS_SESSION_ID] !== undefined) runCloseHook(wsModule, ws, ctx);
 			} finally {
+				counters.closeHooks--;
 				// Leave the live set FIRST, before any other release. Everything
 				// below is teardown that reads userData and touches no connection
 				// set, but it is unguarded: one throw anywhere in it used to skip

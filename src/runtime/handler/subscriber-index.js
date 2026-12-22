@@ -167,9 +167,8 @@ export function createSubscriberIndex(connections) {
 		},
 
 		/**
-		 * How many sockets receive `topic`. This is the recipient count of an
-		 * egress charge. `app.numSubscribers` cannot serve it: the native read
-		 * aborts the process on an app without a WebSocket route.
+		 * How many sockets receive `topic`. A closing socket stays counted until its
+		 * close hook has returned.
 		 * @param {string} topic
 		 */
 		count(topic) {

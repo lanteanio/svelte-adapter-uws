@@ -16,14 +16,14 @@
 
 import { now } from '../runtime.js';
 import { assert, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
-import { normalizeEgressOptions, createEgressAccount, excludedRecipient as holdsTopic } from '../utils/egress-account.js';
-import { counters, topicPublishStats, wsConnections } from './state.js';
+import { normalizeEgressOptions, createEgressAccount } from '../utils/egress-account.js';
+import { counters, topicPublishStats } from './state.js';
 import { maybeWarnTopicRegistry } from './pressure-metrics.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 
 export { normalizeEgressOptions, createEgressAccount };
-export { binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch, EGRESS_DEFAULT_WINDOW_MS } from '../utils/egress-account.js';
+export { excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch, EGRESS_DEFAULT_WINDOW_MS } from '../utils/egress-account.js';
 
 /**
  * One account per worker, configured by handler.js at startup. A holder (not
@@ -33,19 +33,6 @@ export { binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPrepar
  * @type {{ armed: boolean, tenantArmed: boolean, bytesArmed: boolean, account: ReturnType<typeof createEgressAccount> | null }}
  */
 export const egressGate = { armed: false, tenantArmed: false, bytesArmed: false, account: null };
-
-/**
- * Whether excluding `ws` takes one recipient off the charge. The count lets go
- * of a closed socket, while its subscriptions stay readable for a close hook
- * that is still running.
- *
- * @param {any} ws
- * @param {string} topic
- * @returns {boolean}
- */
-export function excludedRecipient(ws, topic) {
-	return wsConnections.has(ws) && holdsTopic(ws, topic);
-}
 
 /**
  * Per-(scope, topic) throttle for the refusal event, one line per minute per

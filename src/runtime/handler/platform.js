@@ -275,6 +275,18 @@ function chargeableBytes(envelope, recipients) {
 }
 
 /**
+ * Local sockets the transport delivers `topic` to: what a publish is charged for.
+ * The index answers without a native call. It keeps a closing socket until its
+ * close hook has returned, so a publish from there asks the transport.
+ *
+ * @param {string} topic
+ * @returns {number}
+ */
+function egressRecipients(topic) {
+	return counters.closeHooks === 0 ? topicSubscribers.count(topic) : app.numSubscribers(topic);
+}
+
+/**
  * The whole-batch egress decision, taken before any entry is stamped or sent.
  *
  * Every topic in the batch admits its own share, and every tenant admits ONCE
@@ -296,7 +308,7 @@ function admitBatchEgress(messages) {
 	/** @type {Map<string, { m: number, d: number, topic: string }> | null} */
 	const perTenant = egressGate.tenantArmed ? new Map() : null;
 	for (const [t, c] of perTopic) {
-		const recipients = topicSubscribers.count(t);
+		const recipients = egressRecipients(t);
 		const deliveries = c * recipients;
 		if (!admitTopicEgress(t, c, deliveries)) return false;
 		if (perTenant === null) continue;
@@ -605,7 +617,7 @@ export const platform = {
 			// per logical publish; the ceiling decision runs BEFORE the sequence is
 			// stamped, so a refused publish leaves no client-visible seq gap and
 			// nothing reaches the native layer or the relay.
-			const recipients = topicSubscribers.count(topic);
+			const recipients = egressRecipients(topic);
 			let egressTenant = null;
 			if (egressGate.armed) {
 				egressTenant = resolvePublishTenant(topic);
@@ -869,7 +881,7 @@ export const platform = {
 			let recipients = 0;
 			let egressTenant = null;
 			if (!isRelay) {
-				recipients = topicSubscribers.count(topic);
+				recipients = egressRecipients(topic);
 				if (excludeOption !== undefined && excludeOption !== null && excludedRecipient(excludeOption, topic)) recipients--;
 				if (egressGate.armed) {
 					egressTenant = resolvePublishTenant(topic);
@@ -1532,7 +1544,7 @@ export const platform = {
 				// the ledger sees one logical publish per entry either way.
 				let admitOpts = opts;
 				if (egressGate.armed) {
-					const batchRecipients = topicSubscribers.count(topic);
+					const batchRecipients = egressRecipients(topic);
 					// Deliveries counted per RESOLVED entry - the same own-or-default
 					// resolution delivery performs. A one-shot estimate discounting
 					// the call-level exclusion for every entry would UNDER-estimate
@@ -1712,7 +1724,7 @@ export const platform = {
 			// envelope. Deliveries deduct each entry whose excluded socket actually
 			// holds the topic; the deduction array is reused by the byte charge in
 			// the stamping loop below.
-			const recipients = topicSubscribers.count(topic);
+			const recipients = egressRecipients(topic);
 			/** @type {Uint8Array | number[] | null} */
 			let exDeduct = null;
 			let deliveries = recipients * count;
@@ -3076,7 +3088,7 @@ export const platform = {
 		// is the one publish with a socket in hand - its tenant is the SENDER's
 		// frozen attribution, never the topic resolver: the client relaying
 		// through this lane is the party whose budget the fan-out spends.
-		let recipients = topicSubscribers.count(topic);
+		let recipients = egressRecipients(topic);
 		if (excludedRecipient(senderWs, topic)) recipients--;
 		let egressTenant = null;
 		if (egressGate.armed) {
@@ -3336,7 +3348,7 @@ export const platform = {
 				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
 			}
 
-			const recipients = allSameTopic ? topicSubscribers.count(firstTopic) : 0;
+			const recipients = allSameTopic ? egressRecipients(firstTopic) : 0;
 			const gateArmed = egressGate.armed;
 			let egressTenant = null;
 			if (gateArmed) {
@@ -3402,7 +3414,7 @@ export const platform = {
 				entry.env = env;
 				entry.seq = seq;
 				entry.epoch = epoch;
-				const deliveries = allSameTopic ? recipients : topicSubscribers.count(entry.topic);
+				const deliveries = allSameTopic ? recipients : egressRecipients(entry.topic);
 				chargePublishEgress(entry.topic,
 					gateArmed ? (allSameTopic ? egressTenant : resolvePublishTenant(entry.topic)) : null,
 					1, deliveries, env.length, chargeableBytes(env, deliveries));
@@ -3759,7 +3771,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 	let egressTenant = null;
 	const gateArmed = egressGate.armed;
 	if (gateArmed) {
-		recipients = topicSubscribers.count(topic);
+		recipients = egressRecipients(topic);
 		if (excludedRecipient(senderWs, topic)) recipients--;
 		if (egressGate.account !== null && egressGate.account.tenantEnabled) {
 			let att = null;
@@ -3788,7 +3800,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 			else if (len === 2) recipients = (members[0] === senderWs || members[1] === senderWs) ? 1 : 2;
 			else recipients = len - (excludedRecipient(senderWs, topic) ? 1 : 0);
 		} else {
-			recipients = topicSubscribers.count(topic);
+			recipients = egressRecipients(topic);
 			if (excludedRecipient(senderWs, topic)) recipients--;
 		}
 	}
