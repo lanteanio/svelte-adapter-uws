@@ -509,6 +509,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stack traces of a deployed build name the files and lines of the app. They
+  used to end at intermediate files that exist only where the app was built.
+  The maps in the build now contain the source text of your server code. Do not
+  serve or publish the build folder. See
+  [stack traces](./docs/development.md#stack-traces).
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.

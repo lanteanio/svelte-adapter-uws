@@ -63,6 +63,20 @@ Or with TLS:
 SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 node build
 ```
 
+### Stack traces
+
+The source maps in `build/server` lead back to the files of your app. SvelteKit 3
+writes them by default and applies them to an unexpected error before
+`handleError` runs. For any other trace, for example from the WebSocket handler,
+start the server with `node --enable-source-maps build`. SvelteKit 2 needs that
+flag for every trace, and `build.sourcemap: true` in the Vite configuration.
+
+These maps contain the source text of your server code, comments included. The
+server never serves `build/server`; do not serve or publish the build folder with
+other tools. Modules that SvelteKit generates appear without their text. On
+SvelteKit 2, `build.sourcemap: true` also writes maps for the browser files, and
+those are served.
+
 ## TypeScript setup
 
 Add the platform type to your `src/app.d.ts`:
