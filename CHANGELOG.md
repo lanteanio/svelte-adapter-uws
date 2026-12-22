@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The one-time warning about clients that all share the address of a proxy also
+  appears when `upgradeAdmission.maxConnectionsPerIp` refuses such a client.
 - `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
   substitution. The startup check used to read the pipe empty.
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a

@@ -863,12 +863,12 @@ if (WS_ENABLED) {
 		maxKeyLen: MAX_RATE_KEY_LEN,
 		onEvict: () => mUpgradeRateEvicted?.inc({ door: 'upgrade' })
 	});
-	// One-shot guard for the proxy-collapse advisory below. The per-IP upgrade
-	// limit silently degrades to a single GLOBAL cap when the server sits behind
-	// an address-rewriting proxy (docker userland-proxy, an L4 load balancer, a
-	// non-XFF proxy) and ADDRESS_HEADER is unset: every client then shares one
-	// gateway address, so the rate map has one key for the whole site.
-	let warnedRateLimitProxyCollapse = false;
+	// One-shot guard for the proxy-collapse advisory below. A per-IP upgrade or
+	// connection limit silently degrades to a single GLOBAL cap when the server
+	// sits behind an address-rewriting proxy (docker userland-proxy, an L4 load
+	// balancer, a non-XFF proxy) and ADDRESS_HEADER is unset: every client then
+	// shares one gateway address, so either limit has one key for the whole site.
+	let warnedProxyCollapse = false;
 
 	// Upgrade admission control opts in through WebSocketOptions. Concurrency,
 	// connection, cursor-lane, and per-tick pacing limits are independent; the
@@ -2315,26 +2315,28 @@ if (WS_ENABLED) {
 					// Proxy-collapse advisory: this rejection was keyed on a
 					// loopback/private address while no ADDRESS_HEADER is configured,
 					// which is the signature of an address-rewriting proxy collapsing
-					// every client onto one rate-limit bucket (so the per-IP cap is
-					// really a global one). Warn once - this is the exact "intermittent
-					// 429 on /ws under trivial traffic" symptom that is otherwise hard
-					// to attribute. A directly internet-facing server sees real public
-					// client IPs here and never trips this.
-					if (overRate && !warnedRateLimitProxyCollapse && !address_header) {
+					// every client onto one bucket (so the per-IP cap is really a
+					// global one). Warn once, naming the limit that refused - this is
+					// the exact "intermittent 429 on /ws under trivial traffic"
+					// symptom that is otherwise hard to attribute. A directly
+					// internet-facing server sees real public client IPs here and
+					// never trips this.
+					if (!warnedProxyCollapse && !address_header) {
 						const scope = addressScope(clientIp);
 						if (scope === 'loopback' || scope === 'private') {
-							warnedRateLimitProxyCollapse = true;
+							warnedProxyCollapse = true;
+							const limit = overRate ? 'upgradeRateLimit' : 'upgradeAdmission.maxConnectionsPerIp';
 							console.warn(
 								`[ws] Rejected a WebSocket upgrade (429) keyed on a ${scope} client address ` +
 								`(${clientIp}) while ${ENV_PREFIX}ADDRESS_HEADER is unset. If this server runs behind a ` +
 								'reverse proxy, load balancer, or docker userland-proxy that rewrites the ' +
-								'source address, every client shares one address and the per-IP ' +
-								'`upgradeRateLimit` becomes a single GLOBAL cap (also true for the ' +
+								'source address, every client shares one address and the per-IP `' + limit +
+								'` becomes a single GLOBAL cap (also true for the ' +
 								'plugins/ratelimit per-message limiter, which keys on the same address). ' +
 								'Restore real client IPs with one of:\n' +
 								`  ${ENV_PREFIX}ADDRESS_HEADER=x-forwarded-for ${ENV_PREFIX}TRUSTED_PROXIES=<proxy-ip> (+ ${ENV_PREFIX}XFF_DEPTH for the trusted-proxy hop count)\n` +
 								'  docker `userland-proxy: false` so iptables DNAT preserves the source IP\n' +
-								'  websocket.upgradeRateLimit: 0 to disable the per-IP limit if you throttle upstream\n' +
+								'  websocket.' + limit + ': 0 to disable the per-IP limit if you throttle upstream\n' +
 								'  See: https://svti.me/upgrade-ratelimit-proxy'
 							);
 						}

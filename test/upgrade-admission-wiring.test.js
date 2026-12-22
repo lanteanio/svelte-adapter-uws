@@ -58,6 +58,7 @@ const CURSOR_SUBPROTOCOL = 'svelte-realtime-cursor';
 
 describeUWS('connection budgets on the built runtime', () => {
 	it('counts resolved addresses separately and requires a message only when configured', async () => {
+		const warn = vi.spyOn(console, 'warn');
 		const app = await startRealRuntime({
 			variant: 'addresscapacity',
 			env: { ADDRESS_HEADER: 'x-client-ip', TRUSTED_PROXIES: '127.0.0.1' }
@@ -69,9 +70,9 @@ describeUWS('connection budgets on the built runtime', () => {
 			return reply;
 		};
 		try {
-			const active = (await open('192.0.2.1')).ws;
+			const active = (await open('10.0.0.1')).ws;
 			active.send(JSON.stringify({ type: 'subscribe', topic: 'notes' }));
-			expect((await open('192.0.2.1')).status).toBe(429);
+			expect((await open('10.0.0.1')).status).toBe(429);
 			const idle = (await open('192.0.2.2')).ws;
 			const closed = once(idle, 'close');
 			expect((await open('192.0.2.3')).status).toBe(503);
@@ -80,9 +81,12 @@ describeUWS('connection budgets on the built runtime', () => {
 			expect((await pong)[0].toString()).toBe('present');
 			const [code, reason] = await closed;
 			expect([code, reason.toString()]).toEqual([1008, 'First message timeout']);
-			expect((await open('192.0.2.1')).status).toBe(429);
+			expect((await open('10.0.0.1')).status).toBe(429);
 			expect((await open('192.0.2.2')).opened).toBe(true);
+			// The header names the client, so its private address is its own.
+			expect(warn.mock.calls.flat().join('\n')).not.toContain('GLOBAL cap');
 		} finally {
+			warn.mockRestore();
 			for (const ws of clients) ws.terminate();
 			await app.stop();
 		}
