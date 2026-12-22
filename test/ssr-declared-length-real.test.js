@@ -286,10 +286,10 @@ describeUWS('SSR bodies framed by their declared length', () => {
 
 	// Where the socket leaves part of a chunk unsent; Windows loopback takes
 	// these bodies whole.
-	it.skipIf(process.platform !== 'linux')('fails the response when a chunk buffer is detached before it went out', async () => {
+	it.skipIf(process.platform !== 'linux').each(['', '&te=1'])('fails the response when a chunk buffer is detached before it went out%s', async (framing) => {
 		const before = events.length;
 		const size = 16 * 1024 * 1024;
-		const { answers, rest, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}&detach=1`, { pauseMs: 400 });
+		const { answers, rest, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}&detach=1${framing}`, { pauseMs: 400 });
 		expect(answers).toHaveLength(0);
 		expect(closed).toBe(true);
 		expect(truncated(rest).body.length).toBeLessThan(2 * size);

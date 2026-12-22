@@ -1963,6 +1963,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				if (state.aborted) break;
 				bytes = responseChunkBytes(value);
 			}
+			if (bytes.byteLength === 0 && bytes.buffer.detached) throw detachedChunk();
 			result = write(bytes);
 		}
 	} finally {
