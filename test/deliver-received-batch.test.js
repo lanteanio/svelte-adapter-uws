@@ -319,7 +319,7 @@ describe('platform.deliverReceivedBatch', () => {
 		const data = 'x'.repeat(540000);
 		platform.deliverReceivedBatch([
 			{ topic: 'split:a', event: 'first', data },
-			// One whole frame disappears and the last frame loses only its first entry.
+			// One whole frame disappears and the last one is taken apart.
 			{ topic: 'split:b', event: 'removed', data },
 			{ topic: 'split:b', event: 'later', data },
 			{ topic: 'split:a', event: 'tail', data: 3, options: { seq: 10, epoch: 5 } }
@@ -327,9 +327,9 @@ describe('platform.deliverReceivedBatch', () => {
 		platform.deliverReceived('split:a', 'end', null);
 		await Promise.all([peer, legacy].map(c => c.waitFor(f => f.event === 'end')));
 		const frames = peer.parsed.slice(start, -1);
-		expect(frames.map(f => f.events?.map(e => e.event))).toEqual([['first'], ['tail']]);
+		expect(frames.map(f => f.events?.map(e => e.event) ?? f.event)).toEqual([['first'], 'tail']);
 		expect(frames[0].events[0].data.length).toBe(540000);
-		expect(frames[1].events[0]).toEqual({ topic: 'split:a', event: 'tail', data: 3, seq: 10, epoch: 5 });
+		expect(frames[1]).toEqual({ topic: 'split:a', event: 'tail', data: 3, seq: 10, epoch: 5 });
 		expect(decisions).not.toContain('removed');
 		expect(decisions).not.toContain('later');
 	}

@@ -504,9 +504,9 @@ export const batchDelivery = deliveryAuthorization.batchDelivery({
 	publish(topic, frame, compress) {
 		return publishJsonFanout(topic, frame, WS_COMPRESSION_ON && compress);
 	},
-	send(ws, userData, frame, compress, cache, countDirect) {
+	send(ws, userData, frame, compress, cache, countDirect, audience) {
 		try {
-			const result = deliveryAuthorization.send(ws, frame, false, WS_COMPRESSION_ON && compress, null, cache);
+			const result = deliveryAuthorization.send(ws, frame, false, WS_COMPRESSION_ON && compress, null, cache, null, audience);
 			if (countDirect && result !== 2) bumpOutUserData(userData, frame);
 			return result;
 		} catch { counters.closedWsAborts++; return 2; }

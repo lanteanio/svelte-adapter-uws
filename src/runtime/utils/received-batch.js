@@ -72,8 +72,13 @@ function framesFor(events, hoist, surface, ends) {
 	}
 	const frames = wrapBatchEnvelopes(envelopes, topic, event, ends);
 	if (surface.checkFrame) for (const frame of frames) surface.checkFrame(frame);
-	const caches = surface.authorization.armed ? frames.map(() => surface.authorization.cache()) : null;
-	return { frames, compress, caches, ends };
+	const { armed } = surface.authorization;
+	return {
+		frames, compress,
+		caches: armed ? frames.map(() => surface.authorization.cache()) : null,
+		// The events of each frame, for a recipient that leaves one of their topics.
+		parts: armed ? frames.map((_frame, i) => events.slice(i && ends[i - 1], ends[i])) : null
+	};
 }
 
 // Only broadcast on the first topic if all subscribers share the whole
@@ -255,7 +260,7 @@ function sendToPeers(events, surface, peers, first, topics, published = false) {
 			for (const item of events) {
 				try { if (!ws.isSubscribed(item.topic)) continue; } catch { break; }
 				if (surface.authorization.armed) item.cache ??= surface.authorization.cache();
-				if (surface.send(ws, userData, item.env, item.compress, item.cache, !published) !== 2 || published) delivered = true;
+				if (surface.send(ws, userData, item.env, item.compress, item.cache, !published, item.topic) !== 2 || published) delivered = true;
 			}
 			continue;
 		}
@@ -273,30 +278,7 @@ function sendToPeers(events, surface, peers, first, topics, published = false) {
 		else if (hoist) view = hoisted ??= framesFor(events, true, surface, []);
 		else view = regular ??= framesFor(events, false, surface, []);
 		for (let i = 0; i < view.frames.length; i++) {
-			let frame = view.frames[i];
-			let compress = view.compress;
-			let cache = view.caches?.[i];
-			if (i > 0) {
-				// An earlier frame's policy can withdraw a membership. Rebuild
-				// just this frame from the original bytes, keeping other topics.
-				const start = view.ends[i - 1];
-				const end = view.ends[i];
-				const remaining = [];
-				try {
-					for (let j = start; j < end; j++) {
-						if (ws.isSubscribed(visible[j].topic)) remaining.push(visible[j]);
-					}
-				} catch { break; }
-				if (!remaining.length) continue;
-				if (remaining.length !== end - start) {
-					// Removing events can only shrink the original frame.
-					const filtered = framesFor(remaining, hoist, surface);
-					frame = filtered.frames[0];
-					compress = filtered.compress;
-					cache = filtered.caches?.[0];
-				}
-			}
-			if (surface.send(ws, userData, frame, compress, cache, !published) !== 2 || published) delivered = true;
+			if (surface.send(ws, userData, view.frames[i], view.compress, view.caches?.[i], !published, view.parts?.[i]) !== 2 || published) delivered = true;
 		}
 	}
 	surface.outcome?.(delivered);
