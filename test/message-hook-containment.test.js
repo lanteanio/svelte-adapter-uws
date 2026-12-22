@@ -3,12 +3,15 @@
 // or a Promise rejection returned by the hook, must close only that connection
 // rather than becoming an unhandled rejection that terminates the worker.
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parse } from 'acorn';
 
 let server = null;
+let createTestServer;
 const clients = [];
+
+beforeAll(async () => { ({ createTestServer } = await import('../src/testing.js')); }, 60_000);
 
 afterEach(async () => {
 	for (const ws of clients.splice(0)) {
@@ -57,7 +60,6 @@ const CASES = [
 describe('message-hook exception containment', () => {
 	for (const [testCase, loggerThrows] of CASES.flatMap(testCase => [false, true].map(loggerThrows => [testCase, loggerThrows]))) {
 		it(`contains ${testCase.name} to the offending connection (logger throws: ${loggerThrows})`, async () => {
-			const { createTestServer } = await import('../src/testing.js');
 			const error = vi.spyOn(console, 'error').mockImplementation(() => { if (loggerThrows) throw new Error('logger unavailable'); });
 			server = await createTestServer({
 				handler: { message: testCase.message }
