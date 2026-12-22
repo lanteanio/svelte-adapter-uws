@@ -515,7 +515,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and now only those whose upgrade was in flight. `upgradeStartedAt(ws)` from
   `svelte-adapter-uws/connection` gives the instant it compares.
 - `throttle()` and `debounce()` stay within `maxTopics` when the send of an evicted
-  value publishes to the same limiter. They kept one topic too many each time.
+  value publishes to the same limiter. They kept one topic too many each time. One
+  publish sends at most 64 evicted values, and the others follow within an interval.
 - `onReplay()` fills the gap of [every reconnect](./docs/plugins.md#reconnects),
   or emits `truncated`. After its first replay it used to lose what was
   published while the connection was down. A `.scan()` that is released and

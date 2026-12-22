@@ -1478,9 +1478,9 @@ searchable log prefix is:
 
 - **Code/event** `throttle.publish-failed`
 - **Message prefix** `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.`
-- **Cause** The platform threw while publishing a pending update. The `path` attribute identifies the timer (`throttle` or `debounce`) or a send at the topic limit (`eviction`).
+- **Cause** The platform threw while publishing a pending update. The `path` attribute identifies the timer (`throttle` or `debounce`) or a send at the topic limit (`eviction`). With `eviction` it can also mean that more evicted values were waiting than the limiter keeps, and the oldest were dropped.
 - **Consequence** Subscribers may have missed this update.
-- **Automatic recovery** Other updates continue. The limiter does not retry the failed call.
-- **Next action** Check the publisher for the indicated path. Send the latest state if subscribers need to catch up.
+- **Automatic recovery** Other updates continue. The limiter does not retry the failed call. Dropped values are reported once until no value waits any more.
+- **Next action** Check the publisher for the indicated path. For `eviction`, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.
 - **Runtime help** `docs/errors.md#adapter-err-throttle-publish`
 - **Runtime sources** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)

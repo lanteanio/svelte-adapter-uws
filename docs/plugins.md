@@ -958,7 +958,7 @@ Rate limiting is per-topic. If you call `cursors.publish()` for topics `'room-a'
 
 If `platform.publish()` throws on a timer or when the limiter evicts a topic, the limiter reports [`throttle.publish-failed`](./errors.md#adapter-err-throttle-publish) once through the operational event sink. An immediate publish or explicit `flush()` throws back to the caller.
 
-The limiter stays within `maxTopics` also when a send caused by an eviction publishes to the same limiter again. One publish sends at most 64 evicted values this way. If your code goes on publishing from every one of them, the values after that are dropped.
+The limiter stays within `maxTopics` also when a send caused by an eviction publishes to the same limiter again. One publish sends at most 64 evicted values itself, and the others follow within one interval. Only when more than `maxTopics` of them wait (or 10,000, if that is more) are the oldest dropped, which `throttle.publish-failed` reports. That takes code that publishes several new topics from every send.
 
 #### API
 
