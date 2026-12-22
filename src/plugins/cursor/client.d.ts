@@ -141,8 +141,11 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * `Worker`, `OffscreenCanvas` and `transferControlToOffscreen` exist and
 	 * the connection has a reusable WebSocket URL and the topic is not
 	 * server-managed. It renders on the main thread otherwise, including with
-	 * `resolveUrl` or WebTransport. `'worker'` requires that browser pipeline,
-	 * URL, and an unmanaged topic at `mount()`. For a wire-tracked base
+	 * `resolveUrl` or WebTransport, and, after one console warning, when the
+	 * worker's script cannot start: it must come from the page's own origin
+	 * and be allowed by the content security policy. `'worker'` requires that
+	 * browser pipeline, URL, and an unmanaged topic at `mount()`; a script that
+	 * cannot start is thrown as an error, later if it fails later. For a wire-tracked base
 	 * subscription, the worker obtains its own base grant.
 	 * `'main'` forces main-thread rendering and
 	 * additionally exposes `handle.store` for reactive reads.

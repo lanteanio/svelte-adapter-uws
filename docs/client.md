@@ -534,6 +534,8 @@ list the socket origin such as `wss://realtime.example.com` in `connect-src`.
 Allow the preflight's HTTP(S) origin there too. For the cursor render worker,
 allow its script URL in [`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
 Use `'self'` for a same-origin script or `blob:` if the build emits a blob URL.
+A script on another origin cannot start a worker, whatever the policy says;
+cursors are then drawn on the main thread.
 
 ## Automatic connection behaviors
 

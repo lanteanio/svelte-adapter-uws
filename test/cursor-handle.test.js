@@ -41,13 +41,18 @@ class MockWebSocket {
 
 class MockWorker {
 	static instances = [];
+	/** What a new worker does next: say that it runs, report an error, or stay silent. */
+	static start = 'ready';
 	constructor(url, opts) {
 		this.url = String(url);
 		this.opts = opts;
 		this.posted = [];
 		this.terminated = false;
 		this.onmessage = null;
+		this.onerror = null;
 		MockWorker.instances.push(this);
+		if (MockWorker.start === 'ready') queueMicrotask(() => this.emit({ type: 'ready' }));
+		else if (MockWorker.start === 'error') queueMicrotask(() => this.onerror?.(new Event('error')));
 	}
 	postMessage(msg, transfer) { this.posted.push({ msg, transfer }); }
 	terminate() { this.terminated = true; }
@@ -104,10 +109,30 @@ const freshTopic = () => 'board-' + topicCounter++;
 beforeEach(async () => {
 	try { clientModule.connect().close(); } catch { /* no singleton yet */ }
 	MockWorker.instances.length = 0;
+	MockWorker.start = 'ready';
 	MockWebSocket._last = null;
 	await flush(2);
 	clientModule.connect();
 });
+
+/** Collect what the client throws from a microtask, for the rest of the test. */
+function lateErrors() {
+	const errors = [];
+	const queue = globalThis.queueMicrotask;
+	globalThis.queueMicrotask = (fn) => queue(() => {
+		try { fn(); } catch (error) { errors.push(error); }
+	});
+	onTestFinished(() => { globalThis.queueMicrotask = queue; });
+	return errors;
+}
+
+/** Another user's cursor, sent over the main connection. */
+function peerMoves(topic, x, y, key = 'u1') {
+	const socket = MockWebSocket._last;
+	socket.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key, user: {} }] });
+	socket.emit({ topic: '__cursor:' + topic, event: 'update', data: { key, data: { x, y } } });
+}
+const arcsOf = (canvas) => canvas.ctx.ops.filter((op) => op[0] === 'arc').map((op) => op.slice(1, 3));
 
 const initsOf = (w) => w.posted.filter((p) => p.msg.type === 'init');
 const ofType = (w, type) => w.posted.filter((p) => p.msg.type === type);
@@ -269,8 +294,7 @@ describe('worker mount', () => {
 		}
 	});
 
-	it('unwinds a synchronous transfer failure before another topic mounts', async () => {
-		clientModule.connect();
+	it('reports a failed transfer after mount() and leaves the canvas to the next topic', async () => {
 		await flush();
 		const canvas = makeCanvas();
 		const transfer = canvas.transferControlToOffscreen;
@@ -285,16 +309,23 @@ describe('worker mount', () => {
 			addEventListener: (_type, fn) => listeners.add(fn),
 			removeEventListener: (_type, fn) => listeners.delete(fn) });
 		const handle = cursorClient.cursor(freshTopic(), { canvas, smooth: true });
+		const thrown = lateErrors();
 		try {
-			expect(() => handle.mount()).toThrow(/surface temporarily unavailable/);
+			handle.mount();
+			expect(listeners.size).toBe(1);
+			await flush();
+			expect(thrown).toEqual([expect.objectContaining({ message: expect.stringMatching(/surface temporarily unavailable/) })]);
 			expect(listeners.size).toBe(0);
+			expect(MockWorker.instances[0].terminated).toBe(true);
 			clientModule.connect().close();
 			clientModule.connect();
 			await flush();
 			expect(attempts).toBe(1);
 			const next = cursorClient.cursor(freshTopic(), { canvas });
 			const teardown = next.mount();
+			await flush();
 			expect(initsOf(MockWorker.instances.at(-1))).toHaveLength(1);
+			expect(ofType(MockWorker.instances.at(-1), 'canvas')).toHaveLength(1);
 			teardown();
 			next.destroy();
 		} finally {
@@ -304,24 +335,7 @@ describe('worker mount', () => {
 		}
 	});
 
-	it('unwinds a falsy worker constructor failure and releases its mount reference', async () => {
-		clientModule.connect();
-		await flush();
-		const previous = globalThis.Worker;
-		const handle = cursorClient.cursor(freshTopic(), { canvas: makeCanvas() });
-		globalThis.Worker = class { constructor() { throw null; } };
-		let threw = false;
-		try { handle.mount(); } catch (error) { threw = true; expect(error).toBe(null); }
-		finally { globalThis.Worker = previous; }
-		try {
-			expect(threw).toBe(true);
-			// The first attempt transferred the real surface; retry must reach
-			// that constraint, not silently share a nonexistent mounted worker.
-			expect(() => handle.mount()).toThrow(/transferred/);
-		} finally { handle.destroy(); }
-	});
-
-	it('keeps a new mount alive when old cleanup follows delayed init failure', async () => {
+	it('keeps a new mount alive when old cleanup follows a delayed failure', async () => {
 		clientModule.connect().close();
 		clientModule.connect();
 		const canvas = makeCanvas();
@@ -331,15 +345,13 @@ describe('worker mount', () => {
 			return new MockOffscreen();
 		};
 		const handle = cursorClient.cursor(freshTopic(), { canvas });
+		const thrown = lateErrors();
 		const oldTeardown = handle.mount();
-		const queue = globalThis.queueMicrotask;
-		const deferred = [];
-		globalThis.queueMicrotask = (fn) => deferred.push(fn);
-		try { await flush(); } finally { globalThis.queueMicrotask = queue; }
+		await flush();
 		try {
-			expect(deferred).toHaveLength(1);
-			expect(deferred[0]).toThrow(/surface temporarily unavailable/);
+			expect(thrown).toHaveLength(1);
 			const newTeardown = handle.mount();
+			await flush();
 			const worker = MockWorker.instances.at(-1);
 			oldTeardown();
 			expect(ofType(worker, 'pause')).toHaveLength(0);
@@ -347,6 +359,7 @@ describe('worker mount', () => {
 			expect(ofType(worker, 'pause')).toHaveLength(1);
 		} finally { handle.destroy(); }
 	});
+
 	it('tracks the live reduced-motion media query and forwards it to the worker', async () => {
 		const listeners = new Set();
 		const query = {
@@ -401,8 +414,11 @@ describe('worker mount', () => {
 		expect(init.topic).toBe(topic);
 		expect(init.url).toBe('ws://localhost:5173/ws');
 		expect(init.devicePixelRatio).toBe(2);
-		expect(init.canvas).toBeInstanceOf(MockOffscreen);
-		expect(inits[0].transfer).toContain(init.canvas);
+		// The surface follows once the worker has said that it runs.
+		expect(init.canvas).toBeUndefined();
+		const [surface] = ofType(worker, 'canvas');
+		expect(surface.msg.canvas).toBeInstanceOf(MockOffscreen);
+		expect(surface.transfer).toEqual([surface.msg.canvas]);
 		expect(canvas._transfers).toBe(1);
 
 		// The element itself is the default viewport source.
@@ -435,7 +451,7 @@ describe('worker mount', () => {
 		expect(MockWorker.instances).toHaveLength(1); // same worker
 		const inits = initsOf(worker);
 		expect(inits).toHaveLength(2);
-		expect(inits[1].msg.canvas).toBeUndefined(); // transfer happened once
+		expect(ofType(worker, 'canvas')).toHaveLength(1); // transfer happened once
 		expect(canvas._transfers).toBe(1);
 		t3();
 	});
@@ -503,6 +519,192 @@ describe('worker mount', () => {
 	});
 });
 
+describe('a render worker that does not start', () => {
+	/** The two ways a browser reports it: an exception from the constructor, or an event later. */
+	const failures = {
+		constructor: () => {
+			const previous = globalThis.Worker;
+			globalThis.Worker = class { constructor() { throw null; } };
+			onTestFinished(() => { globalThis.Worker = previous; });
+		},
+		event: () => { MockWorker.start = 'error'; }
+	};
+	const both = Object.keys(failures);
+	let warn;
+	beforeEach(() => {
+		warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		return () => warn.mockRestore();
+	});
+
+	it.each(both)('draws on the main thread and warns once (%s)', async (how) => {
+		vi.resetModules();
+		const client = await import('../src/client.js');
+		const { cursor } = await import('../src/plugins/cursor/client.js');
+		const connection = client.connect();
+		onTestFinished(() => connection.close());
+		await flush();
+		failures[how]();
+		for (let i = 0; i < 2; i++) {
+			const canvas = makeCanvas();
+			const topic = freshTopic();
+			const teardown = cursor(topic, { canvas }).mount();
+			await flush();
+			peerMoves(topic, 40, 50);
+			await expect.poll(() => arcsOf(canvas).at(-1)).toEqual([80, 100]);
+			expect(canvas._transfers).toBe(0);
+			expect(MockWorker.instances.every((worker) => worker.terminated && !worker.onmessage && !worker.onerror)).toBe(true);
+			teardown();
+		}
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toMatch(/worker could not start from .*rendering "main"/);
+	});
+
+	it.each(both)('hands every mount and teardown over to the main thread (%s)', async (how) => {
+		const open = how === 'event';
+		if (open) await flush(); // the other case fails when the connection opens
+		failures[how]();
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas, hideSelf: true, mainThreadFeed: { rate: 100 } });
+		const first = handle.mount();
+		const second = handle.mount();
+		await flush();
+		first();
+		first();
+		MockWebSocket._last.emit({ topic: '__cursor:' + topic, event: 'you', data: { key: 'me' } });
+		peerMoves(topic, 10, 10, 'me');
+		peerMoves(topic, 40, 50);
+		await expect.poll(() => arcsOf(canvas).at(-1)).toEqual([80, 100]);
+		expect(arcsOf(canvas)).not.toContainEqual([20, 20]);
+		await expect.poll(() => [...get(handle.feed).keys()]).toEqual(['u1']);
+
+		second();
+		const painted = canvas.ctx.ops.length;
+		peerMoves(topic, 60, 60);
+		await flush(40);
+		expect(canvas.ctx.ops).toHaveLength(painted);
+
+		// The canvas stays with the main thread, also for another topic.
+		const workers = MockWorker.instances.length;
+		for (const name of [topic, freshTopic()]) {
+			const teardown = cursorClient.cursor(name, { canvas }).mount();
+			await flush();
+			peerMoves(name, 70, 70);
+			await expect.poll(() => arcsOf(canvas).at(-1)).toEqual([140, 140]);
+			teardown();
+		}
+		expect(MockWorker.instances).toHaveLength(workers);
+		handle.destroy();
+		expect(() => handle.mount()).toThrow(/destroyed/);
+	});
+
+	it('follows the motion preference and configure() after the switch', async () => {
+		const listeners = new Set();
+		const previous = window.matchMedia;
+		window.matchMedia = () => ({ matches: true,
+			addEventListener: (_type, fn) => listeners.add(fn),
+			removeEventListener: (_type, fn) => listeners.delete(fn) });
+		onTestFinished(() => { window.matchMedia = previous; });
+		failures.event();
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas, smooth: true });
+		const teardown = handle.mount();
+		await flush();
+		expect(listeners.size).toBe(1);
+		peerMoves(topic, 40, 50);
+		await expect.poll(() => arcsOf(canvas).at(-1)).toEqual([80, 100]);
+		handle.configure({ hide: () => true });
+		const painted = arcsOf(canvas).length;
+		peerMoves(topic, 60, 60);
+		await flush(40);
+		expect(arcsOf(canvas)).toHaveLength(painted);
+		teardown();
+		expect(listeners.size).toBe(0);
+	});
+
+	it.each(both)('reports it with rendering "worker" and tries again on the next mount (%s)', async (how) => {
+		await flush();
+		failures[how]();
+		const canvas = makeCanvas();
+		const handle = cursorClient.cursor(freshTopic(), { canvas, rendering: 'worker' });
+		const thrown = lateErrors();
+		if (how === 'constructor') expect(() => handle.mount()).toThrow(/worker could not start/);
+		else {
+			handle.mount();
+			await flush();
+			expect(thrown).toEqual([expect.objectContaining({ message: expect.stringMatching(/worker could not start/) })]);
+		}
+		expect(canvas._transfers).toBe(0);
+		expect(warn).not.toHaveBeenCalled();
+
+		globalThis.Worker = MockWorker;
+		MockWorker.start = 'ready';
+		const teardown = handle.mount();
+		await flush();
+		expect(ofType(MockWorker.instances.at(-1), 'canvas')).toHaveLength(1);
+		teardown();
+		handle.destroy();
+	});
+
+	it('leaves the surface with the canvas when it is unmounted before the first message', async () => {
+		await flush();
+		MockWorker.start = 'silent';
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		for (const name of [topic, topic, freshTopic()]) {
+			const teardown = cursorClient.cursor(name, { canvas }).mount();
+			const worker = MockWorker.instances.at(-1);
+			expect(initsOf(worker)).toHaveLength(1);
+			teardown();
+			expect(worker.terminated).toBe(true);
+			worker.emit({ type: 'ready' });
+			worker.onerror?.(new Event('error'));
+		}
+		expect(canvas._transfers).toBe(0);
+		expect(MockWorker.instances).toHaveLength(3);
+		expect(warn).not.toHaveBeenCalled();
+
+		MockWorker.start = 'ready';
+		const teardown = cursorClient.cursor(topic, { canvas }).mount();
+		await flush();
+		expect(canvas._transfers).toBe(1);
+		teardown();
+	});
+
+	it('hands the surface to a worker that starts while the page is suspended, and keeps it closed', async () => {
+		clientModule.connect().close();
+		const doc = new EventTarget();
+		vi.stubGlobal('document', doc);
+		onTestFinished(() => { vi.unstubAllGlobals(); });
+		const connection = clientModule.connect();
+		await flush();
+		MockWorker.start = 'silent';
+		const teardown = cursorClient.cursor(freshTopic(), { canvas: makeCanvas() }).mount();
+		const worker = MockWorker.instances[0];
+		doc.dispatchEvent(new Event('freeze'));
+		worker.emit({ type: 'ready' });
+		const sent = () => worker.posted.map((post) => post.msg.type).filter((type) => type !== 'viewport');
+		expect(sent()).toEqual(['init', 'pagehide', 'canvas']);
+		doc.dispatchEvent(new Event('resume'));
+		await flush();
+		expect(sent()).toEqual(['init', 'pagehide', 'canvas', 'pageshow']);
+		teardown();
+		connection.close();
+	});
+
+	it('leaves an error of a running worker to the page', async () => {
+		await flush();
+		const canvas = makeCanvas();
+		const teardown = cursorClient.cursor(freshTopic(), { canvas }).mount();
+		await flush();
+		const [worker] = MockWorker.instances;
+		expect(worker.onerror).toBe(null);
+		expect(worker.terminated).toBe(false);
+		teardown();
+	});
+});
+
 // A collection takes long in a process that has already run many files.
 describe('the end of a render worker', { timeout: 30000 }, () => {
 	setFlagsFromString('--expose-gc');
@@ -515,12 +717,16 @@ describe('the end of a render worker', { timeout: 30000 }, () => {
 		return ended();
 	}
 	/** Mount and unmount on canvases that nothing else keeps. */
-	function visit(count, options, use) {
+	async function visit(count, options, use) {
+		const visits = [];
 		for (let i = 0; i < count; i++) {
 			const canvas = makeCanvas();
 			const handle = cursorClient.cursor(freshTopic(), { canvas, ...options?.(canvas) });
-			const teardown = handle.mount();
-			use?.(handle, MockWorker.instances.at(-1));
+			visits.push([handle, handle.mount(), MockWorker.instances.at(-1)]);
+		}
+		await flush();
+		for (const [handle, teardown, worker] of visits.splice(0)) {
+			use?.(handle, worker);
 			teardown();
 		}
 	}
@@ -528,14 +734,14 @@ describe('the end of a render worker', { timeout: 30000 }, () => {
 	beforeEach(() => flush());
 
 	it('follows the canvas once nothing is mounted and nothing holds it', async () => {
-		visit(20);
+		await visit(20);
 		expect(MockWorker.instances).toHaveLength(20);
 		expect(MockWorker.instances.every((worker) => ofType(worker, 'pause').length === 1)).toBe(true);
 		expect(await collect(20)).toBe(20);
 	});
 
 	it('follows the canvas with every option and after each call on the handle', async () => {
-		visit(5, (canvas) => ({
+		await visit(5, (canvas) => ({
 			smooth: true, hideSelf: true, mainThreadFeed: true, viewport: () => canvas
 		}), (handle, worker) => {
 			handle.configure({ colorOf: () => (handle.self ? '#fff' : '#000'), hide: () => false });
@@ -553,10 +759,11 @@ describe('the end of a render worker', { timeout: 30000 }, () => {
 		['the handle', (canvas, handle) => handle],
 		['the returned teardown', (canvas, handle, teardown) => teardown]
 	])('waits as long as the app keeps %s', async (_name, pick) => {
-		const kept = (() => {
+		const kept = await (async () => {
 			const canvas = makeCanvas();
 			const handle = cursorClient.cursor(freshTopic(), { canvas });
 			const teardown = handle.mount();
+			await flush();
 			teardown();
 			return [pick(canvas, handle, teardown)];
 		})();
@@ -584,6 +791,7 @@ describe('the end of a render worker', { timeout: 30000 }, () => {
 		for (const name of [topic, topic, freshTopic()]) {
 			const handle = cursorClient.cursor(name, { canvas, mainThreadFeed: true });
 			const teardown = handle.mount();
+			await flush();
 			expect(MockWorker.instances).toHaveLength(1);
 			const worker = MockWorker.instances[0];
 			expect(initsOf(worker).at(-1).msg.topic).toBe(name);

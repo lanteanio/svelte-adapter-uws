@@ -75,9 +75,14 @@ function resolveSmoothOptions(raw) {
  * `cursor(topic, { canvas })` hands the entire ingest-decode-merge-paint
  * pipeline to a dedicated worker that owns its own WebSocket and an
  * `OffscreenCanvas` transferred from the element, so the main thread reads
- * nothing from the cursor stream. Without browser worker support or a reusable
- * WebSocket URL, automatic mode paints on the main thread using the connection's
- * cursor store and the same renderer backends.
+ * nothing from the cursor stream. Without browser worker support, a reusable
+ * WebSocket URL or a worker script that starts, automatic mode paints on the
+ * main thread using the connection's cursor store and the same renderer backends.
+ *
+ * A canvas can give its surface away only once, and a script can still fail to
+ * load after `new Worker()` returned. The surface therefore stays with the
+ * canvas until the worker's first message, and a worker that is unmounted
+ * before that ends at once.
  *
  * One worker serves one canvas element for the element's whole lifetime:
  * `transferControlToOffscreen()` is once-per-element, so unmounting pauses
@@ -96,6 +101,8 @@ const canvasHosts = /* @__PURE__ */ (() => typeof WeakMap !== 'undefined' ? new 
 const workerReaper = /* @__PURE__ */ (() => typeof FinalizationRegistry !== 'undefined'
 	? new FinalizationRegistry((worker) => { try { worker.terminate(); } catch { /* already gone */ } })
 	: null)();
+
+let startWarned = false;
 
 /**
  * Pack a display-config color into 0xRRGGBBAA. Accepts a packed 32-bit
@@ -198,12 +205,12 @@ function cursorOnCanvas(topic, options) {
 
 	let host = canvasHosts.get(canvas);
 	if (!host) {
-		host = { worker: null, off: null, canvasSent: false, mountId: 0, activeTopic: null, activeSink: null, handles: new Map() };
+		host = { worker: null, off: null, failed: false, mountId: 0, activeTopic: null, activeSink: null, handles: new Map() };
 		canvasHosts.set(canvas, host);
 	}
 	const cached = host.handles.get(topic);
 	if (cached) {
-		if (options.viewport) cached._setViewportSource(options.viewport);
+		if (options.viewport) cached.viewport(options.viewport);
 		return cached;
 	}
 
@@ -249,9 +256,7 @@ function cursorOnCanvas(topic, options) {
 		const next = reduced === true;
 		if (next === reducedMotion) return;
 		reducedMotion = next;
-		if (host.worker && initSent) {
-			host.worker.postMessage({ type: 'motion', reduced: reducedMotion });
-		}
+		post({ type: 'motion', reduced: reducedMotion });
 		if (fallback) {
 			fallback.resetSmoother();
 			fallback.reducedMotion = reducedMotion;
@@ -288,40 +293,30 @@ function cursorOnCanvas(topic, options) {
 		motionQueryListener = null;
 	}
 
-	function ensureWorker() {
-		if (host.worker) return host.worker;
-		// Throws InvalidStateError when the surface was already transferred
-		// outside this plugin; surface the real constraint instead of a
-		// generic DOM error message.
-		let off;
-		try {
-			off = canvas.transferControlToOffscreen();
-		} catch (err) {
-			throw new Error('cursor: this canvas cannot start a render worker - its drawing surface was already transferred or claimed (' + (err && err.message) + ')');
-		}
-		const worker = new Worker(new URL('./cursor-worker.js', import.meta.url), { type: 'module' });
-		if (workerReaper) workerReaper.register(canvas, worker, worker);
-		host.worker = worker;
-		host.off = off;
-		host.canvasSent = false;
-		return worker;
+	/** Tell the worker, if it renders this mount. A worker that already failed is no error. */
+	function post(msg) {
+		if (!host.worker || !initSent) return false;
+		try { host.worker.postMessage(msg); } catch { /* worker already failed */ }
+		return true;
+	}
+
+	/** Terminate the worker of this canvas. */
+	function endWorker() {
+		const worker = host.worker;
+		host.worker = null;
+		worker.onmessage = worker.onerror = null;
+		worker.terminate();
+		workerReaper?.unregister(worker);
 	}
 
 	function pushConfig() {
 		if (!cfg.colorOf && !cfg.hide && !hideSelf) return;
 		const resolved = resolveDisplayConfig(roster, cfg);
-		if (host.worker && initSent) {
-			// The self filter key always crosses from here, never from the
-			// worker's own socket: the worker's second connection has its own
-			// roster key, distinct from the main connection that sends the
-			// user's moves.
-			host.worker.postMessage({
-				type: 'config',
-				colors: resolved.colors,
-				hidden: resolved.hidden,
-				selfKey: hideSelf ? selfKey : null
-			});
-		}
+		// The self filter key always crosses from here, never from the
+		// worker's own socket: the worker's second connection has its own
+		// roster key, distinct from the main connection that sends the
+		// user's moves.
+		post({ type: 'config', ...resolved, selfKey: hideSelf ? selfKey : null });
 		if (fallback) {
 			fallback.colors = new Map(resolved.colors);
 			fallback.hidden = new Set(resolved.hidden);
@@ -386,14 +381,45 @@ function cursorOnCanvas(topic, options) {
 
 	const workerUrlRequired = 'cursor: rendering "worker" requires a reusable WebSocket URL and a non-managed topic. Use rendering "auto" or "main".';
 
-	function sendInit() {
+	const surfaceGone = 'cursor: this canvas cannot start a render worker - its drawing surface was already transferred or claimed';
+
+	/** @param {(error?: Error) => void} abandon ends the mount, without an error it goes on on the main thread */
+	function sendInit(abandon) {
 		if (initSent) return;
 		const connection = clientConnection.get();
 		const url = connection._url();
 		if (url === null) throw new Error(workerUrlRequired);
-		const worker = ensureWorker();
+		if (!host.worker) {
+			const failed = (cause) => {
+				if (rendering === 'worker') return abandon(new Error('cursor: the render worker could not start - its script must be on the origin of the page and allowed by worker-src', { cause }));
+				host.failed = true;
+				if (!startWarned) {
+					startWarned = true;
+					console.warn('[svelte-adapter-uws] The cursor worker could not start from ' + new URL(import.meta.url).origin +
+						'; drawing on the main thread. Use rendering "main" to skip it.', cause);
+				}
+				abandon();
+			};
+			try {
+				host.worker = new Worker(new URL('./cursor-worker.js', import.meta.url), { type: 'module' });
+			} catch (error) {
+				return failed(error);
+			}
+			host.worker.onerror = failed;
+			workerReaper?.register(canvas, host.worker, host.worker);
+		}
+		const worker = host.worker;
 		host.activeSink = workerSink;
-		worker.onmessage = (ev) => host.activeSink?.(ev.data);
+		worker.onmessage = ({ data }) => {
+			if (data?.type !== 'ready') return host.activeSink?.(data);
+			worker.onerror = null;
+			try {
+				host.off = canvas.transferControlToOffscreen();
+			} catch (cause) {
+				return abandon(new Error(surfaceGone + ' (' + cause?.message + ')', { cause }));
+			}
+			worker.postMessage({ type: 'canvas', canvas: host.off }, [host.off]);
+		};
 		const init = {
 			type: 'init',
 			mountId: host.mountId,
@@ -409,13 +435,7 @@ function cursorOnCanvas(topic, options) {
 			reducedMotion,
 			hideSelf
 		};
-		if (!host.canvasSent) {
-			init.canvas = host.off;
-			host.canvasSent = true;
-			worker.postMessage(init, [host.off]);
-		} else {
-			worker.postMessage(init);
-		}
+		worker.postMessage(init);
 		initSent = true;
 		pushConfig();
 		startPump();
@@ -430,7 +450,7 @@ function cursorOnCanvas(topic, options) {
 			pumpSig = sig;
 			// dpr rides along so a monitor move / browser zoom rescales
 			// the worker's renderer, not just this signature.
-			host.worker.postMessage({ type: 'viewport', rect, dpr });
+			post({ type: 'viewport', rect, dpr });
 		});
 	}
 
@@ -456,11 +476,13 @@ function cursorOnCanvas(topic, options) {
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
 		workerAckUnsub?.();
 		workerAckUnsub = null;
-		if (host.worker && initSent) {
-			try { host.worker.postMessage({ type: 'pause' }); } catch { /* worker already failed */ }
+		if (host.worker) {
+			if (host.off) {
+				post({ type: 'pause' });
+				host.worker.onmessage = null;
+			} else endWorker();
 		}
 		initSent = false;
-		if (host.worker) host.worker.onmessage = null;
 		host.activeTopic = null;
 		host.activeSink = null;
 		wireMismatch.set(null);
@@ -479,21 +501,37 @@ function cursorOnCanvas(topic, options) {
 			pageHidden = true;
 			pendingPageShow = false;
 			stopPump();
-			if (host.worker && initSent) {
-				try { host.worker.postMessage({ type: 'pagehide' }); } catch { /* worker already failed */ }
-			}
+			post({ type: 'pagehide' });
 		};
-		const activateWorkerOnOpen = (sync) => {
+		let subscribing = true;
+		let outcome = null;
+		let stopFallback = null;
+		const abandon = (error) => {
+			outcome = { error };
+			// The subscription below still runs; it deals with the outcome.
+			if (subscribing) return;
+			stopWorkerMount();
+			if (!error) {
+				watchMotionPreference();
+				watchSelf();
+				stopFallback = mountFallback();
+				return;
+			}
+			refCount = 0;
+			activeTeardown = null;
+			microtask(() => { throw error; });
+		};
+		const activateWorkerOnOpen = () => {
 			try {
 				if (pendingPageShow) {
 					pendingPageShow = false;
-					if (host.worker && initSent) {
-						host.worker.postMessage({ type: 'pageshow' });
+					if (post({ type: 'pageshow' })) {
 						startPump();
 						return;
 					}
 				}
-				sendInit();
+				sendInit(abandon);
+				if (!initSent) return;
 				workerAckUnsub?.();
 				const connection = clientConnection.get();
 				workerAckUnsub = connection._onSubscribeAck?.((ack) => {
@@ -502,74 +540,67 @@ function cursorOnCanvas(topic, options) {
 					}
 				}) ?? null;
 			} catch (error) {
-				if (sync) { initialFailed = true; initialError = error; }
-				else {
-					stopWorkerMount();
-					refCount = 0;
-					activeTeardown = null;
-					microtask(() => { throw error; });
-				}
+				abandon(error);
 			}
 		};
 		const onPageRestore = () => {
 			if (!pageHidden) return;
 			pageHidden = false;
 			if (lastMainStatus === 'open') {
-				if (host.worker && initSent) {
-					try { host.worker.postMessage({ type: 'pageshow' }); } catch { /* worker already failed */ }
-					startPump();
-				} else if (!initSent) {
-					activateWorkerOnOpen(false);
-				}
+				if (post({ type: 'pageshow' })) startPump();
+				else activateWorkerOnOpen();
 			} else {
 				pendingPageShow = true;
 			}
 		};
 		const onVisibilityChange = () => {
-			if (typeof document !== 'undefined' && !document.hidden) onPageRestore();
+			if (!document.hidden) onPageRestore();
 		};
-		const win = typeof window !== 'undefined' ? window : null;
-		const doc = typeof document !== 'undefined' ? document : null;
-		win?.addEventListener?.('pagehide', onPageHide);
-		win?.addEventListener?.('pageshow', onPageRestore);
-		doc?.addEventListener?.('visibilitychange', onVisibilityChange);
-		doc?.addEventListener?.('freeze', onPageHide);
-		doc?.addEventListener?.('resume', onPageRestore);
+		const listeners = [
+			[window, 'pagehide', onPageHide],
+			[window, 'pageshow', onPageRestore]
+		];
+		if (typeof document !== 'undefined') listeners.push(
+			[document, 'visibilitychange', onVisibilityChange],
+			[document, 'freeze', onPageHide],
+			[document, 'resume', onPageRestore]
+		);
+		for (const [target, name, listener] of listeners) target.addEventListener?.(name, listener);
 		pageLifecycleCleanup = () => {
-			win?.removeEventListener?.('pagehide', onPageHide);
-			win?.removeEventListener?.('pageshow', onPageRestore);
-			doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
-			doc?.removeEventListener?.('freeze', onPageHide);
-			doc?.removeEventListener?.('resume', onPageRestore);
+			for (const [target, name, listener] of listeners) target.removeEventListener?.(name, listener);
 		};
 
 		// Init waits for the main connection's first 'open': by then the auth
 		// preflight has run (cookies are minted) and the endpoint is proven
 		// reachable, so the worker socket can dial the same URL cold.
-		let subscribing = true;
-		let initialError;
-		let initialFailed = false;
 		statusUnsub = status.subscribe((s) => {
 			lastMainStatus = s;
 			if (s !== 'open' || pageHidden) return;
-			activateWorkerOnOpen(subscribing);
+			activateWorkerOnOpen();
 		});
 		subscribing = false;
-		if (initialFailed) {
+		if (outcome?.error) {
 			stopWorkerMount();
-			throw initialError;
+			refCount = 0;
+			throw outcome.error;
 		}
+		if (outcome) abandon();
 		return function teardown() {
+			if (stopFallback) return stopFallback();
 			if (--refCount > 0) return;
 			stopWorkerMount();
 		};
 	}
 
-	function mountFallback() {
+	function mainStore() {
 		const storeOpts = {};
 		if (maxAge > 0) storeOpts.maxAge = maxAge;
 		if (viewportSource) storeOpts.viewport = viewportSource;
-		const source = handle.store || cursorStore(topic, storeOpts);
+		return cursorStore(topic, storeOpts);
+	}
+
+	function mountFallback() {
+		const source = handle.store || mainStore();
 		const bufferedEvents = [];
 		const fb = {
 			merged: new Map(),
@@ -687,38 +718,29 @@ function cursorOnCanvas(topic, options) {
 				throw new Error('cursor: this handle was destroyed; its canvas surface is gone - bind a fresh <canvas> element and call cursor() again');
 			}
 			everMounted = true;
-			if (refCount++ > 0) return teardownOnce();
-			watchMotionPreference();
+			if (refCount > 0) {
+				refCount++;
+				return teardownOnce();
+			}
+			if (host.off && !host.worker) throw new Error(surfaceGone);
 			const workerViable =
 				typeof Worker !== 'undefined' &&
 				typeof OffscreenCanvas !== 'undefined' &&
 				typeof canvas.transferControlToOffscreen === 'function';
 			if (rendering === 'worker' && !workerViable) {
-				refCount--;
-				unwatchMotionPreference();
 				throw new Error('cursor: rendering "worker" requires Worker, OffscreenCanvas and transferControlToOffscreen; this browser lacks them - use rendering "auto" to fall back to main-thread rendering');
 			}
 			if (host.activeTopic !== null && host.activeTopic !== topic) {
-				refCount--;
-				unwatchMotionPreference();
 				throw new Error('cursor: canvas is already rendering topic ' + JSON.stringify(host.activeTopic) + '; one canvas renders one topic at a time');
 			}
-			const useWorker = workerViable && rendering !== 'main' && !managedTopics.has(topic) && clientConnection.get()._url() !== null;
+			const useWorker = workerViable && rendering !== 'main' && (rendering === 'worker' || !host.failed) && !managedTopics.has(topic) && clientConnection.get()._url() !== null;
 			if (!useWorker && (rendering === 'worker' || host.off !== null)) {
-				refCount--;
-				unwatchMotionPreference();
 				throw new Error(rendering === 'worker' ? workerUrlRequired
 					: 'cursor: use a fresh canvas to switch from worker to main-thread rendering');
 			}
-			if (useWorker) {
-				try { activeTeardown = mountWorker(); }
-				catch (error) {
-					refCount = 0;
-					activeTeardown = null;
-					stopWorkerMount();
-					throw error;
-				}
-			} else activeTeardown = mountFallback();
+			refCount = 1;
+			watchMotionPreference();
+			activeTeardown = useWorker ? mountWorker() : mountFallback();
 			if (handleDestroyed) {
 				refCount = 1;
 				activeTeardown?.();
@@ -748,7 +770,7 @@ function cursorOnCanvas(topic, options) {
 		viewport(source) {
 			viewportSource = source;
 			pumpSig = '';
-			if (fallback) { fallback.rectSig = ''; fallback.dirty = true; }
+			if (fallback) fallback.rectSig = '';
 		},
 
 		/**
@@ -774,31 +796,16 @@ function cursorOnCanvas(topic, options) {
 			if (activeTeardown) { refCount = 1; activeTeardown(); activeTeardown = null; }
 			if (host.worker) {
 				host.worker.postMessage({ type: 'destroy' });
-				host.worker.terminate();
-				if (workerReaper) workerReaper.unregister(host.worker);
-				host.worker = null;
-				host.off = null;
+				endWorker();
 				host.activeSink = null;
 				host.activeTopic = null;
 			}
 			host.handles.delete(topic);
-		},
-
-		/** @internal Late viewport source adoption, mirroring the store path. */
-		_setViewportSource(src) {
-			viewportSource = src;
-			pumpSig = '';
-			if (fallback) { fallback.rectSig = ''; fallback.dirty = true; }
 		}
 	};
 
 	if (feedStore) handle.feed = { subscribe: feedStore.subscribe };
-	if (rendering === 'main') {
-		const storeOpts = {};
-		if (maxAge > 0) storeOpts.maxAge = maxAge;
-		if (viewportSource) storeOpts.viewport = viewportSource;
-		handle.store = cursorStore(topic, storeOpts);
-	}
+	if (rendering === 'main') handle.store = mainStore();
 
 	host.handles.set(topic, handle);
 

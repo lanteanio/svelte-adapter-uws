@@ -603,6 +603,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- Canvas cursors are drawn on the main thread when the render worker cannot
+  start, for example with the app's files on a CDN (`kit.paths.assets`) or a
+  strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`
+  it is an error that names the reason.
 - The render worker of a canvas cursor ends once its canvas has left the page
   and is garbage collected. Every visit to such a page used to leave one
   paused worker behind until the tab was closed.
