@@ -670,7 +670,9 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			['01010d0004010361727202636400', '01020c00410b0101c40c000c00016600', '02030b00c70d020d00000a0301010361727201010d02c40d000d01036e6f7000', '01010d06c80b020d04017dab0200', '01010b01480d04017dae0200'],
 			['01020c00c40d010b0103797a61c80c000c02017d950900', '01010b00440c01016300', '01020d00040103617272016c880d00027da2097d8a1900', '01010c00c80d010d01017da30900', '01010c01c70c000d020000']
 		];
-		for (const frames of sequences) expect(await verifyEquivalenceSequence(frames)).toEqual(frames.map(() => 'applied'));
+		expect(await verifyEquivalenceSequence(sequences[0])).toEqual(['applied', 'applied', 'applied', 'applied', 'applied']);
+		// 12:0 to 12:2 and 11:0 wait for each other. The second 12:0 ends that, so 12:1 is taken.
+		expect(await verifyEquivalenceSequence(sequences[1])).toEqual(['applied', 'applied', 'applied', 'applied', 'DUPLICATE']);
 	});
 
 	it('admits an undo that restores two values of one map key as one item', async () => {

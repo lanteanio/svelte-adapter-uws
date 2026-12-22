@@ -98,6 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `UPDATE_TOO_COMPLEX`. The
   [CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence) say
   which edits get there.
+- CRDT items of many made-up clients that wait for each other in a row could
+  block a server for seconds with every keystroke of the editor at its end,
+  also after a restart. The authority keeps what waits away from Yjs now, and
+  at most 1,024 items may wait in a document. A client update with more is
+  refused with `UPDATE_TOO_COMPLEX`, or applied without them if the rest fits.
+  Array values that waited are no longer dropped once they fit, which could
+  leave two instances with different documents.
 - A 32 KB CRDT update for thousands of nested containers could take a server
   process out of memory. The authority builds no change events for its own
   copy of a document any more and recognizes typing without a second scan of

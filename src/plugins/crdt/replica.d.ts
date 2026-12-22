@@ -238,10 +238,9 @@ export interface CrdtAuthorityOptions {
 	/**
 	 * How many array values a browser may copy for a single client update. Yjs
 	 * copies long runs of plain array values at every place where an update
-	 * changes them. An update past it is refused with `UPDATE_TOO_COMPLEX`;
-	 * values that waited for an earlier update are dropped. Positive safe
-	 * integer, or `Infinity` for no limit. Default 268435456, which takes a
-	 * browser about a second. Does not apply to `source: 'cluster'` or `persist.load`.
+	 * changes them. An update past it is refused with `UPDATE_TOO_COMPLEX`.
+	 * Positive safe integer, or `Infinity` for no limit. Default 268435456,
+	 * which takes a browser about a second. Does not apply to `source: 'cluster'` or `persist.load`.
 	 */
 	maxUpdateCopies?: number;
 	/**
@@ -351,7 +350,8 @@ export interface CrdtAuthority {
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
-	 * `maxUpdateStructs` or `maxUpdateCopies` (`UPDATE_TOO_COMPLEX`), payloads that are
+	 * `maxUpdateStructs` or `maxUpdateCopies` or with structs that wait for
+	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
@@ -373,7 +373,8 @@ export interface CrdtAuthority {
 	 * The missing-structs diff against a joiner's state vector (full state for
 	 * a missing/empty/oversized/malformed vector, or when a differential diff
 	 * expands past the canonical full state or `maxDocumentBytes`), or null when
-	 * the topic is unloaded.
+	 * the topic is unloaded. When more than 4,096 structs wait for others, a
+	 * joiner gets the document without them. Leave the vector out to store it.
 	 */
 	diff(topic: string, stateVector?: Uint8Array | number[] | null): Uint8Array | null;
 	/**
