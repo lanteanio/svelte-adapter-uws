@@ -94,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `getCoreConnection()` and `onReservedEvent()` in `svelte-adapter-uws/client/core`
+  let an [RPC-only client](./docs/client.md#rpc-only-clients) receive reserved
+  JSON events such as `__rpc` without the topic runtime or the option code.
 - `sessionGeneration()` in `svelte-adapter-uws/client` and `client/core` counts
   [explicit `close()` calls](./docs/client.md#sessiongeneration---tell-sessions-apart)
   without opening a connection.

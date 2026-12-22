@@ -37,6 +37,7 @@ const BROTLI_BYTES = {
 	status: 6341,
 	connect: 13806,
 	connectCore: 8047,
+	'reserved events': 6381,
 	on: 12186,
 	crud: 12788,
 	'namespace connect + status': 13981,
@@ -133,6 +134,7 @@ const ENTRIES = {
 	status: "import { status } from 'svelte-adapter-uws/client'; globalThis.keep = [status];",
 	connect: "import { connect } from 'svelte-adapter-uws/client'; globalThis.keep = [connect];",
 	connectCore: "import { connectCore } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore];",
+	'reserved events': "import { getCoreConnection, onReservedEvent } from 'svelte-adapter-uws/client/core'; globalThis.keep = [getCoreConnection, onReservedEvent];",
 	on: "import { on } from 'svelte-adapter-uws/client'; globalThis.keep = [on];",
 	crud: "import { crud } from 'svelte-adapter-uws/client'; globalThis.keep = [crud];",
 	// svelte-realtime's shape: a namespace import whose members are read statically.
@@ -260,7 +262,7 @@ describe('browser client bundles', () => {
 	});
 
 	it('keeps topics out of the core connection and a complete RPC-only import', async () => {
-		for (const contents of [ENTRIES.connectCore, RPC_IMPORTS]) {
+		for (const contents of [ENTRIES.connectCore, ENTRIES['reserved events'], RPC_IMPORTS]) {
 			const bundle = await bundleForBrowser(contents);
 			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
 			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
@@ -291,7 +293,7 @@ describe('browser client bundles', () => {
 	});
 
 	it('leaves resolveUrl and auth preflight out of entries that never import connect', async () => {
-		for (const name of ['status', 'on', 'crud']) {
+		for (const name of ['status', 'reserved events', 'on', 'crud']) {
 			const bundle = await bundleForBrowser(ENTRIES[name]);
 			expect(bundle.text, name).not.toContain('url-provider');
 			expect(bundle.text, name).not.toContain('resolveUrl');

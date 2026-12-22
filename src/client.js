@@ -3,9 +3,9 @@ import { clientWritable as writable, subscribeContained } from './client-store.j
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
-import { singleton, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { singleton, sessionGeneration, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
-import { connectCore, sessionGeneration } from './client-core.js';
+import { connectCore } from './client-connect-options.js';
 
 export { connectCore, sessionGeneration };
 

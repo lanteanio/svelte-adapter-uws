@@ -508,6 +508,18 @@ code until a view needs it. A later dynamic import of
 For a bundle that only uses RPC, either entry works.
 See [connection options](./connection-url-provider.md).
 
+A library that answers calls over the shared connection needs neither topics nor options:
+
+```js
+import { getCoreConnection, onReservedEvent } from "svelte-adapter-uws/client/core";
+
+const stop = onReservedEvent("__rpc", ({ event, data }) => settle(event, data));
+getCoreConnection().send({ type: "rpc", id: "1", method: "ping" });
+```
+
+- `getCoreConnection()` returns the shared connection and opens it with default options when there is none. After `close()` it stays closed until `connect()` or `connectCore()`.
+- `onReservedEvent(topic, handler)` receives the JSON events of a topic that starts with `__`, single or batched. The server sends these without a subscription. It opens no connection, so register it before or after. The listener stays through reconnects and a later `connect()`, until you call the function it returns. Listeners run in the order they were added, before topic stores see the event. Binary frames and server requests do not reach it.
+
 ## Browser content security policy
 
 Under [CSP Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression),

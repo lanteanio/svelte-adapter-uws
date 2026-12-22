@@ -335,6 +335,18 @@ export function ensureTransportConnection(options, urlResolver, authPreflight, r
 	return singleton;
 }
 
+/** @type {((msg: any) => void) | null} */
+let reservedDispatch = null;
+
+/**
+ * Hand every JSON data event to `dispatch` ahead of the topic plane. Set by
+ * client-core.js on its first listener, so other bundles carry no dispatcher.
+ * @param {(msg: any) => void} dispatch
+ */
+export function setReservedDispatch(dispatch) {
+	reservedDispatch = dispatch;
+}
+
 /** @type {((connection: any, link: any) => any) | null} */
 let topicPlaneFactory = null;
 /** @type {((debug: boolean) => ReturnType<typeof createFrameState>) | null} */
@@ -1147,6 +1159,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		ingressNoSeq = false;
 		ingress?.reset();
 
+		/** @param {any} msg */
+		function deliver(msg) {
+			reservedDispatch?.(msg);
+			receiver?.event(msg, true);
+		}
+
 		function acceptWelcome(msg) {
 			serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
 				? msg.maxPayloadLength
@@ -1257,7 +1275,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// `batch` frame whose topic and event were hoisted beside its
 				// `events` array (section 3.3).
 				if (msg.topic && msg.event !== undefined && (msg.type !== 'batch' || !Array.isArray(msg.events))) {
-					receiver?.event(msg, true);
+					deliver(msg);
 					return;
 				}
 				if (msg.type === 'batch' && Array.isArray(msg.events)) {
@@ -1271,11 +1289,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					const hoistedEvent = typeof msg.event === 'string' ? msg.event : undefined;
 					for (let i = 0; i < msg.events.length; i++) {
 						const e = msg.events[i];
-						if (receiver === null || !e || typeof e !== 'object') continue;
+						if (!e || typeof e !== 'object') continue;
 						const topic = typeof e.topic === 'string' ? e.topic : hoistedTopic;
 						const event = e.event !== undefined ? e.event : hoistedEvent;
 						if (typeof topic === 'string' && event !== undefined) {
-							receiver.event(topic === e.topic && event === e.event ? e : { ...e, topic, event }, true);
+							deliver(topic === e.topic && event === e.event ? e : { ...e, topic, event });
 						}
 					}
 					return;

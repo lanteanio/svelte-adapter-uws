@@ -12,7 +12,7 @@
 | `svelte-adapter-uws/internal/native` | Native transport for generated servers | Node runtime | supported | [Native transport security](./native-security.md) | none |
 | `svelte-adapter-uws/platform-contract` | Explicit platform capability contracts and member inventory | Universal | supported | [Platform contract](./platform-contract.md) | none |
 | `svelte-adapter-uws/client` | Reactive connection and topic stores | Browser | supported | [Client store API](./client.md#client-store-api) | none |
-| `svelte-adapter-uws/client/core` | Connection for sends and server requests | Browser | supported | [RPC-only clients](./client.md#rpc-only-clients) | none |
+| `svelte-adapter-uws/client/core` | Connection for sends, server requests and reserved events | Browser | supported | [RPC-only clients](./client.md#rpc-only-clients) | none |
 | `svelte-adapter-uws/client/webtransport` | Opt-in reliable stream for the bundled client | Browser | experimental | [WebTransport client](./client-webtransport.md) | none |
 | `svelte-adapter-uws/vite` | Development WebSocket and handler build plugin | Node build/dev | supported | [Development parity](./development.md#development-preview--production) | none |
 | `svelte-adapter-uws/testing` | In-process handler integration harness | Node test | supported | [Test harness](./testing.md#test-harness-for-websocket-handlers) | none |
