@@ -614,6 +614,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each reader is sent, JSON or binary.
 - Clients joined with `ws.subscribe` now count against the `egress` ceilings of
   the built server, as they did in `createTestServer` and `vite dev`.
+- `ws.end()` and `ws.close()` do nothing on a connection that has already closed.
+  They threw, and from a timer that ended the server process.
 - Events from `platform.topic(name)` go through a `platform.publish` that a
   library replaced, so they also run effects and reach a Redis bus.
 - With several workers, `publishBatched` no longer overtakes a `publish`,

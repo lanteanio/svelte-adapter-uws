@@ -470,4 +470,15 @@ The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js 
 - `ws.send(data)` - send a message to this connection
 - `ws.end(code?, reason?)` - close with a close frame the client reads: `code` must be 1000-1003, 1007-1014 or 3000-4999 (anything else throws a `TypeError`, as does a reason without a code), and a reason over 123 UTF-8 bytes is shortened at a character boundary. `ws.close()` drops the connection with no close frame, so the client reads 1006 and reconnects
 
+Once the connection has closed, `ws.end()` and `ws.close()` do nothing, so a timer may call them without checking. `ws.send`, `ws.subscribe` and the other methods throw then, except `ws.getUserData()`. Send from a timer or after an `await` with `platform.send(ws, topic, event, data)`, which answers `2` on a closed connection:
+
+```js
+export function open(ws, { platform }) {
+  setTimeout(() => {
+    platform.send(ws, "session", "over", null);
+    ws.end(4401, "session over");
+  }, 60_000);
+}
+```
+
 Call these methods on `ws` itself: `const { send } = ws; send(data)` throws a `TypeError`.

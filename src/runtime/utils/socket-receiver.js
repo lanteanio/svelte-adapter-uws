@@ -1,6 +1,9 @@
 import { leftDirectly } from './ws-symbols.js';
 
-/** Marks an opened socket. A Proxy or a copy of the socket does not carry the mark. */
+/**
+ * Marks an opened socket. A Proxy or a copy of the socket does not carry the mark.
+ * It holds the user data until the socket closes.
+ */
 class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
 	#userData;
 	/** @param {any} ws */
@@ -9,11 +12,23 @@ class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { 
 	static is(value) { return typeof value === 'object' && value !== null && #userData in value; }
 	/** @param {any} ws */
 	static userData(ws) { return ws.#userData; }
+	/** @param {any} ws */
+	static close(ws) { ws.#userData = null; }
 }
 
 /** The user data of an opened socket, read without the native call. @param {any} ws */
 export function openUserData(ws) {
 	return OpenSocket.is(ws) ? OpenSocket.userData(ws) : undefined;
+}
+
+/** Note that an opened socket has closed: first thing in the transport's close handler. @param {any} ws */
+export function markSocketClosed(ws) {
+	if (OpenSocket.is(ws)) OpenSocket.close(ws);
+}
+
+/** @param {any} ws */
+export function isSocketClosed(ws) {
+	return OpenSocket.is(ws) && OpenSocket.userData(ws) === null;
 }
 
 /** The checked methods for each native prototype. @type {WeakMap<object, object>} */
@@ -45,6 +60,9 @@ export function withoutSocket(name) {
  * and the transport's prototype, so a uWS server the application runs beside
  * the adapter keeps the transport's own behaviour.
  *
+ * On a socket that has closed, `close` has nothing left to do, so it returns
+ * instead of throwing as the others do.
+ *
  * @param {any} ws
  */
 export function guardSocketReceiver(ws) {
@@ -57,6 +75,7 @@ export function guardSocketReceiver(ws) {
 			if (name === 'constructor' || typeof native !== 'function') continue;
 			checked[name] = function () {
 				if (!OpenSocket.is(this)) throw withoutSocket(name);
+				if (name === 'close' && isSocketClosed(this)) return;
 				return native.apply(this, arguments);
 			};
 		}

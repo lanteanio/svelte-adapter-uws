@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { withoutSocket } from './socket-receiver.js';
+import { isSocketClosed, withoutSocket } from './socket-receiver.js';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
 import { createFixedDelayQueue } from './timing-wheel.js';
@@ -335,8 +335,10 @@ function guardedEnd(code, reason) {
 	if (code !== undefined || reason !== undefined) {
 		sent = closeFrameReason(code, reason);
 	}
-	// Idempotent: a second `end()` while a backpressure-deferred close is already
-	// armed keeps the original close code/reason and deadline.
+	// Idempotent: a closed socket is left alone, and a second `end()` while a
+	// backpressure-deferred close is already armed keeps the original close
+	// code/reason and deadline.
+	if (isSocketClosed(this)) return;
 	if (pendingClosesState.count !== 0 && pendingCloses.has(this)) return;
 	if (code !== undefined || reason !== undefined) {
 		noteRevocationReason(code, sent);
