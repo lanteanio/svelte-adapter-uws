@@ -14,7 +14,7 @@ import { now, monotonicNow, processMonotonicNow, wallEpoch, setTimer, clearTimer
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -22,7 +22,7 @@ import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, createTopicEpochs, topicEpochValue as readTopicEpoch, overrideTopicEpoch, mintTopicEpoch, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -922,6 +922,7 @@ export async function createTestServer(input = {}) {
 			const p = ws.getUserData()[WS_PLATFORM];
 			if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 		} catch { epoch = processEpoch(); }
+		topicEpochs.authority.tell(topic);
 		const payload = JSON.stringify({ type: 'subscribed', topic, ref, epoch });
 		return sendControlStatusT(ws, payload);
 	}
@@ -958,6 +959,11 @@ export async function createTestServer(input = {}) {
 
 	/** @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 	const wsConnections = new Set();
+
+	// This server's own, so another test server in the process neither moves its
+	// topics nor counts as having delivered to its clients.
+	const topicEpochs = createTopicEpochs();
+	const topicEpochValue = (/** @type {string} */ topic) => readTopicEpoch(topic, topicEpochs);
 	// Client sockets registered via track(): close() terminates and JOINS
 	// them before the listen socket goes away, so no client-side dial or
 	// close handshake outlives this server into the next test's listen.
@@ -2160,9 +2166,9 @@ export async function createTestServer(input = {}) {
 				sendWireRetirement(ws, evictedTopicIds, sendControlStatusT);
 			}
 		},
-		[WS_REPLAY_AUTHORITY]: replayAuthority,
+		[WS_REPLAY_AUTHORITY]: topicEpochs.authority,
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
-			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
+			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch, topicEpochs);
 		},
 		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
 			return dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
@@ -2176,7 +2182,7 @@ export async function createTestServer(input = {}) {
 			const seqOption = options != null ? options.seq : undefined;
 			const proposedEpoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const epochOption = proposedEpoch === null ? null
-				: replayAuthority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
+				: topicEpochs.authority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
 			const relayOption = options != null ? options.relay : undefined;
 			const compressOption = options != null ? options.compress : undefined;
 			const jitterOption = options != null ? options.jitterMs : undefined;
@@ -3761,8 +3767,8 @@ export async function createTestServer(input = {}) {
 		topicEpoch(topic) {
 			return topicEpochValue(topic);
 		},
-		/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-		bumpTopicEpoch: mintTopicEpoch,
+		/** @param {string} topic */
+		bumpTopicEpoch(topic) { return mintTopicEpoch(topic, topicEpochs); },
 		/**
 		 * Live protection posture: `'normal'`, `'elevated'`, or `'siege'`.
 		 * Mirrors the production platform getter; read-only.
@@ -5768,7 +5774,7 @@ export async function createTestServer(input = {}) {
 			// result is surfaced as `workerData` - null when unset, matching
 			// single-process mode which has no primary thread.
 			try {
-				advertiseReplayAuthority(platform, () => subscribedTopics(wsConnections));
+				advertiseReplayAuthority(platform, () => subscribedTopics(wsConnections), topicEpochs);
 				if (metrics != null) bindMetricsT(metrics);
 				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'

@@ -2647,7 +2647,7 @@ export default function uws(options = {}) {
 				return topicEpochValue(name);
 			},
 			/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-			bumpTopicEpoch: mintTopicEpoch,
+			bumpTopicEpoch(topic) { return mintTopicEpoch(topic); },
 
 			// Clock and RNG, mirroring production. Both surfaces read through the
 			// same injectable runtime module, so dev and prod share one swappable

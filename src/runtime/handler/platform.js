@@ -3716,7 +3716,7 @@ export const platform = {
 	 * @param {string} topic
 	 * @returns {number} the minted epoch, as topicEpoch(topic) now answers
 	 */
-	bumpTopicEpoch: mintTopicEpoch,
+	bumpTopicEpoch(topic) { return mintTopicEpoch(topic); },
 
 	// Clock and RNG exposed through the same injectable runtime module the
 	// adapter itself reads, so plugins and app code share one swappable source

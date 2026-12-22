@@ -791,7 +791,8 @@ export function createReplay(options = {}) {
 		let observed = null;
 		/** @type {number | undefined} */
 		let epoch;
-		const source = platform ?? lastPlatform;
+		// A server that has closed no longer speaks for the topic if another runs.
+		const source = platform ?? (authorityFor(lastPlatform)?.closed && globalAuthority() !== null ? null : lastPlatform);
 		if (source != null) {
 			authority = authorityFor(source);
 			if (!resolvingEpochs.includes(topic)) {
@@ -850,7 +851,8 @@ export function createReplay(options = {}) {
 	// Only reads that return a generation can give the caller a cursor.
 	// since() checks a supplied generation without reserving one of its own.
 	function readVacantEpoch(topic) {
-		const { epoch, authority } = resolveVacant(topic);
+		let { epoch, authority } = resolveVacant(topic);
+		if (authority?.tell?.(topic)) ({ epoch, authority } = resolveVacant(topic));
 		if (lastPlatform === null && authority === null) {
 			startup ??= { epoch, active: true, authority: null };
 			reserveStartupEpoch(topic, startup);
@@ -1511,6 +1513,7 @@ export function createReplay(options = {}) {
 				lastPlatform = platform;
 			}
 			const state = topics.get(topic);
+			if (!state && sinceSeq > 0) authorityFor(platform)?.untell?.(topic);
 			const effectiveEpoch = state ? state.epoch : resolveVacant(topic, platform).epoch;
 			const synced = syncPlatformEpoch(platform, topic, effectiveEpoch, state);
 			// Once our local vacant token has been advertised onto the platform,
