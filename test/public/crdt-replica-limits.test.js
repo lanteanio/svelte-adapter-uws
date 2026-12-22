@@ -55,8 +55,11 @@ function taken(auth, bytes) {
 	try {
 		Y.applyUpdate(plain, auth.diff('t'));
 		Y.applyUpdate(plain, bytes);
-		expect(auth.admitUpdate('t', bytes)).toMatchObject({ ...applied, bytes });
-		expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(plain));
+		const { bytes: out, ...result } = auth.admitUpdate('t', bytes);
+		expect(result).toMatchObject(applied);
+		// Comparing the arrays with toEqual takes seconds at this size.
+		expect(Buffer.compare(out, bytes)).toBe(0);
+		expect(Buffer.compare(auth.diff('t'), Y.encodeStateAsUpdate(plain))).toBe(0);
 	} finally {
 		plain.destroy();
 	}
