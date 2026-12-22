@@ -1010,7 +1010,7 @@ token here.
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
-| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
+| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost events for a topic the connection subscribes. |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
@@ -1785,7 +1785,7 @@ described below.
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
 | `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{reqId?, epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
-| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
+| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` events of this sequenced topic on its own way to the subscribers, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
 
 A client SHOULD treat `truncated` in either form - the event, or an `end` that
 carries `truncated:true` - and `denied`, `rehydrate`, and `gap` alike: delivery
@@ -1810,12 +1810,16 @@ it, ahead of the frame that answers a topic's resume - its `subscribed`,
 the topic was owed while its recovery was open (section 15.1 is one such case);
 a client acts on it the same way.
 
-`gap` is the only unsolicited event: a
-multi-worker server that detects it lost cluster-relayed frames (section 9's
-fan-out is otherwise invisible to a client) MAY push it, at any time, to the
-subscribers of the affected topic that opted in - it never carries `reqId`. The
-distinction from `truncated`/`rehydrate` matters for the offset: by the time a
-relay loss is confirmed, the delivered sequences have already stepped PAST the
+`gap` is the only unsolicited event. A server that proves it lost events of a
+sequenced topic on its own way to the subscribers MAY push it, at any time, to
+the subscribers of that topic that opted in - it never carries `reqId`. The loss
+can be a frame relayed between workers (section 9's fan-out is otherwise
+invisible to a client) or an event handed from one thread of a process to
+another. An event that only one connection missed because its own send buffer
+was full is not such a loss: a server that reports it sends that connection the
+notice of section 4.1, and MUST NOT send both for one loss. The
+distinction from `truncated`/`rehydrate` matters for the offset: by the time the
+loss is confirmed, the delivered sequences have already stepped PAST the
 lost frames, so a resume from the current offset would silently skip them
 forever - which is exactly why the marker exists. The frame MAY carry the `j`
 de-herd window of section 4, and a client SHOULD honor it before re-snapshotting
@@ -1824,7 +1828,7 @@ connection that did not advertise `relay.resync:1` never receives `gap`
 (section 5) and keeps the revision's original silence.
 
 The marker is the immediate half of the answer; the durable half needs no new
-wire at all. A server that confirms a relay loss also mints the affected
+wire at all. A server that confirms such a loss also mints the affected
 topic's next epoch (section 7), so an offset taken before the loss and
 presented WITH its recorded epoch - by a subscriber that disconnected before
 the loss was confirmed, or by a client that never advertised the capability -
