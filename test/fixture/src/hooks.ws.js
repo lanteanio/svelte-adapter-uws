@@ -259,7 +259,8 @@ export function message(ws, ctx) {
 		else if (msg.mode === 'tracked-result') result = attemptTrackedSubscribe(ws, msg.topic);
 		else if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);
 		else if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }
-		else if (msg.mode === 'raw-leave') { ws.unsubscribe(msg.topic); subs.delete(msg.topic); }
+		// The entry was never charged, so take it out before the leave would release it.
+		else if (msg.mode === 'raw-leave') { subs.delete(msg.topic); ws.unsubscribe(msg.topic); }
 		platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce, result });
 		return;
 	}

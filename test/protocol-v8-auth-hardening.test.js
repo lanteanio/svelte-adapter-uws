@@ -152,7 +152,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			};
 		}
 
-		it('scans only indexed room members when matched === numSubscribers and falls back cleanly for raw native subscribers', () => {
+		it('walks only the members of the room, sockets that joined directly included', () => {
 			const gate = createDeliveryAuthorization();
 			gate.configure(() => true);
 			const roomA = fakeSocket('a', new Set(['room:1']));
@@ -170,19 +170,17 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 			index.attach(rawNative, regRaw);
 			const env = JSON.stringify({ topic: 'room:1', event: 'msg', data: { n: 1 } });
 
-			// Case 1: numSubscribers matches indexed count -> bystander is never probed.
-			const appExact = { numSubscribers: () => 1, publish: () => true };
-			expect(gate.publish(appExact, index.candidates(appExact, 'room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
+			const app = { numSubscribers: () => 1, publish: () => true };
+			expect(gate.publish(app, index.members('room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
 			expect(roomA.subChecks).toBeGreaterThanOrEqual(1);
 			expect(bystander.subChecks).toBe(0);
 			expect(roomA.sent).toHaveLength(1);
 
-			// Case 2: raw native subscriber bypassed index (numSubscribers = 2 > matched 1) -> fallback delivers once without double-sending roomA.
-			const appWithRaw = { numSubscribers: () => 2, publish: () => true };
-			expect(gate.publish(appWithRaw, index.candidates(appWithRaw, 'room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
+			regRaw.addDirect('room:1');
+			expect(gate.publish(app, index.members('room:1'), 'room:1', env, false, false, 'room:1', null)).toBe(true);
 			expect(roomA.sent).toHaveLength(2);
 			expect(rawNative.sent).toHaveLength(1);
-			expect(bystander.sent).toHaveLength(0);
+			expect(bystander.subChecks).toBe(0);
 		});
 
 		it('skips JSON.parse with pre-populated snapshot cache while detaching mutations and falling back on exotic values', () => {

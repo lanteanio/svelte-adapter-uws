@@ -2,6 +2,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { isUint8Array } from 'node:util/types';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
 import { versionByte } from '../utils/codec-version.js';
 import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
 
@@ -90,7 +91,7 @@ export function createWireWalkJsonCheck({ connections, members, capCounts, share
 			if (ws === excludeWs) continue;
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
-			if (ud[WS_SUBSCRIPTIONS]?.has(topic) && (!ud[WS_CAPS]?.has(cap) || isPoisoned(ud, cap))) return true;
+			if (receivesTopic(ud[WS_SUBSCRIPTIONS], topic) && (!ud[WS_CAPS]?.has(cap) || isPoisoned(ud, cap))) return true;
 		}
 		return false;
 	};
@@ -140,7 +141,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		let ud;
 		try { ud = ws.getUserData(); } catch { continue; }
 		const subscriptions = ud[WS_SUBSCRIPTIONS];
-		if (!subscriptions || !subscriptions.has(io.topic)) continue;
+		if (!receivesTopic(subscriptions, io.topic)) continue;
 
 		const caps = ud[WS_CAPS];
 		if (payload == null || !caps || !caps.has(wire.capability) || io.isPoisoned(ud, wire.capability)) {

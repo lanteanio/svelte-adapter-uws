@@ -182,11 +182,7 @@ it.skipIf(!hasUWS)('delivers the same events, data and sequences on every subscr
 			await room('both-', ['both', 'both']),
 			await room('mixed-', ['json', 'batch', 'binary', 'both']),
 			await room('page-', splitBatch, 'page'),
-			await room('pageMix-', splitMixed, 'page')
-		];
-		// Direct ws.subscribe recipients use the three non-wire calls.
-		const direct = [
-			await room('plainSubset-', ['json']),
+			await room('pageMix-', splitMixed, 'page'),
 			await room('server-', splitBatch, 'server'),
 			await room('serverMix-', splitMixed, 'server')
 		];
@@ -194,16 +190,15 @@ it.skipIf(!hasUWS)('delivers the same events, data and sequences on every subscr
 		for (let seed = 1; seed <= 8; seed++) {
 			const calls = generate(seed);
 			await compare(server.platform, all, calls, seed, counts);
-			await compare(server.platform, direct, calls.filter(call => !call.wire), seed, counts);
 		}
 		// Declined events are part of JSON. Group fallbacks are stateful singles.
 		process.stdout.write('Delivery frames ' + JSON.stringify(counts) + '\n');
 		for (const [name, count] of Object.entries(counts)) expect(count, 'seeds 1-8 ' + name).toBeGreaterThan(0);
-		for (const room of [...all, ...direct]) {
+		for (const room of all) {
 			const batched = room.clients.every(c => caps[c.kind]?.includes('batch'));
 			for (const [i, client] of room.clients.entries()) {
 				const label = 'seeds 1-8 ' + room.prefix + i;
-				if (all.includes(room) && caps[client.kind]?.includes(binary[0])) {
+				if (caps[client.kind]?.includes(binary[0])) {
 					expect(client.binary, label + ' binary').toBeGreaterThan(0);
 				}
 				if (batched) expect(client.batches, label + ' batch').toBeGreaterThan(0);

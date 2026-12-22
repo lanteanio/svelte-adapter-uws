@@ -1,12 +1,37 @@
+import { leftDirectly } from './ws-symbols.js';
+
 /** Marks an opened socket. A Proxy or a copy of the socket does not carry the mark. */
 class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
-	#open = true;
+	#userData;
+	/** @param {any} ws */
+	constructor(ws) { super(ws); this.#userData = ws.getUserData(); }
 	/** @param {unknown} value */
-	static is(value) { return typeof value === 'object' && value !== null && #open in value; }
+	static is(value) { return typeof value === 'object' && value !== null && #userData in value; }
+	/** @param {any} ws */
+	static userData(ws) { return ws.#userData; }
+}
+
+/** The user data of an opened socket, read without the native call. @param {any} ws */
+export function openUserData(ws) {
+	return OpenSocket.is(ws) ? OpenSocket.userData(ws) : undefined;
 }
 
 /** The checked methods for each native prototype. @type {WeakMap<object, object>} */
 const checkedMethods = new WeakMap();
+
+/**
+ * Give a prototype, or one socket, an `unsubscribe` that reports the membership it ended.
+ * @param {any} target
+ * @param {(topic: string) => boolean} native
+ */
+function reportLeaves(target, native) {
+	target.unsubscribe = function (/** @type {string} */ topic) {
+		if (!OpenSocket.is(this)) throw withoutSocket('unsubscribe');
+		const left = native.call(this, topic);
+		if (left) leftDirectly(this, OpenSocket.userData(this), topic);
+		return left;
+	};
+}
 
 /** @param {string} name */
 export function withoutSocket(name) {
@@ -35,10 +60,13 @@ export function guardSocketReceiver(ws) {
 				return native.apply(this, arguments);
 			};
 		}
+		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);
 		checkedMethods.set(prototype, checked);
 	}
-	Object.setPrototypeOf(ws, checked);
 	new OpenSocket(ws);
+	Object.setPrototypeOf(ws, checked);
+	// The simulator's sockets carry their own methods.
+	if (Object.hasOwn(ws, 'unsubscribe')) reportLeaves(ws, ws.unsubscribe);
 }
 
 /**

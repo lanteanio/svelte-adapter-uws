@@ -36,7 +36,7 @@ import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWire
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -45,7 +45,7 @@ import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHo
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
+import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { guardSocketReceiver } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
@@ -1485,7 +1485,7 @@ export async function createTestServer(input = {}) {
 			for (const ws of wsConnections) {
 				let ud;
 				try { ud = ws.getUserData(); } catch { continue; }
-				if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) connections++;
+				if (receivesTopic(ud[WS_SUBSCRIPTIONS], topic) && ud[WS_CAPS]?.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) connections++;
 			}
 			return connections;
 		});
@@ -1529,7 +1529,7 @@ export async function createTestServer(input = {}) {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
 			const subs = ud[WS_SUBSCRIPTIONS];
-			if (!subs || !subs.has(topic)) continue;
+			if (!receivesTopic(subs, topic)) continue;
 			joinCohortT(ws, ud, topic, entry);
 		}
 		return entry;
@@ -1961,7 +1961,7 @@ export async function createTestServer(input = {}) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					const caps = ud[WS_CAPS];
 					if (caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						hasCompact = true;
@@ -1999,7 +1999,7 @@ export async function createTestServer(input = {}) {
 				for (let i = 0; i < jsonTargetCount; i++) {
 					const ws = jsonTargets[i];
 					const subs = jsonSubs[i];
-					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
+					if (!wsConnections.has(ws) || !receivesTopic(subs, topic)) continue;
 					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
 				}
 			} else if (sharedPayload === null) {
@@ -2008,7 +2008,7 @@ export async function createTestServer(input = {}) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					if (sendOutboundT(ws, env, true, OUTBOUND_APPLICATION, envCache) !== 2) delivered++;
 				}
 			} else {
@@ -2017,7 +2017,7 @@ export async function createTestServer(input = {}) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					const caps = ud[WS_CAPS];
 					const jsonFrame = env;
 					const jsonCache = envCache;
@@ -2145,7 +2145,7 @@ export async function createTestServer(input = {}) {
 		// cohorts through these slots, as production does through its own. See
 		// WS_COHORT_JOIN.
 		[WS_RELEASE_MEMBERSHIP](ws, ud, topic) {
-			try { ws.unsubscribe(topic); } catch { return null; }
+			try { unsubscribeRecorded(ws, ud[WS_SUBSCRIPTIONS], topic); } catch { return null; }
 			return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 		},
 		[WS_COHORT_JOIN](ws, ud, topic) {
@@ -2460,7 +2460,7 @@ export async function createTestServer(input = {}) {
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
 						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || !subs.has(topic)) continue;
+						if (!receivesTopic(subs, topic)) continue;
 						const caps = ud[WS_CAPS];
 						if (!caps || !caps.has(wire.capability)) { sendJsonFallbackT(ws); continue; }
 						const state = ensureWireStateT(ws, ud, wire);
@@ -2954,7 +2954,7 @@ export async function createTestServer(input = {}) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
+					if (!receivesTopic(subs, topic)) continue;
 					let dataList = datas;
 					let seqList = seqs;
 					let idxList = null;
@@ -3323,9 +3323,10 @@ export async function createTestServer(input = {}) {
 		// createTestServer-based suites.
 		forEachSubscriber(topic, fn) {
 			for (const ws of wsConnections) {
+				if (isClosePending(ws)) continue;
 				const ud = ws.getUserData();
 				const subs = ud[WS_SUBSCRIPTIONS];
-				if (subs && subs.has(topic)) fn(ws, ud);
+				if (receivesTopic(subs, topic)) fn(ws, ud);
 			}
 		},
 		// Mirror production: report the ENFORCED numeric cap and a constant-time
@@ -3410,7 +3411,7 @@ export async function createTestServer(input = {}) {
 				// Revoked while parked: discard the grant rather than installing it.
 				if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
 			} else if (isClosePending(ws)) return null;
-			try { ws.subscribe(topic); }
+			try { subscribeRecorded(ws, subs, topic); }
 			catch { closedWsAbortsT++; return null; }
 			confirmServerGrant(subs, topic);
 			addLogicalSubscription(subs, topic, true);
@@ -3501,8 +3502,8 @@ export async function createTestServer(input = {}) {
 			// connection holds, so a kick that left the binding behind kept the
 			// kicked sender publishing into the room.
 			if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-			if (!(subs instanceof Set) || !subs.has(topic)) return cancelledInFlight;
-			try { ws.unsubscribe(topic); }
+			if (!(subs instanceof Set) || !subs.has(topic)) return leaveDirect(ws, subs, topic) || cancelledInFlight;
+			try { unsubscribeRecorded(ws, subs, topic); }
 			catch { closedWsAbortsT++; return false; }
 			removeLogicalSubscription(subs, topic);
 			platform[WS_COHORT_LEAVE](ws, ud, topic);
@@ -3731,7 +3732,7 @@ export async function createTestServer(input = {}) {
 				let ud;
 				try { ud = ws.getUserData(); } catch { continue; }
 				const subs = ud[WS_SUBSCRIPTIONS];
-				if (subs && subs.has(topic)) targets.push(ws);
+				if (receivesTopic(subs, topic)) targets.push(ws);
 			}
 			let requests;
 			const fanout = deliveryAuthorization.begin();
@@ -4736,7 +4737,7 @@ export async function createTestServer(input = {}) {
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
 									}
-									try { ws.subscribe(msg.topic); }
+									try { subscribeRecorded(ws, subs, msg.topic); }
 									catch { closedWsAbortsT++; return; }
 									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_T);
 									if (_cap && flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic))) return;
@@ -4774,10 +4775,10 @@ export async function createTestServer(input = {}) {
 									// delivering private fan-out (and cursor keeps accepting writes).
 									releaseDerivedSubscriptions(ws, topic);
 									if (isBatch) {
-										try { ws.unsubscribe(topic); }
+										try { unsubscribeRecorded(ws, wireSubs, topic); }
 										catch { closedWsAbortsT++; break; }
 									} else {
-										ws.unsubscribe(topic);
+										unsubscribeRecorded(ws, wireSubs, topic);
 									}
 									if (wireSubs) removeLogicalSubscription(wireSubs, topic);
 									// Read access gone means write access gone, as production and the
@@ -4817,13 +4818,13 @@ export async function createTestServer(input = {}) {
 									if (subs) {
 										if (caps.has(WIRE_ID_BATCH_CAP)) {
 											const joins = [];
-											for (const topic of subs) {
+											for (const topic of receivedTopics(subs)) {
 												const sharedEntry = sharedTopicsT.get(topic);
 												if (sharedEntry !== undefined) joins.push({ topic, entry: sharedEntry });
 											}
 											if (joins.length > 0) joinCohortsBatchT(ws, helloUd, joins);
 										} else {
-											for (const topic of subs) {
+											for (const topic of receivedTopics(subs)) {
 												const sharedEntry = sharedTopicsT.get(topic);
 												if (sharedEntry !== undefined) joinCohortT(ws, helloUd, topic, sharedEntry);
 											}
@@ -5135,7 +5136,7 @@ export async function createTestServer(input = {}) {
 												if (!controlGone && sendDeniedT(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}
-											try { ws.subscribe(topic); }
+											try { subscribeRecorded(ws, udSubs, topic); }
 											catch { closedWsAbortsT++; controlGone = true; continue; }
 											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_T);
 											if (_batchCap) {

@@ -465,8 +465,8 @@ Log inside the hook if you need a full stack trace.
 The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js WebSocket](https://github.com/uNetworking/uWebSockets.js). Key methods:
 
 - `ws.getUserData()` - returns whatever `upgrade` returned
-- `ws.subscribe(topic)` - subscribe to a topic for `app.publish()`
-- `ws.unsubscribe(topic)` - unsubscribe from a topic
+- `ws.subscribe(topic)` - receive everything published on the topic. Unlike `platform.subscribe(ws, topic)` it runs no `subscribe` hook, counts toward no subscription cap, grants the client nothing and is missing from `subscriptions` in the `close` hook
+- `ws.unsubscribe(topic)` - leave the topic, however the connection joined it, together with the client's permission to publish or observe there. It runs no `unsubscribe` hook, and the topic is then missing from `subscriptions` in the `close` hook. `platform.unsubscribe(ws, topic)` also ends any kind of join, cancels a subscribe that still waits for its hook, and runs the `unsubscribe` hook unless the connection joined with `ws.subscribe` alone
 - `ws.send(data)` - send a message to this connection
 - `ws.end(code?, reason?)` - close with a close frame the client reads: `code` must be 1000-1003, 1007-1014 or 3000-4999 (anything else throws a `TypeError`, as does a reason without a code), and a reason over 123 UTF-8 bytes is shortened at a character boundary. `ws.close()` drops the connection with no close frame, so the client reads 1006 and reconnects
 

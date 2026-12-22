@@ -82,8 +82,7 @@ function framesFor(events, hoist, surface, ends) {
 }
 
 // Only broadcast on the first topic if all subscribers share the whole
-// batch and its encoding. Check native memberships too, including sockets
-// joined through ws.subscribe outside the logical subscription index.
+// batch and its encoding.
 function sharedEncoding(peers, first, topics) {
 	let hoist;
 	for (const ws of peers) {
@@ -116,7 +115,7 @@ function broadcast(events, hoist, surface) {
 
 // A native publish on the first topic reaches exactly the intended audience
 // if every topic has the same size and every first-topic member holds the
-// rest. A subscription made on the socket itself need not be in the index.
+// rest.
 function publishedLayout(surface, first, topics) {
 	const { connections, capCounts } = surface;
 	const total = connections.size;
@@ -132,13 +131,7 @@ function publishedLayout(surface, first, topics) {
 		}
 	}
 	if (!count) return 'empty';
-	const peers = surface.members?.(first) ?? connections;
-	const layout = layoutForPeers(peers, first, topics, count);
-	// A direct join can leave the index short, even with equal logical and
-	// native counts. Check the actual sockets before sharing an encoding.
-	if (layout !== undefined) return layout;
-	if (peers === connections) return null;
-	return layoutForPeers(connections, first, topics, count) ?? null;
+	return layoutForPeers(surface.members?.(first) ?? connections, first, topics, count) ?? null;
 }
 
 function layoutForPeers(peers, first, topics, count) {

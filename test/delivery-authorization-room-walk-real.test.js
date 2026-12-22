@@ -76,8 +76,8 @@ suite('authorized publish walks the room on the production runtime', () => {
 			await new Promise((r) => setTimeout(r, 100));
 			expect(refused.client.frames.some((raw) => raw.includes('"tick"'))).toBe(false);
 
-			// A raw native subscriber is outside the room index: the walk falls back
-			// to it, and the policy still refuses it.
+			// A socket that joined with ws.subscribe() is in the room, and the
+			// policy decides it like any other member.
 			bystanders[0].socket.subscribe(topic);
 			bystanders[1].socket.subscribe(topic);
 			const rawRefused = bystanders[1].socket;

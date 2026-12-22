@@ -734,7 +734,7 @@ export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntrie
 	let retired = null;
 	for (const [topic, entry] of byName) {
 		if (byName.size <= maxEntries) break;
-		if (subs && subs.has(topic)) continue;
+		if (subs && (subs.has(topic) || subs.direct?.has(topic))) continue;
 		if (typeof entry === 'number') {
 			byName.delete(topic);
 			(retired ??= []).push(entry);
