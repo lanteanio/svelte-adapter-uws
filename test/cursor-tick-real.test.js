@@ -64,4 +64,18 @@ async function room(options) {
 		move(b, { x: 50, y: 0 });
 		await expect.poll(() => seen).toEqual([0, 10, 50]);
 	});
+
+	it.each([0, 15])('sends an unchanged position again after a frame without one (topicThrottle: %i)', async (topicThrottle) => {
+		const { seen, a, b, move } = await room({ topicThrottle, minMove: 5 });
+		move(a, { x: 0, y: 0 });
+		await expect.poll(() => seen).toEqual([0]);
+		move(a, { selection: 'line 4' });
+		await expect.poll(() => seen).toEqual([0, undefined]);
+		move(a, { x: 0, y: 0 });
+		await expect.poll(() => seen).toEqual([0, undefined, 0]);
+		// Observers have it now, so the next repeat is jitter.
+		move(a, { x: 0, y: 0 });
+		move(b, { x: 50, y: 0 });
+		await expect.poll(() => seen).toEqual([0, undefined, 0, 50]);
+	});
 });

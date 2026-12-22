@@ -535,14 +535,16 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
 
 	/**
 	 * Broadcast an entry and record `pos` for the jitter filter. Recorded first,
 	 * because a publish can run a nested update that records a newer position,
-	 * and taken back when the send throws.
+	 * and taken back when the send throws. A frame without a position leaves the
+	 * record alone but marks the entry, so the settle timer sends the position
+	 * again even when it has not changed.
 	 * @param {any} entry
 	 * @param {string} topic
 	 * @param {string} key
@@ -550,6 +552,8 @@ export function createCursor(options = {}) {
 	 * @param {{ x: number, y: number } | null} pos - null leaves the record alone
 	 */
 	function broadcastPosition(entry, topic, key, platform, pos) {
+		const unplaced = entry.unplaced;
+		entry.unplaced = pos === null;
 		if (pos === null) { broadcast(topic, key, entry.data, platform); return; }
 		const before = entry.lastSentPos;
 		// Copied, a custom position() may reuse its object.
@@ -557,7 +561,10 @@ export function createCursor(options = {}) {
 		entry.lastSentPos = sent;
 		try { broadcast(topic, key, entry.data, platform); }
 		catch (error) {
-			if (entry.lastSentPos === sent) entry.lastSentPos = before;
+			if (entry.lastSentPos === sent) {
+				entry.lastSentPos = before;
+				entry.unplaced = unplaced;
+			}
 			throw error;
 		}
 	}
@@ -569,7 +576,7 @@ export function createCursor(options = {}) {
 			e.settleTimer = null;
 			try {
 				const p = finitePosition(e.data);
-				if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+				if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
 					e.lastBroadcast = monotonicNow();
 					broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 				}
@@ -1479,7 +1486,7 @@ export function createCursor(options = {}) {
 				emitJoin(topic, state.key, state.user, platform);
 
 
-				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
+				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false };
 				topicMap.set(state.key, entry);
 			}
 			const now = monotonicNow();
@@ -1505,7 +1512,8 @@ export function createCursor(options = {}) {
 					// each drop refreshes the shared queue entry in place). Skipped
 					// while a trailing throttle broadcast is pending - that already
 					// sends the latest entry.data at the window end. On fire, send
-					// only if the rest position differs from the last broadcast, so
+					// only if the rest position differs from the last broadcast or
+					// that one had no position, so
 					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {
 						entry.settleTimer = true;
