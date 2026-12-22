@@ -478,6 +478,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `deliverWebhook()` refuses an idempotency key with a character no HTTP header can
+  carry before it sends anything. Such a key used up the retries and could open the
+  circuit breaker of a healthy endpoint.
 - `withLock()` rejects a `maxWaitMs` above 2147483647, and `deliverWebhook()` sends
   nothing with a `timeoutMs` or `callbackTimeoutMs` outside 1 to 2147483647 and
   says so in the outcome. These values, `Infinity` among them, ran out after 1 ms.

@@ -969,6 +969,8 @@ if (!outcome.ok) {
 
 `timeoutMs` (one attempt) and `callbackTimeoutMs` (one of your callbacks) default to 10000 and go from 1 to 2147483647 milliseconds. With any other value, `Infinity` included, nothing is sent and the outcome is `ok: false` with `attempts: 0`.
 
+The same happens when `idempotencyKey` returns more than 256 characters or one that an HTTP header cannot carry. Tab, printable ASCII and Latin-1 are allowed; hash or encode other text, such as an order number in Chinese.
+
 Three controls, three different questions, and the scoping differs on purpose:
 
 | Hook              | Rations                              | Keyed by                                                                                             | Denial                                                                                     |

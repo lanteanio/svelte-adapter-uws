@@ -429,7 +429,7 @@ describe('deliverWebhook protocol upgrade and raw TCP replies', () => {
 		}
 	});
 
-	it('leaves no timer armed when doRequest throws synchronously on an invalid header value', async () => {
+	it('leaves no timer armed when doRequest throws synchronously on a user name it cannot decode', async () => {
 		const receiver = await startTcpReceiver((socket) => {
 			socket.once('data', () => socket.end('HTTP/1.1 204 No Content\r\n\r\n'));
 		});
@@ -451,15 +451,15 @@ describe('deliverWebhook protocol upgrade and raw TCP replies', () => {
 
 		try {
 			const outcome = await bounded(deliverWebhook({
-				url: receiver.url,
+				url: receiver.url.replace('://', '://%zz@'),
 				urlMode: 'off',
 				timeoutMs: 50,
-				retry: { attempts: 1 },
-				idempotencyKey: () => 'bad\x01value'
+				retry: { attempts: 1 }
 			}, 't', 'e', {}));
 
 			expect(outcome.ok).toBe(false);
 			expect(outcome.attempts).toBe(1);
+			expect(outcome.err.name).toBe('URIError');
 			expect(armed.size).toBe(0);
 			// Let the timeout window pass to confirm no unguarded timer fires later.
 			await new Promise((resolve) => setTimeout(resolve, 80));

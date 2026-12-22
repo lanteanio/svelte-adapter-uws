@@ -942,8 +942,10 @@ export async function deliverWebhook(config, topic, event, data, hooks) {
 			}
 			if (idem != null) {
 				const key = String(idem);
-				if (/[\r\n\0]/.test(key) || key.length > 256) {
-					return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars with no CR/LF/NUL'), attempts: 0 };
+				// Node and Bun throw on any other character while they build the
+				// request, which would count as a failure of the endpoint.
+				if (/[^\t\x20-\x7e\x80-\xff]/.test(key) || key.length > 256) {
+					return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars that an HTTP header can carry (tab, printable ASCII, Latin-1)'), attempts: 0 };
 				}
 				headers['idempotency-key'] = key;
 			}

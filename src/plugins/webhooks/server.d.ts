@@ -99,7 +99,8 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	/** Bound on each user callback (transform/url/validateUrl/resolve/idempotencyKey) in ms (default 10000, from 1 to 2147483647). */
 	callbackTimeoutMs?: number;
 	/** Override the idempotency-key header value (default a stable content hash,
-	 * HMAC-keyed when `secret` is set). Must be <=256 chars, no CR/LF/NUL. */
+	 * HMAC-keyed when `secret` is set). At most 256 characters that an HTTP header
+	 * can carry: tab, printable ASCII and Latin-1. Hash or encode anything else. */
 	idempotencyKey?: (event: Event, data: Data) => string | null | undefined | Promise<string | null | undefined>;
 }
 
