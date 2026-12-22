@@ -94,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sessionGeneration()` in `svelte-adapter-uws/client` and `client/core` counts
+  [explicit `close()` calls](./docs/client.md#sessiongeneration---tell-sessions-apart)
+  without opening a connection.
 - `platform.ready` is `true` while the worker takes traffic, as `/readyz`
   answers it. A readiness route of your own can wait for the boot warmup with
   it, which runs after `init` has returned.

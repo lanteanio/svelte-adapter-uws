@@ -223,7 +223,7 @@ describe('browser client bundles', () => {
 	});
 
 	it('keeps the connection out of an entry that never opens one', async () => {
-		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, setTopicManaged } from 'svelte-adapter-uws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, setTopicManaged];");
+		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, sessionGeneration, setTopicManaged } from 'svelte-adapter-uws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, sessionGeneration, setTopicManaged];");
 		expect(bundle.text).not.toContain('WebSocket');
 		expect(bundle.text).not.toContain('hello');
 		expect(bundle.text).not.toContain('subscribe-batch');

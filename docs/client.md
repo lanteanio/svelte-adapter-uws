@@ -479,6 +479,22 @@ revocation, binary ingress, permanent closure and dropped sends. A page
 that imports only the status store omits those reports and the unused
 clock helpers. The connection still reports status changes to the store.
 
+## `sessionGeneration()` - tell sessions apart
+
+Returns how often the shared connection was closed with `close()`, starting at 0. Reading it opens no connection, so a library can stamp data it hydrates and later see whether the user signed out in between:
+
+```js run
+import { sessionGeneration } from "svelte-adapter-uws/client";
+
+const hydratedIn = sessionGeneration();
+// later, before the first subscription
+if (sessionGeneration() !== hydratedIn) {
+  // close() was called since: this data belongs to the session before
+}
+```
+
+Reconnects, connections the server ends, a repeated `close()` and the `connect()` after it leave the number unchanged. `svelte-adapter-uws/client/core` exports the same function.
+
 ## RPC-only clients
 
 `connectCore(options)` opens the same shared socket as `connect()`. Use

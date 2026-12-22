@@ -990,6 +990,14 @@ export type WSCoreConnection = Pick<WSConnection,
 export function connectCore(options?: ConnectOptions): WSCoreConnection;
 
 /**
+ * How often the shared connection was closed with `close()`, starting at 0.
+ * Reading it opens no connection and works during SSR. Reconnects, connections
+ * the server ends and a following `connect()` leave it unchanged, so state kept
+ * under one value belongs to one session.
+ */
+export function sessionGeneration(): number;
+
+/**
  * A live client->server binary ingress binding handle (see {@link bindIngress}).
  */
 export interface IngressBinding {

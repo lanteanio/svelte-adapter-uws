@@ -1,6 +1,8 @@
 import { connectionDiagnostics, singleton, singletonCreatedBy, singletonClosed, ensureConnection } from './client-connection.js';
 import { createAuthPreflight, createUrlResolver, validateConnectOptions } from './client-connect-options.js';
 
+export { sessionGeneration } from './client-connection.js';
+
 /**
  * Open the shared connection for requests and sends. Applications that only
  * import this entry and connection stores can omit topic subscriptions from

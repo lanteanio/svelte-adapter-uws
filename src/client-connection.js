@@ -53,6 +53,16 @@ export let singleton = null;
 /** @type {'explicit' | 'implicit' | ''} */
 export let singletonCreatedBy = '';
 export let singletonClosed = false;
+let closedSessions = 0;
+
+/**
+ * How often the shared connection was closed with `close()`. Reading it opens
+ * nothing and works before there is a connection.
+ * @returns {number}
+ */
+export function sessionGeneration() {
+	return closedSessions;
+}
 /** @type {Set<(connection: ReturnType<typeof createConnection>) => void>} */
 export const connectionFollowers = new Set();
 
@@ -1959,7 +1969,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 */
 	function close(options) {
 		const leave = options !== null && typeof options === 'object' && options.leave === true;
-		if (singleton === connection) singletonClosed = true;
+		if (singleton === connection && !singletonClosed) {
+			singletonClosed = true;
+			closedSessions++;
+		}
 		intentionallyClosed = true;
 		cancelAttempt();
 		clearReconnect();

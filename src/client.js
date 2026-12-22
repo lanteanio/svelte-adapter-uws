@@ -5,9 +5,9 @@ import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microt
 import { withIngress } from './client-ingress.js';
 import { singleton, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
-import { connectCore } from './client-core.js';
+import { connectCore, sessionGeneration } from './client-core.js';
 
-export { connectCore };
+export { connectCore, sessionGeneration };
 
 /**
  * Capabilities a consumer may need to detect in this client, one `true` flag
