@@ -63,7 +63,7 @@ import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_
 const OPTION_KEYS = new Set([
 	'persist', 'debounceWait', 'debounceMaxWait', 'snapshotEvery', 'flushTimeout', 'persistOnEmpty', 'gc', 'onError',
 	'maxUpdateBytes', 'maxDocumentBytes', 'maxClusterUpdateBytes',
-	'maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies'
+	'maxRootTypes', 'maxSubdocuments', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies'
 ]);
 const PERSIST_OPTION_KEYS = new Set(['load', 'store']);
 const APPLY_OPTION_KEYS = new Set(['source']);
@@ -74,6 +74,8 @@ const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
 const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** Default ceiling on distinct root types per CRDT document. */
 const DEFAULT_MAX_ROOT_TYPES = 1024;
+/** Default ceiling on subdocuments per CRDT document. Yjs holds about 3 KB for each. */
+const DEFAULT_MAX_SUBDOCUMENTS = 1024;
 /** Default for how many inserts at one place an item is compared with before it gets its neighbours as anchors. */
 const DEFAULT_MAX_SAME_POSITION_INSERTS = 256;
 /**
@@ -689,7 +691,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number }} AdmissionLimits
  */
 
 /**
@@ -699,7 +701,7 @@ function scanContentDocOpts(u8, state) {
  * - exact Skip tag (info === 10), valid content tags (1..9), safe ContentDoc opts
  * - unique DeleteSet clients with strictly ascending non-overlapping ranges
  * - zero trailing bytes past the DeleteSet
- * - optional O(frame) enforcement of maxUpdateStructs and maxRootTypes before
+ * - optional O(frame) enforcement of maxUpdateStructs, maxRootTypes and maxSubdocuments before
  *   Yjs decodes structs
  * - with `spans`, where each struct and an item's anchors or parent info sit in the frame
  *
@@ -727,6 +729,8 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 	if (numClients < 0 || numClients > u8.length - state.pos) return { ok: false };
 	const maxRootTypes = limits?.maxRootTypes ?? Infinity;
 	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
+	const maxSubdocuments = limits?.maxSubdocuments ?? Infinity;
+	let subdocuments = doc?.subdocs.size ?? 0;
 	const docStore = doc ? doc.store : null;
 	const trackRoots = knownRoots !== null;
 	const checkRootCap = Number.isFinite(maxRootTypes);
@@ -892,6 +896,9 @@ function scanUpdateV1(u8, limits, doc = null, knownRoots = null, spans = null) {
 					case 9: // ContentDoc
 						if (!skipVarBytes(u8, state) || !scanContentDocOpts(u8, state) || !Number.isSafeInteger(clock + 1)) return { ok: false };
 						clock += 1;
+						if (clock > baseClock && ++subdocuments > maxSubdocuments) {
+							return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSubdocuments, actual: subdocuments };
+						}
 						break;
 				}
 				if (depth > MAX_ANY_DEPTH) tooDeep = true;
@@ -3613,6 +3620,7 @@ function readApplySource(options) {
  *   maxDocumentBytes?: number,
  *   maxClusterUpdateBytes?: number,
  *   maxRootTypes?: number,
+ *   maxSubdocuments?: number,
  *   maxSamePositionInserts?: number,
  *   maxUpdateStructs?: number,
  *   maxUpdateCopies?: number,
@@ -3655,6 +3663,7 @@ export function createCrdtAuthority(options = {}) {
 	const maxUpdateBytes = checkByteCeiling(options.maxUpdateBytes, 'maxUpdateBytes', 1) ?? Math.min(DEFAULT_MAX_UPDATE_BYTES, maxDocumentBytes);
 	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes;
 	const maxRootTypes = checkPositiveCapOrInfinity(options.maxRootTypes, 'maxRootTypes') ?? DEFAULT_MAX_ROOT_TYPES;
+	const maxSubdocuments = checkPositiveCapOrInfinity(options.maxSubdocuments, 'maxSubdocuments') ?? DEFAULT_MAX_SUBDOCUMENTS;
 	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;
 	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? Infinity;
 	const maxUpdateCopies = checkPositiveCapOrInfinity(options.maxUpdateCopies, 'maxUpdateCopies') ?? DEFAULT_MAX_UPDATE_COPIES;
@@ -3714,7 +3723,7 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
 	/** @type {AdmissionLimits} */
-	const clientLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS });
+	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS });
 	/** @type {AdmissionLimits} */
 	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity });
 	let destroyed = false;

@@ -125,6 +125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   13 ms. Larger updates and stored documents are refused with
   `ROOT_TYPES_LIMIT_EXCEEDED`. Set `maxRootTypes` on `createCrdtAuthority` if
   your app keeps one root type per record.
+- A CRDT document takes at most 1,024 subdocuments from clients by default. Yjs
+  holds about 3 KB for each and more while it applies an update, so a document
+  of 0.9 MB could take a process to 1 GB. Updates that add more are refused
+  with `UPDATE_TOO_COMPLEX`; stored documents with more still open. Set
+  `maxSubdocuments` on `createCrdtAuthority` if your app keeps one subdocument
+  per record.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only

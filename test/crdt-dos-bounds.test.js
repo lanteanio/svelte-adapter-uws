@@ -67,7 +67,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			samePositionInsertLimit: true
 		});
 
-		for (const opt of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
+		for (const opt of ['maxRootTypes', 'maxSubdocuments', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
 			expect(() => createCrdtAuthority({ [opt]: 0 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: -5 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: 1.5 })).toThrow(/positive safe integer or Infinity/);
@@ -730,6 +730,47 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			});
 			expect(auth.admitUpdate('doc', batchOverwrite)).toMatchObject({ ok: true, applied: true });
 			editor.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('takes at most 1,024 subdocuments from clients, and opens a stored document with more', async () => {
+		const editor = Object.assign(new Y.Doc(), { clientID: 7 });
+		/** @type {Uint8Array[]} */
+		const updates = [];
+		editor.on('update', (u) => updates.push(u));
+		const add = (count) => editor.transact(() => { for (let i = 0; i < count; i++) editor.getArray('a').push([new Y.Doc({ guid: 'd' })]); });
+		add(1023);
+		const almost = Y.encodeStateAsUpdate(editor);
+		add(1);
+		add(1);
+		const [, last, above] = updates.splice(0);
+		const refused = { ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 1024, actual: 1025 };
+		const auth = createCrdtAuthority({ persist: { load: (topic) => topic === 'stored' ? Y.encodeStateAsUpdate(editor) : almost, store: () => {} } });
+		try {
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', last)).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('t', above)).toMatchObject(refused);
+			// An editor that uploads all it has is only charged for what is new.
+			expect(auth.admitUpdate('t', Y.mergeUpdates([almost, last]))).toMatchObject({ code: 'DUPLICATE' });
+			// Deleting one makes room, and another instance is not limited.
+			const other = Object.assign(new Y.Doc(), { clientID: 8 });
+			Y.applyUpdate(other, auth.diff('t'));
+			other.getArray('a').delete(0, 1);
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(other))).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('t', above)).toMatchObject({ applied: true });
+			other.getArray('a').push([new Y.Doc({ guid: 'd' })]);
+			const relayed = Y.encodeStateAsUpdate(other);
+			expect(auth.admitUpdate('t', relayed)).toMatchObject(refused);
+			expect(auth.admitUpdate('t', relayed, { source: 'cluster' })).toMatchObject({ applied: true });
+
+			await auth.acquire('stored');
+			editor.getText('t').insert(0, 'typed');
+			add(1);
+			const [typed, more] = updates;
+			expect(auth.admitUpdate('stored', typed)).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('stored', more)).toMatchObject({ ...refused, actual: 1026 });
 		} finally {
 			auth.destroy();
 		}

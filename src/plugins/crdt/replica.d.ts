@@ -219,6 +219,13 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxRootTypes?: number;
 	/**
+	 * Maximum subdocuments in a document. Yjs keeps about 3 KB in memory for
+	 * each. A client update that would add more is refused with
+	 * `UPDATE_TOO_COMPLEX`. Positive safe integer, or `Infinity` for no limit.
+	 * Default 1024. Does not apply to `source: 'cluster'` or `persist.load`.
+	 */
+	maxSubdocuments?: number;
+	/**
 	 * Yjs compares an item with the concurrent inserts at its place. A client
 	 * update gets 64 times this many comparisons. Past that, its items get the
 	 * neighbours at their place as anchors.
@@ -350,7 +357,7 @@ export interface CrdtAuthority {
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
-	 * `maxUpdateStructs` or `maxUpdateCopies` or with structs that wait for
+	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies` or with structs that wait for
 	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact

@@ -73,7 +73,7 @@ describe('CRDT authority root and update limits', () => {
 			documentBudget: true, rootTypesLimit: true, samePositionInsertLimit: true
 		});
 		expect(Object.isFrozen(features)).toBe(true);
-		for (const key of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
+		for (const key of ['maxRootTypes', 'maxSubdocuments', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
 			for (const value of [0, -1, 1.5, NaN, -Infinity, Number.MAX_SAFE_INTEGER + 1, '1']) {
 				expect(() => createCrdtAuthority({ [key]: value })).toThrow(
 					key + ' must be a positive safe integer or Infinity'
