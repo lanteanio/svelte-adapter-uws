@@ -357,7 +357,7 @@
 		"test:proxies": "node test/proxies/run.js",
 		"test:coverage": "node scripts/coverage.js",
 		"test:leak": "node scripts/leak-lane.js",
-		"test:floor": "vitest run test/client test/clock-sync-ntp test/crdt- test/cursor-canvas-loading test/cursor-handle test/cursor-move-ingress test/cursor-viewport-client test/forward-extensibility test/groups-client-real test/lease-client test/message-admission-lanes test/message-admission-sync test/oversized-message-real test/presence-client test/presence-heartbeat test/protocol-schema test/replay-reconnect test/smooth-channel test/smooth-interpolate test/smooth-local-teleport test/smooth-observer-resync test/smooth-pull-mode test/smooth-state-codec test/smooth-wire-view test/utils test/wire-client test/wire-sink",
+		"test:floor": "vitest run test/client test/clock-sync-ntp test/crdt- test/cursor-canvas-loading test/cursor-handle test/cursor-move-ingress test/cursor-viewport-client test/forward-extensibility test/groups-client-real test/lease-client test/message-admission-lanes test/message-admission-sync test/oversized-message-real test/presence-client test/presence-heartbeat test/protocol-schema test/replay-reconnect test/request-reply-size-real test/smooth-channel test/smooth-interpolate test/smooth-local-teleport test/smooth-observer-resync test/smooth-pull-mode test/smooth-state-codec test/smooth-wire-view test/utils test/wire-client test/wire-sink",
 		"sim:swarm": "node scripts/sim-swarm.js",
 		"sim:golden": "node scripts/sim-golden.js",
 		"verify:fast": "node scripts/verify.js fast",

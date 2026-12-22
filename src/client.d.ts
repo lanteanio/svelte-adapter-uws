@@ -579,6 +579,7 @@ export const failure: Readable<Failure | null>;
  * reply; this handler is where that lands. Return a value (sync or
  * async) and the framework sends it back. Throw or reject to send an
  * error reply, which surfaces on the server as a Promise rejection.
+ * A reply frame above 8191 bytes becomes an error reply that names its size.
  *
  * Only one handler may be installed at a time. Calling `onRequest`
  * again replaces the previous handler; the returned function clears

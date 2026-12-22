@@ -158,7 +158,8 @@ and does not act on the oversized frame. This turns what would otherwise be a
 silent loss into a signal. A `reply` frame (section 3.3) is a control frame and
 so is subject to this ceiling: a large reply payload MUST NOT be sent as a
 `reply` control frame - use the application-layer binary RPC that `svelte-realtime`
-provides for large request/reply payloads. A large text frame that is NOT
+provides for large request/reply payloads. The reference client answers such a
+request with an `error` that names the size. A large text frame that is NOT
 control-shaped (a data-event `{"topic":`, `{"sync":`, or any other application
 text) is not rejected by this ceiling; it is bounded only by the transport limit
 (section 1.3).

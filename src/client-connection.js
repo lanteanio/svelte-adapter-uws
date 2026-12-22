@@ -1387,7 +1387,13 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					const current = () => isCurrentSocket(sock) && generation === connectionGeneration;
 					const reply = (payload) => {
 						if (!current()) return;
-						const frame = JSON.stringify({ type: 'reply', ref, ...payload });
+						let frame = JSON.stringify({ type: 'reply', ref, ...payload });
+						// The server refuses a larger control frame unread, and the request
+						// would wait for its timeout. A character takes up to six bytes.
+						const bytes = utf8ByteLength(frame);
+						if (bytes > 8191) {
+							frame = JSON.stringify({ type: 'reply', ref, error: payload.error?.slice(0, 1300) ?? `The reply has ${bytes} bytes, the limit is 8191` });
+						}
 						if (current()) plane?.flush();
 						if (current()) sock.send(frame);
 					};
