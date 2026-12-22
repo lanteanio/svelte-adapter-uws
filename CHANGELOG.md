@@ -478,8 +478,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     followers never run. An identical repeated `Content-Length` is still served
     on non-reading lanes.
   - **HTTP/1.0 and oversized headers**: HTTP/1.0 requests now return `400`
-    instead of `505`, and header blocks over 4 KiB or over 100 headers return
-    `400` instead of `431`. A header line with an empty name, which next.99
+    instead of `505`, and header blocks over the limit or over 100 headers
+    return `400` instead of `431`. A header line with an empty name, which next.99
     served, now returns `400` as well. Operators alerting on
     `505` (such as nginx before 1.29.7 with its default `proxy_http_version 1.0`,
     or HAProxy's default `option httpchk`) should watch for `400`.
@@ -513,6 +513,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A request head may have 16,384 bytes instead of 4,096, as in Node. A login that
+  splits its session over two cookies used to lock the signed-in visitor out. Set
+  [`UWS_HTTP_MAX_HEADERS_SIZE`](./docs/environment.md#request-head-size) for another limit.
 - A cookie or header with a character above U+00FF, such as a euro sign or a
   Polish letter, no longer makes every page answer `400`. `cookies.get()` returns
   the [text of such a cookie](./docs/authentication.md).

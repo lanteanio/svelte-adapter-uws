@@ -41,7 +41,8 @@ if (ENV_PREFIX) {
 	for (const name in process.env) {
 		if (name.startsWith(ENV_PREFIX)) {
 			const unprefixed = name.slice(ENV_PREFIX.length);
-			if (!expected.has(unprefixed)) {
+			// A variable of uWebSockets.js, set before workers start.
+			if (!expected.has(unprefixed) && name !== 'UWS_HTTP_MAX_HEADERS_SIZE') {
 				throw new Error(
 					`You should change envPrefix (${ENV_PREFIX}) to avoid conflicts with existing environment variables - unexpectedly saw ${name}`
 				);

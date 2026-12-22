@@ -66,6 +66,18 @@ result, a missing number or a result outside the finite number range gives
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Clustered mode: how long a worker may run its `init` hook before the primary treats a non-acking boot as wedged and escalates the slot. A healthy async init keeps acking the primary's heartbeats and is never affected regardless of how long it takes; only a boot that blocks the event loop (a sync loop / native hang) and stops acking hits this deadline. `0` disables it; a value below two heartbeat intervals (20s) is raised to that floor |
 | `WS_DEBUG` | - | Set to `1` to enable structured WebSocket debug logging: one line per upgrade outcome (`runtime.websocket-upgrade.admitted` with a keyed reference to the session (`sessionRef`, the same for a `resume` handled by the same worker) and whether admission pacing deferred it, `.refused` with the HTTP status and the refusing gate, `.aborted` when the client left while the upgrade waited), each carrying only the request id and an address class, with `addressSource` saying whether it is the transport peer's (refusals before the headers are read) or the client address the proxy settings resolve, plus open, close, subscribe and publish |
 
+## Request head size
+
+`UWS_HTTP_MAX_HEADERS_SIZE` is the largest request head in bytes: the request
+line and all headers together, of pages and WebSocket handshakes alike. The
+default is `16384`, as in Node. Raise it when a login splits a large session
+over several cookies. A larger head is answered `400` with uWebSockets.js 20.72
+(`431` with older versions) before the adapter runs, so no log line shows it.
+
+uWebSockets.js reads this variable itself, so `envPrefix` does not apply to its
+name. An empty value counts as not set. Any other value that is not a positive
+whole number stops the start.
+
 ## Relay limits
 
 `CLUSTER_RELAY_MAX_FRAME_KB` limits one outbound envelope. The pending

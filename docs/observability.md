@@ -208,8 +208,8 @@ parser rejects them:
 
 - **Refused before the adapter runs** (malformed or empty `Host`,
   `Transfer-Encoding` alongside `Content-Length` including an empty
-  `Transfer-Encoding`, non-HTTP/1.1 request lines, header blocks over 4 KiB or
-  100 headers, empty header names, and raw target bytes outside visible ASCII):
+  `Transfer-Encoding`, non-HTTP/1.1 request lines, header blocks over
+  [16 KiB by default](./environment.md#request-head-size) or 100 headers, empty header names, and raw target bytes outside visible ASCII):
   no adapter code runs, so nothing increments `http_requests_total`,
   `http_request_duration_seconds`, or `upgrade_rejected_total` (in particular,
   `upgrade_rejected_total{reason="ambiguous_framing"}` no longer counts
