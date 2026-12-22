@@ -616,6 +616,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the built server, as they did in `createTestServer` and `vite dev`.
 - Events from `platform.topic(name)` go through a `platform.publish` that a
   library replaced, so they also run effects and reach a Redis bus.
+- With several workers, `publishBatched` no longer overtakes a `publish`,
+  `batch` or `relayCoalesced` made before it. Clients on the other workers kept
+  the older value.
 - Events published from a timer or an immediate leave for the other workers at
   once. On a quiet worker they waited up to a second for the next timer.
 - When the network drops before the server's `welcome` arrives, the client

@@ -31,43 +31,45 @@ const WORKER_BOOT_TIMEOUT_MS = 60000;
  * The originating-side relay coalescer, one per worker. Wired into
  * createTestServer as `__onPublish`. It mirrors handler/relay.js: single publishes
  * of one turn coalesce into a single `publish-batch` (setTimer(0) here, an
- * immediate in production); a fast-path publishBatched posts its own
- * `publish-batched` frame (no coalescing, matching the separate production IPC
- * type). The flush hands the frame to the bus, which models the primary forward.
+ * immediate in production); a fast-path publishBatched travels as its own
+ * `publish-batched` frame (matching the separate production IPC type), between
+ * the publishes before and after it. The flush hands the frames to the bus, which
+ * models the primary forward.
  *
  * @param {{ workerId: number, bus: ReturnType<typeof createClusterBus> }} opts
  */
 export function createClusterRelay(opts) {
 	const { workerId, bus } = opts;
-	/** @type {Array<{ topic: string, envelope: string, compress?: boolean }> | null} */
-	let batch = null;
+	/** @type {any[]} */
+	let queued = [];
 	/** @type {ReturnType<typeof setTimer> | null} */
-	let batchTimer = null;
+	let flushTimer = null;
 
-	function flushBatch() {
-		batchTimer = null;
-		if (batch && batch.length > 0) bus.post(workerId, { type: 'publish-batch', messages: batch });
-		batch = null;
+	function flush() {
+		flushTimer = null;
+		const frames = queued;
+		queued = [];
+		for (const frame of frames) bus.post(workerId, frame);
+	}
+
+	function queue(frame) {
+		queued.push(frame);
+		if (flushTimer !== null) return;
+		flushTimer = setTimer(flush, 0);
+		if (flushTimer.unref) flushTimer.unref();
 	}
 
 	function onPublish(frame) {
 		if (!frame) return;
 		if (frame.kind === 'publishBatched') {
-			// Wire-level batch: its own IPC frame, posted on a timers-phase tick so
-			// it crosses the boundary in a later phase (never re-entrant), unref'd.
 			const events = frame.events;
 			if (!Array.isArray(events) || events.length === 0) return;
-			const compress = frame.compress;
-			const t = setTimer(() => bus.post(workerId, { type: 'publish-batched', events, compress }), 0);
-			if (t.unref) t.unref();
+			queue({ type: 'publish-batched', events, compress: frame.compress });
 			return;
 		}
 		// Single publish: coalesce the synchronous burst into one publish-batch.
-		if (!batch) {
-			batch = [];
-			batchTimer = setTimer(flushBatch, 0);
-			if (batchTimer.unref) batchTimer.unref();
-		}
+		if (queued.at(-1)?.type !== 'publish-batch') queue({ type: 'publish-batch', messages: [] });
+		const batch = queued.at(-1).messages;
 		if (frame.kind === 'coalesced') {
 			// platform.relayCoalesced rides the same per-tick batch, as production.
 			batch.push({ coalesced: true, topic: frame.topic, event: frame.event, key: frame.key, json: frame.json });
@@ -83,10 +85,10 @@ export function createClusterRelay(opts) {
 		batch.push({ topic: frame.topic, envelope: frame.envelope, compress: frame.compress, seq: frame.seq, epoch: frame.epoch });
 	}
 
-	/** Drop a pending batch without flushing (a worker that dies mid-coalesce). */
+	/** Drop what is queued without sending it (a worker that dies mid-turn). */
 	function abandon() {
-		if (batchTimer) { clearTimer(batchTimer); batchTimer = null; }
-		batch = null;
+		if (flushTimer) { clearTimer(flushTimer); flushTimer = null; }
+		queued = [];
 	}
 
 	return { onPublish, abandon };

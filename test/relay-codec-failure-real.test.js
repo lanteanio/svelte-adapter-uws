@@ -100,6 +100,20 @@ describeUWS('codec failure containment between real workers', () => {
 		const late = updates(receiver, 'ticks').map(frame => frame.at - frame.value.data.sent).sort((a, b) => a - b);
 		expect(late[2], 'ms late: ' + late).toBeLessThan(100);
 	}, 60000);
+	for (const ring of [true, false]) it('keeps the order of mixed publish calls on the other worker over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		receiver.ws.send(JSON.stringify({ type: 'hello', caps: ['batch'] }));
+		for (const call of ['publish', 'batch', 'relayCoalesced']) {
+			const topic = 'mixed:' + call;
+			const markers = () => receiver.frames.flatMap(({ value }) => value.events ?? [value]).filter(event => event.topic === topic && event.event === 'update').map(event => event.data.marker);
+			expect((await command(receiver, 'join', 'joined', { topic })).denial).toBeNull();
+			for (let i = 0; i < 5; i++) await command(origin, 'mixed', 'mixed', { topic, call });
+			await until(() => markers().length === 15, call + ' updates');
+			expect(markers(), call).toEqual([1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3]);
+		}
+	}, 60000);
 	for (const ring of [true, false]) it('contains codec failures over ' + (ring ? 'rings' : 'postMessage'), async () => {
 		const server = await boot(ring);
 		const origin = await connect(server.port);

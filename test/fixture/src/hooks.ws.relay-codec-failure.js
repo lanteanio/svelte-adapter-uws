@@ -41,5 +41,16 @@ export async function message(ws, { data, platform }) {
 			if (--msg.count === 0) clearInterval(timer);
 		}, 730);
 		reply('ticking');
+	} else if (msg.type === 'mixed') {
+		const { topic } = msg;
+		const single = {
+			publish: (marker) => platform.publish(topic, 'update', { marker }, { seq: false }),
+			batch: (marker) => platform.batch([{ topic, event: 'update', data: { marker }, options: { seq: false } }]),
+			relayCoalesced: (marker) => platform.relayCoalesced(topic, 'update', { marker }, String(marker))
+		}[msg.call];
+		single(1);
+		platform.publishBatched([{ topic, event: 'update', data: { marker: 2 }, options: { seq: false } }]);
+		single(3);
+		reply('mixed');
 	}
 }
