@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that
   is not a plain object, for the whole batch. Both used to let the client in. See
   the [migration guide](./docs/migrations/0.5-to-0.6.md#check-what-your-subscribe-hooks-return).
+- The in-memory replay buffer keeps the JSON form of published data. It kept a
+  copy of the object, which sent recovering clients the fields that a class
+  instance leaves out in `toJSON()`. `since()` and `read()` now return this form
+  as well, so a `Date` is its ISO string. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#read-replayed-data-in-its-json-form).
 - A `subscribeBatch` hook that removed topics from the array it was given and then
   threw no longer grants the topics it had removed.
 - A subscription hook that is no longer exported when its answer arrives does not

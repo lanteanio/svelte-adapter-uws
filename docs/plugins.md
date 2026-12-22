@@ -393,6 +393,8 @@ The result carries `seq` when known, except on `storage-rejected` and `degraded`
 
 When `broadcasted` is a boolean, it reports the platform's answer. A platform can accept a publish before deferred delivery finishes, or return false because there are no recipients or egress was refused. Neither value proves receipt by a client.
 
+The in-memory buffer keeps the JSON form of the data, taken when you publish, like the Redis and Postgres stores. A recovering client gets what the live frame carried, also for a class instance whose `toJSON()` leaves out a field. `since()` and `read()` return this form too: a `Date` comes back as its ISO string and a `Map` as `{}`. Data without a JSON form comes back as `null` in the rare case that its row stays.
+
 The in-memory buffer reports commitment to its volatile ring. If it cannot allocate a ring, it returns `storage-rejected` without attempting delivery. If `platform.publish()` throws, it rolls back the row when possible and reports `indeterminate` with `persisted: false`. A nested publish can keep the row, producing `fanout-failed` instead. A cleared, evicted or overwritten row counts as absent. The original exception is in `error`, including a serialization failure inside the platform (for example a bigint or a throwing `toJSON`). An earlier copy failure throws directly. The buffer never retries automatically.
 
 When the counter rolls back after a possible delivery, the buffer changes the topic epoch. A recipient may already have the rolled-back number. If another event uses that number, the old cursor needs a fresh snapshot. Earlier rows stay in the ring. Caller-assigned sequence numbers must always identify the same application events, including after an uncertain result.

@@ -28,7 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
-import { createReplayAuthority, explicitSeqValue, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
+import { createReplayAuthority, envelopeData, explicitSeqValue, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -255,6 +255,69 @@ function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = nu
 		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
+}
+
+/** The answer of `copyPlain` for a value it leaves to the JSON text. */
+const NOT_PLAIN = Symbol('not plain');
+
+/**
+ * Copy plain data in its JSON form without writing the text: strings, numbers,
+ * booleans, null, arrays, dates and objects without a class. Everything else,
+ * and data nested deeper than `depth`, is NOT_PLAIN.
+ *
+ * @param {any} value
+ * @param {number} depth
+ * @returns {any} undefined where an object leaves the field out
+ */
+function copyPlain(value, depth) {
+	if (typeof value === 'string' || typeof value === 'boolean' || value == null) return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value + 0 : null;
+	if (typeof value !== 'object' || depth === 0) return NOT_PLAIN;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Date.prototype) return copyPlain(value.toJSON(), depth - 1);
+	if (value.toJSON !== undefined) return NOT_PLAIN;
+	if (Array.isArray(value)) {
+		const list = [];
+		for (let i = 0; i < value.length; i++) {
+			const item = copyPlain(value[i], depth - 1);
+			if (item === NOT_PLAIN) return NOT_PLAIN;
+			list.push(item === undefined ? null : item);
+		}
+		return list;
+	}
+	if (proto !== Object.prototype) return NOT_PLAIN;
+	/** @type {Record<string, any>} */
+	const copy = {};
+	for (const key of Object.keys(value)) {
+		const field = key === '__proto__' ? NOT_PLAIN : copyPlain(value[key], depth - 1);
+		if (field === NOT_PLAIN) return NOT_PLAIN;
+		if (field !== undefined) copy[key] = field;
+	}
+	return copy;
+}
+
+/**
+ * What a row keeps of the published data: its JSON form, taken now, so later
+ * changes to the object cannot reach it and a recovering client gets what the
+ * live frame carried. A structured clone would drop the object's class and with
+ * it a `toJSON` that hides fields.
+ *
+ * @param {unknown} data
+ * @returns {unknown}
+ */
+function captureData(data) {
+	try {
+		const copy = copyPlain(data, 32);
+		return copy === NOT_PLAIN ? JSON.parse(envelopeData(data)) : copy ?? null;
+	} catch (error) {
+		// No JSON form. Data that cannot be copied at all is refused here. The rest
+		// goes on to the platform, whose own error decides the outcome; if the row
+		// stays all the same, it holds null rather than fields nobody was sent.
+		if (typeof data === 'object') {
+			try { structuredClone(data); } catch { throw error; }
+		}
+		return null;
+	}
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -1259,10 +1322,7 @@ export function createReplay(options = {}) {
 		// can run application code (a getter, a toJSON) that publishes to
 		// this buffer itself.
 		const seq = options == null ? undefined : publishSeq(options);
-		let snapshot = data;
-		if (data != null && typeof data === 'object') {
-			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
-		}
+		const captured = captureData(data);
 		// Reject an invalid sequence before a platform getter can run.
 		const checked = newest !== null && newest.topic === topic ? newest : topics.get(topic);
 		let prevFloor = floorForPublish(checked, seq);
@@ -1287,7 +1347,7 @@ export function createReplay(options = {}) {
 			const { epoch: initialEpoch, authority } = resolveVacant(topic, platform, firstSeq);
 			state = topics.get(topic);
 			if (state === undefined) {
-				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
+				buf[0] = { seq: firstSeq, topic, event, data: captured };
 				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
@@ -1314,7 +1374,7 @@ export function createReplay(options = {}) {
 		if (prevLen < maxSize) {
 			slot = prevLen;
 			state.len = prevLen + 1;
-			state.buf[slot] = { seq: next, topic, event, data: snapshot };
+			state.buf[slot] = { seq: next, topic, event, data: captured };
 		} else {
 			slot = prevStart;
 			overwritten = state.buf[slot];
@@ -1325,7 +1385,7 @@ export function createReplay(options = {}) {
 			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			overwritten.seq = next;
 			overwritten.event = event;
-			overwritten.data = snapshot;
+			overwritten.data = captured;
 		}
 		const reservation = reserveDelivery(state, platform, event, data);
 		let result;

@@ -25,7 +25,10 @@ export interface BufferedMessage {
 	topic: string;
 	/** Event name. */
 	event: string;
-	/** Event payload. */
+	/**
+	 * Event payload in its JSON form, as live clients receive it: a `Date` is an
+	 * ISO string, a `Map` is `{}`, and an object with a `toJSON` is what that returned.
+	 */
 	data: unknown;
 }
 
@@ -264,6 +267,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 *
 	 * Use this instead of `platform.publish()` for any topic you want
 	 * replay support on.
+	 *
+	 * The buffer keeps the JSON form of `data`, taken now. Its `toJSON` methods
+	 * run once for the buffer and once for the live frame.
 	 *
 	 * With `{ seq }` the topic is numbered by the caller: the buffer stores and
 	 * stamps that seq. The first publish after the topic's generation starts
