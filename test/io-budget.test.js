@@ -1750,32 +1750,10 @@ function assertParseBinaryFrameAuthority(source) {
 	});
 }
 
-// A native brand check reads no payload bytes. Recognize its actual ESM
-// binding, not merely its spelling: a local shadow or a different import must
-// still be treated as an unknown consumer, including mutation-test extensions.
-function hasNativeUint8ArrayBrandBinding(ast, fn) {
-	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === 'node:util/types' && node.specifiers.some(specifier =>
-			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'isUint8Array' &&
-			specifier.local.name === 'isUint8Array'));
-	if (!imported) return false;
-	const localBindings = new Set();
-	walkAst(fn, node => {
-		if (node.type === 'VariableDeclarator' || node.type === 'ClassDeclaration' || isFunctionNode(node)) {
-			collectBindingNames(node.id, localBindings);
-		}
-		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
-		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
-	});
-	return !localBindings.has('isUint8Array');
-}
-
 function assertFanoutCopyAuthority(source, functionName) {
 	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
 	const fn = namedFunction(ast, functionName);
-	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(ast, fn);
 	const helpers = [];
-	if (hasImportBinding(ast, fn, '../utils/codec-version.js', 'versionByte')) helpers.push('versionByte');
 	if (hasImportBinding(ast, fn, '../utils/subscription-topics.js', 'receivesTopic')) helpers.push('receivesTopic');
 	const gateBinding = hasDeliveryGateBinding(ast, fn);
 	const borrowedBinding = hasDeliveryGateBinding(ast, fn, 'sendBorrowedFrame');
@@ -1826,8 +1804,6 @@ function assertFanoutCopyAuthority(source, functionName) {
 		if (node.type !== 'CallExpression' || !node.arguments.some((arg) => expressionCarriesBinary(arg, flow))) return;
 		if (node.callee.type === 'Identifier' && allowedConsumers.has(node.callee.name)) return;
 		if (borrowedBinding && node.callee.type === 'Identifier' && node.callee.name === 'sendBorrowedFrame') return;
-		if (nativeBrandBinding && node.callee.type === 'Identifier' &&
-			node.callee.name === 'isUint8Array' && node.arguments.length === 1) return;
 		if (node.callee.type === 'MemberExpression') {
 			const object = node.callee.object;
 			const property = memberName(node.callee);
@@ -3304,23 +3280,6 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			expect(sent[0]).toBe(frame);
 		}
 		expect(copies).toBe(0);
-	});
-
-	it('permits only the imported native Uint8Array brand predicate', () => {
-		expect(() => assertFanoutCopyAuthority(PLATFORM_SOURCE, 'publishWire')).not.toThrow();
-		const imported = "import { isUint8Array } from 'node:util/types';";
-		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';
-		for (const mutant of [
-			PLATFORM_SOURCE.replace(imported, "import { isUint8Array } from './custom-brand.js';"),
-			PLATFORM_SOURCE.replace(imported, "import { isInt8Array as isUint8Array } from 'node:util/types';"),
-			PLATFORM_SOURCE.replace(imported, '// ' + imported),
-			PLATFORM_SOURCE.replace(method, method + '\n const isUint8Array = customPredicate;'),
-			PLATFORM_SOURCE.replace(method, method + '\n const { isUint8Array } = customPredicates;'),
-			PLATFORM_SOURCE.replace(method, method.replace('relaySeq)', 'relaySeq, isUint8Array)'))
-		]) {
-			expect(mutant).not.toBe(PLATFORM_SOURCE);
-			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire')).toThrow('uncounted consumer');
-		}
 	});
 
 	const publishPayloadMarker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';

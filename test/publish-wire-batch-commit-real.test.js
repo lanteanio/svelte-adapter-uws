@@ -71,11 +71,14 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);
 		});
 
-		it('reports nothing when a codec refuses the batch, which delivers nothing', async () => {
+		// A stateless codec runs before anything is sent. A stateful one runs per
+		// connection, which then gets the batch as JSON.
+		it('reports nothing when a stateless codec refuses the batch, and everything when a stateful one fails', async () => {
 			for (const stateful of [false, true]) {
+				const refused = codecRuns && !stateful;
 				const out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }], { stateful });
-				if (codecRuns) expect(out.error, 'stateful: ' + stateful).toBe('codec boom');
-				expect(out.delivered, 'stateful: ' + stateful).toEqual(codecRuns ? [] : [1, 2, 3]);
+				expect(out.error ?? null, 'stateful: ' + stateful).toBe(refused ? 'codec boom' : null);
+				expect(out.delivered, 'stateful: ' + stateful).toEqual(refused ? [] : [1, 2, 3]);
 				expect(reportedNs(out), 'stateful: ' + stateful).toEqual(out.delivered);
 			}
 		});

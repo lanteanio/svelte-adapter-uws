@@ -31,7 +31,7 @@ import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discar
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
-import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeRelayWirePayload, encodeStatelessWirePayload, encodedVersion, RELAY_CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeContained, encodeStatelessWirePayload, encodedVersion, CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
@@ -1402,7 +1402,7 @@ export async function createTestServer(input = {}) {
 
 	// As production: one report per codec and failure kind per interval, then
 	// a counted summary.
-	const reportRelayCodecFailureOnceT = createRelayCodecReporter({
+	const reportCodecFailureOnceT = createRelayCodecReporter({
 		monotonicNow,
 		setTimer,
 		clearTimer,
@@ -1414,7 +1414,7 @@ export async function createTestServer(input = {}) {
 					event: 'relay.codec.failed',
 					severity: 'error',
 					dataClass: 'pseudonymous',
-					message: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
+					message: 'A wire codec failed to encode for connections on this worker; they received that frame as JSON.',
 					attributes: {
 						errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
 						failure: attributes.failure,
@@ -1424,7 +1424,7 @@ export async function createTestServer(input = {}) {
 						repeated: attributes.repeated
 					}
 				});
-			} catch { /* reporting must not escape the relay receive */ }
+			} catch { /* reporting must not escape the fan-out */ }
 		}
 	});
 	// As production: connections a wire publish left out because they needed a
@@ -1454,8 +1454,8 @@ export async function createTestServer(input = {}) {
 		}
 	});
 	/** @param {any} wire @param {string} topic @param {{ failure: string | null, connections: number | null }} report */
-	function reportRelayCodecFailureT(wire, topic, report) {
-		reportRelayCodecFailureOnceT(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
+	function reportCodecFailureT(wire, topic, report) {
+		reportCodecFailureOnceT(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
 			if (report.connections !== null) return report.connections;
 			let connections = 0;
 			for (const ws of wsConnections) {
@@ -2303,9 +2303,9 @@ export async function createTestServer(input = {}) {
 				if (statelessEncodes) {
 					if (isRelay) {
 						const relayReport = { failure: null, connections: null };
-						payload = encodeRelayWirePayload(wire, event, data, undefined, relayReport);
-						if (payload === RELAY_CODEC_FAILED) {
-							reportRelayCodecFailureT(wire, topic, relayReport);
+						payload = encodeContained(wire, event, data, undefined, relayReport);
+						if (payload === CODEC_FAILED) {
+							reportCodecFailureT(wire, topic, relayReport);
 							payload = null;
 						}
 					} else {
@@ -2428,7 +2428,7 @@ export async function createTestServer(input = {}) {
 					let sharedFrameById = null;
 					let envCache = null;
 					let delivered = false;
-					const relayReport = isRelay ? { failure: null, connections: 0 } : null;
+					const report = { failure: null, connections: 0 };
 					const sendJsonFallbackT = (ws) => {
 						if (env === null && fallbackEnv() === null) return;
 						sendWireFanoutT(ws, env, false, topic, envCache ??= deliveryAuthorization.cache());
@@ -2446,16 +2446,15 @@ export async function createTestServer(input = {}) {
 						if (state == null) {
 							if (wireStatePoisonedT(ud, wire.capability)) { sendJsonFallbackT(ws); continue; }
 							if (!sharedEncoded) {
-								sharedPayload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
+								sharedPayload = encodeContained(wire, event, data, null, report);
 								sharedEncoded = true;
 							}
-							if (sharedPayload === RELAY_CODEC_FAILED) {
-								relayReport.connections++;
+							if (sharedPayload === CODEC_FAILED) {
+								report.connections++;
 								sendJsonFallbackT(ws);
 								continue;
 							}
 							if (sharedPayload == null) { sendJsonFallbackT(ws); continue; }
-							if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
 								poisonWireStateT(ws, ud, wire.capability);
@@ -2471,16 +2470,15 @@ export async function createTestServer(input = {}) {
 							if (!frame) { frame = epoch !== null && seqOnWire > 0 ? buildBinaryGenerationFrame(wire.schemaVersion, id, seqOnWire, epoch, sharedPayload) : buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload, undefined, noSeq); sharedFrameById.set(key, frame); }
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
-							const payload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
-							if (payload === RELAY_CODEC_FAILED) {
+							const payload = encodeContained(wire, event, data, state, report);
+							if (payload === CODEC_FAILED) {
 								poisonWireStateT(ws, ud, wire.capability);
-								relayReport.connections++;
+								report.connections++;
 								sendJsonFallbackT(ws);
 								continue;
 							}
 							if (payload == null) { sendJsonFallbackT(ws); continue; }
-							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-							const sv = encodedVersion(state, wire, ws, ud, poisonWireStateT);
+							const sv = state.schemaVersion ?? wire.schemaVersion;
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
 								poisonWireStateT(ws, ud, wire.capability);
@@ -2495,7 +2493,7 @@ export async function createTestServer(input = {}) {
 						}
 						delivered = true;
 					}
-					if (relayReport !== null && relayReport.failure !== null) reportRelayCodecFailureT(wire, topic, relayReport);
+					if (report.failure !== null) reportCodecFailureT(wire, topic, report);
 
 					emitRelayT();
 					if (onCommit !== undefined) onCommit({ relayed, seq });
@@ -2925,6 +2923,7 @@ export async function createTestServer(input = {}) {
 					return chaos.scenario === null ? true : delivered;
 				}
 				let delivered = false;
+				const report = { failure: null, connections: 0 };
 				for (const ws of wsConnections) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -2955,10 +2954,11 @@ export async function createTestServer(input = {}) {
 						getCache: jsonCachesT === null ? undefined : idxList === null ? cacheAtT : (i) => cacheAtT(idxList[i]),
 						seqs: seqList, epoch: batchEpoch,
 						state, ws, ud, topic, ensureId: ensureWireIdT,
-						poison: poisonWireStateT, send: sendWireFanoutT
+						poison: poisonWireStateT, report, send: sendWireFanoutT
 					});
 					delivered = true;
 				}
+				if (report.failure !== null) reportCodecFailureT(wire, topic, report);
 				reportCommitsT();
 				return delivered;
 
@@ -5783,7 +5783,7 @@ export async function createTestServer(input = {}) {
 			async function shutdown() {
 				// A closed server never reports again: cancel the relay codec
 				// and unsent JSON fallback summaries still pending.
-				reportRelayCodecFailureOnceT.dispose();
+				reportCodecFailureOnceT.dispose();
 				reportUnsentJsonFallbackT.dispose();
 				// Enter the draining state at the start of graceful shutdown,
 				// mirroring production's `beginDrain()` - the readiness route now

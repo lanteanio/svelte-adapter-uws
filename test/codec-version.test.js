@@ -98,9 +98,11 @@ describe.each(serverSurfaces)('codec versions on %s', (surface, boot) => {
 		}
 		// The encoder may have advanced its state, so the connection goes on in JSON.
 		state.schemaVersion = 128;
-		expect(() => calls[name](wire)).toThrow(refusal);
+		const publishes = name.startsWith('publish');
+		if (publishes) calls[name](wire);
+		else expect(() => calls[name](wire)).toThrow(refusal);
 		state.schemaVersion = 3;
 		calls[name](wire);
-		expect(await received()).toEqual([1]);
+		expect(await received()).toEqual(publishes ? [1, 1] : [1]);
 	});
 });

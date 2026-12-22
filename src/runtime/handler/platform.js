@@ -52,7 +52,7 @@ const BATCH_PREPARED = Symbol('adapter-uws.batch-prepared');
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { createSharedTopicEntry, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs, sharedJsonCohortRefs, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, MAX_SHARED_TOPICS } from './shared-wire-id.js';
-import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeRelayWirePayload, encodeStatelessWirePayload, encodedVersion, RELAY_CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeContained, encodeStatelessWirePayload, encodedVersion, CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './wire-fanout.js';
 import { runtimeVersionInfo } from '../version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { seqBound } from './seq-bound.js';
@@ -137,9 +137,9 @@ function directFrameWriter(scratch, payload) {
  */
 function relayStatelessWirePayload(wire, event, data, topic) {
 	const report = { failure: null, connections: 0 };
-	const payload = encodeRelayWirePayload(wire, event, data, undefined, report);
-	if (payload !== RELAY_CODEC_FAILED) return payload;
-	reportRelayCodecFailure(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
+	const payload = encodeContained(wire, event, data, undefined, report);
+	if (payload !== CODEC_FAILED) return payload;
+	reportCodecFailure(String(wire.capability), /** @type {string} */ (report.failure), topic, () => {
 		let connections = 0;
 		for (const ws of topicSubscribers.members(topic)) {
 			let ud;
@@ -152,11 +152,11 @@ function relayStatelessWirePayload(wire, event, data, topic) {
 }
 
 /**
- * Reports relay codec failures, at most one event per codec and failure kind
+ * Reports codec failures of a fan-out, at most one event per codec and failure kind
  * per interval plus a counted summary (utils/relay-codec-report.js). The codec
  * error itself is never reported: its message can echo the payload.
  */
-const reportRelayCodecFailure = createRelayCodecReporter({
+const reportCodecFailure = createRelayCodecReporter({
 	monotonicNow,
 	setTimer,
 	clearTimer,
@@ -168,7 +168,7 @@ const reportRelayCodecFailure = createRelayCodecReporter({
 				event: 'relay.codec.failed',
 				severity: 'error',
 				dataClass: 'pseudonymous',
-				message: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
+				message: 'A wire codec failed to encode for connections on this worker; they received that frame as JSON.',
 				attributes: {
 					errorId: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
 					failure: attributes.failure,
@@ -179,7 +179,7 @@ const reportRelayCodecFailure = createRelayCodecReporter({
 					repeated: attributes.repeated
 				}
 			});
-		} catch { /* reporting must not escape the relay receive */ }
+		} catch { /* reporting must not escape the fan-out */ }
 	}
 });
 
@@ -1073,7 +1073,7 @@ export const platform = {
 				let sharedEncoded = false;
 				/** @type {Map<number, Uint8Array> | null} */
 				let sharedFrameById = null;
-				const relayReport = isRelay ? { failure: null, connections: 0 } : null;
+				const report = { failure: null, connections: 0 };
 				let envelopeCache = null;
 				let delivered = false;
 				const sendJsonFallback = (ws) => {
@@ -1099,16 +1099,15 @@ export const platform = {
 							continue;
 						}
 						if (!sharedEncoded) {
-							sharedPayload = relayReport !== null ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
+							sharedPayload = encodeContained(wire, event, data, null, report);
 							sharedEncoded = true;
 						}
-						if (sharedPayload === RELAY_CODEC_FAILED) {
-							/** @type {{ connections: number }} */ (relayReport).connections++;
+						if (sharedPayload === CODEC_FAILED) {
+							report.connections++;
 							sendJsonFallback(ws);
 							continue;
 						}
 						if (sharedPayload == null) { sendJsonFallback(ws); continue; }
-						if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 						const id = ensureWireId(ws, ud, topic);
 						if (id === -1) {
 							poisonWireState(ws, ud, wire.capability);
@@ -1131,21 +1130,18 @@ export const platform = {
 					} else {
 						// Native send consumes the frame synchronously. A shared, relayed,
 						// deferred or application-owned send always gets independent bytes.
-						const encoder = relayReport === null && !deliveryAuthorization.armed ? wire[FRAME_ENCODER] : null;
+						const encoder = !isRelay && !deliveryAuthorization.armed ? wire[FRAME_ENCODER] : null;
 						const scratch = encoder && encoder.encode === wire.encode ? borrowFrameWriter() : null;
 						try {
-							const payload = scratch
-								? encoder.write(event, data, state, scratch)
-								: relayReport !== null ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
-							if (payload === RELAY_CODEC_FAILED) {
+							const payload = encodeContained(wire, event, data, state, report, scratch);
+							if (payload === CODEC_FAILED) {
 								poisonWireState(ws, ud, wire.capability);
-								/** @type {{ connections: number }} */ (relayReport).connections++;
+								report.connections++;
 								sendJsonFallback(ws);
 								continue;
 							}
 							if (payload == null) { sendJsonFallback(ws); continue; }
-							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-							const sv = encodedVersion(state, wire, ws, ud, poisonWireState);
+							const sv = state.schemaVersion ?? wire.schemaVersion;
 							const id = ensureWireId(ws, ud, topic);
 							if (id === -1) {
 								poisonWireState(ws, ud, wire.capability);
@@ -1172,10 +1168,7 @@ export const platform = {
 						}
 					}
 				}
-				if (relayReport !== null && relayReport.failure !== null) {
-					const affected = relayReport.connections;
-					reportRelayCodecFailure(String(wire.capability), relayReport.failure, topic, () => affected);
-				}
+				if (report.failure !== null) reportCodecFailure(String(wire.capability), report.failure, topic, () => report.connections);
 
 				let relayAdmitted = false;
 				if (relayed) {
@@ -1845,6 +1838,7 @@ export const platform = {
 				}
 
 			} else {
+				const report = { failure: null, connections: 0 };
 				for (const ws of topicSubscribers.members(topic)) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
@@ -1877,10 +1871,10 @@ export const platform = {
 						excludes: excluded ? excludes : null,
 						includedCount,
 						state, ws, ud, topic, ensureId: ensureWireId,
-						poison: poisonWireState, compress, counters
+						poison: poisonWireState, report, compress, counters
 					});
 				}
-
+				if (report.failure !== null) reportCodecFailure(String(wire.capability), report.failure, topic, () => report.connections);
 			}
 			/** @type {boolean | boolean[]} */
 			let entryRelayed = false;
@@ -1893,8 +1887,7 @@ export const platform = {
 					if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = committed;
 				}
 			}
-			// Reported where the built-in relay commits: after the walk, so a
-			// codec exception inside it propagates with neither.
+			// Reported where the built-in relay commits: after the walk.
 			if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
 			return true;
 

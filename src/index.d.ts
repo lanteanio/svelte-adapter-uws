@@ -3368,9 +3368,10 @@ export interface Platform {
 	 * single `app.publish` fan-out as `publish()`. The codec's `encode` may
 	 * return `null` for a frame it cannot represent, which transparently falls
 	 * back to JSON for that one frame.
-	 * A non-nullish codec result must be a Uint8Array; otherwise TypeError is
-	 * thrown before its wire id or frame is sent. Codec exceptions propagate;
-	 * earlier deliveries and publish bookkeeping are not rolled back.
+	 * A non-nullish codec result must be a Uint8Array. A stateless codec that
+	 * throws or returns anything else refuses the call before anything is sent.
+	 * A stateful one fails only for the connection it was encoding for, which
+	 * gets the JSON envelope and stays on JSON until it reconnects.
 	 *
 	 * `data` is serialized before the seq is stamped whenever this call needs
 	 * its JSON form, so a value with no JSON form (a BigInt, a cycle, a
@@ -3545,7 +3546,6 @@ export interface Platform {
 	 * and a dropped frame or announce poisons the capability to JSON until
 	 * reconnect. A stateless codec routes through the per-entry path unchanged.
 	 * Non-null batch and per-entry codec results must be Uint8Array values.
-	 * An invalid result throws TypeError before its wire id or frame is sent.
 	 * Both lanes serialize every entry that needs its JSON form before the
 	 * first is stamped or sent, and the stateless lane also encodes each
 	 * payload it will send first, so a value with no JSON form where one is
@@ -3555,9 +3555,9 @@ export interface Platform {
 	 * `publishWire` rules with each entry's effective exclusion. If only some
 	 * entries exclude a socket on a new shared topic, the adapter checks the
 	 * others for a valid JSON form before promotion. A stateful codec encodes
-	 * against each connection's own state during the walk, and that encode
-	 * cannot be taken back once it ran, so its exception propagates with
-	 * earlier deliveries and bookkeeping kept.
+	 * against each connection's own state during the walk. If that fails, the
+	 * connection gets the JSON form and stays on JSON for the capability until
+	 * it reconnects, and the others are served as usual.
 	 *
 	 * The whole array is read before any of it is published. The length and the
 	 * options object are pinned on entry, and every entry's `data`,

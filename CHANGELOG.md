@@ -770,6 +770,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A connection that leaves a topic gets nothing more that `authorizeDelivery`
   was still holding for it, also from a grouped delivery. See
   [the delivery policy](./docs/platform.md#platformauthorizedeliveryauthorize-options).
+- A stateful codec that fails to encode for one connection no longer ends
+  `publishWire` or `publishWireBatch` for the connections after it and for the
+  other workers. That connection gets JSON, as it does for a relayed message.
 - A connection that falls back to JSON for a codec now also gets JSON on the
   `shared` topics it was already reading in binary.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`

@@ -101,7 +101,8 @@ to reach other workers' subscribers.
 Each receiving worker re-encodes registered codecs for binary subscribers.
 If encoding throws or returns an invalid payload, that frame uses JSON
 and reports `relay.codec.failed`. A stateful codec stays on JSON for that
-connection until reconnect. When JSON is required but unavailable, the
+connection until reconnect. The publishing worker treats a stateful codec
+the same way. When JSON is required but unavailable, the
 affected connection misses that frame with `wire.json-fallback.unserializable`.
 Local delivery reports the same event if JSON becomes necessary after
 stamping the sequence.

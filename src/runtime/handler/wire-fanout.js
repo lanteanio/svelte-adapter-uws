@@ -66,28 +66,29 @@ export function encodeStatelessWirePayload(wire, event, data) {
 	return payload;
 }
 
-// A relayed wire publish re-encodes on this worker for its own capable
-// subscribers, and no application caller is on the stack to receive a codec
-// exception: it would escape into the relay dispatch and take the worker down.
-// The receive half therefore contains the codec: a throw, a non-Uint8Array
-// result or a version no frame can carry is recorded and answered with this
-// marker, and the affected connections get this frame's JSON envelope. Only an encode against a
-// connection's own codec state also poisons that connection's capability until
-// reconnect, because that encode may have advanced the state for a frame the
-// client never decodes. A stateless or baseline encode keeps no state to fall
-// out of step, so the next frame is encoded again. Containment is decided
-// before anything is sent, so no recipient receives the frame twice.
-export const RELAY_CODEC_FAILED = Symbol('adapter-uws.relay-codec-failed');
+// A codec that fails during a fan-out fails for the connections it was encoding
+// for, not for the peers after them, the other workers or the relay dispatch. A
+// throw, a non-Uint8Array result or a version no frame can carry is recorded and
+// answered with this marker, and the affected connections get this frame's JSON
+// envelope. Only an encode against a connection's own codec state also poisons
+// that connection's capability until reconnect, because that encode may have
+// advanced the state for a frame the client never decodes. A stateless or
+// baseline encode keeps no state to fall out of step, so the next frame is
+// encoded again. Containment is decided before anything is sent, so no recipient
+// receives the frame twice.
+export const CODEC_FAILED = Symbol('adapter-uws.codec-failed');
 
 /**
- * One relay-receive encode. An undefined state calls the stateless arity.
+ * One encode of a fan-out. An undefined state calls the stateless arity; a
+ * scratch writer makes a bundled codec encode in place.
  * @param {any} wire @param {string} event @param {unknown} data @param {any} state
- * @param {{ failure: string | null }} report
+ * @param {{ failure: string | null }} report @param {any} [scratch]
  */
-export function encodeRelayWirePayload(wire, event, data, state, report) {
+export function encodeContained(wire, event, data, state, report, scratch = null) {
 	let failure = 'encode-threw';
 	try {
-		const payload = state === undefined ? wire.encode(event, data) : wire.encode(event, data, state);
+		const payload = scratch !== null ? wire[FRAME_ENCODER].write(event, data, state, scratch)
+			: state === undefined ? wire.encode(event, data) : wire.encode(event, data, state);
 		if (payload == null) return payload;
 		failure = 'invalid-payload';
 		if (isUint8Array(payload)) {
@@ -97,7 +98,7 @@ export function encodeRelayWirePayload(wire, event, data, state, report) {
 		}
 	} catch { /* reported by the caller */ }
 	report.failure = failure;
-	return RELAY_CODEC_FAILED;
+	return CODEC_FAILED;
 }
 
 /**
@@ -239,6 +240,11 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	return delivered;
 }
 
+function retire(io) {
+	io.poison(io.ws, io.ud, io.wire.capability);
+	io.report.connections++;
+}
+
 /**
  * Encode and deliver one stateful codec batch to one subscriber. This is the
  * production batch primitive; test helpers execute the same function.
@@ -261,6 +267,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   topic: string,
  *   ensureId: (ws: any, ud: any, topic: string) => number,
  *   poison: (ws: any, ud: any, capability: string) => void,
+ *   report: { failure: string | null, connections: number },
  *   send?: (ws: any, value: string | Uint8Array, binary: boolean, topic: string, cache?: object | null) => unknown,
  *   compress?: boolean,
  *   counters?: { closedWsAborts: number },
@@ -304,12 +311,10 @@ export function deliverStatefulWireBatch(io) {
 	const scratch = encoder && encoder.encode === io.wire.encode ? borrowFrameWriter() : null;
 	let payload;
 	try {
-		payload = scratch
-			? encoder.write(io.event + '-batch', { updates }, io.state, scratch)
-			: io.wire.encode(io.event + '-batch', { updates }, io.state);
-		if (payload != null) {
-			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-			const schemaVersion = encodedVersion(io.state, io.wire, io.ws, io.ud, io.poison);
+		payload = encodeContained(io.wire, io.event + '-batch', { updates }, io.state, io.report, scratch);
+		if (payload === CODEC_FAILED) retire(io);
+		else if (payload != null) {
+			const schemaVersion = io.state.schemaVersion ?? io.wire.schemaVersion;
 			const id = io.ensureId(io.ws, io.ud, io.topic);
 			if (id !== -1) {
 				const seq = io.seqs[lastIncluded];
@@ -382,13 +387,16 @@ export function deliverStatefulWireBatch(io) {
 		let result = 1;
 		for (let i = 0; i < io.datas.length; i++) {
 			if (ex !== null && ex[i] === io.ws) continue;
-			const entryPayload = io.wire.encode(io.event, io.datas[i], io.state);
+			const entryPayload = encodeContained(io.wire, io.event, io.datas[i], io.state, io.report);
+			if (entryPayload === CODEC_FAILED) {
+				retire(io);
+				return sendJsonFrom(i);
+			}
 			if (entryPayload == null) {
 				result = sendJsonEntry(i);
 				continue;
 			}
-			if (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
-			const schemaVersion = encodedVersion(io.state, io.wire, io.ws, io.ud, io.poison);
+			const schemaVersion = io.state.schemaVersion ?? io.wire.schemaVersion;
 			const id = io.ensureId(io.ws, io.ud, io.topic);
 			if (id === -1) {
 				io.poison(io.ws, io.ud, io.wire.capability);
