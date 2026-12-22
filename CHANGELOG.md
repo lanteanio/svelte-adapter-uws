@@ -526,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The answer to a request with `Connection: close` now carries that header too.
+  Clients that pool connections used to put the closed one back and lose the
+  next request.
 - `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
   `.svelte-kit` instead of clearing them. On a Windows drive without a native
   `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.

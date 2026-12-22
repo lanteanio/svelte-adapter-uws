@@ -18,18 +18,19 @@ function response() {
 it('counts synchronous dispatch, yielding and exceptional exits without retaining them', () => {
 	const counters = { inflightRequests: 0 };
 	const res = response();
+	const req = { getHeader: () => '' };
 	trackHttp(counters, () => {
 		expect(counters.inflightRequests).toBe(1);
-	})(res);
+	})(res, req);
 	expect(counters.inflightRequests).toBe(0);
 	const end = res.end;
-	trackHttp(counters, r => r.end())(res);
+	trackHttp(counters, r => r.end())(res, req);
 	expect(res.end).toBe(end);
 	expect(counters.inflightRequests).toBe(0);
 	expect(() => trackHttp(counters, r => {
 		onHttpAborted(r, () => {});
 		throw new Error('test failure');
-	})(res)).toThrow('test failure');
+	})(res, req)).toThrow('test failure');
 	res.abort();
 	expect(counters.inflightRequests).toBe(0);
 });
