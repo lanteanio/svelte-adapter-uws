@@ -206,35 +206,41 @@ function validateEvent(event, name) {
 	esc(event);
 }
 
+/** How many evicted values one publish sends, counting those of the publishes they cause. */
+const MAX_EVICTION_SENDS = 64;
+
 /**
- * Insert a topic state, dropping the oldest insertion-order entry when
- * the map is at cap. The dropped entry's pending payload is published
- * synchronously so the value is not silently lost - the caller's
- * trailing-edge contract still holds for that topic, just earlier than
- * its scheduled fire time.
+ * Drop the oldest topics until the map has room for `topic`, and send their
+ * pending values so that they are not lost, only early. Such a send runs
+ * application code, which can publish to this limiter and fill the map again.
+ * A callback that does so every time would never end, so past
+ * MAX_EVICTION_SENDS the values are dropped unsent.
  *
  * @param {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} topics
  * @param {ReturnType<typeof createFixedDelayQueue>} queue
  * @param {number} maxTopics
+ * @param {string} topic
+ * @param {{ sends: number }} eviction one per limiter
  */
-function evictOldestIfAtCap(topics, queue, maxTopics) {
+function makeRoom(topics, queue, maxTopics, topic, eviction) {
 	if (topics.size < maxTopics) return;
-	const oldestKey = topics.keys().next().value;
-	if (oldestKey === undefined) return;
-	const state = topics.get(oldestKey);
-	topics.delete(oldestKey);
-	if (state) {
+	const before = eviction.sends;
+	do {
+		const oldest = topics.keys().next().value;
+		const state = topics.get(oldest);
+		topics.delete(oldest);
 		if (state.armed) {
-			queue.cancel(oldestKey);
+			queue.cancel(oldest);
 			state.armed = false;
 		}
-		if (state.pending) {
-			const p = state.pending;
-			state.pending = null;
-			try { p.platform.publish(oldestKey, p.event, p.data, p.options); }
-			catch { reportPublishFailure('eviction'); }
-		}
-	}
+		const p = state.pending;
+		state.pending = null;
+		if (!p || eviction.sends === MAX_EVICTION_SENDS) continue;
+		eviction.sends++;
+		try { p.platform.publish(oldest, p.event, p.data, p.options); }
+		catch { reportPublishFailure('eviction'); }
+	} while (topics.size >= maxTopics && !topics.has(topic));
+	if (before === 0) eviction.sends = 0;
 }
 
 /**
@@ -292,6 +298,7 @@ export function throttle(interval, options) {
 
 	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
 	const topics = new Map();
+	const eviction = { sends: 0 };
 	const queue = createFixedDelayQueue(interval, (topic, state) => {
 		if (topics.get(topic) !== state) return;
 		state.armed = false;
@@ -324,7 +331,7 @@ export function throttle(interval, options) {
 			let state = topics.get(topic);
 			let isNew = !state;
 			if (isNew) {
-				evictOldestIfAtCap(topics, queue, maxTopics);
+				makeRoom(topics, queue, maxTopics, topic, eviction);
 				state = topics.get(topic);
 				if (state) {
 					isNew = false;
@@ -413,6 +420,7 @@ export function debounce(interval, options) {
 
 	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
 	const topics = new Map();
+	const eviction = { sends: 0 };
 	const queue = createFixedDelayQueue(interval, (topic, state) => {
 		if (topics.get(topic) !== state) return;
 		const p = state.pending;
@@ -436,7 +444,7 @@ export function debounce(interval, options) {
 			validateEvent(event, 'debounce');
 			let state = topics.get(topic);
 			if (!state) {
-				evictOldestIfAtCap(topics, queue, maxTopics);
+				makeRoom(topics, queue, maxTopics, topic, eviction);
 				state = topics.get(topic);
 				if (!state) {
 					state = { armed: false, pending: null };

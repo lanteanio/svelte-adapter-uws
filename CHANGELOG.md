@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `throttle()` and `debounce()` stay within `maxTopics` when the send of an evicted
+  value publishes to the same limiter. They kept one topic too many each time.
 - `onReplay()` fills the gap of [every reconnect](./docs/plugins.md#reconnects),
   or emits `truncated`. After its first replay it used to lose what was
   published while the connection was down. A `.scan()` that is released and
