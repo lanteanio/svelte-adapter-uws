@@ -517,6 +517,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The 500 for a `Response` that was already sent or read now carries
+  `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
 - The build error for a `staticHeaders` value with a character above U+00FF, such
   as the euro sign, names that character instead of control characters.
 - A route's response with a `Content-Range` header is no longer compressed,

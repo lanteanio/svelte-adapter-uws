@@ -20,7 +20,7 @@ import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
+import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { WRITABLE_LIMIT_MS, onWritable } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
@@ -1035,8 +1035,16 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				close = await close;
 				if (close === null || state.aborted) return;
 			}
-			send500(res, requestId, headOnly, close);
+			send500(res, requestId, headOnly, close, err instanceof SpentBodyError ? 'Fatal error: ' + err.message : undefined);
 		}
+	}
+}
+
+/** A route returned a Response whose body was read before. */
+class SpentBodyError extends TypeError {
+	constructor() {
+		super('Response body is locked. ' +
+			"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').");
 	}
 }
 
@@ -1636,23 +1644,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	if (preRead === null && (response.body.locked || response.bodyUsed)) {
 		const spent = await bodyIsSpent(response.body);
 		if (state.aborted) return;
-		if (spent) {
-			let close = answerBody(state);
-			if (close !== false) {
-				close = await close;
-				if (close === null || state.aborted) return;
-			}
-			state.responseStarted = true;
-			res.cork(() => {
-				res.writeStatus('500 Internal Server Error');
-				res.writeHeader('content-type', 'text/plain');
-				endText(res,
-					'Fatal error: Response body is locked. ' +
-						"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').",
-					headOnly, close);
-			});
-			return;
-		}
+		if (spent) throw new SpentBodyError();
 		preRead = EMPTY;
 	}
 

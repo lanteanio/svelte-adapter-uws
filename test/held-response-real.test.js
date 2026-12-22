@@ -9,9 +9,16 @@ const SPENT = /^Fatal error: Response body is locked\. This can happen when the 
 
 (hasUWS ? describe : describe.skip)('one Response object returned from several requests', () => {
 	let server;
+	let diagnostic;
 	let id = 0;
-	beforeAll(async () => { server = await startRealRuntime(); }, 400000);
-	afterAll(async () => { await server?.stop(); });
+	beforeAll(async () => {
+		server = await startRealRuntime();
+		diagnostic = await import('./fixture/build/diagnostic.js');
+	}, 400000);
+	afterAll(async () => {
+		diagnostic?.setOperationalEventSink(null);
+		await server?.stop();
+	});
 
 	/** A route holding a fresh Response of this kind. */
 	const route = (kind, query = '') => `${server.httpUrl}/held-response?kind=${kind}&id=${++id}${query}`;
@@ -75,6 +82,21 @@ const SPENT = /^Fatal error: Response body is locked\. This can happen when the 
 		expect((await ask(url, { method: 'HEAD' })).status).toBe(200);
 		expect([...together, await ask(url, options), await ask(url, options)])
 			.toEqual(Array(8).fill({ status: 200, body: '' }));
+	});
+
+	it.each(['GET', 'HEAD'])('reports the failure under the id it answers with (%s)', async (method) => {
+		const url = route('text');
+		await ask(url);
+		const events = [];
+		diagnostic.setOperationalEventSink((record) => { events.push(record); });
+		const answer = await fetch(url, { method, headers: { 'x-request-id': 'spent-' + method } });
+		diagnostic.setOperationalEventSink(null);
+		expect(answer.status).toBe(500);
+		expect(answer.headers.get('x-request-id')).toBe('spent-' + method);
+		expect(await answer.text()).toMatch(method === 'HEAD' ? /^$/ : SPENT);
+		expect(events.filter(({ event }) => event === 'runtime.ssr.failed')).toEqual([expect.objectContaining({
+			attributes: { requestId: 'spent-' + method, error: expect.objectContaining({ message: expect.stringContaining('Response body is locked') }) }
+		})]);
 	});
 
 	it('returns an empty Response again after a HEAD gave its body up', async () => {
