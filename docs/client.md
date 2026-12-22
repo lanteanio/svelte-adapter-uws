@@ -126,6 +126,8 @@ Options:
 - `prepend` - add new items to the beginning instead of end (default: `false`)
 - `maxAge` - auto-remove entries that haven't been created/updated within this many milliseconds (see [maxAge](#maxage---client-side-entry-expiry) below)
 
+Without `maxAge`, `crud()` compares keys with their type: `"1"` does not match a row whose id is `1`. With `maxAge`, and in `lookup()`, keys are compared as strings. Ids from forms and URLs are always strings.
+
 ```js
 // Notifications, newest first
 const notifications = crud("notifications", [], { prepend: true });
@@ -148,7 +150,9 @@ export const actions = {
     platform.topic("todos").updated(todo); // client sees 'updated'
   },
   delete: async ({ request, platform }) => {
-    await db.delete((await request.formData()).get("id"));
+    const id = (await request.formData()).get("id"); // a string
+    await db.delete(id);
+    // Send the id in the type the rows use: Number(id) for numeric ids
     platform.topic("todos").deleted({ id }); // client sees 'deleted'
   },
 };
