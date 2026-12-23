@@ -1557,6 +1557,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// Retire the closing socket before its late close can spend
 			// the reservation belonging to this wake.
 			ws = null;
+			clearSocketAttemptTimer();
 			resetSocketState();
 			if (paused()) return;
 		}

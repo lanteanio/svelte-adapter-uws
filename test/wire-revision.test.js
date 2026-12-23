@@ -299,6 +299,19 @@ it('keeps the handshake timeout when a socket opens while closing', async () => 
 	expect(failures.at(-1)).toMatchObject({ kind: 'ws-close', class: 'RETRY', code: 1006 });
 });
 
+it('drops the timer of a closing socket when online finds no retry left', () => {
+	const fire = stubWindow();
+	const { statuses } = start({ maxReconnectAttempts: 0 });
+	const idle = vi.getTimerCount();
+	sockets[0].close = () => { sockets[0].readyState = 2; };
+	fire('offline');
+	fire('online');
+	expect(statuses.at(-1)).toBe('failed');
+	expect(sockets).toHaveLength(1);
+	// The handshake timer was the only one of this socket.
+	expect(vi.getTimerCount()).toBe(idle - 1);
+});
+
 it('does not redial on online while an open socket waits for welcome', () => {
 	const fire = stubWindow();
 	const { statuses } = start();
