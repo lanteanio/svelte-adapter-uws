@@ -235,9 +235,9 @@ const EVENTS = Object.freeze({
  *   Clear all cursor tracking state and pending timers.
  * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number, viewportsReported: number, perSubscriberFlushes: number, bpSkips: number, culledEntriesDropped: number, jitterDropped: number, moversDeferred: number }} stats -
  *   Snapshot of scheduler health. `flushes` is the total tick-driven
- *   flushes; `driftMeanMs` / `driftMaxMs` measure the gap between the
- *   target deadline and the actual fire time (`> topicThrottle` indicates
- *   sustained event-loop saturation); `dirtyTopicsCurrent` is topics with
+ *   flushes; `driftMeanMs` / `driftMaxMs` measure how much later than
+ *   planned the flush timer runs (`> topicThrottle` indicates sustained
+ *   event-loop saturation); `dirtyTopicsCurrent` is topics with
  *   pending coalesced entries (should hover near zero); `activeTopicsTotal`
  *   is topics with at least one local cursor. `viewportsReported`,
  *   `perSubscriberFlushes`, `bpSkips` and `culledEntriesDropped` describe the
@@ -792,12 +792,14 @@ export function createCursor(options = {}) {
 	 * @type {ReturnType<typeof setTimeout> | null}
 	 */
 	let tickTimer = null;
+	/** When `tickTimer` is due. In the past when a flush took longer than its cycle. */
+	let tickAt = 0;
+	/** The timer runs only to see how late the event loop is, nothing waits for it. */
+	let tickIdle = false;
 
 	/**
-	 * Drift accounting for `stats()` observability. Mean (target - actual)
-	 * and max over tick-driven flushes. Leading-edge synchronous flushes
-	 * are NOT counted (they fire on the caller's thread, not via the
-	 * scheduler; their drift is structurally zero).
+	 * Drift accounting for `stats()`: how much later than `tickAt` each run of
+	 * the timer was.
 	 */
 	let driftSum = 0;
 	let driftCount = 0;
@@ -1153,7 +1155,12 @@ export function createCursor(options = {}) {
 	 */
 	function tick() {
 		const now = monotonicNow();
+		const drift = Math.max(0, now - tickAt);
+		driftSum += drift;
+		driftCount++;
+		if (drift > driftMax) driftMax = drift;
 		let nextDeadline = Infinity;
+		let nextCheck = Infinity;
 
 		// tickTimer stays set meanwhile, so an update made during a publish arms
 		// no second timer. It puts its topic back in dirtyTopics, behind this loop.
@@ -1166,12 +1173,8 @@ export function createCursor(options = {}) {
 			}
 			const deadline = state.lastFlush + topicThrottleMs;
 			if (deadline <= now) {
-				const drift = now - deadline;
-				driftSum += drift;
-				driftCount++;
-				if (drift > driftMax) driftMax = drift;
-
-				state.lastFlush = drift < topicThrottleMs ? deadline : now;
+				state.lastFlush = now - deadline < topicThrottleMs ? deadline : now;
+				nextCheck = Math.min(nextCheck, state.lastFlush + topicThrottleMs);
 				if (state.dirty.size <= maxMovers) {
 					const batch = state.dirty;
 					// Never cleared and used again: V8 links the dropped table of a Map
@@ -1205,16 +1208,30 @@ export function createCursor(options = {}) {
 			}
 		}
 
-		// A clear() followed by an update during a publish armed one of its own.
-		if (tickTimer !== null) clearTimer(tickTimer);
-		tickTimer = dirtyTopics.size > 0 && nextDeadline !== Infinity
-			? setTimer(tick, Math.max(0, nextDeadline - monotonicNow()))
-			: null; // idle until the next broadcast()
+		// A clear() during a publish has ended it; an update after that armed one of
+		// its own.
+		if (tickTimer === null) return;
+		clearTimer(tickTimer);
+		// Once more after the last flush: a loop that is busy until then would
+		// arm the next flush too late to be seen as late.
+		tickIdle = dirtyTopics.size === 0 || nextDeadline === Infinity;
+		tickAt = tickIdle ? nextCheck : nextDeadline;
+		tickTimer = tickAt === Infinity
+			? null // idle until the next broadcast()
+			: setTimer(tick, Math.max(0, tickAt - monotonicNow()));
 	}
 
-	function armTick(delay) {
-		if (tickTimer !== null) return;
-		tickTimer = setTimer(tick, delay);
+	/** @param {number} at - when the flush is due @param {number} now */
+	function armTick(at, now) {
+		const idle = tickIdle;
+		tickIdle = false;
+		if (tickTimer !== null) {
+			// An overdue one runs next anyway, and says by how much.
+			if (!idle || tickAt === at || tickAt <= now) return;
+			clearTimer(tickTimer);
+		}
+		tickAt = at;
+		tickTimer = setTimer(tick, at - now);
 	}
 
 	/**
@@ -1262,17 +1279,15 @@ export function createCursor(options = {}) {
 		if (!state) {
 			// Anchor lastFlush one full cycle in the past so the first
 			// broadcast on a fresh topic is treated as "cycle ready" and
-			// schedules the tick at delay 0 with zero drift, rather than
-			// inflating drift stats by a full clock value worth of "lateness".
+			// schedules the tick at delay 0.
 			state = { dirty: new Map(), lastFlush: monotonicNow() - topicThrottleMs };
 			topicFlush.set(topic, state);
 		}
 		state.dirty.set(key, { data, platform });
 		dirtyTopics.add(topic);
 
-		const elapsed = monotonicNow() - state.lastFlush;
-		const delay = elapsed >= topicThrottleMs ? 0 : topicThrottleMs - elapsed;
-		armTick(delay);
+		const now = monotonicNow();
+		armTick(Math.max(now, state.lastFlush + topicThrottleMs), now);
 	}
 
 	/**
@@ -1856,8 +1871,9 @@ export function createCursor(options = {}) {
 		 * Snapshot of scheduler health. Always available, near-zero cost.
 		 *
 		 * - `flushes`: total tick-driven flushes since tracker creation.
-		 * - `driftMeanMs`: mean (target_deadline - actual_fire_time) across
-		 *   all tick-driven flushes. 0 means perfect cadence; values >
+		 * - `driftMeanMs`: how much later than planned the timer runs, on
+		 *   average. It is set for each flush and once more after the last one,
+		 *   so a pause in which nobody moves does not count. Values >
 		 *   `topicThrottle` indicate sustained event-loop saturation or
 		 *   CPU contention.
 		 * - `driftMaxMs`: largest single observed late fire. Useful for
@@ -1865,10 +1881,6 @@ export function createCursor(options = {}) {
 		 * - `dirtyTopicsCurrent`: topics with pending coalesced entries
 		 *   right now. Should hover near zero in healthy operation.
 		 * - `activeTopicsTotal`: topics with at least one local cursor.
-		 *
-		 * Leading-edge synchronous flushes (first call on an idle topic)
-		 * are not counted in drift stats - they fire on the call thread,
-		 * not via the scheduler.
 		 */
 		stats() {
 			return {

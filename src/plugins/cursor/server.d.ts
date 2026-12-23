@@ -430,9 +430,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Snapshot of scheduler and fan-out health. Near-zero cost.
 	 *
 	 * - `flushes`: total tick-driven flushes since tracker creation.
-	 * - `driftMeanMs` / `driftMaxMs`: gap between a flush's target deadline and
-	 *   its actual fire time; values above `topicThrottle` indicate sustained
-	 *   event-loop saturation.
+	 * - `driftMeanMs` / `driftMaxMs`: how much later than planned the flush timer
+	 *   runs. Pauses in which nobody moves do not count; values above
+	 *   `topicThrottle` indicate sustained event-loop saturation.
 	 * - `dirtyTopicsCurrent`: topics with pending coalesced entries right now.
 	 * - `activeTopicsTotal`: topics with at least one local cursor.
 	 * - `viewportsReported`: subscribers that have reported a viewport rect.

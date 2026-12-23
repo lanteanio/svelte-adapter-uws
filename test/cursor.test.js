@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { cellSpan, createViewportCuller } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
+import { setRuntimeEnv } from '../src/runtime/runtime.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
 
@@ -2895,8 +2896,98 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		expect(vi.getTimerCount()).toBe(idle + 1);
 		vi.advanceTimersByTime(16);
 		expect(seen).toEqual(['later1', 'board0', 'later2', 'board10']);
+		// One more run, which only sees how late it is.
+		expect(vi.getTimerCount()).toBe(idle + 1);
+		vi.advanceTimersByTime(16);
 		expect(vi.getTimerCount()).toBe(idle);
 		c.clear();
+	});
+
+	describe('lateness of the flush timer', () => {
+		let clock, due, took, sent, c, p;
+		const ws = [mockWs({ id: 'a' }), mockWs({ id: 'b' })];
+		const move = (topic = 'board', who = 0) => c.update(ws[who], topic, { x: clock, y: 0 }, p);
+		/** Run the timer `late` ms after it was due. A busy loop makes it later by itself. */
+		const run = (late = 0) => {
+			const { fn, at } = due;
+			clock = Math.max(clock, at + late);
+			due = null;
+			fn();
+		};
+		const drift = () => { const { driftMeanMs, driftMaxMs } = c.stats(); return [driftMeanMs, driftMaxMs]; };
+
+		beforeEach(() => {
+			clock = 1000;
+			due = null;
+			took = 0;
+			sent = [];
+			setRuntimeEnv({
+				clock: { now: () => clock, monotonic: () => clock },
+				timers: {
+					// The roster timer never runs here.
+					set: (fn, ms) => ms > 100 ? {} : (due = { fn, at: clock + ms }),
+					clear: (timer) => { if (due === timer) due = null; }
+				}
+			});
+			c = createCursor({ throttle: 0, topicThrottle: 16, binary: false });
+			p = { ...mockPlatform(), publish(topic, event) { if (event === 'update') { sent.push([topic.slice(9), clock]); clock += took; } return true; } };
+		});
+
+		it('does not count a pause in which nobody moves', () => {
+			for (let i = 0; i < 5; i++) {
+				move();
+				run(1);
+				run(1);
+				expect(due).toBeNull();
+				clock += 2000;
+			}
+			expect(drift()).toEqual([1, 1]);
+			expect(c.stats().flushes).toBe(5);
+		});
+
+		it('counts one run once, whichever room it was set for', () => {
+			move('one');
+			clock += 5;
+			move('two', 1);
+			run(50);
+			expect(sent).toEqual([['one', 1050], ['two', 1050]]);
+			expect(drift()).toEqual([50, 50]);
+		});
+
+		it('sees flushes that take longer than their cycle', () => {
+			took = 30;
+			for (let i = 0; i < 40; i++) {
+				move();
+				run();
+			}
+			expect(drift()[0]).toBeGreaterThan(16);
+			expect(drift()[1]).toBeLessThanOrEqual(30);
+		});
+
+		it('sees a loop that stands still right after a flush', () => {
+			move();
+			run();
+			clock += 250;
+			move();
+			run();
+			expect(drift()[1]).toBe(234);
+		});
+
+		it('keeps the pace of every room', () => {
+			move('one');
+			run();
+			clock += 1;
+			move('two', 1);
+			run();
+			clock += 2;
+			move('one');
+			move('two', 1);
+			run();
+			run();
+			expect(sent).toEqual([['one', 1000], ['two', 1001], ['one', 1016], ['two', 1017]]);
+			run();
+			expect(due).toBeNull();
+		});
 	});
 
 	it.each([false, true])('leaves no timer behind when a publish clears the tracker (then updates: %s)', (updates) => {
@@ -2916,7 +3007,8 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		c.update(mockWs({ id: 'b' }), 'board', { x: 10, y: 0 }, p);
 		vi.advanceTimersByTime(0);
 		expect(cleared).toBe(true);
-		expect(vi.getTimerCount()).toBe(updates ? 1 : 0);
+		// The roster and the run after the flush.
+		expect(vi.getTimerCount()).toBe(updates ? 2 : 0);
 		c.clear();
 		expect(vi.getTimerCount()).toBe(0);
 	});
