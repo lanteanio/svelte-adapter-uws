@@ -578,6 +578,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
   too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
   keeps the client address under `vite dev`.
+- On SvelteKit 2, a WebSocket handler that is deleted and created again under
+  `vite dev` no longer comes back with its old code when HMR is off or a plugin
+  has a slow `hotUpdate` hook.
 - `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
   `.svelte-kit` instead of clearing them. On a Windows drive without a native
   `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.

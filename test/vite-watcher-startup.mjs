@@ -60,7 +60,7 @@ async function boundedPreload(promise, label, timeout = 5000) {
 	finally { clearTimeout(timer); }
 }
 
-async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase, onWatchChange } = {}) {
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase, onWatchChange, hmr, latePlugin } = {}) {
 	const root = await mkdtemp(path.join(base, 'app-'));
 	const key = 'watcher-lifecycle:' + root;
 	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
@@ -312,7 +312,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			updates++;
 			return onWatchChange?.(file, change);
 		}
-	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), {
+	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), latePlugin, {
 		name: 'late-handler-observer',
 		handleHotUpdate({ file }) {
 			// Vite 5 invalidates the legacy graph before these hooks. This
@@ -331,7 +331,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const server = await createServer({
 		root, configFile: false, logLevel: 'silent', plugins,
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: await freePort(), watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
+		server: { host: '127.0.0.1', port: await freePort(), hmr, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
 			hotUpdateEnvironments: async (server, update) => {
 				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				finishUpdate();
@@ -564,6 +564,24 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			await new Promise(resolve => setImmediate(resolve));
 			assert.deepEqual(f.notifications, ['change', 'all:change']);
 			assert.deepEqual(f.life.events, events);
+		} finally { await f.close(); }
+	});
+
+	for (const setup of ['hmr off', 'slow hotUpdate']) it('loads the new code of a handler that is deleted and created again: ' + setup, async () => {
+		const slow = setup === 'slow hotUpdate';
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr: slow ? undefined : false, latePlugin: slow && { name: 'slow-hot-update', enforce: 'post', hotUpdate: { order: 'post', handler: () => delay(300) } } });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			unlinkSync(f.handler);
+			await until(() => assert.equal(f.life.active.size, 0));
+			await until(() => f.connect(false));
+			writeFileSync(f.handler, f.source(2));
+			await until(() => assert.deepEqual(f.life.events.map(([kind]) => kind), ['init', 'shutdown', 'init']));
+			// A second load would run here.
+			await delay(slow ? 700 : 300);
+			assert.equal((await f.connect()).version, 2);
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1], ['shutdown', 1], ['init', 2]]);
 		} finally { await f.close(); }
 	});
 
