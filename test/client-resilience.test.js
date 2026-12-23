@@ -449,6 +449,20 @@ describe('client resilience', () => {
 			expect(ws._closeCalls).toHaveLength(1);
 		});
 
+		it.each(['online', 'visible'])('reports the drop before it replaces a socket that is still closing (%s)', async (wake) => {
+			const seen = [];
+			const unsub = clientModule.status.subscribe((s) => { seen.push(s); });
+			const { ws } = await open();
+			seen.length = 0;
+			ws.readyState = MockWebSocket.CLOSING;
+			if (wake === 'online') fireWindow('online');
+			else fireDocument('visibilitychange');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(seen).toEqual(['disconnected', 'connecting', 'open']);
+			expect(MockWebSocket._last).not.toBe(ws);
+			unsub();
+		});
+
 		it('trusts a socket that delivered a frame moments before the wake', async () => {
 			const { ws } = await open();
 			await vi.advanceTimersByTimeAsync(10000);

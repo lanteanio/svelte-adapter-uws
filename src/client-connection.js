@@ -1602,6 +1602,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// the reservation belonging to this wake.
 			ws = null;
 			resetSocketState();
+			statusStore.set('disconnected');
 			if (paused()) return;
 		}
 		if (maxReconnectAttempts <= 0 || (charge && attempt >= maxReconnectAttempts)) {

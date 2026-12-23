@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `status` reports `disconnected` again when a page wakes while its socket is still
+  closing. It went straight from `open` to `connecting`.
 - The WebTransport client announces `liveness:1` like the WebSocket client. A page
   on which nothing happens no longer reconnects every three minutes, and clock sync
   works there. PROTOCOL.md 15.4 now recommends it.
