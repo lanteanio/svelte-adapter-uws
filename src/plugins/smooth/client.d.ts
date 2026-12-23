@@ -184,7 +184,8 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	windowMaxAgeMs?: number;
 	/** How far in the past remote entities render; `'auto'` (default) tracks
 	 * twice the measured interval between position updates, from 32 to 250 ms.
-	 * Acknowledgements of the user's own commands do not count. */
+	 * Acknowledgements of the user's own commands do not count, nor does a
+	 * pause in which nobody moves. */
 	interpolationMs?: 'auto' | number;
 	/** Hard cap on dead-reckoning when the remote buffer runs dry (default 250).
 	 * Past it the entity eases back to its newest known position. */

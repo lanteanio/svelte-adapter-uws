@@ -550,6 +550,42 @@ describe('createSmoother', () => {
 		expect(s.delay).toBeCloseTo(delay, 0);
 	});
 
+	describe('the auto delay beside a pause', () => {
+		/** Feed frames at these server times and list the delay after each. */
+		const delays = (times, options) => {
+			const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500, ...options });
+			return times.map((t) => {
+				s.ingest(update('a', t, 0, 10_000 + t), t);
+				return Math.round(s.delay);
+			});
+		};
+		const every = (step, from, to) => Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => from + i * step);
+
+		it.each([
+			[50, 1000, 700, 100], [50, 1000, 1500, 100], [50, 300, 700, 100], [100, 1000, 700, 200]
+		])('frames every %i ms in runs of %i ms with rests of %i ms keep it at %i', (step, run, rest, delay) => {
+			const times = every(step, 0, 60_000).filter((t) => t % (run + rest) < run);
+			for (const d of delays(times).slice(60)) expect(Math.abs(d - delay)).toBeLessThan(5);
+		});
+
+		it.each([200, 500, 1000])('a server that sends every %i ms gets the longest one, also after a faster time', (step) => {
+			const slow = delays(every(step, 0, step * 40));
+			expect(slow.findIndex((d) => d === 250)).toBeLessThan(12);
+			expect(slow.at(-1)).toBe(250);
+			const changing = delays([...every(50, 0, 5000), ...every(step, 5000, 5000 + step * 40), ...every(50, 5000 + step * 40, 60_000 + step * 40)]);
+			expect(changing[99]).toBe(100);
+			expect(changing[139]).toBe(250);
+			expect(changing.at(-1)).toBe(100);
+		});
+
+		// Entities that take turns, 16 ms apart. The delay is twice the mean interval.
+		it.each([[4, 256], [12, 496]])('groups of %i frames every %i ms count the wait between them', (size, round) => {
+			const groups = every(round, 0, 60_000).flatMap((t) => every(16, t, t + size * 16));
+			const settled = delays(groups).slice(200);
+			expect(Math.abs(settled.reduce((a, b) => a + b) / settled.length - 2 * round / size)).toBeLessThan(5);
+		});
+	});
+
 	it('detects a placement with no configuration, and honours 0 and a ceiling', () => {
 		// Four frames on the arrival axis, 16ms apart: steady 1 unit/ms motion
 		// with a 5000-unit placement in the middle of it.
