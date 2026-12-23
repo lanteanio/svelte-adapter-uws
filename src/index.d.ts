@@ -560,6 +560,13 @@ export interface PublishCommit {
 	relayed: boolean;
 	/** The sequence number stamped onto this publish, or `null` when unstamped. */
 	seq: number | null;
+	/**
+	 * The JSON text of the data as it was published, for a bus that sends it on
+	 * without serializing it again. Read it inside the callback. A `publishWire`
+	 * that needed no JSON makes it on the first read, and throws when the data has
+	 * no JSON form.
+	 */
+	readonly json: string;
 }
 
 /** Commit outcome reported to call-level `options.onCommit` on `batch()` and `publishBatched()`. */

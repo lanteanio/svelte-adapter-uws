@@ -130,6 +130,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
+  JSON text of the published data. A bus can relay it without serializing the
+  data a second time.
 - `platform.prepareSend(topic, event, data, wire?, options?)` sends one message to
   the connections you pick and serializes it once for all of them. See
   [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).

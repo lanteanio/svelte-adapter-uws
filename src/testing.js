@@ -6,6 +6,7 @@ import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/requ
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { createRelayWatch, WS_RELAY_WATCH } from './runtime/utils/relay-watch.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
+import { commitOf, PublishCommit } from './runtime/utils/publish-commit.js';
 import { createPrepareSend, keepText, sharedPayload } from './runtime/utils/prepared-send.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
@@ -2218,7 +2219,7 @@ export async function createTestServer(input = {}) {
 					delivered = publishJsonFanoutT(topic, msg);
 					accepted = delivered;
 				}
-				if (onCommit !== undefined) onCommit({ relayed, seq });
+				if (onCommit !== undefined) onCommit(commitOf(relayed, msg, topic, event, seq, jitterOption, epoch));
 				return delivered;
 
 			} finally {
@@ -2396,6 +2397,9 @@ export async function createTestServer(input = {}) {
 					: stampSeqValue(seqOption, topicSeqs, topic, seqBoundT);
 				const epoch = seq !== null ? (epochOption ?? (isRelay ? null : readPublishEpoch(this, topic, topicEpochValue))) : null;
 				let env = body !== null ? completeSerializedEnvelope(body, seq, null, epoch) : null;
+				const commit = onCommit === undefined ? undefined : (/** @type {boolean} */ relayed) => onCommit(env !== null
+					? commitOf(relayed, env, topic, event, seq, null, epoch)
+					: new PublishCommit(relayed, seq, () => statefulJson ?? envelopeData(data)));
 				// A connection that needs the JSON form after the stamp is served
 				// here; null means the value has none, and the site counts the
 				// connections it leaves out for the report, as production does.
@@ -2427,7 +2431,7 @@ export async function createTestServer(input = {}) {
 				if (settlement === false) {
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, 0, 0);
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return false;
 				}
 				if (resumeBuffersT.size > 0) {
@@ -2439,14 +2443,14 @@ export async function createTestServer(input = {}) {
 					const jsonEnv = lateEnv();
 					if (jsonEnv === null) {
 						unsent += app.numSubscribers(topic);
-						if (onCommit !== undefined) onCommit({ relayed: false, seq });
+						commit?.(false);
 						return false;
 					}
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(jsonEnv, recipients));
 					const delivered = publishJsonFanoutT(topic, jsonEnv, true);
 					accepted = delivered;
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return delivered;
 
 				}
@@ -2464,7 +2468,7 @@ export async function createTestServer(input = {}) {
 					const delivered = deliverStatelessWireFanout(wire, null, io);
 					accepted = io.accepted;
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return delivered;
 				}
 				if (wire.state) {
@@ -2549,7 +2553,7 @@ export async function createTestServer(input = {}) {
 					if (report.failure !== null) reportCodecFailureT(wire, topic, report);
 
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return delivered;
 				}
 				let sharedAdmitted = false;
@@ -2569,14 +2573,14 @@ export async function createTestServer(input = {}) {
 				if (payload == null || (shared && !sharedAdmitted)) {
 					if (payload != null && shared && !relayed && env === null && app.numSubscribers(topic) === 0) {
 						if (!isRelay) chargeEgressT(topic, egressTenant, 1, 0, 0);
-						if (onCommit !== undefined) onCommit({ relayed: false, seq });
+						commit?.(false);
 						return false;
 					}
 					// Held unless a batch entry skipped it and the route changed since.
 					const jsonEnv = lateEnv();
 					if (excludeWs === null && jsonEnv === null) {
 						unsent += app.numSubscribers(topic);
-						if (onCommit !== undefined) onCommit({ relayed: false, seq });
+						commit?.(false);
 						return false;
 					}
 					if (!isRelay && jsonEnv !== null) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(jsonEnv, recipients));
@@ -2584,7 +2588,7 @@ export async function createTestServer(input = {}) {
 						const delivered = publishJsonFanoutT(topic, env, true);
 						accepted = delivered;
 						emitRelayT();
-						if (onCommit !== undefined) onCommit({ relayed, seq });
+						commit?.(relayed);
 						return delivered;
 					}
 					const io = {
@@ -2600,7 +2604,7 @@ export async function createTestServer(input = {}) {
 					const delivered = deliverStatelessWireFanout(wire, payload, io);
 					accepted = io.accepted;
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return delivered;
 
 				}
@@ -2651,7 +2655,7 @@ export async function createTestServer(input = {}) {
 					}
 
 					emitRelayT();
-					if (onCommit !== undefined) onCommit({ relayed, seq });
+					commit?.(relayed);
 					return isRelay ? delivered : true;
 				}
 				const charge = isRelay ? undefined : (binaryBytes, jsonReaders) =>
@@ -2670,7 +2674,7 @@ export async function createTestServer(input = {}) {
 				const delivered = deliverStatelessWireFanout(wire, payload, io);
 				accepted = io.accepted;
 				emitRelayT();
-				if (onCommit !== undefined) onCommit({ relayed, seq });
+				commit?.(relayed);
 				return delivered;
 
 			} finally {
@@ -3791,7 +3795,7 @@ export async function createTestServer(input = {}) {
 					runBatchEntryCommits(
 						perCommit,
 						onCommit,
-						perCommit !== undefined ? { relayed: entryRelayed, seq } : undefined,
+						perCommit !== undefined ? commitOf(entryRelayed, events[i].env, events[i].topic, events[i].event, seq, o.jitterMs, events[i].epoch) : undefined,
 						onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: entryRelayed, seq } : undefined,
 						commitErrors
 					);

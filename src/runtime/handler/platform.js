@@ -30,6 +30,7 @@ import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
 import { WS_RELAY_WATCH } from '../utils/relay-watch.js';
 import { createDeliveryObserver } from '../utils/delivery-observer.js';
+import { commitOf, PublishCommit } from '../utils/publish-commit.js';
 import { createPrepareSend, keepText, sharedPayload } from '../utils/prepared-send.js';
 import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, bumpOutUserData, warnLargeBatchFrame } from './pressure-metrics.js';
@@ -633,7 +634,7 @@ export const platform = {
 			if (relayed) {
 				relayAdmitted = batchRelay(topic, envelope, compress, seq, undefined, undefined, undefined, onCommit !== undefined, epoch);
 			}
-			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+			if (onCommit !== undefined) onCommit(commitOf(relayAdmitted, envelope, topic, event, seq, jitterOption, epoch));
 			if (wsDebug) {
 				console.log('[ws] publish topicRef=%s eventRef=%s bytes=%d delivered=%s',
 					privateValueMetadata(topic, 'topic').ref,
@@ -985,6 +986,9 @@ export const platform = {
 			}
 			const epoch = seq !== null ? (epochOption ?? (isRelay ? null : readPublishEpoch(this, topic, topicEpochValue))) : null;
 			let envelope = body !== null ? completeSerializedEnvelope(body, seq, null, epoch) : null;
+			const commit = onCommit === undefined ? undefined : (/** @type {boolean} */ relayed) => onCommit(envelope !== null
+				? commitOf(relayed, envelope, topic, event, seq, null, epoch)
+				: new PublishCommit(relayed, seq, () => statefulJson ?? envelopeData(data)));
 			// A zero-length frame at a send site would broadcast garbage to every
 			// subscriber - unrecoverable framing corruption. One length guard, identical
 			// in cost to the assert it replaces.
@@ -1053,7 +1057,7 @@ export const platform = {
 					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, cap,
 						cap !== undefined ? relayEvent : undefined, cap !== undefined ? relayData : undefined, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return relayed;
 			}
 
@@ -1066,7 +1070,7 @@ export const platform = {
 					// is still subscribed reads JSON and cannot have this frame.
 					unsent += app.numSubscribers(topic);
 					counters.publishOutcomeHook?.(false);
-					if (onCommit !== undefined) onCommit({ relayed: false, seq });
+					commit?.(false);
 					return false;
 				}
 				if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, jsonEnv.length, chargeableBytes(jsonEnv, recipients));
@@ -1076,7 +1080,7 @@ export const platform = {
 				if (relayed) {
 					relayAdmitted = batchRelay(topic, jsonEnv, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return result || relayed;
 			}
 
@@ -1101,7 +1105,7 @@ export const platform = {
 				if (relayed) {
 					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return delivered || relayed;
 			}
 
@@ -1220,7 +1224,7 @@ export const platform = {
 				if (relayed) {
 					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return isRelay ? delivered : true;
 			}
 
@@ -1253,7 +1257,7 @@ export const platform = {
 						chargePublishEgress(topic, egressTenant, 1, 0, frameBytes, 0);
 					}
 					counters.publishOutcomeHook?.(false);
-					if (onCommit !== undefined) onCommit({ relayed: false, seq });
+					commit?.(false);
 					return false;
 				}
 				// Held unless a batch entry skipped it and the route changed since.
@@ -1261,7 +1265,7 @@ export const platform = {
 				if (excludeWs === null && jsonEnv === null) {
 					unsent += app.numSubscribers(topic);
 					counters.publishOutcomeHook?.(false);
-					if (onCommit !== undefined) onCommit({ relayed: false, seq });
+					commit?.(false);
 					return false;
 				}
 				if (!isRelay && jsonEnv !== null) chargePublishEgress(topic, egressTenant, 1, recipients, jsonEnv.length, chargeableBytes(jsonEnv, recipients));
@@ -1276,7 +1280,7 @@ export const platform = {
 							relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined, epoch);
 						}
 					}
-					if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+					commit?.(relayAdmitted);
 					return result || relayed;
 				}
 				const io = {
@@ -1296,7 +1300,7 @@ export const platform = {
 				if (relayed) {
 					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return delivered || relayed;
 			}
 
@@ -1347,7 +1351,7 @@ export const platform = {
 				if (relayed) {
 					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
 				}
-				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				commit?.(relayAdmitted);
 				return isRelay ? (binaryResult || jsonResult) : true;
 			}
 
@@ -1373,7 +1377,7 @@ export const platform = {
 			if (relayed) {
 				relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined, epoch);
 			}
-			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+			commit?.(relayAdmitted);
 			if (wsDebug) {
 				console.log('[ws] publishWire topicRef=%s eventRef=%s payloadBytes=%d',
 					privateValueMetadata(topic, 'topic').ref,
@@ -3504,7 +3508,7 @@ export const platform = {
 					runBatchEntryCommits(
 						perCommit,
 						onCommit,
-						perCommit !== undefined ? { relayed: entryRelayed, seq } : undefined,
+						perCommit !== undefined ? commitOf(entryRelayed, events[i].env, events[i].topic, events[i].event, seq, msgJitters[i], events[i].epoch) : undefined,
 						onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: entryRelayed, seq } : undefined,
 						commitErrors
 					);

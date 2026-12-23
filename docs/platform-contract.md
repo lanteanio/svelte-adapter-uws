@@ -123,6 +123,13 @@ admit a frame into spill. A closed writer, spill already above the byte ceiling
 or at its age deadline, a frame or name refusal, or a failed `postMessage`
 reports `false`. Disabled or unavailable worker relay also reports `false`.
 
+The commit of a single event (`publish`, `publishWire`, and an entry's own
+`onCommit` in `batch` and `publishBatched`) also has `json`, the JSON text of the
+data as it was published. A wrapper that relays the event as JSON puts this text
+into its envelope instead of serializing the data again. No `onCommit` runs when
+an egress ceiling refuses the publish, so a wrapper that relays it anyway makes
+the text itself then.
+
 Peer delivery happens after admission. A later spill overflow or worker exit
 can discard admitted frames before siblings receive them. Broker wrappers
 that use `platform.processId` to suppress echoes based on admission accept

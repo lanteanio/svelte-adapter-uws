@@ -5,6 +5,7 @@ import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/requ
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
+import { commitOf } from './runtime/utils/publish-commit.js';
 import { createPrepareSend, keepText } from './runtime/utils/prepared-send.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
@@ -1243,7 +1244,7 @@ export default function uws(options = {}) {
 					sent = true;
 				}
 			}
-			if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
+			if (onCommit !== undefined) onCommit(commitOf(false, envelope, topic, event, null, jitterMs, null));
 			return sent;
 
 		} finally {
@@ -1479,7 +1480,7 @@ export default function uws(options = {}) {
 				runBatchEntryCommits(
 					perCommit,
 					onCommit,
-					perCommit !== undefined ? { relayed: false, seq: null } : undefined,
+					perCommit !== undefined ? commitOf(false, events[i].env, events[i].topic, events[i].event, null, snapshots[i]?.jitterMs, null) : undefined,
 					onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: false, seq: null } : undefined,
 					commitErrors
 				);
