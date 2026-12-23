@@ -2,9 +2,13 @@
 
 `vite dev` serves a built-in diagnostics dashboard at `/__uws/dashboard`: live
 connections, topics with subscriber counts, presence and cursor channels,
-pressure and egress readings, and the adapter/protocol/sibling versions, kept
-current over Server-Sent Events. It is a dev-only surface - the production
-runtime, the build output, and deployed artifacts carry none of it.
+and the adapter/protocol/sibling versions, kept current over Server-Sent
+Events. It is a dev-only surface - the production runtime, the build output,
+and deployed artifacts carry none of it.
+
+Publish rate, memory, backpressure, dropped frames and egress are measured only
+in the built server. Read them there from
+[`platform.pressure`](./platform.md#platformpressure-and-platformonpressurecb).
 
 The page is one server-rendered, self-contained HTML string: inline CSS,
 inline vanilla JavaScript, and the snapshot embedded as an

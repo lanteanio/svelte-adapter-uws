@@ -417,7 +417,10 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 	});
 
 	describe('dev-dashboard in-place DOM updates and semantic tables', () => {
-		it('preserves focusable header/link nodes across SSE updates and uses thead/tbody/th[scope=col]', () => {
+		it.each([
+			['the page', true],
+			['the report', false]
+		])('%s shows only what the dev server measures, in tables with column headers', (_name, live) => {
 			const initial = {
 				seq: 1,
 				at: 1700000000000,
@@ -429,7 +432,7 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 				cursors: [],
 				sections: { custom: { ok: true } }
 			};
-			const html = renderAppShell(initial, { live: true, basePath: '/__uws/dashboard' });
+			const html = renderAppShell(initial, { live, basePath: '/__uws/dashboard' });
 			const snapMatch = html.match(/<script type="application\/json" id="uws-dash-snapshot">([\s\S]*?)<\/script>/);
 			const cfgMatch = html.match(/<script type="application\/json" id="uws-dash-config">([\s\S]*?)<\/script>/);
 			const scriptMatch = html.match(/<script>\n([\s\S]*?)<\/script>/);
@@ -500,12 +503,8 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 				return out;
 			};
 
-			const reportBefore = findAll(app, (n) => n.tagName === 'a')[0];
-			expect(reportBefore).toBeTruthy();
-			expect(reportBefore.href).toBe('/__uws/dashboard/report');
-
 			const tables = findAll(app, (n) => n.tagName === 'table');
-			expect(tables.length).toBeGreaterThanOrEqual(3);
+			expect(tables).toHaveLength(2);
 			for (const t of tables) {
 				expect(t.children[0].tagName).toBe('thead');
 				expect(t.children[1].tagName).toBe('tbody');
@@ -513,6 +512,20 @@ describe('smooth discrete cell events, reconnect limits, packaging, and dev dash
 				expect(ths.length).toBeGreaterThan(0);
 				for (const th of ths) expect(th.scope).toBe('col');
 			}
+			expect(findAll(app, (n) => n.className === 'k').map((n) => n.textContent)).toEqual(['connections', 'topics', 'protection', 'workers']);
+			expect(findAll(app, (n) => n.className === 'v').map((n) => n.textContent)).toEqual(['1', '1', 'calm', '1/1']);
+			const named = findAll(app, (n) => /pressure|publish rate|memory|dropped|egress|deliveries/i.test(n.textContent)).map((n) => n.textContent);
+			expect(named).toEqual([expect.stringMatching(/measured only in the built server.*platform\.pressure/)]);
+			expect(findAll(app, (n) => n.tagName === 'pre')).toHaveLength(1);
+			if (!live) {
+				expect(findAll(app, (n) => n.tagName === 'a')).toHaveLength(0);
+				expect(esInstance).toBeNull();
+				return;
+			}
+
+			const reportBefore = findAll(app, (n) => n.tagName === 'a')[0];
+			expect(reportBefore).toBeTruthy();
+			expect(reportBefore.href).toBe('/__uws/dashboard/report');
 
 			// Push a live SSE update (seq: 2): header & report link MUST remain the same DOM instance.
 			esInstance.onmessage({

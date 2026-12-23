@@ -513,6 +513,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The development dashboard no longer shows zeros for publish rate, memory,
+  backpressure, dropped frames and egress, or a "no pressure" badge. Only the
+  built server measures these, as `platform.pressure`, and the page says so.
 - `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used

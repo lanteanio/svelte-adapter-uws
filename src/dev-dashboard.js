@@ -335,15 +335,13 @@ export function renderAppShell(snapshot, options) {
 
 // Plain, readable, both color schemes; nothing here is data-dependent.
 const SHELL_CSS = [
-	':root{color-scheme:light dark;--bg:#f6f7f9;--card:#ffffff;--ink:#1c2733;--muted:#5c6b7a;--line:#dde3ea;--ok:#1a7f37;--warn:#b54708;--bad:#b42318;--accent:#175cd3}',
-	'@media (prefers-color-scheme:dark){:root{--bg:#0f1520;--card:#182231;--ink:#e6edf3;--muted:#94a3b3;--line:#2b3949;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}}',
+	':root{color-scheme:light dark;--bg:#f6f7f9;--card:#ffffff;--ink:#1c2733;--muted:#5c6b7a;--line:#dde3ea;--accent:#175cd3}',
+	'@media (prefers-color-scheme:dark){:root{--bg:#0f1520;--card:#182231;--ink:#e6edf3;--muted:#94a3b3;--line:#2b3949;--accent:#58a6ff}}',
 	'*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}',
 	'main{max-width:1080px;margin:0 auto;padding:20px}',
 	'header{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;justify-content:space-between;margin-bottom:14px}',
 	'h1{font-size:18px;margin:0}h2{font-size:13px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}',
 	'.meta{color:var(--muted);font-size:12px}.meta a{color:var(--accent)}',
-	'.badge{display:inline-block;border-radius:999px;padding:1px 10px;font-size:12px;border:1px solid var(--line)}',
-	'.badge.ok{color:var(--ok)}.badge.warn{color:var(--warn)}.badge.bad{color:var(--bad)}',
 	'.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:14px}',
 	'.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}',
 	'.tile .v{font-size:22px;font-variant-numeric:tabular-nums}.tile .k{color:var(--muted);font-size:12px}',
@@ -438,8 +436,6 @@ const SHELL_JS = String.raw`(function () {
 		left.appendChild(versionsEl);
 		head.appendChild(left);
 		var right = el('div', 'meta');
-		var badgeEl = el('span', 'badge ok');
-		right.appendChild(badgeEl);
 		var seqNode = document.createTextNode('');
 		right.appendChild(seqNode);
 		if (config.live) {
@@ -452,13 +448,16 @@ const SHELL_JS = String.raw`(function () {
 		app.appendChild(head);
 
 		var grid = el('div', 'grid');
-		var tileLabels = ['connections', 'topics', 'protection', 'workers', 'publish rate/s', 'memory MB', 'backpressured', 'dropped frames'];
+		var tileLabels = ['connections', 'topics', 'protection', 'workers'];
 		var tileValues = tileLabels.map(function (label) {
 			var t = tile(label, '?');
 			grid.appendChild(t);
 			return t.firstChild;
 		});
 		app.appendChild(grid);
+		// The dev server takes no samples, so its platform.pressure holds only
+		// placeholder zeros.
+		app.appendChild(el('p', 'meta', 'Publish rate, memory, backpressure, dropped frames and egress are measured only in the built server. Read them there from platform.pressure.'));
 
 		var topicsTable = table(['topic', 'subscribers'], []);
 		var topicsEmpty = el('div', 'empty', 'no live subscriptions');
@@ -472,15 +471,11 @@ const SHELL_JS = String.raw`(function () {
 		pcSection.hidden = true;
 		app.appendChild(pcSection);
 
-		var egressTable = table(['deliveries', 'bytes', 'refused (topic)', 'refused (tenant)'], [[0, 0, 0, 0]]);
-		app.appendChild(section('egress', egressTable));
-
 		var extraHost = el('div');
 		app.appendChild(extraHost);
 
 		return {
 			versionsEl: versionsEl,
-			badgeEl: badgeEl,
 			seqNode: seqNode,
 			tileValues: tileValues,
 			topicsTable: topicsTable,
@@ -488,7 +483,6 @@ const SHELL_JS = String.raw`(function () {
 			topicsEmpty: topicsEmpty,
 			pcSection: pcSection,
 			pcTbody: pcTable.lastChild,
-			egressTbody: egressTable.lastChild,
 			extraHost: extraHost,
 			extraSections: Object.create(null)
 		};
@@ -503,11 +497,7 @@ const SHELL_JS = String.raw`(function () {
 			'adapter ' + (v.adapter || '?') + ' | protocol r' + (v.protocolRevision != null ? v.protocolRevision : '?')
 			+ (v.realtime ? ' | realtime ' + v.realtime : '') + (v.extensions ? ' | extensions ' + v.extensions : ''));
 
-		var p = (s.introspect && s.introspect.pressure) || {};
-		var badgeCls = 'badge ' + (p.active ? 'bad' : 'ok');
-		if (ui.badgeEl.className !== badgeCls) ui.badgeEl.className = badgeCls;
-		setText(ui.badgeEl, p.active ? 'pressure: ' + p.reason : 'no pressure');
-		var seqText = ' seq ' + s.seq + ' | ' + new Date(s.at).toISOString() + ' '; // determinism-allow: inline browser script (a string in SHELL_JS, never runtime-executed) formatting the snapshot's seam-stamped timestamp for display
+		var seqText = 'seq ' + s.seq + ' | ' + new Date(s.at).toISOString() + ' '; // determinism-allow: inline browser script (a string in SHELL_JS, never runtime-executed) formatting the snapshot's seam-stamped timestamp for display
 		if (ui.seqNode.nodeValue !== seqText) ui.seqNode.nodeValue = seqText;
 
 		var intro = s.introspect || {};
@@ -515,11 +505,7 @@ const SHELL_JS = String.raw`(function () {
 			intro.connections != null ? intro.connections : '?',
 			(s.topics || []).length,
 			intro.protection || '?',
-			s.workers ? s.workers.reporting + '/' + s.workers.expected : '?',
-			p.publishRate != null ? p.publishRate : '?',
-			p.memoryMB != null ? p.memoryMB : '?',
-			p.backpressuredConnections != null ? p.backpressuredConnections : '?',
-			p.droppedFrames != null ? p.droppedFrames : '?'
+			s.workers ? s.workers.reporting + '/' + s.workers.expected : '?'
 		];
 		for (var i = 0; i < values.length; i++) setText(ui.tileValues[i], values[i]);
 
@@ -534,9 +520,6 @@ const SHELL_JS = String.raw`(function () {
 			.concat(cursors.map(function (t) { return ['cursor', t.topic, t.watchers]; }));
 		ui.pcSection.hidden = pcRows.length === 0;
 		syncRows(ui.pcTbody, pcRows);
-
-		var egress = p.egress || {};
-		syncRows(ui.egressTbody, [[egress.deliveries || 0, egress.bytes || 0, egress.refusedTopic || 0, egress.refusedTenant || 0]]);
 
 		var sections = s.sections || {};
 		var names = Object.keys(sections);
