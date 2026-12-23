@@ -279,5 +279,5 @@ Every app process uses `SO_REUSEPORT`, but a container-local `/readyz` check is 
 
 **When to use what:**
 
-- **`CLUSTER_WORKERS`** - single-machine deployments without Docker/k8s/systemd managing processes for you
+- **`CLUSTER_WORKERS`** - one server on one machine that should use all cores
 - **Docker replicas** - production deployments where your infrastructure already handles process management and you have external pub/sub for cross-process messaging

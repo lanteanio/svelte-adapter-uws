@@ -2,10 +2,12 @@
 
 [Package overview](../README.md) | [Environment variables](./environment.md)
 
-There are two ways to run the built app. If you do not know which one to take, take systemd.
+There are four ways to run the built app. If you do not know which one to take, take systemd.
 
 - [systemd](#systemd): one app on a server of your own.
 - [Docker Compose](#docker-compose): several copies of an image on a server of your own.
+- [PM2](#pm2): if you use it already.
+- [A hosting platform](#hosting-platforms): it builds and starts the app for you.
 
 A server of your own needs Debian 13, Ubuntu 24.04 or newer, or another Linux with
 [glibc 2.38](./installation.md#adding-the-adapter). Run the commands there as `root`, if need be
@@ -15,7 +17,7 @@ Replace `example.com` with your own domain everywhere on this page.
 
 ## Node and the app
 
-For systemd. Node has to be version 22, 24 or 26. The `nodejs` package of Debian 13
+For systemd and PM2. Node has to be version 22, 24 or 26. The `nodejs` package of Debian 13
 and Ubuntu 24.04 is older, [NodeSource](https://github.com/nodesource/distributions) has a
 newer one:
 
@@ -144,6 +146,58 @@ The file is not for Docker Swarm, which cannot keep a port to the server itself.
 an older copy of it with `docker stack deploy`, keep that copy and add `ORIGIN`, `ADDRESS_HEADER`
 and `TRUSTED_PROXIES` to it.
 
+## PM2
+
+Install [Node and the app](#node-and-the-app) first, and PM2 with `npm install -g pm2`. PM2 runs
+the app as the user who starts it, so log in as a normal user for the rest:
+
+```bash
+cd /srv/app
+NODE_ENV=production HOST=127.0.0.1 ORIGIN=https://example.com \
+ADDRESS_HEADER=x-forwarded-for TRUSTED_PROXIES=127.0.0.1 \
+pm2 start build/index.js --name my-app --kill-timeout 35000
+pm2 save
+pm2 startup
+```
+
+`pm2 save` remembers the app with its settings. `pm2 startup` prints a command. Run that one as
+`root`, and PM2 starts the app with the machine.
+
+`--kill-timeout` is in milliseconds. Give it more when `SHUTDOWN_DELAY_MS` plus
+`SHUTDOWN_TIMEOUT` is more than 30 seconds. Do not add `-i`. It starts
+[separate servers](#several-cores-and-servers) on one port, and each page then misses the
+messages of the others. Set `CLUSTER_WORKERS` instead.
+
+For a new version swap the folders as [under systemd](#systemd), with `pm2 stop my-app` and
+`pm2 start my-app`.
+
+## Hosting platforms
+
+A platform that builds the app from the repository usually looks for a `start` script and
+runs it with npm. Give it this command instead, in its field for the start command:
+
+```bash
+node build
+```
+
+If it reads a `Procfile`, write:
+
+```text
+web: node build
+```
+
+- Name the Node version in `package.json`, for example `"engines": { "node": "24.x" }`. Only
+  Node 22, 24 and 26 work.
+- Set `ORIGIN` to the public address and `ADDRESS_HEADER=x-forwarded-for`.
+- Leave `HOST` alone. The router of the platform comes from outside the container and does
+  not reach a server on `127.0.0.1`.
+- Set `TRUSTED_PROXIES` to the addresses of that router, if the platform names them. With
+  `127.0.0.1` every visitor gets the address of the router. Without the setting the server
+  believes the header from everybody, which is safe only if nobody can reach the app past
+  the router.
+- Ask how long the platform waits after the stop signal, and keep `SHUTDOWN_DELAY_MS` plus
+  `SHUTDOWN_TIMEOUT` below it.
+
 ## The proxy
 
 The [proxy page](./proxies.md) has a block to copy for nginx, Caddy, Apache, HAProxy and
@@ -170,10 +224,31 @@ systemctl reload caddy
 Then [check your setup](./proxies.md#check-your-setup). If you expect many thousands of
 connections at once, look at the [limit of open files](./tuning.md#file-descriptor-limits) too.
 
+## Start and stop
+
+This is for you if you start the server in another way than above.
+
+On a stop signal the server finishes its requests, runs your `shutdown` hook and sends
+the open pages away with the advice to [come back spread over some
+seconds](./environment.md#graceful-shutdown). Whatever starts the server has to do two
+things for that:
+
+- **Send the signal to the server itself.** Start it with `node build`, not with
+  `npm start`. npm gives the signal to the shell that runs the script. In many images,
+  `node:22-trixie-slim` for example, that shell ends without telling the server. All
+  connections are then cut and the hook does not finish.
+- **Wait long enough.** The server may take `SHUTDOWN_DELAY_MS` plus `SHUTDOWN_TIMEOUT`,
+  by default 0 and 30 seconds. After its own time a supervisor kills the server. systemd
+  waits 90 seconds unless told otherwise, `docker stop` 10 and PM2 1.6.
+
+`"start": "exec node build"` in `package.json` is no general way out. The server then gets
+the signal, but Ctrl+C in a terminal ends it without the shutdown, and Windows has no `exec`.
+
 ## Several cores and servers
 
 One process uses one core for its connections. `CLUSTER_WORKERS=auto` starts one worker
-per core, and the workers [pass messages on to each other](./clustering.md).
+per core, and the workers [pass messages on to each other](./clustering.md). With more than one
+worker, `platform.publish()` needs [`{ seq: false }`](./clustering.md#websocket--clustering).
 
 Separate processes, such as the copies of a Compose service or servers on two machines, do
 not know each other. They need Redis or Postgres in between, for example through

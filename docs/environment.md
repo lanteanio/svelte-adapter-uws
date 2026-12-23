@@ -85,6 +85,9 @@ may exhaust it while the worker is still draining.
 
 Readiness, liveness and accepting new connections are three separate things, and the shutdown sequence moves them at three different moments.
 
+The signal has to reach the server, and whoever sends it has to wait long enough. `npm start`
+and PM2 often fail one of the two, see [Start and stop](./deployment.md#start-and-stop).
+
 On `SIGTERM` or `SIGINT`, the server:
 
 1. Reports **not ready** - `readinessCheckPath` (default `/readyz`) answers `503` with the body `draining`, so a load balancer stops routing new work here. The server keeps accepting and serving; liveness (`healthCheckPath`, default `/healthz`) keeps answering `200`, so a liveness probe never restarts an instance that is shutting down on purpose.

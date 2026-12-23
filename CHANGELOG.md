@@ -930,6 +930,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [OS tuning page](./docs/tuning.md) no longer names kernel settings that do not
   exist or change nothing for the server, and says which file limit counts and where to
   raise it. The Docker block it printed could lower that limit.
+- The [deployment page](./docs/deployment.md) says how to start the server so that a
+  stop runs the whole shutdown. `npm start` often loses the stop signal, and PM2 kills
+  the process after 1.6 seconds unless `--kill-timeout` is set.
 
 ## [0.6.0] - Unreleased
 
