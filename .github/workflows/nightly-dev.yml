@@ -1,0 +1,70 @@
+name: nightly-dev
+
+# GitHub starts scheduled workflows only from the default branch. This file
+# checks dev every night while main still carries the 0.5 line. The commands,
+# the Node version and the tests come from dev. Remove the file when dev
+# becomes main, because the schedule of dev's own test workflow runs then.
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-dev
+  cancel-in-progress: true
+
+# No npm cache here. A cache written by this run would belong to main, and
+# every other workflow could restore it.
+jobs:
+  browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit, msedge]
+    # Playwright 1.59.1 has no browser builds for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: '.nvmrc'
+      - run: npm ci
+      - name: Install the fixture application
+        working-directory: test/fixture
+        run: npm ci
+      - name: Install the browser and its system libraries
+        run: npx playwright install --with-deps "$E2E_BROWSER"
+        env:
+          E2E_BROWSER: ${{ matrix.browser }}
+      - name: Run the browser tests
+        run: npm run test:e2e
+        env:
+          E2E_BROWSER: ${{ matrix.browser }}
+
+  proxies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: '.nvmrc'
+      - run: npm ci
+      - name: Install the fixture application
+        working-directory: test/fixture
+        run: npm ci
+      - name: Test the documented proxy configurations
+        run: npm run test:proxies
