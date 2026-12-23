@@ -56,7 +56,7 @@ import { ROSTER_INTERVAL } from './roster.js';
 import { brandedInstance } from '../_shared/error-brand.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
-import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
+import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CURSOR_CAPABILITY_SPACE, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
 import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, afterServerGrant, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
@@ -1846,9 +1846,10 @@ export function createCursorWireCodec(options = {}) {
 						// One linear ladder: stream implies stamped implies dictionary,
 						// so every client gets exactly its negotiated form.
 						if (caps.has(CURSOR_CAPABILITY_TIME)) {
-							return caps.has(CURSOR_CAPABILITY_STREAM)
-								? new CursorStreamEncodeDict(wallEpoch)
-								: new CursorTimeEncodeDict(wallEpoch);
+							if (!caps.has(CURSOR_CAPABILITY_STREAM)) return new CursorTimeEncodeDict(wallEpoch);
+							const state = new CursorStreamEncodeDict(wallEpoch);
+							state.space = caps.has(CURSOR_CAPABILITY_SPACE);
+							return state;
 						}
 						return new CursorEncodeDict();
 					},

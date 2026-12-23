@@ -17,6 +17,7 @@ export const KNOWN_CAPABILITIES = new Set([
 	'cursor.protocol:3',
 	'cursor.protocol:4',
 	'cursor.protocol:5',
+	'cursor.protocol:6',
 	'game.fanout:1',
 	'game:1',
 	'hello.ok:1',

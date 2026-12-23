@@ -124,6 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
+  form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
+  sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
 - A smooth channel says why the server refused its `sync()`, in `channel.refused` and
   `channel.onRefused(cb)`. A refusal with the code `OUTDATED` is
   [final until the next connection](./docs/plugins.md#smooth-prediction-and-reconciliation).

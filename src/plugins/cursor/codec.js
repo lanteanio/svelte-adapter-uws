@@ -55,6 +55,16 @@
  *     (in-order, reset on reconnect, untouched on JSON fallback) and is
  *     cleared by that cursor's REMOVE on both ends, so a re-appearing cursor
  *     starts a fresh stream.
+ *   - schemaVersion 4 with `cursor.protocol:6`: two more ops for positions in
+ *     space, so that frames in the plane stay the same byte for byte:
+ *
+ *       UPDATE_SPACE  [op][t:varint]{entry}
+ *       BULK_SPACE    [op][t:varint][count:varint]({entry})*
+ *       entry         {keyref}[fields:u8][x:f32][y:f32]([z:f32])([yaw:f32])([pitch:f32])
+ *
+ *     Bit 0 of `fields` says that z follows, bit 1 yaw and bit 2 pitch. The
+ *     value streams of the plane are neither read nor changed. A bulk frame
+ *     with one such position carries all of its cursors this way.
  *
  * The short-id keyref is a single varint `v`:
  *   - `v == 0` KEY-ASSIGN: followed by `varint(id)` then the key string. Binds
@@ -152,6 +162,16 @@ export const CURSOR_CAPABILITY_STREAM = 'cursor.protocol:5';
 export const CURSOR_SCHEMA_VERSION_STREAM = 4;
 
 /**
+ * Additive capability advertised alongside the stream capability by a client
+ * that can also decode positions with `z`, `yaw` or `pitch`. It adds two ops to
+ * schemaVersion 4. Everyone else gets such a position as JSON.
+ */
+export const CURSOR_CAPABILITY_SPACE = 'cursor.protocol:6';
+
+/** The fields that a position in space can have beside x and y, in wire order. */
+export const CURSOR_SPACE_FIELDS = ['z', 'yaw', 'pitch'];
+
+/**
  * Ingress kind for compact client->server binary cursor moves riding the
  * `wire.ingress:1` `0x03` transport. Carries exact IEEE 754 float64 `{ x, y }`
  * pairs (16-byte payload, 20 bytes total on the wire for small id/seq) without
@@ -240,6 +260,8 @@ const OP_BULK = 2;
 const OP_REMOVE = 3;
 const OP_JOIN = 4;
 const OP_CATALOG = 5;
+const OP_UPDATE_SPACE = 6;
+const OP_BULK_SPACE = 7;
 
 // A single update reads every getter before filling the pair, then copies
 // both numbers to locals before the clock or a nested encode can run.
@@ -268,6 +290,65 @@ function readPosition(entry, xy, at) {
 	xy[at] = x;
 	xy[at + 1] = y;
 	return key;
+}
+
+/**
+ * Write positions in space, or return null for JSON. Everything is read before
+ * the first byte, as above.
+ * @param {ByteWriter} w @param {CursorStreamEncodeDict} dict
+ * @param {number} op @param {any[]} entries
+ */
+function encodeSpace(w, dict, op, entries) {
+	const keys = [];
+	const rows = [];
+	for (const entry of entries) {
+		const key = entry?.key;
+		const d = entry?.data;
+		if (typeof key !== 'string' || d === null || typeof d !== 'object') return null;
+		const row = [0, NaN, NaN];
+		for (const k in d) {
+			const v = Math.fround(typeof d[k] === 'number' ? d[k] : NaN);
+			if (!Number.isFinite(v)) return null;
+			if (k === 'x') row[1] = v;
+			else if (k === 'y') row[2] = v;
+			else {
+				const field = CURSOR_SPACE_FIELDS.indexOf(k);
+				if (field < 0) return null;
+				row[0] |= 1 << field;
+				row[3 + field] = v;
+			}
+		}
+		if (row[1] !== row[1] || row[2] !== row[2]) return null;
+		keys.push(key);
+		rows.push(row);
+	}
+	w.u8(op);
+	writeStamp(w, dict);
+	if (op === OP_BULK_SPACE) w.varint(rows.length);
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i];
+		writeKeyRef(w, keys[i], dict);
+		w.u8(row[0]);
+		writeXYPair(w, row[1], row[2]);
+		for (let f = 0; f < 3; f++) if (row[0] & (1 << f)) w.f32(row[3 + f]);
+	}
+	return w.take();
+}
+
+/** @param {ByteReader} r @param {CursorDecodeFrame} frame */
+function readSpaceEntry(r, frame) {
+	const key = readKeyRef(r, frame);
+	if (key === null) return null;
+	const fields = r.u8();
+	const data = readXYPair(r);
+	if (!data || fields > 7) return null;
+	for (let f = 0; f < 3; f++) {
+		if (!(fields & (1 << f))) continue;
+		const v = r.f32();
+		if (!Number.isFinite(v)) return null;
+		data[CURSOR_SPACE_FIELDS[f]] = v;
+	}
+	return { key, data };
 }
 
 /** @param {any} entry */
@@ -328,6 +409,8 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
 		this.onEvict = (evictedKey) => {
 			this.slots.delete(evictedKey);
 		};
+		/** Whether the connection reads positions in space. */
+		this.space = false;
 	}
 }
 
@@ -478,7 +561,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 		switch (event) {
 			case 'update': {
 				const key = readPosition(data, position, 0);
-				if (key === null) return null;
+				if (key === null) return streamed && dict.space ? encodeSpace(w, dict, OP_UPDATE_SPACE, [data]) : null;
 				const x = position[0], y = position[1];
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
@@ -508,7 +591,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 				points = xy;
 				for (let i = 0; i < count; i++) {
 					const key = readPosition(data[i], xy, i * 2);
-					if (key === null) return null;
+					if (key === null) return streamed && dict.space ? encodeSpace(w, dict, OP_BULK_SPACE, data) : null;
 					keys[i] = key;
 				}
 				if (streamed && !(count <= dict.maxEntries)) {
@@ -737,8 +820,26 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			return { event: 'catalog', data: arr };
 		}
 		default:
-			return null;
+			return streamed ? readSpaceFrame(r, frame, op) : null;
 	}
+}
+
+/** @param {ByteReader} r @param {CursorDecodeFrame} frame @param {number} op */
+function readSpaceFrame(r, frame, op) {
+	if (op !== OP_UPDATE_SPACE && op !== OP_BULK_SPACE) return null;
+	const t = frame.lastT = readStamp(r, frame.lastT);
+	if (op === OP_UPDATE_SPACE) {
+		const data = readSpaceEntry(r, frame);
+		return data && r.done ? { event: 'update', data, t } : null;
+	}
+	// At least one byte of key, the fields byte and two floats each.
+	const count = readBoundedCount(r, 10);
+	if (count === null) return null;
+	const data = new Array(count);
+	for (let i = 0; i < count; i++) {
+		if ((data[i] = readSpaceEntry(r, frame)) === null) return null;
+	}
+	return r.done ? { event: 'bulk', data, t } : null;
 }
 
 // Keep at most 1024 numeric snapshots, never the keys or their live slots.

@@ -54,6 +54,7 @@ import {
 	CURSOR_CAPABILITY_DICT,
 	CURSOR_CAPABILITY_TIME,
 	CURSOR_CAPABILITY_STREAM,
+	CURSOR_CAPABILITY_SPACE,
 	CURSOR_MOVE_INGRESS_KIND,
 	CURSOR_MOVE_SCHEMA_VERSION,
 	CursorDecodeDict
@@ -91,13 +92,17 @@ registerWireCodec(TOPIC_PREFIX, {
 // steady-state, and a client that never smooths would pay it for nothing.
 // The stream token rides the same advert: the smoothing consumer is exactly
 // the high-cadence one the temporal position stream pays off for.
+// A scene in space asks for its own token on top.
 let timeCapAdvertised = false;
-export function advertiseTimeCap() {
-	if (timeCapAdvertised) return;
+let spaceCapAdvertised = false;
+/** @param {boolean} [space] */
+export function advertiseTimeCap(space = false) {
+	if (timeCapAdvertised && (spaceCapAdvertised || !space)) return;
 	timeCapAdvertised = true;
+	spaceCapAdvertised ||= space;
 	registerWireCodec(TOPIC_PREFIX, {
 		capability: CURSOR_CAPABILITY,
-		capabilities: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM],
+		capabilities: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, ...(spaceCapAdvertised ? [CURSOR_CAPABILITY_SPACE] : [])],
 		state: { onAttach: () => new CursorDecodeDict() },
 		decode: decodeCursor
 	});

@@ -35,12 +35,12 @@ export default defineConfig({
 	projects: [
 		{
 			name: 'dev',
-			testMatch: ['dev.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
+			testMatch: ['dev.spec.js', 'cursor-worker.spec.js', 'cursor-scene.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
 			use: { baseURL: `http://127.0.0.1:${DEV_PORT}` }
 		},
 		{
 			name: 'prod',
-			testMatch: ['prod.spec.js', 'connection-lifecycle.spec.js', 'cursor-worker.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
+			testMatch: ['prod.spec.js', 'connection-lifecycle.spec.js', 'cursor-worker.spec.js', 'cursor-scene.spec.js', 'smooth.spec.js', 'exclude.spec.js'],
 			use: { baseURL: `http://127.0.0.1:${PROD_PORT}` }
 		},
 		{

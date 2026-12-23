@@ -659,6 +659,86 @@ describe('main-thread fallback', () => {
 		teardown();
 	});
 
+	it('project places a position in space on the canvas, frame by frame', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		let shift = 0;
+		const project = vi.fn((p, key) => {
+			if (key === 'broken') throw new Error('no such pointer');
+			return p.z > 100 ? null : { x: p.x + p.z + shift, y: p.y };
+		});
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const handle = cursorClient.cursor(topic, { canvas, project, smooth: { interpolationMs: 0 }, mainThreadFeed: { rate: 100 } });
+		const teardown = handle.mount();
+		await flush();
+		// The worker cannot call the function, so nothing of it starts.
+		expect(MockWorker.instances).toHaveLength(0);
+		expect(MockWebSocket._last._sent.some((frame) => String(frame).includes('cursor.protocol:6'))).toBe(true);
+
+		const mock = MockWebSocket._last;
+		const users = ['far', 'near', 'broken'].map((key) => ({ key, user: {} }));
+		mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: users });
+		mock.emit({ topic: '__cursor:' + topic, event: 'bulk', data: [
+			{ key: 'broken', data: { x: 1, y: 1 } }, { key: 'far', data: { x: 1, y: 1, z: 500 } }, { key: 'near', data: { x: 10, y: 20, z: 5, yaw: 1 } }
+		] });
+		const lastArc = () => canvas.ctx.ops.filter((o) => o[0] === 'arc').at(-1)?.slice(1, 3);
+		await expect.poll(lastArc).toEqual([30, 40]);
+		expect(canvas.ctx.ops.filter((o) => o[0] === 'arc').every((o) => o[1] === 30)).toBe(true);
+		expect(project.mock.calls.find(([, key]) => key === 'near')[0]).toMatchObject({ x: 10, y: 20, z: 5, yaw: 1 });
+		// A camera that moves needs no new position.
+		shift = 40;
+		await expect.poll(lastArc).toEqual([110, 40]);
+		await expect.poll(() => [...get(handle.feed)].map(([key, entry]) => [key, entry.data])).toEqual([
+			['broken', { x: 1, y: 1 }], ['far', { x: 1, y: 1, z: 500 }], ['near', { x: 10, y: 20, z: 5, yaw: 1 }]
+		]);
+		expect(errors).toHaveBeenCalledOnce();
+		errors.mockRestore();
+		teardown();
+	});
+
+	it('project places an object of the app only where it is drawn, also with a feed', async () => {
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const placed = [];
+		const place = (p) => { placed.push(p.x); return null; };
+		const handle = cursorClient.cursor(topic, { canvas, project: place, smooth: { interpolationMs: 200 }, mainThreadFeed: { rate: 200 } });
+		let teardown = handle.mount();
+		await flush();
+		const mock = MockWebSocket._last;
+		mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'peer', user: {} }] });
+		for (const x of [0, 10, 20, 30, 40]) {
+			mock.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'peer', data: { x, y: 1, z: 1 } } });
+			await flush(20);
+		}
+		await expect.poll(() => placed.at(-1)).toBeGreaterThan(30);
+		expect(placed).toEqual(placed.toSorted((a, b) => a - b));
+		expect(get(handle.feed).get('peer').data).toEqual({ x: 40, y: 1, z: 1 });
+
+		// Another camera for the same canvas, while mounted and for the next mount.
+		for (const mounted of [true, false]) {
+			if (!mounted) teardown();
+			const project = vi.fn(() => null);
+			expect(cursorClient.cursor(topic, { canvas, project })).toBe(handle);
+			if (!mounted) {
+				teardown = handle.mount();
+				MockWebSocket._last.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'peer', user: {} }] });
+				MockWebSocket._last.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'peer', data: { x: 1, y: 1 } } });
+			}
+			await expect.poll(() => project.mock.calls.length).toBeGreaterThan(0);
+			const before = placed.length;
+			await flush(30);
+			expect(placed.length).toBe(before);
+		}
+		teardown();
+	});
+
+	it('project refuses what it cannot be combined with', () => {
+		const make = (options) => () => cursorClient.cursor(freshTopic(), { canvas: makeCanvas(), ...options });
+		expect(make({ project: 'flat' })).toThrow(/project must be a function/);
+		expect(make({ project: () => null, rendering: 'worker' })).toThrow(/runs on the main thread/);
+		expect(make({ project: () => null, viewport: { x: 0, y: 0, w: 1, h: 1 } })).toThrow(/cannot be combined with viewport/);
+	});
+
 	it('hideSelf excludes the local cursor from the fallback paint but not from the store', async () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();

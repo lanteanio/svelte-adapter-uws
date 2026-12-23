@@ -92,6 +92,7 @@ export const EXCLUDED = new Map(Object.entries({
 	'plugins/channels/client.js': 'browser half of the plugin',
 	'plugins/crdt/client.js': 'browser half of the plugin',
 	'plugins/cursor/client.js': 'browser half of the plugin',
+	'plugins/cursor/canvas-fallback.js': 'browser half of the plugin',
 	'plugins/cursor/cursor-worker.js': 'runs in a browser worker',
 	'plugins/cursor/render/index.js': 'browser renderer',
 	'plugins/cursor/render/canvas2d.js': 'browser renderer',

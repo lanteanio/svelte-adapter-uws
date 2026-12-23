@@ -1189,6 +1189,7 @@ The binary wire forms, negotiated per connection by capability:
 - **Full-string keys (`cursor.protocol:2`, schema 1).** Every frame carries each cursor's key string. A 221-cursor coalesced `bulk` measured **82.9% smaller** than JSON with a **4.1x faster** decode.
 - **Short-id dictionary (`cursor.protocol:3`, schema 2), the default for capable clients.** Each cursor key is announced once, then referenced by a 1-2 byte per-connection id, so the key bytes leave the wire after the first frame and the decoder resolves the id from a cached map - **no per-entry string decode**. For realistic clustered keys this lands a warm `bulk` at **88.7% smaller than JSON** with a **14.6x faster decode than `JSON.parse`** (3.6x the full-string wire's in-process 4.1x). No `JSON.parse` on the cursor receive path at all.
 - **Temporally-streamed positions (`cursor.protocol:5`, schema 4), for smoothing clients.** On top of the stamped dictionary wire (`cursor.protocol:4`, schema 3 - see the interpolation section below), each cursor's position is bit-packed against that cursor's _previous_ sample instead of sent as two raw float32s: whole-pixel drift costs a few bits per axis, fractional drift a couple of bytes. The streamed value is the float32-narrowed position, so a client decodes exactly what the float32 wire would have delivered - the precision contract never changes across versions, only the bytes drop. Advertised automatically by smoothing cursor pipelines; the per-cursor stream state is per-connection, cleared by that cursor's `remove`, and reset on reconnect.
+- **Positions in space (`cursor.protocol:6`, schema 4), for pages with [`project`](#pointers-in-3d-scenes-project).** Two more operations carry `z`, `yaw` and `pitch` as float32 values beside `x` and `y`.
 
 The decoder accepts only complete frames with finite coordinates. Streamed
 positions preserve signed zero. A dropped frame leaves the last accepted
@@ -1461,6 +1462,42 @@ const handle = cursor("board:42", {
 ```
 
 `hideSelf` keeps the canvas from painting a trailing echo of the local pointer (the OS cursor already marks it). The filter key is this connection's server-assigned roster key - exposed as `handle.self`, `null` until the first `move()` on the topic triggers the server's single-target `you` event - and it always comes from the main connection: the worker's own socket has a different key and never self-filters from it. Remote cursors are unaffected, and the underlying data (`handle.store`, the plain store) stays complete - `hideSelf` filters pixels, never data.
+
+#### Pointers in 3D scenes (`project`)
+
+A position can have a height or depth `z` and a direction, as the angles `yaw` and `pitch` in radians. Send them with `move()` and tell `cursor()` with `project` how a position becomes a place on the canvas:
+
+```js
+// A model viewer with three.js: the canvas for the cursors lies on top of the scene.
+const point = new THREE.Vector3();
+
+const handle = cursor("model:42", {
+  canvas,
+  smooth: true,
+  project({ x, y, z = 0 }) {
+    point.set(x, y, z).project(camera);
+    if (point.z > 1) return null; // behind the camera
+    return {
+      x: ((point.x + 1) / 2) * canvas.clientWidth,
+      y: ((1 - point.y) / 2) * canvas.clientHeight,
+    };
+  },
+});
+
+// Where the pointer meets the model, not where it is on the screen.
+function onPointerMove(event) {
+  const hit = pick(event);
+  if (hit) move("model:42", { x: hit.x, y: hit.y, z: hit.z, yaw: camera.rotation.y });
+}
+```
+
+Everybody then sees a pointer at the same place of the model, whatever side they look from. With `smooth`, all five values glide, the angles the short way round. `project(position, key)` runs for every cursor in every frame, also when only the camera moves. To draw an arrow in the scene instead of the flat pointer, place it there and return `null`. A later `cursor()` call for the same canvas brings its own `project`. Without a canvas, read the raw values from the store that `cursor(topic)` returns.
+
+**Limits:** `project` needs the main thread, so it cannot be combined with `rendering: 'worker'`. It cannot be combined with `viewport` either, because the server culls by `x` and `y` alone.
+
+**Accessibility:** Say where somebody points in words of your product, for example "Ada points at the left wing". Find the part of the model that the position belongs to when the pointer comes to rest, and show it beside the name in the collaborator list. With `project`, `mainThreadFeed` lists everybody with the whole position, whether the camera sees them or not. Never read out coordinates or angles. The parts of the model need buttons or a list for people who use the keyboard, and choosing one there has to call `move()` with its position as well. The rest is as described in [accessible cursor composition](#accessible-cursor-composition).
+
+**Mechanics:** Such a page announces `cursor.protocol:6` and gets positions in space in binary form. For 64 cursors with all five values that is 1411 bytes a frame instead of 10201 as JSON. Other pages get JSON for them, and so does a connection that received cursors before the page announced it, until it reconnects. Frames with `x` and `y` alone are the same for everybody as before.
 
 #### Smooth remote cursors (`smooth`)
 
