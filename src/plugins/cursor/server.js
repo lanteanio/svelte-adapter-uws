@@ -404,11 +404,14 @@ export function createCursor(options = {}) {
 	// app's coordinate scale (1 board unit can be many on-screen pixels when zoomed in).
 	const minMove = options.minMove ?? 0;
 
-	// Debounce delay before the jitter filter flushes a settled cursor's final
-	// position. Tracks the per-cursor throttle cadence (the rate the app already
-	// accepts); falls back to one ~60 Hz frame when throttling is off. Only used
-	// when minMove > 0.
+	// Quiet time before the jitter filter sends where a cursor rests. After a real
+	// move it follows the per-cursor throttle cadence (one ~60 Hz frame when
+	// throttling is off), because a smoothing viewer draws the cursor on at its last
+	// speed until then. Once the rest position is out, a hand that goes on trembling
+	// waits several frames of a slow screen: a client sends one move per frame, so
+	// anything shorter would take each of them for the end of the movement.
 	const settleMs = throttleMs > 0 ? throttleMs : 16;
+	const tremblingMs = Math.max(100, 2 * throttleMs);
 
 	// Single boolean the flush hot path branches on. When false, the flush takes
 	// the unchanged shared-frame path; when true it takes the per-subscriber walk.
@@ -545,7 +548,7 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settled: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
 	 */
 	const topics = new Map();
 
@@ -579,20 +582,27 @@ export function createCursor(options = {}) {
 		}
 	}
 
-	const settleQueue = minMove > 0
-		? createFixedDelayQueue(settleMs, (entry, meta) => {
-			const e = meta.topicMap.get(meta.key);
-			if (e !== entry) return;
-			e.settleTimer = null;
-			try {
-				const p = finitePosition(e.data);
-				if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
-					e.lastBroadcast = monotonicNow();
-					broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
-				}
-			} catch { /* A failed ephemeral frame must not terminate the process. */ }
-		})
-		: null;
+	function settle(entry, meta) {
+		const e = meta.topicMap.get(meta.key);
+		if (e !== entry) return;
+		e.settleTimer = null;
+		e.settled = true;
+		try {
+			const p = finitePosition(e.data);
+			if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+				e.lastBroadcast = monotonicNow();
+				broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
+			}
+		} catch { /* A failed ephemeral frame must not terminate the process. */ }
+	}
+	const settleQueue = minMove > 0 ? createFixedDelayQueue(settleMs, settle) : null;
+	const tremblingQueue = minMove > 0 ? createFixedDelayQueue(tremblingMs, settle) : null;
+	/** End the wait of an entry for its rest position. */
+	function cancelSettle(entry) {
+		if (!entry.settleTimer) return;
+		(entry.settled ? tremblingQueue : settleQueue).cancel(entry);
+		entry.settleTimer = null;
+	}
 	const trailingQueue = createDeadlineQueue((entry, meta) => {
 		const e = meta.topicMap.get(meta.key);
 		if (e !== entry) return;
@@ -1433,7 +1443,7 @@ export function createCursor(options = {}) {
 		forgetRoom(topic);
 		for (const [key, entry] of entries) {
 			if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
-			if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
+			cancelSettle(entry);
 			entry.memberships.delete(topic);
 			publishRemoval(topic, key, platform);
 		}
@@ -1529,7 +1539,7 @@ export function createCursor(options = {}) {
 			const entry = topicMap.get(state.key);
 			if (entry) {
 				if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
-				if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
+				cancelSettle(entry);
 				topicMap.delete(state.key);
 				newest = null;
 				if (topicMap.size === 0) {
@@ -1614,7 +1624,7 @@ export function createCursor(options = {}) {
 
 				const feed = feeds.get(topic);
 				entry = {
-					user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false,
+					user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false, settled: false,
 					// Number 0: nobody has it on screen yet.
 					out: feed ? { feed, seq: 0, data: undefined, x: NaN, y: NaN } : null
 				};
@@ -1648,15 +1658,15 @@ export function createCursor(options = {}) {
 					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {
 						entry.settleTimer = true;
-						settleQueue.schedule(entry, { topic, topicMap, key: state.key, platform });
-					} else if (entry.settleTimer) {
-						settleQueue.cancel(entry);
-						entry.settleTimer = null;
+						(entry.settled ? tremblingQueue : settleQueue).schedule(entry, { topic, topicMap, key: state.key, platform });
+					} else {
+						cancelSettle(entry);
 					}
 					return;
 				}
 				// A real broadcast clears any pending settle timer.
-				if (entry.settleTimer) { settleQueue.cancel(entry); entry.settleTimer = null; }
+				cancelSettle(entry);
+				entry.settled = false;
 			}
 
 			// Always store latest data
@@ -1821,6 +1831,7 @@ export function createCursor(options = {}) {
 			for (const topic of topics.keys()) removeRoom(topic);
 			trailingQueue.clear();
 			settleQueue?.clear();
+			tremblingQueue?.clear();
 			if (rosterTimer !== null) { clearTimer(rosterTimer); rosterTimer = null; }
 			rosterSweep = null;
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }

@@ -2688,8 +2688,77 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		c.update(ws, 'board', { x: 7, y: 0 }, p); // 3 < 5 vs the SETTLED {4,0} -> dropped
 		// Had the settle not re-anchored, 7 vs the stale {0,0} would be >= 5 and deliver now.
 		expect(positions(p)).toEqual([{ x: 0, y: 0 }, { x: 4, y: 0 }]);
-		vi.advanceTimersByTime(16);               // {7,0} then settles against {4,0}
+		vi.advanceTimersByTime(100);              // {7,0} then settles against {4,0}
 		expect(positions(p)).toEqual([{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 7, y: 0 }]);
+	});
+
+	/** Move by 1 to 2 units around 500, one move every `dt` ms, and let the last `dt` pass too. */
+	function tremble(c, p, ws, dt, moves) {
+		for (let i = 0; i < moves; i++) {
+			c.update(ws, 'board', { x: 500 + [1, 2, 0, -1, 2, 1][i % 6], y: 0 }, p);
+			vi.advanceTimersByTime(dt);
+		}
+	}
+
+	it.each([17, 20, 33])('sends one position while a hand trembles on a screen with a frame every %i ms, and one when it rests', (dt) => {
+		const c = createCursor({ topicThrottle: 0, minMove: 4 });
+		const p = mockPlatform();
+		const ws = mockWs({ id: 'A' });
+		c.update(ws, 'board', { x: 500, y: 0 }, p);
+		vi.advanceTimersByTime(dt);
+		tremble(c, p, ws, dt, 60);
+		expect(positions(p)).toEqual([{ x: 500, y: 0 }, { x: 501, y: 0 }]);
+		c.update(ws, 'board', { x: 499, y: 0 }, p);
+		vi.advanceTimersByTime(99);
+		expect(positions(p)).toHaveLength(2);
+		vi.advanceTimersByTime(1);
+		expect(positions(p).slice(2)).toEqual([{ x: 499, y: 0 }]);
+		vi.advanceTimersByTime(1000);
+		expect(positions(p)).toHaveLength(3);
+	});
+
+	it('waits twice the throttle for a trembling hand to rest', () => {
+		const c = createCursor({ topicThrottle: 0, minMove: 4, throttle: 200 });
+		const p = mockPlatform();
+		const ws = mockWs({ id: 'A' });
+		c.update(ws, 'board', { x: 500, y: 0 }, p);
+		c.update(ws, 'board', { x: 501, y: 0 }, p);
+		vi.advanceTimersByTime(200);
+		c.update(ws, 'board', { x: 502, y: 0 }, p);
+		vi.advanceTimersByTime(399);
+		expect(positions(p)).toEqual([{ x: 500, y: 0 }, { x: 501, y: 0 }]);
+		vi.advanceTimersByTime(1);
+		expect(positions(p)).toEqual([{ x: 500, y: 0 }, { x: 501, y: 0 }, { x: 502, y: 0 }]);
+	});
+
+	it('sends a fifth of a slow drag, and where it ends', () => {
+		const c = createCursor({ topicThrottle: 0, minMove: 10 });
+		const p = mockPlatform();
+		const ws = mockWs({ id: 'A' });
+		for (let x = 1; x <= 100; x++) {
+			c.update(ws, 'board', { x, y: 0 }, p);
+			vi.advanceTimersByTime(20);
+		}
+		vi.advanceTimersByTime(100);
+		expect(positions(p).length).toBeLessThanOrEqual(20);
+		expect(positions(p).at(-1)).toEqual({ x: 100, y: 0 });
+	});
+
+	it.each([
+		['a real move', (c, p, ws) => c.update(ws, 'board', { x: 900, y: 0 }, p), [{ x: 900, y: 0 }]],
+		['a removal', (c, p, ws) => c.remove(ws, p), []],
+		['clear()', (c) => c.clear(), []]
+	])('ends the wait of a trembling cursor on %s', (_, end, last) => {
+		const c = tracker(4);
+		const p = mockPlatform();
+		const ws = mockWs({ id: 'A' });
+		c.update(ws, 'board', { x: 500, y: 0 }, p);
+		vi.advanceTimersByTime(20);
+		tremble(c, p, ws, 20, 4);
+		const before = positions(p).length;
+		end(c, p, ws);
+		vi.advanceTimersByTime(1000);
+		expect(positions(p).slice(before)).toEqual(last);
 	});
 
 	it('settles through topicThrottle coalescing (final position flushed once)', () => {

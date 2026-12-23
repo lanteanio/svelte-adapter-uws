@@ -583,6 +583,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops its waiting request at once instead of letting it use up the next slot.
 - Sent cursor positions are freed by the next small garbage collection. A topic
   with few movers used to keep nearly all of them until a major one.
+- `minMove` filters a trembling hand on screens of 60 Hz and less too. Nearly every
+  one of its moves used to go out there. After a longer trembling, the place
+  where it rests goes out after 100 ms of quiet, or twice `throttle` if that is more.
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks
