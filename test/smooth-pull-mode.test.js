@@ -610,6 +610,31 @@ describe('dirty-gated rendering with forEachRemote', () => {
 		}
 	});
 
+	it.each(['skipped', 'broken off by its visitor'])('goes on reporting changes after a frame that was %s', async (how) => {
+		const t = makeTransport();
+		const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, mode: 'pull', interpolationMs: 50, extrapolateMs: 50 });
+		try {
+			await drainMicrotasks();
+			for (const [mono, x] of [[10000, 0], [10080, 80]]) {
+				fakeMono = mono;
+				MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'mover', data: { x, y: 0 } }, t: 40000 + mono });
+			}
+			// The renderer draws every third changed frame.
+			let changed = 0, idle = 0, drawn = 0;
+			for (let mono = 10080; mono <= 10600; mono += 16) {
+				if (!ch.sample(mono).changed) { idle++; continue; }
+				if (changed++ % 3 === 2) ch.forEachRemote((key, x) => { if (key === 'mover') drawn = x; });
+				else if (how !== 'skipped') expect(() => ch.forEachRemote(() => { throw new Error('lost context'); })).toThrow('lost context');
+			}
+			expect(changed).toBeGreaterThan(6);
+			expect(drawn).toBeGreaterThan(70);
+			// It ends when everybody rests, also for a caller that never draws them.
+			expect(idle).toBeGreaterThan(10);
+		} finally {
+			ch.destroy();
+		}
+	});
+
 	it('forEachRemote initializes renderTime when called before the first sample() and ignores non-functions', async () => {
 		const t = makeTransport({
 			states: [

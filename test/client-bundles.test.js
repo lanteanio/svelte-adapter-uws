@@ -46,8 +46,8 @@ const BROTLI_BYTES = {
 	'plugins/replay/client': 13842,
 	'plugins/crdt/client': 7348,
 	'plugins/crdt/channel': 40035,
-	'plugins/cursor/client (eager)': 23346,
-	'plugins/smooth/client': 34242
+	'plugins/cursor/client (eager)': 23375,
+	'plugins/smooth/client': 34229
 };
 
 const checkedSizes = new Set();

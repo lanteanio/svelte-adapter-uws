@@ -575,8 +575,10 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			channels.push(ch);
 			return {
 				heldSyncs, transport, ch,
-				replyStates: (entry, states) => sendSyncReply(entry, {
-					topic: entry.msg.topic, t: 50_000 + (mono - 10_000), you: 'me', ack: 0, states
+				// Only a stamped reply names the server clock, so after one without a
+				// stamp the clock is known only when a soft resume has kept it.
+				replyStates: (entry, states, stamped = entry === heldSyncs[0]) => sendSyncReply(entry, {
+					topic: entry.msg.topic, ...(stamped && { t: 90_000 + mono }), you: 'me', ack: 0, states
 				}),
 				remoteKeys: () => {
 					const keys = [];
@@ -624,18 +626,31 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			]);
 			await waitFor(() => remoteKeys().length === 1);
 			expect(remoteKeys()).toEqual(['kept']);
+			expect(ch.clockOffset).toBeNull();
 
-			// Now that the fresh resync completed, a LATER hide/show MUST select soft again:
-			// reply #4 omits 'kept' while adding 'soft-added', proving reply #4 ran AND kept 'kept'.
-			fireVisibility(true);
-			fireVisibility(false);
+			// Another complete fresh one, with a stamp: a LATER hide/show MUST select soft
+			// again, which keeps the clock and drops who is not in the reply.
+			ch.resync();
 			await waitFor(() => heldSyncs.length === 4);
 			replyStates(heldSyncs[3], [
 				{ key: 'me', state: { x: 0, y: 0 } },
+				{ key: 'kept', state: { x: 25, y: 0 } },
+				{ key: 'left', state: { x: 26, y: 0 } }
+			], true);
+			await waitFor(() => remoteKeys().length === 2);
+			const offset = ch.clockOffset;
+			expect(offset).toBeTypeOf('number');
+			fireVisibility(true);
+			fireVisibility(false);
+			await waitFor(() => heldSyncs.length === 5);
+			replyStates(heldSyncs[4], [
+				{ key: 'me', state: { x: 0, y: 0 } },
+				{ key: 'kept', state: { x: 25, y: 0 } },
 				{ key: 'soft-added', state: { x: 30, y: 0 } }
 			]);
 			await waitFor(() => remoteKeys().includes('soft-added'));
 			expect(remoteKeys().sort()).toEqual(['kept', 'soft-added']);
+			expect(ch.clockOffset).toBe(offset);
 		});
 
 		it('stays fresh across double hide/show before the fresh reply arrives', async () => {
@@ -660,7 +675,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 
 			replyStates(heldSyncs[3], [{ key: 'me', state: { x: 0, y: 0 } }]);
 			await waitFor(() => remoteKeys().length === 0);
-			expect(remoteKeys()).toEqual([]);
+			expect(ch.clockOffset).toBeNull();
 		});
 
 		it('stays fresh when hide/show interrupts the resync an overflow started', async () => {
@@ -683,6 +698,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			replyStates(heldSyncs[2], [{ key: 'me', state: { x: 0, y: 0 } }]);
 			await waitFor(() => !ch.overflowed);
 			expect(remoteKeys()).toEqual([]);
+			expect(ch.clockOffset).toBeNull();
 		});
 
 		it('stays fresh across a socket reconnect or failed fresh reply followed by hide/show', async () => {
@@ -710,7 +726,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 				{ key: 'reborn', state: { x: 7, y: 0 } }
 			]);
 			await waitFor(() => remoteKeys().join(',') === 'reborn');
-			expect(remoteKeys()).toEqual(['reborn']);
+			expect(ch.clockOffset).toBeNull();
 
 			// Start fresh resync, then drop socket before reply arrives -> reconnect stays fresh.
 			ch.resync();
@@ -720,7 +736,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			await waitFor(() => heldSyncs.length === 5);
 			replyStates(heldSyncs[4], [{ key: 'me', state: { x: 0, y: 0 } }]);
 			await waitFor(() => remoteKeys().length === 0);
-			expect(remoteKeys()).toEqual([]);
+			expect(ch.clockOffset).toBeNull();
 		});
 
 		it('ignores a stale soft reply when explicit fresh resync is requested while soft is in flight or while hidden', async () => {
@@ -758,7 +774,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 				{ key: 'fresh-only', state: { x: 2, y: 2 } }
 			]);
 			await waitFor(() => remoteKeys().join(',') === 'fresh-only');
-			expect(remoteKeys()).toEqual(['fresh-only']);
+			expect(ch.clockOffset).toBeNull();
 
 			// Case B: Explicit ch.resync() called while hidden ('suspended') forces
 			// the subsequent refocus to run a fresh rebuild instead of soft.
@@ -768,7 +784,7 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 			await waitFor(() => heldSyncs.length === 4);
 			replyStates(heldSyncs[3], [{ key: 'me', state: { x: 0, y: 0 } }]);
 			await waitFor(() => remoteKeys().length === 0);
-			expect(remoteKeys()).toEqual([]);
+			expect(ch.clockOffset).toBeNull();
 		});
 	});
 });

@@ -949,6 +949,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops its waiting request at once instead of letting it use up the next slot.
 - Sent cursor positions are freed by the next small garbage collection. A topic
   with few movers used to keep nearly all of them until a major one.
+- With `viewport` or `backpressure`, somebody who leaves while positions are being
+  sent, for example because a delivery callback ends the connection, no longer
+  stays on the screen of some viewers. With `topicThrottle: 0`, a move that such a
+  callback makes goes through viewport culling and the buffer limit too, after the
+  move that caused it. It used to go to everybody at once.
+- `driftMeanMs` and `driftMaxMs` of `cursors.stats()` say how late the flush timer
+  runs. They used to count every pause between two moves as well, so a quiet
+  board looked like an overloaded server.
+- `minMove` filters a trembling hand on screens of 60 Hz and less too. Nearly every
+  one of its moves used to go out there. After a longer trembling, the place
+  where it rests goes out after 100 ms of quiet, or twice `throttle` if that is more.
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks
@@ -979,9 +990,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- A smooth channel that comes back from a hidden tab drops the entities that are no
+  longer in the room or in range. They used to stay on screen when their
+  removal had been lost.
+- `frame.changed` of a smooth channel stays `true` while entities are moving, also
+  after a frame whose `forEachRemote()` was left out. It turned `false`, and
+  the entities stood still until the next message.
 - `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.
+- With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
+  cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
+  It gets the first position of somebody who leaves its visible part, and after
+  scrolling, or once its full buffer is free, the last positions it missed.
 - Canvas cursors are drawn on the main thread when the render worker cannot
   start, for example with the app's files on a CDN (`kit.paths.assets`) or a
   strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`
