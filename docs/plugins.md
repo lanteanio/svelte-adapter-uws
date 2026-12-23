@@ -1589,7 +1589,7 @@ channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on 
 
 The default `mode: "push"` schedules frames for `onFrame`. With that consumer attached, `sample()` reads the latest state and the last rendered coordinates, for example for a minimap or a hit test. Before the first paint it uses the current state coordinates. Sampling ignores `monoNow` and reports changes since the previous sample without flushing commands or advancing playback. `sample()`, `stats()` and `shoot()` only read the server clock estimate, so calling them before or between paints leaves the drawn motion unchanged. Treat the map and its values as read-only.
 
-For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
+For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness, glide)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample`, `SmoothRemoteVisitor`, `SmoothGlideKind` and `SmoothGlideValues`.
 
 Pull mode schedules no frame loop or fallback command timer. Keep sampling even when no redraw is needed, or queued commands will wait. The channel still honors `cmdRate`. In a browser omit the time argument. The timestamp from `requestAnimationFrame` is relative to the browser's time origin, while `sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
 
@@ -1626,6 +1626,43 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 **Limits:** A remove that never arrives leaves the entity in place, reported `live` by its freshness tag if it was resting and `stale` if it was moving, until the next resync, reconnect or overflow rebuilds the roster from the server. A per-entity expiry would remove an entity that is merely resting.
 
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
+
+#### Height, direction and other gliding fields
+
+`x` and `y` always glide between two updates. Every other field of a state shows its newest value, which looks like steps for a height or a turning head. Name the fields that should glide as well: `'linear'` for a plain number, `'radians'` or `'degrees'` for an angle, which then takes the short way round.
+
+```js
+// A 3D scene with x and y on the ground and z upwards. yaw is the heading as
+// Math.atan2(dy, dx) gives it: 0 along x, turning towards y.
+const channel = createSmoothChannel({
+  apply,
+  initial: { x: 0, y: 0, z: 0, yaw: 0, name: "" },
+  transport: { sendCommand, sync },
+  mode: "pull",
+  glide: { z: "linear", yaw: "radians" },
+});
+
+function place(object, x, y, glide) {
+  object.position.set(x, glide.z, y); // three.js has y upwards
+  object.rotation.y = -glide.yaw; // y became z, so the turn is mirrored
+}
+
+renderer.setAnimationLoop(() => {
+  const { local } = channel.sample((key, x, y, state, freshness, glide) => {
+    place(avatarOf(key, state.name), x, y, glide);
+  });
+  place(me, local.x, local.y, local.glide);
+  renderer.render(scene, camera);
+});
+```
+
+The visitor and `frame.local` get the drawn values in one reused `glide` object each. In `onFrame` they are in the states themselves. Nothing changes on the server or on the wire, where such a field is an ordinary part of the state.
+
+**Mechanics:** The fields share samples, delay, coasting and gaps with the position, so somebody who only turns their head is in motion. The local entity glides and is corrected in them, too. A correction in one of them eases even when `computeError` reports nothing, because the default looks at `x` and `y` only. It snaps where the position does: when the entity was placed elsewhere, and after a silence longer than `snapGapMs`. Send these fields as `apply` computes them. A server that rounds them corrects with every acknowledgement and starts the easing again each time.
+
+**Limits:** `x` and `y` alone decide what is a jump, since the other fields have units of their own. A jump is one in every field. When the server changes only the height, for example to put somebody on the floor above, the height glides for one update interval.
+
+**Limits:** A field that is missing or no finite number shows its newest value and does not disturb the others. A drawn angle can lie outside the range that your states use, such as 365 degrees.
 
 #### Binary state and spatial cells
 

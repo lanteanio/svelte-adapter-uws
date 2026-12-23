@@ -174,3 +174,30 @@ batch.sendAction<Select>({data: {target: 10}});
 `;
 	checkTypes(new URL('./command-wire-consumer.mts', import.meta.url), source);
 }, 30_000);
+
+it('types the drawn values by the names of the glide option, without a check for undefined', () => {
+	checkTypes(new URL('./smooth-glide-consumer.mts', import.meta.url), `
+import { createSmoothChannel, type SmoothChannel, type SmoothRemoteVisitor } from '../src/plugins/smooth/client.js';
+type State = { x: number; y: number; z: number; yaw: number };
+const base = {
+	apply: (state: State, command: { dx: number }) => ({ ...state, x: state.x + command.dx }),
+	initial: { x: 0, y: 0, z: 0, yaw: 0 },
+	transport: { sendCommand() {}, sync: async () => null }
+};
+const gliding = createSmoothChannel({ ...base, glide: { z: 'linear', yaw: 'radians' } });
+const { local } = gliding.sample((_key, _x, _y, _state, _freshness, glide) => { const yaw: number = glide.yaw; void yaw; });
+const z: number = local.glide.z;
+// @ts-expect-error not a field of the option
+local.glide.pitch;
+const plain = createSmoothChannel(base);
+// @ts-expect-error undefined without the option
+plain.sample().local.glide.z;
+const visitor: SmoothRemoteVisitor<State> = (key, x, y, state, freshness) => { void [key, x, y, state.z, freshness]; };
+gliding.sample(visitor);
+plain.forEachRemote(visitor);
+const either: SmoothChannel<State>[] = [gliding, plain];
+// @ts-expect-error no such kind
+createSmoothChannel({ ...base, glide: { yaw: 'angle' } });
+void [z, either];
+`);
+}, 30_000);

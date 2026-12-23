@@ -124,6 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
+  glide between two updates like `x` and `y`. An angle takes the short way round. See
+  [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).
 - The server says once per process why a page with `presence()` or `cursor()` alone stays
   empty: its connection asked for the snapshot of a topic it does not hold. The
   [upgrade guide](./docs/migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room)

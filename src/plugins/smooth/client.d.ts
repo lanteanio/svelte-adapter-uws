@@ -25,6 +25,28 @@ export type SmoothFreshness = 'live' | 'coasting' | 'stale';
 export type SmoothRenderMode = 'push' | 'pull';
 
 /**
+ * How a named field glides: `'linear'` as a plain number, `'radians'` and
+ * `'degrees'` as an angle, which takes the short way round.
+ */
+export type SmoothGlideKind = 'linear' | 'radians' | 'degrees';
+
+/**
+ * The drawn values of the fields that `glide` names. The object is reused, so
+ * read it before the next entity or frame. A field that is missing or no finite
+ * number in the state does not glide and has the newest value of the state. An
+ * angle can lie outside the range your states use, such as 365 degrees.
+ */
+export type SmoothGlideValues = Record<string, any>;
+
+/** The fields that a `glide` option names, with the types they have in the
+ * state. `undefined` is included where the option may be missing. */
+export type SmoothGlideOf<State, Glide> = Glide extends undefined
+	? undefined
+	: string extends keyof Glide
+		? SmoothGlideValues
+		: { [Field in keyof Glide]: Field extends keyof State ? State[Field] : any };
+
+/**
  * Per-entity remote visitor invoked by {@link SmoothChannel.sample} and
  * {@link SmoothChannel.forEachRemote}.
  *
@@ -34,14 +56,16 @@ export type SmoothRenderMode = 'push' | 'pull';
  * `freshness === undefined` when the smoother has no samples yet for that key.
  * Non-positional remote states receive `NaN, NaN` and `freshness === undefined`.
  * `state` is the latest authoritative remote state without cloning or mutation;
- * do not mutate it in place.
+ * do not mutate it in place. `glide` has the drawn values of the fields that the
+ * `glide` option names. Without the option it is `undefined`.
  */
-export type SmoothRemoteVisitor<State = any> = (
+export type SmoothRemoteVisitor<State = any, Glide = SmoothGlideValues | undefined> = (
 	key: string,
 	x: number,
 	y: number,
 	state: State,
-	freshness: SmoothFreshness | undefined
+	freshness: SmoothFreshness | undefined,
+	glide: Glide
 ) => void;
 
 /**
@@ -52,7 +76,7 @@ export type SmoothRemoteVisitor<State = any> = (
  * next `sample()` call and do not mutate `state` (it is the uncloned
  * `channel.predicted` reference, or `null` after `destroy()`).
  */
-export interface SmoothLocalSample<State = any> {
+export interface SmoothLocalSample<State = any, Glide = SmoothGlideValues | undefined> {
 	/** The uncloned predicted state (or `null` after `destroy()`). */
 	readonly state: State;
 	/** Rendered local `x` coordinate (prediction plus sweep and correction easing), or `NaN` when non-positional. */
@@ -61,6 +85,8 @@ export interface SmoothLocalSample<State = any> {
 	readonly y: number;
 	/** `true` when `state` carries a numeric `x` coordinate and `x`/`y` hold rendered coordinates. */
 	readonly positional: boolean;
+	/** Rendered values of the fields that the `glide` option names, or `undefined` without it. */
+	readonly glide: Glide;
 }
 
 /**
@@ -69,9 +95,9 @@ export interface SmoothLocalSample<State = any> {
  * Owned by the channel and mutated in place on every `sample()` call.
  * Read its fields within the current frame before the next `sample()` call.
  */
-export interface SmoothSample<State = any> {
+export interface SmoothSample<State = any, Glide = SmoothGlideValues | undefined> {
 	/** The reused local-entity sample view. */
-	readonly local: SmoothLocalSample<State>;
+	readonly local: SmoothLocalSample<State, Glide>;
 	/** `true` when local state, remote state, interpolation playback, or a stall transition changed this frame. */
 	readonly changed: boolean;
 	/** Render instant on the estimated server time axis computed for this frame (suitable for `shoot(cmd, { rt: frame.renderTime })`). */
@@ -196,6 +222,20 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 */
 	snapSpeedPerSec?: 'auto' | number;
 	/**
+	 * Further fields of the state that glide between two updates like `x` and
+	 * `y`, for example `{ z: 'linear', yaw: 'radians' }`. They share delay,
+	 * coasting, gaps and jumps with the position, and the local entity is swept
+	 * and corrected in them as well. A change in one of them counts as motion.
+	 *
+	 * `x` and `y` alone decide what is a jump, because the other fields have
+	 * units of their own. A jump is one in every field, but a placement that
+	 * changes only the height glides for one update interval. `computeError`
+	 * stays on `x` and `y` by default, too: a correction in these fields always
+	 * eases, whatever it returns, unless the position is placed or the server was
+	 * silent for longer than `snapGapMs`. All other fields show their newest value.
+	 */
+	glide?: Record<string, SmoothGlideKind>;
+	/**
 	 * How long the remote world may go without an inbound authority frame - while
 	 * an entity was moving - before the channel reports `stalled` (a blackout on a
 	 * still-open socket, which prediction overflow does not observe). An entity
@@ -264,7 +304,7 @@ export interface SmoothChannelEvent<Data = any> {
 	origin: 'local' | 'server';
 }
 
-export interface SmoothChannel<State = any, Command = any> {
+export interface SmoothChannel<State = any, Command = any, Glide = SmoothGlideValues | undefined> {
 	/** Predict locally this frame. Transmission waits for a successful sync
 	 * on initial open, reconnect and resync. The next flush sends the newest
 	 * 256 queued commands in issue order. Older unsent inputs are discarded.
@@ -314,16 +354,16 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * timeOrigin-relative. Supply `monoNow` only from a deterministic harness or
 	 * clock on the same epoch-anchored monotonic axis.
 	 */
-	sample(): SmoothSample<State>;
-	sample(visitor: SmoothRemoteVisitor<State> | undefined, monoNow?: number): SmoothSample<State>;
-	sample(monoNow: number | undefined, visitor?: SmoothRemoteVisitor<State>): SmoothSample<State>;
+	sample(): SmoothSample<State, Glide>;
+	sample(visitor: SmoothRemoteVisitor<State, Glide> | undefined, monoNow?: number): SmoothSample<State, Glide>;
+	sample(monoNow: number | undefined, visitor?: SmoothRemoteVisitor<State, Glide>): SmoothSample<State, Glide>;
 	/**
 	 * Visit every tracked remote entity at the most recent {@link SmoothChannel.sample}
 	 * render instant without allocating a `Map`, iterator, or per-entity state
 	 * clones. If called before the first `sample()`, initializes the render time
 	 * from the current monotonic clock. No-op after `destroy()`.
 	 */
-	forEachRemote(visitor: SmoothRemoteVisitor<State>): void;
+	forEachRemote(visitor: SmoothRemoteVisitor<State, Glide>): void;
 	/** Observe prediction-killed transitions (overflow and recovery). */
 	onOverflow(cb: (overflowed: boolean) => void): void;
 	/**
@@ -413,9 +453,13 @@ export interface SmoothChannelStats {
  * (the topic resolves server-side), so the inbound tap binds on the first
  * successful sync while commands flow immediately.
  */
-export function createSmoothChannel<State = any, Command = any>(
-	options: SmoothChannelOptions<State, Command>
-): SmoothChannel<State, Command>;
+export function createSmoothChannel<
+	State = any,
+	Command = any,
+	Glide extends Record<string, SmoothGlideKind> | undefined = Record<string, SmoothGlideKind> | undefined
+>(
+	options: SmoothChannelOptions<State, Command> & { glide?: Glide }
+): SmoothChannel<State, Command, SmoothGlideOf<State, Glide>>;
 
 /** Unwrap a 16-bit relative millisecond timestamp (`0..65535`) against `refEpochMs`. */
 export function unwrapT16(t16: number, refEpochMs: number): number;
