@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -61,6 +61,39 @@ const parent = { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba90
 		} finally {
 			process.off('hookcrash:span', observe);
 			client?.close();
+			await server.stop();
+		}
+	}, 400000);
+});
+
+(hasUWS ? describe : describe.skip)('native HTTP spans', () => {
+	it('writes one server span per request, with the status of its answer', async () => {
+		const server = await startRealRuntime({ variant: 'hookcrash' });
+		const ended = [];
+		const observe = (span) => ended.push(span);
+		process.on('hookcrash:end', observe);
+		const ERROR = { code: 2 };
+		try {
+			for (const [path, name, attributes] of [
+				['/client-address', 'ssr', { 'http.response.status_code': 200 }],
+				['/response-guard?status=500&body=1', 'ssr', { 'http.response.status_code': 500, 'error.type': '500', status: ERROR }],
+				['/response-guard?status=404&body=1', 'ssr', { 'http.response.status_code': 404 }],
+				['/no-such-page', 'ssr', { 'http.response.status_code': 404 }],
+				['/response-guard?error=1', 'ssr', { 'http.response.status_code': 500, 'error.type': expect.stringMatching(/Error$/), status: ERROR }],
+				['/prerendered/caf%C3%A9', 'prerendered', { 'http.response.status_code': 200 }],
+				['/prerendered/caf%C3%A9/', 'prerendered', { 'http.response.status_code': 308 }],
+				['/%zz', 'prerendered', { 'http.response.status_code': 400 }],
+				['/test.txt', 'static', { 'http.response.status_code': 200 }]
+			]) {
+				ended.length = 0;
+				const response = await fetch(server.httpUrl + path, { redirect: 'manual' });
+				await response.arrayBuffer();
+				expect(response.status, path).toBe(attributes['http.response.status_code']);
+				await vi.waitUntil(() => ended.length > 0, { timeout: 3000 });
+				expect(ended, path).toEqual([{ name: 'adapter.http.' + name, attributes }]);
+			}
+		} finally {
+			process.off('hookcrash:end', observe);
 			await server.stop();
 		}
 	}, 400000);

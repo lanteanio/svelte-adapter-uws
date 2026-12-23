@@ -139,6 +139,8 @@ export interface TraceSpan {
 	spanContext?(): { traceId: string; spanId: string; traceFlags?: number };
 	setAttribute?(name: string, value: string | number | boolean): void;
 	recordException?(error: unknown): void;
+	/** Called with code 2, OpenTelemetry's ERROR, when the operation failed. */
+	setStatus?(status: { code: number }): void;
 	end?(): void;
 }
 

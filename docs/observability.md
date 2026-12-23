@@ -70,6 +70,18 @@ provider a new Error with the name and optional code bounded to 80 UTF-16 code
 units each and the message bounded to 512. The projection omits the stack,
 cause, and other original properties. The `error.type` attribute uses the
 bounded name. Treat the exception text as `application` data when exporting it.
+
+### Failures in spans
+
+A span whose operation threw gets `setStatus({ code: 2 })`, OpenTelemetry's
+`ERROR`, when the provider's span has that method. What SvelteKit's `redirect()`
+and `error()` below 500 throw is an answer and no failure.
+
+The `adapter.http.*` spans have the status of the answer in
+`http.response.status_code`. SvelteKit answers the error of a page or endpoint
+with a 500 instead of throwing it, so from 500 on the span is a failure as well,
+with the code in `error.type`. A 4xx is none. A refusal that waits for the rest of
+the request body is written after its span has ended and has no code there.
 Without a provider the tracing boundary is a no-op and allocates no spans.
 
 ## Data classes and retention defaults

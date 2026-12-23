@@ -1235,6 +1235,19 @@ function decodePath(pathname) {
 }
 
 /**
+ * Whether tryPrerendered() answers this target: a page, its redirect or a 400.
+ * Its span has to begin before it does.
+ * @param {string} pathname
+ */
+export function answersPrerendered(pathname) {
+	const decoded = decodePath(pathname);
+	const target = decoded ?? pathname;
+	return (prerendered.has(target) && (prerenderedDirStyle.has(target) || staticCache.has(target)))
+		|| prerendered.has(target.endsWith('/') ? target.slice(0, -1) : target + '/')
+		|| (decoded === null && !staticCache.has(pathname));
+}
+
+/**
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {string} pathname
  * @param {string} search

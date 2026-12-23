@@ -85,7 +85,7 @@ import {
 	WS_MESSAGE_DURATION_BUCKETS,
 	WS_CONNECTION_DURATION_BUCKETS
 } from './transport-metrics.js';
-import { activeTraceContext, recordTraceException, traceOperation, tracingEnabled } from './tracing.js';
+import { activeTraceContext, recordTraceException, traceHttp, traceOperation, tracingEnabled } from './tracing.js';
 import { incomingTraceContext } from './handler/trace-parent.js';
 
 function traceUpgradeRejection(req, headers, reason, peer) {
@@ -1954,7 +1954,7 @@ if (WS_ENABLED) {
 					send500(res, authRequestId, false, close);
 				});
 			if (tracingEnabled) {
-				traceOperation('adapter.http.websocket-authenticate', {
+				traceHttp('adapter.http.websocket-authenticate', res, {
 					kind: 'server',
 					parent: incomingTraceContext(authHeaders, directPeerTrusted),
 					attributes: {

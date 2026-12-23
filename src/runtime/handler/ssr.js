@@ -28,7 +28,7 @@ import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, W
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
-import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 
 // Maximum number of requests, across all keys, that render as leaders or
@@ -686,7 +686,7 @@ export function handleSSR(res, method, url, headers, remoteAddress, state, direc
 	if (!tracingEnabled) {
 		return handleSSRTraced(res, method, url, headers, remoteAddress, state, directAddress, directPeerTrusted, null);
 	}
-	return traceOperation('adapter.http.ssr', {
+	return traceHttp('adapter.http.ssr', res, {
 		kind: 'server',
 		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {
