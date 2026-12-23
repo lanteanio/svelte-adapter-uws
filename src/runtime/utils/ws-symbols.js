@@ -307,13 +307,16 @@ export function runningServerGrants(ws, topics, refused) {
  * grant it decides would never end.
  * @template T
  * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
- * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed
+ * @param {string} [tap] - the topic `serve` subscribes the socket to; an unsubscribe of it ends the wait too
+ * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed or left `tap`
  */
-export async function afterServerGrant(ws, topic, serve) {
+export async function afterServerGrant(ws, topic, serve, tap) {
 	if (isSubscriptionSettled(ws)) return undefined;
 	const grant = runningServerGrants(ws, [topic]);
 	if (grant !== undefined) {
-		await grant;
+		// An unsubscribe cancels the subscribes in flight, so the wait is one.
+		if (tap === undefined) await grant;
+		else if (!(await pendingSubscribe(ws, tap, () => grant.then(() => true))).live) return undefined;
 		if (isSubscriptionSettled(ws)) return undefined;
 	}
 	return serve();

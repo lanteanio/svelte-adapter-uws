@@ -1761,7 +1761,7 @@ export function createCursor(options = {}) {
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					afterServerGrant(ws, parsed.topic, () => observe(ws, parsed.topic, platform, true)).catch(() => {});
+					afterServerGrant(ws, parsed.topic, () => observe(ws, parsed.topic, platform, true), TOPIC_PREFIX + parsed.topic).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {

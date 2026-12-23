@@ -166,13 +166,17 @@ export function pendingSubscribe(
  * hook would wait for itself. Up to 16 requests wait for one topic. A further
  * one is served at once, before the grant.
  *
+ * @param tap The topic that `serve` subscribes the socket to, when it is not
+ *   `topic` itself. A page that unsubscribes from it during the wait has left,
+ *   and its request is dropped.
  * @returns what `serve` returned, or `undefined` without a call of `serve` when
- *   the socket has closed, before or during the wait.
+ *   the socket has closed or left `tap`, before or during the wait.
  */
 export function afterServerGrant<T>(
 	ws: SubscribableConnection & { getBufferedAmount?(): number },
 	topic: string,
-	serve: () => T | Promise<T>
+	serve: () => T | Promise<T>,
+	tap?: string
 ): Promise<T | undefined>;
 
 /**

@@ -164,9 +164,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
-- `afterServerGrant(ws, topic, serve)` from `svelte-adapter-uws/subscriptions` answers
-  a client request once a `platform.subscribe` that is still running for the topic has
-  its outcome, and drops it when the socket closes. For plugins that keep their own store.
+- `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-uws/subscriptions`
+  answers a client request once a `platform.subscribe` that is still running for the topic
+  has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
+  For plugins that keep their own store.
 - Upgrade metrics now include live handshake counts, configured limits
   and recovery after a capacity refusal on the server and in tests.
 - `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and

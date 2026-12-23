@@ -5,11 +5,14 @@
 // without taking the topic decision back from the server-grant model or
 // disarming the armed gate.
 
+import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
 import { createGroup } from 'svelte-adapter-uws/plugins/groups';
+import { createPresence } from 'svelte-adapter-uws/plugins/presence';
 import { authorizeReplay } from 'svelte-adapter-uws/plugins/replay';
 import { isSubscriptionSettled } from 'svelte-adapter-uws/subscriptions';
 
 const group = createGroup('policy-lobby');
+const snapshots = { presence: createPresence(), cursor: createCursor() };
 const delayed = new WeakMap();
 const delayedByTopic = new Map();
 const replayStoreCalls = new Map();
@@ -91,8 +94,13 @@ export async function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 	});
 }
 
-export async function message(ws, { data, platform }) {
+export async function message(ws, ctx) {
+	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'presence-snapshot' || msg.type === 'cursor-snapshot') {
+		snapshots[msg.type.slice(0, -9)].hooks.message(ws, ctx);
+	}
+	if (msg.type === 'holds') platform.send(ws, 'probe', 'holds', { held: ws.isSubscribed(msg.topic) });
 	// Server-initiated subscribe: the trusted path that mints a grant. A test
 	// grants one connection a topic and then proves a DIFFERENT connection
 	// cannot reach that topic by naming it in a wire frame.
