@@ -546,6 +546,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page request no longer writes a second, empty `adapter.http.prerendered` span. The
   [OpenTelemetry recipe](./docs/platform.md#distributed-tracing-with-platformtrace)
   links messages to their connection.
+- A client learns at once that `ws.end()` inside a `ws.cork()` ended its connection,
+  also from a timer or after an `await`. It could take 16 seconds. The `close` hook
+  then runs when the cork is over.
 - A client learns at once that the `open` hook ended its connection, with code and
   reason. After an `upgrade` hook that waited for something, browsers heard of it
   two seconds late. The `close` hook then runs after the `open` hook.

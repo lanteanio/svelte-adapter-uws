@@ -1,5 +1,5 @@
-// A connection that the open hook ends: the client reads the close frame and
-// then the end of the TCP connection, also when the upgrade hook waited.
+// A connection that the open hook or a `ws.cork()` ends: the client reads the close
+// frame and then the end of the TCP connection, whichever callback it was in.
 
 import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,7 +17,11 @@ function upgradeRaw(wsUrl, query) {
 			`GET ${pathname}${query} HTTP/1.1\r\nHost: ${hostname}:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
 			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
 		));
-		socket.on('data', (chunk) => { heard = performance.now(); chunks.push(chunk); });
+		socket.on('data', (chunk) => {
+			heard = performance.now();
+			// An empty text message, for the message hook.
+			if (chunks.push(chunk) === 1 && query.includes('from=message')) socket.write(Buffer.from([0x81, 0x80, 0, 0, 0, 0]));
+		});
 		socket.on('end', () => { socket.destroy(); resolve({ received: Buffer.concat(chunks), silence: performance.now() - heard }); });
 		socket.on('error', reject);
 	});
@@ -32,6 +36,25 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a connect
 	const GOODBYE = Buffer.concat([Buffer.from([0x88, 13, 4403 >> 8, 4403 & 255]), Buffer.from('user_banned')]);
 	const HELLO = Buffer.from([0x81, 5, ...Buffer.from('hello')]);
 
+	async function expectEnd(steps, query, expected) {
+		const id = steps + query;
+		const { received, silence } = await upgradeRaw(server.wsUrl, `?id=${encodeURIComponent(id)}&steps=${steps}${query}`);
+		if (expected === null) expect(received).toHaveLength(0); // dropped with the cork
+		else {
+			expect(received.toString('latin1')).toMatch(/^HTTP\/1\.1 101 .*x-bye: yes\r\n.*\r\n\r\n/is);
+			const welcome = '"maxPayloadLength":1048576}';
+			expect(received.subarray(received.indexOf(welcome) + welcome.length)).toEqual(expected);
+		}
+		// uWS needs a timeout of at least two seconds to notice by itself.
+		expect(silence).toBeLessThan(1000);
+
+		const observer = await connectRealClient(server.wsUrl);
+		observer.send({ id });
+		const { parsed } = await observer.waitFor((frame) => frame?.event === 'calls', 3000);
+		expect(parsed.data).toEqual(['open', expected === null ? 'close 1006 ' : 'close 4403 user_banned']);
+		observer.close();
+	}
+
 	describe.each([['at once', 0], ['after it waited', 20]])('when the upgrade hook answers %s', (_name, wait) => {
 		it.each([
 			['end', GOODBYE],
@@ -41,22 +64,17 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a connect
 			['cork,close', Buffer.concat([HELLO, GOODBYE])],
 			['close,end', null]
 		])('%s', async (steps, expected) => {
-			const id = steps + wait;
-			const { received, silence } = await upgradeRaw(server.wsUrl, `?id=${id}&steps=${steps}&wait=${wait}`);
-			if (expected === null) expect(received).toHaveLength(0); // dropped with the cork
-			else {
-				expect(received.toString('latin1')).toMatch(/^HTTP\/1\.1 101 .*x-bye: yes\r\n.*\r\n\r\n/is);
-				const welcome = '"maxPayloadLength":1048576}';
-				expect(received.subarray(received.indexOf(welcome) + welcome.length)).toEqual(expected);
-			}
-			// uWS needs a timeout of at least two seconds to notice by itself.
-			expect(silence).toBeLessThan(1000);
-
-			const observer = await connectRealClient(server.wsUrl);
-			observer.send({ id });
-			const { parsed } = await observer.waitFor((frame) => frame?.event === 'calls', 3000);
-			expect(parsed.data).toEqual(['open', expected === null ? 'close 1006 ' : 'close 4403 user_banned']);
-			observer.close();
+			await expectEnd(steps, `&wait=${wait}`, expected);
 		});
+	});
+
+	it.each([
+		['timer', 'send,end'],
+		['timer', 'send,end,close,send,end'],
+		['timer', 'cork,close'],
+		['await', 'send,end,close'],
+		['message', 'send,end,close']
+	])('in ws.cork(), from %s: %s', async (from, steps) => {
+		await expectEnd(steps, `&from=${from}`, Buffer.concat([HELLO, GOODBYE]));
 	});
 });

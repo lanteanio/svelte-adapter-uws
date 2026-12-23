@@ -167,11 +167,11 @@ Object.defineProperty(blockedClosingSubscribe, CLOSE_PENDING_SUBSCRIBE, { value:
 
 /**
  * Non-enumerable `close` installed while a socket is pending-close: cancels the
- * deadline timer and closes natively. A close that waits only for the cork of the
- * upgrade is as good as sent, so its frame still goes out.
+ * deadline timer and closes natively. A close that waits only for the end of a
+ * cork is as good as sent, so its frame still goes out.
  */
 function guardedClosingClose() {
-	if (this === upgraded && pendingCloses.get(this)?.neededBytes === 0) return;
+	if (corked.includes(this) && pendingCloses.get(this)?.neededBytes === 0) return;
 	clearPendingClose(this);
 	const proto = Object.getPrototypeOf(this);
 	if (proto !== null && typeof proto.close === 'function') return proto.close.call(this);
@@ -322,34 +322,56 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 	}
 }
 
+/**
+ * The sockets inside a `cork` callback, innermost last. uWS sends the close frame
+ * of a socket that is ended in there, but ends its TCP connection only when the
+ * cork is one of its own callbacks for incoming data. In any other, a timer's for
+ * example, the client would see the close with the next timeout, so `end` waits
+ * for the end of the cork.
+ * @type {object[]}
+ */
+const corked = [];
+
+/** The outermost cork of `ws` is over: send the close that waited for it. */
+function uncorked() {
+	const ws = corked.pop();
+	if (pendingClosesState.count !== 0 && !corked.includes(ws)) flushPendingClose(/** @type {object} */ (ws));
+}
+
+/**
+ * @param {object} ws
+ * @param {Function} native - the `cork` of the transport
+ * @param {unknown} callback
+ */
+export function corkSocket(ws, native, callback) {
+	corked.push(ws);
+	try { return native.call(ws, callback); }
+	finally { uncorked(); }
+}
+
 let upgrading = false;
-/** The socket whose open hook runs inside the cork of a late upgrade. @type {object | null} */
-let upgraded = null;
 
 /** Called before the open hook of the application. @param {object} ws */
 export function beforeOpenHook(ws) {
-	if (upgrading) upgraded = ws;
+	if (upgrading) corked.push(ws);
 }
 
 /**
  * Run `upgrade`, which calls `res.upgrade`, inside `res.cork`. `late` says that
- * the request handler has returned. uWS then does not end a TCP connection that
- * was shut down inside the cork, so the client would see a close only with the
- * next timeout: when the open hook ends the connection, the close frame goes out
- * after the cork.
+ * the request handler has returned: the open hook then runs in a cork that uWS
+ * does not follow up on, see `corked`.
  *
  * @param {{ cork(callback: () => void): unknown }} res
  * @param {boolean} late
  * @param {() => void} upgrade
  */
 export function corkUpgrade(res, late, upgrade) {
+	const depth = corked.length;
 	upgrading = late;
 	try { res.cork(upgrade); }
 	finally {
-		const ws = upgraded;
 		upgrading = false;
-		upgraded = null;
-		if (ws !== null) flushPendingClose(ws);
+		if (corked.length > depth) uncorked();
 	}
 }
 
@@ -394,7 +416,7 @@ function guardedEnd(code, reason) {
 			}
 		}
 	}
-	if (this === upgraded && Object.isExtensible(this)) {
+	if (corked.length !== 0 && corked.includes(this) && Object.isExtensible(this)) {
 		deferClose(this, proto, cfg ?? {}, normalizedCode, sent, 0);
 		return;
 	}

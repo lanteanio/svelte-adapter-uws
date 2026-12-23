@@ -488,7 +488,7 @@ export function open(ws, { platform }) {
 }
 ```
 
-After an `upgrade` hook that waited, a connection that `open` ends closes when `open` returns. Until then `ws.send` answers `2`, `ws.subscribe` answers `false`, and another `ws.end()` or `ws.close()` changes nothing.
+A `ws.end()` inside `ws.cork()` closes the connection when the cork is over, and after an `upgrade` hook that waited, one in `open` when `open` returns. Until then `ws.send` answers `2`, `ws.subscribe` answers `false`, and another `ws.end()` or `ws.close()` changes nothing.
 
 Call these methods on `ws` itself: `const { send } = ws; send(data)` throws a `TypeError`.
 
