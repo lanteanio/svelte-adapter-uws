@@ -177,3 +177,27 @@ test('the cursor worker receives fresh positions after navigating away and back'
 		m.ws.close();
 	}
 });
+
+test('others see the user who moves over the canvas', async ({ page, baseURL }) => {
+	const other = await mover(baseURL, 'e2e-board');
+	const seen = [];
+	other.ws.on('message', (raw, binary) => {
+		if (binary) return;
+		const { topic, event, data } = JSON.parse(raw.toString());
+		if (topic === '__cursor:e2e-board' && (event === 'join' || event === 'remove')) seen.push(event + ' ' + data.key);
+	});
+	try {
+		await page.goto('/cursors');
+		await expect(page.locator('#mounted')).toHaveText('true');
+		const box = await page.locator('#cursor-canvas').boundingBox();
+		await expect.poll(async () => {
+			await page.mouse.move(box.x + 20 + Math.random() * 100, box.y + 50);
+			return seen.length;
+		}).toBe(1);
+		await page.goto('/');
+		await expect.poll(() => seen.length).toBe(2);
+		expect(seen[1]).toBe(seen[0].replace('join', 'remove'));
+	} finally {
+		other.ws.close();
+	}
+});

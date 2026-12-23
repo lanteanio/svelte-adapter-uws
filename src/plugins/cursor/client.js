@@ -7,7 +7,7 @@ import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
 import {
-	TOPIC_PREFIX, advertiseTimeCap, cursorStore, releaseMovedTopic, selfChannels, selfReadable, watchViewport
+	TOPIC_PREFIX, advertiseTimeCap, cursorStore, holdMoves, releaseMovedTopic, selfChannels, selfReadable, watchViewport
 } from './cursor-store.js';
 
 export { move, reportViewport } from './cursor-store.js';
@@ -229,6 +229,7 @@ function cursorOnCanvas(topic, options) {
 	/** The main connection the worker was started for. */
 	let served = null;
 	let statusUnsub = null;
+	let releaseMoves = null;
 	let workerAckUnsub = null;
 	let endPump = null;
 	let pumpSig = '';
@@ -467,6 +468,8 @@ function cursorOnCanvas(topic, options) {
 		unwatchMotionPreference();
 		unwatchSelf();
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
+		releaseMoves?.();
+		releaseMoves = null;
 		host.activeTopic = null;
 		host.activeSink = null;
 		wireMismatch.set(null);
@@ -555,6 +558,7 @@ function cursorOnCanvas(topic, options) {
 		let subscribing = true;
 		let initialError;
 		let initialFailed = false;
+		releaseMoves = holdMoves(topic);
 		statusUnsub = status.subscribe((s) => {
 			lastMainStatus = s;
 			if (s === 'failed' || (initSent && served !== clientConnection.get())) {

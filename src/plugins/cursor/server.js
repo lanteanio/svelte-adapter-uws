@@ -15,13 +15,15 @@
  *                                      reply event. Seeds the client-side
  *                                      clock estimator; JSON-only (the
  *                                      binary codec declines it).
- *   - `you`      {key}               - the receiving connection's own
+ *   - `you`      {key, feed?}        - the receiving connection's own
  *                                      roster key. Sent to that connection
  *                                      alone: once before its first `join`
  *                                      broadcast on the topic, and in every
  *                                      snapshot() reply between `time` and
- *                                      `catalog`. JSON-only (the binary
- *                                      codec declines it).
+ *                                      `catalog`. `feed: false` answers a
+ *                                      request to move without the frames.
+ *                                      JSON-only (the binary codec declines
+ *                                      it).
  *   - `catalog`  [{key, user}, ...]  - sent on snapshot() to a single
  *                                      newly-attaching subscriber.
  *   - `join`     {key, user}         - emitted once per (ws, topic) the
@@ -86,6 +88,10 @@ const CURSOR_NESTED_OPTION_KEYS = {
 };
 
 const TOPIC_PREFIX = '__cursor:';
+// Held instead of the tap by a connection that moves its own cursor and gets no
+// frames. Nothing is published here. As a name under the tap prefix it cannot be
+// subscribed over the wire past the cursor's subscribe hook.
+const MOVE_PREFIX = TOPIC_PREFIX + '__move:';
 // One decoder for the process, like every other decode site in the runtime
 // (handler/config.js, wire.js, relay-ring.js). Only the fallback path below
 // uses it; the pre-parsed envelope needs no decode at all.
@@ -99,6 +105,13 @@ const FALLBACK_DECODER = new TextDecoder();
 // the socket still holds the tap - so leaving it in place let a revoked client
 // keep broadcasting as well as keep receiving.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
+registerDerivedTopicPrefix(MOVE_PREFIX);
+
+/** Whether the connection passed the observer check for the topic and still holds what it got for it. */
+function holds(ws, prefix, topic) {
+	try { return !topic.startsWith('__') && ws.isSubscribed(prefix + topic); }
+	catch { return false; /* closed or not a socket */ }
+}
 
 // Registered brands, so `instanceof` holds across module copies and across
 // another package's classes that carry the same brand. `code` stays the
@@ -772,14 +785,14 @@ export function createCursor(options = {}) {
 				topics: new Set()
 			};
 			wsState.set(ws, state);
-			// A connection that lost the tap can no longer move its cursor there, so
-			// the cursor goes as well, by whatever path the tap went.
+			// A connection that may no longer move its cursor on a topic loses it
+			// there, by whatever path the membership went.
 			state.stopWatch = observeSubscriptionRemovals(ws, removed => {
 				if (removed === null) return releaseViewport(state, null);
-				const tap = removed.startsWith(TOPIC_PREFIX);
-				const topic = tap ? removed.slice(TOPIC_PREFIX.length) : removed;
-				releaseViewport(state, topic);
-				if (tap) removeCursor(state, topic);
+				const prefix = [MOVE_PREFIX, TOPIC_PREFIX].find(each => removed.startsWith(each)) ?? '';
+				const topic = removed.slice(prefix.length);
+				if (prefix !== MOVE_PREFIX) releaseViewport(state, topic);
+				if (prefix && !holds(ws, prefix === MOVE_PREFIX ? TOPIC_PREFIX : MOVE_PREFIX, topic)) removeCursor(state, topic);
 			});
 		}
 		return state;
@@ -1187,11 +1200,12 @@ export function createCursor(options = {}) {
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
 	 * @param {Promise<boolean>} [wait]
+	 * @param {string} [prefix] - what the socket is subscribed to, the tap by default
 	 * @returns {Promise<string | null>}
 	 */
-	async function admitTap(ws, topic, platform, check, wait) {
+	async function admitTap(ws, topic, platform, check, wait, prefix = TOPIC_PREFIX) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
-		const tap = TOPIC_PREFIX + topic;
+		const tap = prefix + topic;
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
 		let reason = null;
 		let refusedInstall = false;
@@ -1228,6 +1242,20 @@ export function createCursor(options = {}) {
 	}
 
 	/**
+	 * Send a socket its own roster key, ahead of the roster it appears in
+	 * (or will appear in on its first move). getWsState only allocates
+	 * the connection key - the join broadcast still keys off
+	 * `state.topics` on the first move - so a pure viewer is never
+	 * announced to others by snapshotting. Snapshot-then-move keeps one
+	 * identity: the key handed out here is the key the later join
+	 * broadcasts. A connection that asked without the frames learns here that
+	 * the server understood.
+	 */
+	function sendSelf(ws, topic, platform, feed = false) {
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key, ...(!feed && { feed }) }, platform);
+	}
+
+	/**
 	 * Send the `time` + `you` + `catalog` + `bulk` snapshot to one socket
 	 * that holds the tap.
 	 * @param {any} ws
@@ -1241,14 +1269,7 @@ export function createCursor(options = {}) {
 		// codec declines the event), so it is an additive envelope an
 		// older client's merge ignores as an unknown event.
 		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
-		// The requester's own roster key, ahead of the roster it appears in
-		// (or will appear in on its first move). getWsState only allocates
-		// the connection key - the join broadcast still keys off
-		// `state.topics` on the first move - so a pure viewer is never
-		// announced to others by snapshotting. Snapshot-then-move keeps one
-		// identity: the key handed out here is the key the later join
-		// broadcasts.
-		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
+		sendSelf(ws, topic, platform, true);
 		const topicMap = topics.get(topic);
 		const catalog = [];
 		const positions = [];
@@ -1270,16 +1291,19 @@ export function createCursor(options = {}) {
 	 * @param {unknown} topic
 	 * @param {any} platform
 	 * @param {boolean} [limited]
+	 * @param {boolean} [feed] - false for a connection that only moves its own cursor
 	 * @returns {Promise<string | null>}
 	 */
-	async function observe(ws, topic, platform, limited = false) {
+	async function observe(ws, topic, platform, limited = false, feed = true) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const wait = limited ? snapshots?.request(ws, room) : undefined;
+		const prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
+		// Named after the tap, so the two kinds do not replace each other in the queue.
+		const wait = limited ? snapshots?.request(ws, prefix.slice(TOPIC_PREFIX.length) + room) : undefined;
 		if (wait === false) return 'RATE_LIMITED';
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
-		sendSnapshot(ws, room, platform);
+		(feed ? sendSnapshot : sendSelf)(ws, room, platform);
 		return null;
 	}
 
@@ -1599,6 +1623,7 @@ export function createCursor(options = {}) {
 			// still parked in authorization lands refused (see admitTap). Ends
 			// the frame gate's membership.
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			trackedUnsubscribe(ws, MOVE_PREFIX + topic);
 			// Without a tap there was nothing to observe: a cursor that only
 			// `update()` calls placed goes here.
 			const state = wsState.get(ws);
@@ -1753,24 +1778,18 @@ export function createCursor(options = {}) {
 					if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
 				}
 				if (parsed.type === 'cursor' && typeof parsed.topic === 'string') {
-					let subscribed = false;
-					try { subscribed = typeof ws.isSubscribed === 'function' && ws.isSubscribed(TOPIC_PREFIX + parsed.topic); }
-					catch { /* closed / invalid socket: fail closed */ }
-					if (!subscribed) return true;
+					if (!holds(ws, TOPIC_PREFIX, parsed.topic) && !holds(ws, MOVE_PREFIX, parsed.topic)) return true;
 					tracker.update(ws, parsed.topic, parsed.data ?? parsed.position, platform);
 					return true;
 				}
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					observe(ws, parsed.topic, platform, true).catch(() => {});
+					observe(ws, parsed.topic, platform, true, parsed.feed !== false).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
-					let subscribed = false;
-					try { subscribed = typeof ws.isSubscribed === 'function' && ws.isSubscribed(TOPIC_PREFIX + parsed.topic); }
-					catch { /* closed / invalid socket: fail closed */ }
-					if (!subscribed) return true;
+					if (!holds(ws, TOPIC_PREFIX, parsed.topic)) return true;
 					tracker.viewport(ws, parsed.topic, parsed.rect);
 					return true;
 				}

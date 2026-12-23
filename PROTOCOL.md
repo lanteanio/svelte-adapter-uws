@@ -1754,7 +1754,7 @@ topics sees them whether or not it uses a plugin.
 | Frame | Dir | Shape |
 |---|---|---|
 | `cursor` | c->s | `{"type":"cursor","topic":"<string>","data":<any>}` |
-| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>"}` |
+| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>","feed"?:false}` |
 | `cursor-viewport` | c->s | `{"type":"cursor-viewport","topic":"<string>","rect":{"x":<num>,"y":<num>,"w":<num>,"h":<num>,"zoom":<num>}}` |
 | `presence-update` | c->s | `{"type":"presence-update","topic":"<string>","fields":{ ... }}` |
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
@@ -1763,6 +1763,14 @@ topics sees them whether or not it uses a plugin.
 A client that asked for a topic with one of the two snapshot frames ends it with
 `unsubscribe` for `__cursor:{topic}` or `__presence:{topic}`. The server then also
 removes the connection's cursor from that topic.
+
+With `feed:false` a connection asks to move its own cursor without the frames of
+the topic, as the page does whose canvas worker reads them on a second
+connection. It gets only its own key, the `you` event, and ends this with
+`unsubscribe` for `__cursor:__move:{topic}`. A connection that holds both keeps
+its cursor until the second one ends. The data of that `you` event carries
+`"feed":false`. A server that does not know the field answers as it does without
+it, and the client then has the frames and ends them with `__cursor:{topic}`.
 
 `event` in `replay` is the event name of the message the client saw at `since`. A
 topic can carry messages that were numbered apart from its replay buffer. A server

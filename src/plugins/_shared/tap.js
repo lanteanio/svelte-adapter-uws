@@ -16,13 +16,22 @@ const leaving = /* @__PURE__ */ new Map();
 /**
  * Keep the topic, because it is in use again.
  * @param {string} tap
- * @returns {boolean} true when it was given back already and has to be asked for
+ * @returns {boolean} whether this came in time, before it was given back
  */
 export function keepTap(tap) {
 	const timer = leaving.get(tap);
 	leaving.delete(tap);
 	clearTimer(timer);
-	return timer === null;
+	return timer != null;
+}
+
+/**
+ * Whether the topic lost its last reader and none came back.
+ * @param {string} tap
+ * @returns {boolean}
+ */
+export function isLeaving(tap) {
+	return leaving.has(tap);
 }
 
 /**

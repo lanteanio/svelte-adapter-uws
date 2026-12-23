@@ -325,7 +325,7 @@ describe('grant-model wiring - source guards', () => {
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);', 'the observer lane passes it');
+		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});

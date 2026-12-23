@@ -2,26 +2,10 @@
 // real worker runtime and the bundled client on one real server, which names the
 // user of every socket from the URL. Worker and canvas are stand-ins.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
+import { createCanvas, createWorkerClass } from './helpers/cursor-canvas.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { hasUWS } from './helpers/real-runtime.js';
-
-const surface = () => ({ width: 0, height: 0, getContext: type => type === '2d' ? {
-	clearRect() {}, beginPath() {}, arc() {}, fill() {}, drawImage() {}
-} : null });
-class WorkerScope {
-	constructor() {
-		this.port = { onmessage: null, postMessage: data => queueMicrotask(() => this.onmessage?.({ data })) };
-		this.runtime = attachCursorWorker(this.port);
-		workers.push(this);
-	}
-	postMessage(data) { queueMicrotask(() => this.port.onmessage({ data })); }
-}
-const canvas = () => ({
-	clientWidth: 300, clientHeight: 150, scrollLeft: 0, scrollTop: 0,
-	transferControlToOffscreen: vi.fn(surface), getContext: () => null
-});
 
 let workers, server, presence, sockets, closes, client, cursor, connection, stop;
 const users = () => [...sockets].map(ws => ws.getUserData().id).sort();
@@ -47,7 +31,7 @@ beforeEach(async () => {
 			}
 		}
 	});
-	vi.stubGlobal('Worker', WorkerScope);
+	vi.stubGlobal('Worker', createWorkerClass(workers));
 	vi.stubGlobal('OffscreenCanvas', class {});
 	vi.stubGlobal('window', new EventTarget());
 	vi.resetModules();
@@ -67,7 +51,8 @@ const signIn = user => { connection = client.connect({ url: server.wsUrl + '?use
 async function board(user, beforeMount = () => {}) {
 	signIn(user);
 	beforeMount();
-	const surface = canvas();
+	const surface = createCanvas();
+	vi.spyOn(surface, 'transferControlToOffscreen');
 	const handle = cursor('board', { canvas: surface, rendering: 'worker', mainThreadFeed: true });
 	let feed;
 	const stops = [client.on('board').subscribe(() => {}), handle.feed.subscribe(value => { feed = value; }), handle.mount()];

@@ -8,12 +8,13 @@
  * Wire shape (catalog / positions split):
  *   - `time`     {t}            - server wall clock, first event of every
  *                                  snapshot reply (smoothing clock seed).
- *   - `you`      {key}          - this connection's own roster key, sent
+ *   - `you`      {key, feed?}   - this connection's own roster key, sent
  *                                  single-target: in every snapshot reply
  *                                  and once before this connection's first
  *                                  join broadcast on the topic. Captured
  *                                  into the per-topic self identity; never
- *                                  merged into the cursor Map.
+ *                                  merged into the cursor Map. `feed: false`
+ *                                  says that no frames will come.
  *   - `catalog`  [{key, user}]  - roster sent on snapshot to a fresh
  *                                  subscriber. Replaces local user map.
  *   - `join`     {key, user}    - new user announced on the topic.
@@ -39,6 +40,8 @@
  */
 
 export const TOPIC_PREFIX = '__cursor:';
+/** What the server subscribes a connection to that moves without the frames. */
+const MOVE_PREFIX = TOPIC_PREFIX + '__move:';
 
 import { on, status, registerWireCodec } from '../../client.js';
 import { withIngress } from '../../client-ingress.js';
@@ -60,7 +63,7 @@ import {
 } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
-import { keepTap, releaseTap } from '../_shared/tap.js';
+import { isLeaving, keepTap, releaseTap } from '../_shared/tap.js';
 
 // Opt this connection into binary cursor frames: advertise both the full-string
 // and the short-id dictionary capabilities in the `hello` frame and route
@@ -150,12 +153,17 @@ function acquireSelf(topic) {
 		const map = selfCache(false);
 		const initial = map?.get(topic) ?? null;
 		if (initial !== null) { map.delete(topic); map.set(topic, initial); }
-		ch = { key: initial, store: writable(initial), refs: 0, unsub: null };
+		ch = { key: initial, store: writable(initial), refs: 0, unsub: null, frameless: false, onFrameless: null };
 		selfChannels.set(topic, ch);
 	}
 	if (ch.refs++ === 0) {
 		ch.unsub = on(TOPIC_PREFIX + topic).subscribe((event) => {
 			if (!event || event.event !== 'you' || event.data == null) return;
+			if (event.data.feed === false) {
+				ch.frameless = true;
+				ch.onFrameless?.();
+				ch.onFrameless = null;
+			}
 			const key = event.data.key;
 			if (typeof key !== 'string' || key === ch.key) return;
 			ch.key = key;
@@ -275,15 +283,12 @@ export function cursorStore(topic, options) {
 	const output = writable(/** @type {Map<string, any>} */ (new Map()));
 
 	let sourceUnsub = /** @type {(() => void) | null} */ (null);
-	let statusUnsub = /** @type {(() => void) | null} */ (null);
-	let ackUnsub = /** @type {(() => void) | null} */ (null);
+	let stopAsking = /** @type {(() => any) | null} */ (null);
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let sweepTimer = null;
 	let rosterTimer = null;
 	let refCount = 0;
 	let cancelled = false;
-	/** The connection this store asked for the topic on. */
-	let asked = /** @type {any} */ (null);
 
 	// Optional viewport auto-reporting. When a `viewport` source is given, the
 	// store polls it on each animation frame while subscribed and sends
@@ -376,28 +381,10 @@ export function cursorStore(topic, options) {
 		// Request a snapshot of existing cursor positions every time the socket
 		// opens (initial connect and reconnects). Without this, the store would
 		// miss cursors that appeared while the client was offline.
-		let previousStatus;
-		statusUnsub = status.subscribe((s) => {
-			const freshDial = previousStatus === 'connecting';
-			previousStatus = s;
-			if (s === 'open' && !cancelled) {
-				const connection = clientConnection.get();
-				ackUnsub?.();
-				// A guarded observer can request its snapshot once the base subscribe lands.
-				ackUnsub = connection._onSubscribeAck?.((ack) => {
-					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
-						ackUnsub?.();
-						ackUnsub = null;
-						if (connection.send({ type: 'cursor-snapshot', topic })) asked = connection;
-					}
-				}) ?? null;
-				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					if (connection.send({ type: 'cursor-snapshot', topic })) asked = connection;
-				}
-				// Re-establish the viewport after a (re)connect so a reconnecting
-				// tab is not culled to an empty slice before its next report.
-				viewportLastSig = '';
-			}
+		stopAsking = askOnOpen({ type: 'cursor-snapshot', topic }, () => {
+			// Re-establish the viewport after a (re)connect so a reconnecting
+			// tab is not culled to an empty slice before its next report.
+			viewportLastSig = '';
 		});
 
 		startViewportPoll();
@@ -410,12 +397,8 @@ export function cursorStore(topic, options) {
 			sourceUnsub();
 			sourceUnsub = null;
 		}
-		if (statusUnsub) {
-			statusUnsub();
-			statusUnsub = null;
-		}
-		ackUnsub?.();
-		ackUnsub = null;
+		const asked = stopAsking?.();
+		stopAsking = null;
 		if (sweepTimer) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
@@ -427,9 +410,8 @@ export function cursorStore(topic, options) {
 			viewportPending.delete(topic);
 			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
 			releaseMovedTopic(topic);
-			if (asked) releaseTap(cursorTopic, asked);
+			if (asked) releaseFeed(topic, asked, moveHolds.get(topic)?.self);
 		}
-		asked = null;
 		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
@@ -444,8 +426,8 @@ export function cursorStore(topic, options) {
 			if (refCount++ === 0) startListening();
 			return subscribeWithCleanup(output, fn, () => {
 				if (--refCount === 0) {
-					stopListening();
 					cursorStores.delete(cacheKey);
+					stopListening();
 				}
 			});
 		},
@@ -480,9 +462,103 @@ export function cursorStore(topic, options) {
 }
 
 /**
- * What `move()` keeps per topic: its latest data and the turn it moved in.
- * @typedef {{ data: any, turn: number }} MovedTopic
+ * What `move()` keeps per topic: its latest data, the turn it moved in and, on a
+ * page without a reader of the topic, the connection it asked for it on.
+ * @typedef {{ data: any, turn: number, asked: any }} MovedTopic
  */
+
+/**
+ * Send `frame` for a topic on every open, once the server can admit it.
+ * @param {{ topic: string }} frame
+ * @param {() => void} [opened]
+ * @returns {() => any} stops it, answers the connection it was last sent on
+ */
+function askOnOpen(frame, opened) {
+	const { topic } = frame;
+	let asked = null;
+	let ackUnsub = null;
+	let previousStatus;
+	const statusUnsub = status.subscribe((s) => {
+		const freshDial = previousStatus === 'connecting';
+		previousStatus = s;
+		if (s !== 'open') return;
+		const connection = clientConnection.get();
+		const ask = () => { if (connection.send(frame)) asked = connection; };
+		ackUnsub?.();
+		// A guarded observer can ask once the base subscribe lands.
+		ackUnsub = connection._onSubscribeAck?.((ack) => {
+			if (ack.type === 'subscribed' && ack.topic === topic) {
+				ackUnsub?.();
+				ackUnsub = null;
+				ask();
+			}
+		}) ?? null;
+		if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) ask();
+		opened?.();
+	});
+	return () => {
+		statusUnsub();
+		ackUnsub?.();
+		return asked;
+	};
+}
+
+/**
+ * Topics this page only moves on, because a worker reads their frames on its own
+ * socket: how many canvases show them.
+ * @type {Map<string, { refs: number, self: any, stop: () => any }>}
+ */
+const moveHolds = /* @__PURE__ */ new Map();
+
+/**
+ * Give back the frames of a topic that no store reads any more. A page that goes on
+ * moving waits until the server has said that it takes moves without them: one that
+ * does not know `feed` takes them only from a connection that gets the frames.
+ * @param {string} topic @param {any} connection
+ * @param {any} [self] the topic's `you` capture, when the page goes on moving
+ */
+function releaseFeed(topic, connection, self) {
+	const give = () => { if (!hasOtherStoreForTopic(topic)) releaseTap(TOPIC_PREFIX + topic, connection); };
+	if (!self || self.frameless) give();
+	else self.onFrameless = give;
+}
+
+/** End what a request without frames got, on a server that knows it or not. */
+function releaseMoves(topic, connection, self) {
+	releaseTap(MOVE_PREFIX + topic, connection);
+	if (!self.frameless) releaseFeed(topic, connection);
+}
+
+/**
+ * Let this page move its cursor on a topic without the frames of the others.
+ * @param {string} topic
+ * @returns {() => void}
+ */
+export function holdMoves(topic) {
+	let hold = moveHolds.get(topic);
+	if (!hold) {
+		keepTap(MOVE_PREFIX + topic);
+		const self = acquireSelf(topic);
+		// What was there a moment ago may still have the frames to give back.
+		const feed = keepTap(TOPIC_PREFIX + topic) || self.onFrameless !== null;
+		// Every socket has to say it anew, and a new one has nothing to give back yet.
+		const stop = askOnOpen({ type: 'cursor-snapshot', topic, feed: false }, () => {
+			keepTap(TOPIC_PREFIX + topic);
+			self.frameless = false;
+			self.onFrameless = null;
+		});
+		moveHolds.set(topic, hold = { refs: 0, self, stop });
+		if (feed) releaseFeed(topic, clientConnection.get(), self);
+	}
+	hold.refs++;
+	return () => {
+		if (--hold.refs) return;
+		moveHolds.delete(topic);
+		const asked = hold.stop();
+		if (asked) releaseMoves(topic, asked, hold.self);
+		releaseSelf(topic);
+	};
+}
 
 /** Counts every `move()`. */
 let moveTurn = 0;
@@ -512,7 +588,11 @@ const MAX_MOVED_TOPICS = 64;
  * @param {string} topic
  */
 export function releaseMovedTopic(topic) {
-	if (movedTopics.delete(topic)) releaseSelf(topic);
+	const moved = movedTopics.get(topic);
+	if (!moved) return;
+	movedTopics.delete(topic);
+	if (moved.asked && !moveHolds.has(topic)) releaseMoves(topic, moved.asked, selfChannels.get(topic));
+	releaseSelf(topic);
 }
 
 /**
@@ -613,25 +693,32 @@ function cancelFrame(handle) {
 export function move(topic, data) {
 	if (typeof window === 'undefined') return;
 	let moved = movedTopics.get(topic);
-	let lost = false;
+	let strayed = false;
 	if (!moved) {
-		// The page still moves on a topic whose last store went, and the server
-		// takes a move only from a connection that holds the topic.
-		lost = keepTap(TOPIC_PREFIX + topic);
+		// The page goes on moving on a topic whose last reader went, and the
+		// server takes a move only from a connection that asked for the topic.
+		strayed = !moveHolds.has(topic) && !hasOtherStoreForTopic(topic) &&
+			(isLeaving(TOPIC_PREFIX + topic) || isLeaving(MOVE_PREFIX + topic));
 		if (movedTopics.size >= MAX_MOVED_TOPICS) {
 			// Only a new topic at the cap looks for the one unused the longest.
 			let oldest = movedTopics.entries().next().value;
 			for (const entry of movedTopics) if (entry[1].turn < oldest[1].turn) oldest = entry;
 			releaseMovedTopic(oldest[0]);
 		}
-		moved = { data, turn: 0 };
+		moved = { data, turn: 0, asked: null };
 		movedTopics.set(topic, moved);
 		acquireSelf(topic);
 	}
 	let queuedConn = null;
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
 	if (queuedConn) {
-		if (lost) queuedConn.send({ type: 'cursor-snapshot', topic });
+		if (strayed) {
+			const self = selfChannels.get(topic);
+			self.frameless = false;
+			if (keepTap(TOPIC_PREFIX + topic)) releaseFeed(topic, queuedConn, self);
+			keepTap(MOVE_PREFIX + topic);
+			if (queuedConn.send({ type: 'cursor-snapshot', topic, feed: false })) moved.asked = queuedConn;
+		}
 		const byTopic = moveBindings.get(queuedConn);
 		if (!byTopic?.has(topic) && isPlainXY(data)) {
 			ensureMoveBinding(queuedConn, topic);

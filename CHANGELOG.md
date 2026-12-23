@@ -509,6 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a page that shows cursors only with `cursor(topic, { canvas })`, other users see
+  the user's own `move()`. In worker mode the server used to drop every one.
 - An event published while an async `resume` hook runs reaches the client also when
   server code subscribes the connection to the topic in the meantime.
 - `onReplay()` delivers a message that is published while the server's replay runs,

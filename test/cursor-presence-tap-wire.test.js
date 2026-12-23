@@ -375,6 +375,75 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			await a.waitForFrame('__cursor:room', 'update', ({ data }) => data.x === 7 && data.y === 9);
 		});
 
+		it('a client that asked without the feed moves its cursor and gets only its own key', async () => {
+			const { cursor, sockets } = await startServer(false);
+			const [watcher, mover] = [await client('member'), await client('mover')];
+			for (const each of [watcher, mover]) await subscribeBase(each, 'room');
+			await cursorSnapshot(watcher, 'room');
+			mover.send({ type: 'cursor-snapshot', topic: 'room', feed: false });
+			mover.send({ type: 'cursor', topic: 'room', data: { x: 1, y: 2 } });
+			await watcher.waitForFrame('__cursor:room', 'update');
+			// The name it holds instead of the feed is no room to move in.
+			mover.send({ type: 'cursor', topic: '__move:room', data: { x: 1, y: 2 } });
+			await mover.sync();
+			expect(cursor.list('__move:room')).toEqual([]);
+			const [{ key }] = cursor.list('room');
+			// Once as the answer, once with its first move.
+			expect(mover.frames.map(raw => JSON.parse(raw))).toEqual([{ key, feed: false }, { key }].map(data => ({ topic: '__cursor:room', event: 'you', data })));
+
+			// Every way out of the topic takes the cursor along.
+			for (const leave of [
+				() => server.platform.unsubscribe(sockets[1], 'room'),
+				() => cursor.detach(sockets[1], 'room'),
+				() => mover.send({ type: 'unsubscribe', topic: '__cursor:__move:room' }),
+				() => mover.send({ type: 'unsubscribe', topic: 'room' })
+			]) {
+				await vi.waitFor(() => expect(cursor.list('room')).toHaveLength(1), WAIT_OPTS);
+				leave();
+				mover.send({ type: 'cursor', topic: 'room', data: { x: 3, y: 4 } });
+				await mover.sync();
+				expect(cursor.list('room')).toEqual([]);
+				mover.send({ type: 'subscribe', topic: 'room', ref: 2 });
+				await mover.sync();
+				mover.send({ type: 'cursor-snapshot', topic: 'room', feed: false });
+				await mover.sync();
+				mover.send({ type: 'cursor', topic: 'room', data: { x: 1, y: 2 } });
+			}
+		});
+
+		it.each([
+			['serves both', true, () => {}],
+			['drops the one whose name is revoked', false, ws => server.platform.unsubscribe(ws, '__cursor:__move:room')]
+		])('a request with the feed and one without wait side by side for the snapshot limit: %s', async (_, moves, meanwhile) => {
+			const { sockets } = await startServer({ cooldownMs: 600, burst: 10, refillPerSec: 1000 });
+			const page = await client('member'), taps = ['__cursor:room', '__cursor:__move:room'];
+			await subscribeBase(page, 'room');
+			const ask = () => { for (const feed of [true, false]) page.send({ type: 'cursor-snapshot', topic: 'room', feed }); };
+			const held = () => taps.map(tap => sockets[0].isSubscribed(tap));
+			ask();
+			await vi.waitFor(() => expect(held()).toEqual([true, true]), WAIT_OPTS);
+			for (const topic of taps) page.send({ type: 'unsubscribe', topic });
+			ask();
+			await page.sync();
+			expect(held()).toEqual([false, false]);
+			meanwhile(sockets[0]);
+			await vi.waitFor(() => expect(held()[0]).toBe(true), WAIT_OPTS);
+			await page.sync();
+			expect(held()).toEqual([true, moves]);
+		});
+
+		it('a client that may not observe a topic cannot move a cursor in it', async () => {
+			const { cursor } = await startServer();
+			const outsider = await client('outsider');
+			for (const topic of ['private', '__move:private']) outsider.send({ type: 'cursor-snapshot', topic, feed: false });
+			outsider.send({ type: 'subscribe', topic: '__cursor:__move:private', ref: 1 });
+			await outsider.sync();
+			outsider.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 2 } });
+			await outsider.sync();
+			expect(cursor.list('private')).toEqual([]);
+			expect(outsider.frames.map(raw => JSON.parse(raw).type)).toEqual(['subscribe-denied']);
+		});
+
 		it('a cursor-snapshot for a topic the client cannot subscribe to delivers nothing', async () => {
 			await startServer();
 			const attacker = await client('attacker');
