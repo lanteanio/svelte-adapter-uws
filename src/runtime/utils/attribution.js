@@ -23,6 +23,7 @@
 import { WS_ATTRIBUTION } from './ws-symbols.js';
 import { monotonicNow } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { containRejection } from './callback-result.js';
 
 const VALID_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 /** @type {WeakMap<object, string>} */
@@ -115,6 +116,7 @@ export function resolveAttribution(hook, user) {
 		);
 	}
 	if (typeof (/** @type {any} */ (result).then) === 'function') {
+		containRejection(result, 'attribution');
 		throw attributionTypeError(
 			'async-result',
 			'attribution must be synchronous: it is resolved inside the open callback, ' +

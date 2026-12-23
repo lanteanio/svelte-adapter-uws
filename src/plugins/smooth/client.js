@@ -51,6 +51,7 @@ import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
 import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
+import { nameFields, readGlide } from './glide.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
 import {
@@ -85,7 +86,7 @@ import {
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = /* @__PURE__ */ new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'glide', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
 ]);
 const NULL_STATE_KEYS = /* @__PURE__ */ new Set(['initial']);
 const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['state', 'command']);
@@ -123,6 +124,11 @@ export { createSharedRandom } from './random.js';
 export const SMOOTH_FRESHNESS = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.smooth.freshness');
 // Indexed by the numeric FRESH_* the smoother writes into the sample scratch.
 const FRESHNESS_LABEL = ['live', 'coasting', 'stale'];
+
+// Refusals that a repetition on the same connection cannot change.
+const FINAL_REFUSALS = ['FORBIDDEN', 'UNAUTHENTICATED', 'OUTDATED'];
+// Codes of a sync that got no answer, which is no refusal.
+const UNANSWERED = ['TIMEOUT', 'DISCONNECTED', 'CONNECTION_CLOSED'];
 
 // Commit connection-wide dictionary changes before calling application code.
 // A late frame for a detached channel or a failed application decoder must
@@ -322,6 +328,7 @@ function checkIntRange(v, label, min, max) {
  *   extrapolateMs?: number,
  *   snapGapMs?: number,
  *   snapSpeedPerSec?: 'auto' | number,
+ *   glide?: Record<string, 'linear' | 'radians' | 'degrees'>,
  *   stallMs?: number,
  *   resumeEaseMs?: number,
  *   cmdRate?: number,
@@ -376,6 +383,8 @@ export function createSmoothChannel(options) {
 	checkKnob(options.stallMs, 'stallMs', 1);
 	checkKnob(options.resumeEaseMs, 'resumeEaseMs', 0);
 	checkKnob(options.cmdRate, 'cmdRate', 0);
+	const glide = readGlide(options.glide, smoothError);
+	const names = glide === null ? null : glide.names;
 	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
 	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
 	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
@@ -443,7 +452,8 @@ export function createSmoothChannel(options) {
 		// than this snaps (blackout/background resume) instead of smearing,
 		// the local mirror of the remote interpolation snap.
 		snapGapMs: options.snapGapMs,
-		snapSpeedPerSec: options.snapSpeedPerSec
+		snapSpeedPerSec: options.snapSpeedPerSec,
+		glide
 	});
 	const smoother = createSmoother({
 		delayMs: options.interpolationMs === undefined ? 'auto' : options.interpolationMs,
@@ -453,7 +463,11 @@ export function createSmoothChannel(options) {
 		// neighbouring samples, which needs no knowledge of the topic's units
 		// and is why it can be the default; a number adds an absolute world-
 		// units-per-second ceiling; 0 turns both off.
-		snapSpeedPerSec: options.snapSpeedPerSec === undefined ? 'auto' : options.snapSpeedPerSec
+		snapSpeedPerSec: options.snapSpeedPerSec === undefined ? 'auto' : options.snapSpeedPerSec,
+		// A server that passes the changes of a room on one by one stamps each
+		// frame when it is written, a millisecond or two apart.
+		sameTickMs: 2,
+		glide
 	});
 	const peekServerNow = (mono = monotonicNow()) => smoother.clock.estServerNow(mono, true);
 	let lastNow = -Infinity; // the last estimate the public now() returned
@@ -496,6 +510,10 @@ export function createSmoothChannel(options) {
 	let eventCb = null;
 	/** @type {((stalled: boolean) => void) | null} */
 	let stallCb = null;
+	/** @type {((refused: { code: string, message: string } | null) => void) | null} */
+	let refusedCb = null;
+	/** @type {{ code: string, message: string } | null} */
+	let refused = null;
 	// Frame-arrival stall: the monotonic time of the last inbound authority
 	// position frame (update/remove/catalog), -1 before the first. The loop
 	// compares against it to raise `stalled` when the remote world goes quiet
@@ -510,21 +528,27 @@ export function createSmoothChannel(options) {
 	let prevStatus = null;
 	let raf = null;
 
-	const localPoint = { x: 0, y: 0 };
-	const samplePoint = { x: 0, y: 0, fresh: 0 };
-	const frameLocal = { state: options.initial, x: NaN, y: NaN, positional: false };
+	// `g` holds the drawn values of the fields that `glide` names.
+	const localPoint = { x: 0, y: 0, g: names && new Float64Array(names.length) };
+	const samplePoint = { x: 0, y: 0, fresh: 0, g: names && new Float64Array(names.length) };
+	/** The same values by name, one object for the visitor and one for the local entity. */
+	const remoteFields = names && nameFields(names, null, null, {});
+	const frameLocal = { state: options.initial, x: NaN, y: NaN, positional: false, glide: names === null ? undefined : nameFields(names, null, null, {}) };
 	const frameView = { local: frameLocal, changed: false, renderTime: 0, remoteCount: 0 };
 	let activeRenderTime = 0;
 	let hasSampled = false;
 	let stepping = false;
 	/** @type {((key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined) => void) | null} */
 	let activeVisitor = null;
+	/** The visitor of the caller while `visitWithFields` stands in for it. @type {any} */
+	let fieldVisitor = null;
 
 	function clearFrameView() {
 		frameLocal.state = null;
 		frameLocal.x = NaN;
 		frameLocal.y = NaN;
 		frameLocal.positional = false;
+		if (names !== null) nameFields(names, null, null, frameLocal.glide);
 		frameView.changed = false;
 		frameView.renderTime = 0;
 		frameView.remoteCount = 0;
@@ -546,13 +570,32 @@ export function createSmoothChannel(options) {
 		}
 	}
 
+	/** Put the drawn fields behind the arguments of the visitor. */
+	function visitWithFields(key, x, y, state, freshness) {
+		nameFields(names, freshness === undefined ? null : samplePoint.g, state, remoteFields);
+		fieldVisitor(key, x, y, state, freshness, remoteFields);
+	}
+
 	function runRemoteVisitor(visitor) {
 		const prev = activeVisitor;
+		const prevWithFields = fieldVisitor;
+		if (names !== null) {
+			fieldVisitor = visitor;
+			visitor = visitWithFields;
+		}
 		activeVisitor = visitor;
 		try {
 			merged.forEach(visitRemoteEntry);
 		} finally {
 			activeVisitor = prev;
+			fieldVisitor = prevWithFields;
+		}
+	}
+
+	/** Put the drawn values into a copy of a state. One that cannot glide stays. */
+	function drawFields(copy, drawn) {
+		for (let j = 0; j < names.length; j++) {
+			if (drawn[j] === drawn[j]) copy[names[j]] = drawn[j];
 		}
 	}
 
@@ -739,6 +782,13 @@ export function createSmoothChannel(options) {
 		if (overflowCb) overflowCb(state);
 	}
 
+	/** Keep what the server answered to the last sync, once per change. */
+	function setRefused(code, message) {
+		if (code === null ? refused === null : refused !== null && refused.code === code && refused.message === message) return;
+		refused = code === null ? null : { code, message };
+		if (refusedCb) refusedCb(refused);
+	}
+
 	function detachCells() {
 		if (smoothName !== null && _cellChannels.get(smoothName)?.ingest === ingestCell) {
 			_cellChannels.delete(smoothName);
@@ -825,6 +875,8 @@ export function createSmoothChannel(options) {
 		syncInFlight = true;
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
+		/** @type {any} */
+		let refusal = null;
 		Promise.resolve()
 			.then(() => !destroyed && current === binding ? transport.sync() : null)
 			.then((reply) => {
@@ -895,16 +947,21 @@ export function createSmoothChannel(options) {
 				synced = current === binding;
 				if (synced) hasRoster = true;
 				syncFailures = 0;
+				setRefused(null);
 			})
 			.catch((error) => {
 				// A failed sync leaves the channel on its current basis.
-				if (destroyed || current !== binding || error?.code === 'FORBIDDEN' || error?.code === 'UNAUTHENTICATED') return;
-				syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
+				if (destroyed || current !== binding) return;
+				const code = error?.code;
+				if (!FINAL_REFUSALS.includes(code)) syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
+				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
 				if (destroyed || current !== binding) return;
 				syncInFlight = false;
 				if (outQueue.length > 0 || !synced) scheduleFlush();
+				// Last, because the callback may call resync() at once.
+				if (refusal !== null) setRefused(refusal.code, String(refusal.message ?? ''));
 			});
 	}
 
@@ -1020,6 +1077,7 @@ export function createSmoothChannel(options) {
 		let local = predicted;
 		if (predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number') {
 			local = { ...predicted, x: localPoint.x, y: localPoint.y };
+			if (names !== null) drawFields(local, localPoint.g);
 		}
 		const remote = new Map();
 		for (const [key, state] of merged) {
@@ -1032,7 +1090,9 @@ export function createSmoothChannel(options) {
 					// (live / coasting / stale) onto the frame state via a Symbol
 					// key, so a renderer can dim or flag a coasted entity without a
 					// second per-frame structure.
-					remote.set(key, { ...state, x: samplePoint.x, y: samplePoint.y, [SMOOTH_FRESHNESS]: FRESHNESS_LABEL[samplePoint.fresh] });
+					const drawn = { ...state, x: samplePoint.x, y: samplePoint.y, [SMOOTH_FRESHNESS]: FRESHNESS_LABEL[samplePoint.fresh] };
+					if (names !== null) drawFields(drawn, samplePoint.g);
+					remote.set(key, drawn);
 				}
 			} else {
 				remote.set(key, state);
@@ -1214,6 +1274,7 @@ export function createSmoothChannel(options) {
 			frameLocal.positional = predicted !== null && typeof predicted === 'object' && typeof predicted.x === 'number';
 			// A command can add or remove a position between paints.
 			const point = renderedRevision < 0 || Number.isNaN(localPoint.x) ? predicted : localPoint;
+			if (names !== null) nameFields(names, point === localPoint ? localPoint.g : null, predicted, frameLocal.glide);
 			frameLocal.x = frameLocal.positional ? point.x : NaN;
 			frameLocal.y = frameLocal.positional && typeof point.y === 'number' ? point.y : NaN;
 			if (renderedRevision < 0) {
@@ -1231,7 +1292,7 @@ export function createSmoothChannel(options) {
 		/**
 		 * Visit every tracked remote entity at the most recent `sample()` render
 		 * instant without allocating a `Map`, iterator, or per-entity clones.
-		 * @param {(key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined) => void} visitor
+		 * @param {(key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined, glide: Record<string, any> | undefined) => void} visitor
 		 */
 		forEachRemote(visitor) {
 			if (destroyed || typeof visitor !== 'function') return;
@@ -1262,6 +1323,16 @@ export function createSmoothChannel(options) {
 		 */
 		onStall(cb) {
 			stallCb = cb;
+		},
+
+		/**
+		 * Observe refusals: `{ code, message }` when the server refuses the sync,
+		 * `null` after the next one that works. A repeated refusal is reported once.
+		 * One consumer per channel.
+		 * @param {(refused: { code: string, message: string } | null) => void} cb
+		 */
+		onRefused(cb) {
+			refusedCb = cb ? containSubscriber(cb) : null;
 		},
 
 		/**
@@ -1333,6 +1404,11 @@ export function createSmoothChannel(options) {
 			return stalled;
 		},
 
+		/** Why the server refused the last sync, or `null`. */
+		get refused() {
+			return refused;
+		},
+
 		/** The applied interpolation delay (ms) - diagnostics. */
 		get delay() {
 			return smoother.delay;
@@ -1400,7 +1476,7 @@ export function createSmoothChannel(options) {
 			frameCb = null;
 			overflowCb = null;
 			eventCb = null;
-			stallCb = null;
+			stallCb = refusedCb = null;
 			hasSampled = false;
 			clearFrameView();
 			outQueue = [];

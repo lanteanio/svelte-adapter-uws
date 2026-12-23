@@ -172,6 +172,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
+  form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
+  sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
+- A smooth channel says why the server refused its `sync()`, in `channel.refused` and
+  `channel.onRefused(cb)`. A refusal with the code `OUTDATED` is
+  [final until the next connection](./docs/plugins.md#smooth-prediction-and-reconciliation).
+- `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
+  glide between two updates like `x` and `y`. An angle takes the short way round. See
+  [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).
+- The server says once per process why a page with `presence()` or `cursor()` alone stays
+  empty: its connection asked for the snapshot of a topic it does not hold. The
+  [upgrade guide](./docs/migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room)
+  names the ways out for apps that come from 0.5.
 - The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
   JSON text of the published data. A bus can relay it without serializing the
   data a second time.
@@ -217,6 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
+- `afterServerGrant(ws, topic, serve)` from `svelte-adapter-uws/subscriptions` answers
+  a client request once a `platform.subscribe` that is still running for the topic has
+  its outcome, and drops it when the socket closes. For plugins that keep their own store.
 - Upgrade metrics now include live handshake counts, configured limits
   and recovery after a capacity refusal on the server and in tests.
 - `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and
@@ -242,6 +258,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The README shows how to replace `@sveltejs/adapter-node`, first for HTTP and then with
+  WebSockets on the same port.
+- The docs, types and metric help say that `websocket.egress` limits only the
+  publishing instance. The Redis buses have no such option and
+  [still relay](docs/tenancy.md#external-bus-egress-configuration) a refused publish.
+- The upgrade guides say that pages opened on 0.6 have to be loaded again after a
+  rollback to 0.5, and how an app can [ask for it](docs/wire-compatibility.md#rolling-back).
+- The migration guide says that the deprecated `failure.reason` works until the next
+  major version, like every deprecated name.
+- The protocol text allows the `gap` marker for every event a server lost on its own way
+  to a topic's subscribers, not only for frames relayed between workers. The frame is
+  the same.
+- The authentication guide shows how to sign out and switch accounts, and the platform
+  page names all seven pressure reasons in their order.
 - A connection that keeps sending messages over a `messageAdmission` limit gets
   at most one `message-overloaded` notice a second for each reason and scope,
   no longer one for every refused message. The rejection metric still counts
@@ -591,6 +621,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A smooth channel draws the others as late for a user who moves as for one who only
+  watches: twice the interval between position updates. Acknowledgements of the user's own
+  commands used to count as well and shortened the delay to 32 ms, which made the others
+  jump. Set `interpolationMs` to choose a shorter delay.
+- The `init` and `shutdown` examples in the type comments run as they stand. They called
+  two functions that `svelte-realtime` does not have, and the server did not start.
+- The [upgrade guide](./docs/migrations/0.5-to-0.6.md) also names the home page rendered at
+  every start, the requests that the new HTTP parser refuses, the shorter errors of
+  channels, queues and locks, and what a page left open on 0.5 does.
+- The client guide shows how to type a topic, as in `on<Todo>('todos')`. Two of its first
+  examples fail in a strict TypeScript component.
+- A presence member keeps receiving joins and leaves when its own subscribe to
+  `__presence:{topic}` is refused, and gets them back with its next subscribe after
+  `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
+  that is let into that channel just after it left presence is no longer refused.
+- A room revoked at the moment its presence or cursor snapshot request was allowed no
+  longer leaves the presence channel open, nor sends the cursor list.
+- A caret stored with `anchorRange(5, 5)` of a collaborative text stays a caret when others
+  type there. It came back as a selection of their text. Offsets given backwards resolve
+  like the same range forwards.
+- An `async` callback that rejects no longer ends the server process: `onCommit` of every
+  publish method, `onPressure` and `onPublishRate`, the groups callbacks, `onEvict` of the
+  rate limiter and the smooth authority, `onDrop` of the queue and `onError` of the CRDT
+  authority. It is reported or counted like a throw. So is one from `attribution` or from
+  the filter of `sendTo` or `adviseReconnect`, which must be synchronous. `runSimSwarm()`
+  waits for `onResult`.
+- A client that asks for a topic while `platform.subscribe(ws, topic)` still waits for a
+  subscribe hook gets the outcome of that call. It was refused with `FORBIDDEN` for good,
+  so a page behind an `upgrade` hook could miss a topic granted in `open`. A presence or
+  cursor snapshot request waits the same way.
+- `vite dev` handles an application message before an unsubscribe that was sent after it,
+  as the built server does.
+- `latest()`, the `.scan()` of a whole topic and of `onReplay()`, and `once(topic)` leave
+  out source-gap notices. After a short Redis interruption a chat list showed an empty
+  row. A reducer on a 0.6 prerelease that read `event.sourceGap` moves that to `on(topic)`.
+- `runSim()` with one worker gives the same frames for the same seed on every run in one
+  process, also when the handler publishes through a replay buffer. The second run found
+  the topic used by the first and sent other frames.
+- After `platform.bumpTopicEpoch()`, a replay buffer that publishes through a wrapper
+  with only `publish` agrees with the server again at the next publish, as it does
+  through the platform. Later subscribers of the topic were sent to a full reload.
+- The `message` hook in the README passes `svelte-check` in a new TypeScript app.
+- After a `publish` wrapper given to `replay.publish()` has thrown, the buffer and the
+  server name the same new epoch. Clients that subscribed later were sent to a full
+  reload until the topic was cleared.
+- When the in-memory session store is over `maxEntries`, it evicts the session that went
+  unused longest. It evicted the oldest one, also while its user was active. `drain()`
+  of the queue plugin works without its object, as in `const { drain } = queue`.
+- With `createTestServer`, replay recovery works on every server of a test file. From
+  the second one on, a client lost its first recovery when a server before it had
+  used the topic with another buffer.
 - A client no longer misses events after a reconnect when two replay buffers of one
   topic publish at the same time and one of them could not move the platform to a
   new epoch, or when they come from two copies of the package in one process.
@@ -719,6 +800,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
   file path is no longer printed when startup refuses it. If this happened to
   you, treat the key in the deploy log as leaked and replace it.
+- A middleware that calls `next()` without awaiting it no longer makes
+  `pipeline.run()` answer `null` while a later one is still working, and an error
+  in a later one rejects `run()` instead of ending the process. A `next()` called
+  after its middleware has ended no longer runs the rest of the chain.
 - After `registry.revoke()` a user can connect again at once with a new session. So
   can a session that your `upgrade` hook still accepts: end it in your store first. The
   registry refused every connection of the identity for a minute with a final 4403,

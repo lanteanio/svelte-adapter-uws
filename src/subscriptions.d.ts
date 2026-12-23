@@ -165,6 +165,27 @@ export function pendingSubscribe(
 ): Promise<PendingSubscribeResult>;
 
 /**
+ * Answer a client request that needs the topic, such as a snapshot request,
+ * once a `platform.subscribe` that is still running for `(ws, topic)` has its
+ * outcome. Without one, `serve` runs in the same turn.
+ *
+ * It grants nothing: `serve` has to check access itself, for example with
+ * `platform.checkSubscribe(ws, topic, { requireGrant: true })`. `topic` is the
+ * name the client sent, not one derived from it. Call it for message frames
+ * only, never in a `subscribe` or `subscribeBatch` hook of the same topic: that
+ * hook would wait for itself. Up to 16 requests wait for one topic. A further
+ * one is served at once, before the grant.
+ *
+ * @returns what `serve` returned, or `undefined` without a call of `serve` when
+ *   the socket has closed, before or during the wait.
+ */
+export function afterServerGrant<T>(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	topic: string,
+	serve: () => T | Promise<T>
+): Promise<T | undefined>;
+
+/**
  * Release a framework's admitted membership after its loader or setup fails.
  * Removes native and logical membership, registered derived subscriptions,
  * shared-codec cohorts and the topic's publish grant, with accounted cleanup.

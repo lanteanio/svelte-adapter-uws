@@ -1,11 +1,5 @@
-// Public publish-egress ledger and option-validation entry point for external
-// cross-instance buses (e.g. Redis / sharded pub/sub buses) that mirror the
-// adapter's egress charge law across instances.
-//
-// Re-exports the exact windowed ledger, normalizer, byte-accounting helpers,
-// and option validation guards the adapter itself runs on production,
-// createTestServer, and Vite dev so cross-instance buses cannot drift from
-// local enforcement.
+// Custom buses can use the same ledger, byte accounting and option
+// validation as the adapter. The Redis buses do not use these settings.
 
 import {
 	createEgressAccount as createRawEgressAccount,

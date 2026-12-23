@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020.js';
+import { readable } from 'svelte/store';
 import { WebSocket } from 'ws';
 import { hasUWS } from './helpers/real-runtime.js';
 import * as client from '../src/client.js';
@@ -285,6 +286,52 @@ const FRAMES = [
 		} finally {
 			stop();
 			earlier();
+		}
+	});
+
+	it('keeps a notice out of the stores that build up state, and gives it to those that ask for it', async () => {
+		const list = (/** @type {any[]} */ acc, /** @type {any} */ value) => [...acc, value.data];
+		const names = (/** @type {any[]} */ values) => values.map((value) => [value.event, value.data]);
+		/** @type {Record<string, any>} the last value, and every value of the stores that hold one event */
+		const value = {}, all = { on: [], derived: [], replay: [] };
+		const stops = [client.on('stores').subscribe((event) => { if (event) all.on.push(event); })];
+		const read = (/** @type {string} */ name, /** @type {any} */ store) => stops.push(store.subscribe((/** @type {any} */ next) => { value[name] = next; if (next) all[name]?.push(next); }));
+		const gap = (/** @type {string} */ source) => test.platform.publish('stores', GAP, { source }, { seq: false });
+		try {
+			await waitFor(() => test.platform.subscribers('stores') === 1, 'subscribed');
+			await received(() => gap('before the first read'));
+			read('latest', client.latest('stores', 2));
+			read('scan', client.on('stores').scan([], list));
+			read('named', client.on('stores', GAP).scan([], list));
+			read('derived', client.onDerived(() => 'stores', readable('stores')));
+			read('replay', onReplay('stores', { since: 0 }));
+			read('replayScan', onReplay('stores', { since: 0 }).scan([], list));
+			await waitFor(() => heldReplays.length === 2, 'replays requested');
+			for (const { ws, msg } of heldReplays.splice(0)) replay.replay(ws, msg.topic, msg.since, test.platform, msg.reqId);
+			await received(() => {});
+			expect(value.latest).toEqual([]);
+
+			const next = client.once('stores'), nextNotice = client.once('stores', GAP);
+			await received(() => {
+				gap('second');
+				test.platform.publish('stores', 'message', 'hello');
+				// The name alone does not make a notice.
+				test.platform.publish('stores', GAP, { source: 'sequenced' });
+				gap('third');
+			});
+			expect(await next).toMatchObject({ event: 'message', data: 'hello' });
+			expect(await nextNotice).toEqual({ data: { source: 'second' }, sourceGap: true });
+			const app = [['message', 'hello'], [GAP, { source: 'sequenced' }]];
+			expect(names(value.latest)).toEqual(app);
+			expect(value.scan).toEqual(app.map(([, data]) => data));
+			expect(value.replayScan).toEqual(value.scan);
+			expect(value.named.map((/** @type {any} */ data) => data.source)).toEqual(['second', 'sequenced', 'third']);
+			for (const name of ['on', 'derived', 'replay']) {
+				expect(all[name].filter((/** @type {any} */ e) => e.sourceGap === true).map((/** @type {any} */ e) => e.data.source), name)
+					.toEqual(['before the first read', 'second', 'third']);
+			}
+		} finally {
+			for (const stop of stops) stop();
 		}
 	});
 

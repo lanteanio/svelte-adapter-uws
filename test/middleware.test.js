@@ -1,6 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createMiddleware } from '../src/plugins/middleware/server.js';
 import { mockWs, mockPlatform } from './_helpers.js';
+import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
+
+// Loaded here, because compiling it can take longer than a test may.
+const { createTestServer } = hasUWS ? await import('../src/testing.js') : {};
 
 function msg(topic = 'chat', event = 'message', data = {}) {
 	return { topic, event, data };
@@ -140,6 +144,123 @@ describe('middleware plugin', () => {
 
 			await m.run(mockWs(), msg(), platform);
 			expect(order).toEqual(['sync', 'async', 'sync2']);
+		});
+	});
+
+	describe('run - a step that does not await next()', () => {
+		const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+		const failure = new Error('later step');
+		const later = {
+			'at once': () => { throw failure; },
+			'after an await': async () => { await tick(); throw failure; }
+		};
+		const unhandled = [];
+		const note = (err) => unhandled.push(err);
+		beforeEach(() => { unhandled.length = 0; process.on('unhandledRejection', note); });
+		afterEach(async () => {
+			await tick();
+			process.off('unhandledRejection', note);
+			expect(unhandled).toEqual([]);
+		});
+
+		it.each([
+			['a sync step', (_ctx, next) => { next(); }],
+			['an async step', async (_ctx, next) => { next(); }],
+			['a step that goes on working', async (_ctx, next) => { next(); await tick(); await tick(); await tick(); }]
+		])('waits for the later steps after %s, and passes on their failure', async (_name, step) => {
+			const order = [];
+			const m = createMiddleware(step, async (_ctx, next) => { await tick(); await next(); order.push('looked up'); });
+			expect(await m.run(mockWs(), msg(), platform)).toMatchObject({ topic: 'chat' });
+			expect(order).toEqual(['looked up']);
+			for (const fail of Object.values(later)) {
+				await expect(createMiddleware(step, fail).run(mockWs(), msg(), platform)).rejects.toBe(failure);
+				await expect(createMiddleware(step, step, fail).run(mockWs(), msg(), platform)).rejects.toBe(failure);
+			}
+			expect(await createMiddleware(step, () => {}).run(mockWs(), msg(), platform)).toBeNull();
+		});
+
+		it.each(Object.keys(later))('leaves a failure %s with the step that handled it', async (when) => {
+			const handled = [];
+			for (const step of [
+				async (_ctx, next) => { try { await next(); } catch (err) { handled.push(err); } },
+				async (_ctx, next) => { const rest = next(); await tick(); await tick(); try { await rest; } catch (err) { handled.push(err); } },
+				(_ctx, next) => next().catch((err) => { handled.push(err); }),
+				(_ctx, next) => { next().catch((err) => { handled.push(err); }); },
+				(_ctx, next) => next().then(undefined, (err) => { handled.push(err); }),
+				(_ctx, next) => { Promise.race([next(), new Promise(() => {})]).catch((err) => { handled.push(err); }); },
+				(_ctx, next) => { Promise.all([next()]).catch((err) => { handled.push(err); }); },
+				(_ctx, next) => { Promise.allSettled([next()]).then(([{ reason }]) => { handled.push(reason); }); },
+				(_ctx, next) => { Promise.resolve(next()).catch((err) => { handled.push(err); }); },
+				(_ctx, next) => { (async () => { try { await next(); } catch (err) { handled.push(err); } })(); },
+				(_ctx, next) => { const rest = next(); (async () => { for (let i = 0; i < 5; i++) await null; await rest.catch((err) => { handled.push(err); }); })(); }
+			]) {
+				expect(await createMiddleware(step, later[when]).run(mockWs(), msg(), platform)).toBeNull();
+			}
+			// A step that did not wait for the others may hear of it after run() ended.
+			await expect.poll(() => handled).toEqual(new Array(11).fill(failure));
+			const cleaned = [];
+			await expect(createMiddleware((_ctx, next) => next().finally(() => cleaned.push(1)), later[when]).run(mockWs(), msg(), platform)).rejects.toBe(failure);
+			expect(cleaned).toEqual([1]);
+		});
+
+		it.each([
+			['a sync step', (use) => (_ctx, next) => { use(next()); }],
+			['an async step', (use) => async (_ctx, next) => { use(next()); }]
+		])('leaves the failure with %s that handles the promise only later', async (_name, step) => {
+			const handled = [];
+			let fail;
+			const failing = new Promise((_, reject) => { fail = reject; });
+			const m = createMiddleware(step(async (rest) => {
+				await tick();
+				rest.catch((err) => { handled.push(err); });
+				fail(failure);
+			}), () => failing);
+			expect(await m.run(mockWs(), msg(), platform)).toBeNull();
+			await expect.poll(() => handled).toEqual([failure]);
+		});
+
+		it('does not wait for a later step that a race has given up on', async () => {
+			const m = createMiddleware((_ctx, next) => { Promise.race([next(), tick()]); }, () => new Promise(() => {}));
+			expect(await m.run(mockWs(), msg(), platform)).toBeNull();
+		});
+
+		it('keeps the failure of the step itself', async () => {
+			const own = new Error('own');
+			await expect(createMiddleware((_ctx, next) => { next(); throw own; }, later['after an await']).run(mockWs(), msg(), platform)).rejects.toBe(own);
+		});
+
+		it('does not start the later steps when next() comes after the step ended', async () => {
+			let ran = false;
+			let late;
+			const m = createMiddleware((_ctx, next) => { late = next; }, () => { ran = true; });
+			expect(await m.run(mockWs(), msg(), platform)).toBeNull();
+			await late();
+			expect(ran).toBe(false);
+		});
+
+		it.skipIf(!hasUWS)('closes only the socket whose message made a later step throw', async () => {
+			const pipeline = createMiddleware((_ctx, next) => { next(); }, async (ctx, next) => {
+				await tick();
+				ctx.locals.room = ctx.data.room.toLowerCase();
+				await next();
+			});
+			const server = await createTestServer({ handler: {
+				async message(ws, { data, platform: p }) {
+					const ctx = await pipeline.run(ws, JSON.parse(Buffer.from(data).toString()), p);
+					if (ctx) p.send(ws, 'reply', 'room', ctx.locals.room);
+				}
+			} });
+			const [bad, good] = [await connectRealClient(server.wsUrl), await connectRealClient(server.wsUrl)];
+			try {
+				const closed = new Promise((resolve) => bad.ws.once('close', resolve));
+				bad.send(msg('chat', 'join', {}));
+				expect(await closed).toBe(1011);
+				good.send(msg('chat', 'join', { room: 'Lobby' }));
+				expect((await good.waitFor((f) => f?.topic === 'reply', 5000)).parsed.data).toBe('lobby');
+			} finally {
+				good.close(); bad.close();
+				await server.close();
+			}
 		});
 	});
 

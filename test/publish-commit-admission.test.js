@@ -49,8 +49,9 @@ describe('commit hook helpers', () => {
 		expect(readCommitHook(null, 'publish')).toBeUndefined();
 		expect(readCommitHook({}, 'publish')).toBeUndefined();
 		expect(readCommitHook({ onCommit: undefined }, 'publish')).toBeUndefined();
-		const fn = () => {};
-		expect(readCommitHook({ onCommit: fn }, 'publish')).toBe(fn);
+		const commits = [];
+		readCommitHook({ onCommit: (commit) => { commits.push(commit); } }, 'publish')({ relayed: true, seq: 4 });
+		expect(commits).toEqual([{ relayed: true, seq: 4 }]);
 		for (const bad of [null, true, false, 42, 'fn', {}, []]) {
 			expect(() => readCommitHook({ onCommit: bad }, 'relayCoalesced')).toThrow(TypeError);
 			expect(() => readCommitHook({ onCommit: bad }, 'relayCoalesced')).toThrow('relayCoalesced options.onCommit must be a function');

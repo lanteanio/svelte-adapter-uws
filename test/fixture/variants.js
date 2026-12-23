@@ -401,6 +401,13 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
+	// The init and shutdown examples of src/index.d.ts, indented with tabs.
+	hookexamples: {
+		out: 'build-hook-examples',
+		handler: './src/hooks.ws.hook-examples.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	// Subscription hooks whose exports change while a frame waits for an answer.
 	changingsubhooks: {
 		out: 'build-changing-sub-hooks',

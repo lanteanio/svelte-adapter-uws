@@ -12,10 +12,9 @@ export type EgressDimension = 'messages' | 'bytes' | 'deliveries';
 export type EgressTenantResolver = (topic: string) => string | null | undefined;
 
 /**
- * Shared configuration surface an external cross-instance bus (such as
- * `createPubSubBus` or `createShardedBus`) exposes to opt into the adapter's
- * egress charge law across instances. Both fields are optional and disabled
- * by default so applications that do not opt in are never refused.
+ * Optional settings for authors of custom buses using `createEgressAccount`.
+ * The Redis buses `createPubSubBus` and `createShardedBus` ignore both
+ * fields. They can relay a publish that `websocket.egress` refused locally.
  */
 export interface ExternalBusEgressOptions {
 	/** Publish-egress ceilings, window, and ledger sizing (same schema and validation as `websocket.egress`). */

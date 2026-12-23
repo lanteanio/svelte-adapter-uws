@@ -38,6 +38,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable) | `metrics.primary-unreachable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.metrics event=metrics.primary-unreachable severity=error] The metrics snapshot request could not reach the primary; this scrape answers degraded with the local worker only.` |
 | [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed) | `operational.sink.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.observability event=operational.sink.failed severity=error] The configured operational event sink failed; console fallback was restored for this event.` |
 | [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener) | `pressure.listener-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.` |
+| [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected) | `runtime.callback.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.` |
 | [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener) | `pressure.publish-rate-listener-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.` |
 | [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher) | `pressure.runaway-publisher` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.runaway-publisher severity=warn] A publisher crossed a configured per-topic pressure threshold.` |
 | [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry) | `pressure.topic-registry-high` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.topic-registry-high severity=warn] The topic registry crossed its cardinality warning threshold.` |
@@ -58,6 +59,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
+| [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
@@ -151,6 +153,7 @@ Indexed events:
 - `metrics.primary-unreachable` - [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable)
 - `operational.sink.failed` - [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed)
 - `pressure.listener-failed` - [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener)
+- `runtime.callback.rejected` - [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected)
 - `pressure.publish-rate-listener-failed` - [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener)
 - `pressure.runaway-publisher` - [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher)
 - `pressure.topic-registry-high` - [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry)
@@ -171,6 +174,7 @@ Indexed events:
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
+- `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
@@ -519,19 +523,31 @@ searchable log prefix is:
 
 - **Code/event:** `pressure.listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.`
-- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw.
+- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Pressure accounting itself is unaffected, so shedding and limits still apply.
 - **Automatic recovery:** Yes. A throwing listener stays registered and is called again on the next notification.
 - **Next action:** Fix the listener. Application code that reacts to pressure by shedding load is not running while it throws, so the process can stay under pressure longer than intended.
 - **Runtime help:** `docs/errors.md#adapter-err-pressure-listener`
 - **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
 
+<a id="adapter-err-callback-rejected"></a>
+## `ADAPTER-ERR-CALLBACK-REJECTED`
+
+- **Code/event:** `runtime.callback.rejected`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.`
+- **Cause:** A callback that is only told about something returned a promise that rejected. The callback attribute names it, such as publish onCommit or group onLeave. It is also reported when a function whose value is needed at once, such as presence select, is async and rejects.
+- **Consequence:** The work of that callback is not finished. The publish, the membership change or the limit it was told about stands.
+- **Automatic recovery:** None. The callback runs again the next time.
+- **Next action:** Handle the failure inside the callback. Make a function synchronous when its value is needed at once.
+- **Runtime help:** `docs/errors.md#adapter-err-callback-rejected`
+- **Runtime sources:** [src/runtime/utils/callback-result.js](../src/runtime/utils/callback-result.js)
+
 <a id="adapter-err-pressure-rate-listener"></a>
 ## `ADAPTER-ERR-PRESSURE-RATE-LISTENER`
 
 - **Code/event:** `pressure.publish-rate-listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.`
-- **Cause:** An application listener registered for publish-rate notifications threw.
+- **Cause:** An application listener registered for publish-rate notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Rate accounting is unaffected.
 - **Automatic recovery:** Yes. The listener stays registered and is called again.
 - **Next action:** Fix the listener, and check whether it was the component expected to throttle publishing.
@@ -580,7 +596,7 @@ searchable log prefix is:
 - **Code/event:** `egress.publish-refused`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.egress event=egress.publish-refused severity=warn] A publish crossed a configured egress ceiling and was refused.`
 - **Cause:** A publish-family call would have taken one topic or one tenant past a `websocket.egress` ceiling for the current window, so it was refused before anything was stamped, serialized, or handed to the native layer. Per (scope, topic) the line is throttled to once a minute through a bounded dedup table, so it reports the condition rather than every refusal; the exact counts are `egress_refused_total{scope}` and the pressure snapshot egress figures.
-- **Consequence:** The refused publish delivered nothing anywhere: no local subscriber received it, no cross-worker relay fired, and no sequence number was consumed, so subscribers see no gap. The caller received the refusal shape (`false`, a zero count, or `{ seq: null, delivered: 0 }` on the game lane) and owns any retry.
+- **Consequence:** No local subscriber received the refused publish, the worker relay did not fire, and no sequence number was consumed, so subscribers see no gap. A Redis bus can still relay it to other instances, where a retry then arrives twice. The caller received the refusal shape (`false`, a zero count, or `{ seq: null, delivered: 0 }` on the game lane) and owns any retry.
 - **Automatic recovery:** Yes, by time: the window rotates (default 1000 ms) and publishing under the ceiling resumes on its own. Relayed frames from sibling workers are never refused.
 - **Next action:** Decide whether the traffic or the ceiling is wrong. The attributes name the scope, the dimension (messages, bytes, or deliveries), and the configured limit; read the topic reference beside your `pressure.topPublishers` deliveries figures to see whether one publisher is spending the budget. Raise the ceiling in `websocket.egress` if the load is intended. On the dev plugin this event is the whole report: dev enforces the ceilings live but registers no metrics and reports its pressure egress figures as zeros, so the counts named above exist only in production and createTestServer.
 - **Runtime help:** `docs/errors.md#adapter-err-egress-refused`
@@ -762,8 +778,20 @@ searchable log prefix is:
 - **Cause:** The handler exports upgrade, authorizeWireSubscribe is not set or armed, and no hook of the application decides who may subscribe. A client then needs a server grant for each topic, and one asked for a topic without a grant. A plugin hook that only keeps its own records does not decide.
 - **Consequence:** That subscription and every other one without a grant is refused with FORBIDDEN. The client gets no events for the topic unless the server joined it with ws.subscribe, which is not a grant.
 - **Automatic recovery:** None. The line is printed once per process at the first such refusal; later refusals are only reported to the client.
-- **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
+- **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook; call it there before anything you await. A client that asks while that call waits for a subscribe hook gets its answer. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-ungranted`
+- **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-snapshot-unheld"></a>
+## `ADAPTER-ERR-SNAPSHOT-UNHELD`
+
+- **Code/event:** `runtime.subscription.snapshot-unheld`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).`
+- **Cause:** A page that only watches, for example with presence(topic) or cursor(topic) alone, asks for a snapshot without subscribing to the topic. Such a request needs the topic itself on the connection when the application exports a subscription hook of its own, when it exports upgrade and websocket.authorizeWireSubscribe is not false, or when a prefix gate guards the topic. ws.subscribe(topic) does not count, and neither does ws.subscribe of the __cursor: or __presence: topic.
+- **Consequence:** That connection gets no snapshot and no updates for the topic. Nothing is sent to the client and nothing else changes.
+- **Automatic recovery:** None. The line is printed once per process, one second after such a refusal, if the connection still does not hold the topic, waits for no hook about it and was refused no subscription.
+- **Next action:** Read the topic on the page with on(topic), or grant it with platform.subscribe(ws, topic). To watch without appearing in the list, call trackedSubscribe(ws, topic) from svelte-adapter-uws/subscriptions on the server. If every room is public and the subscribe hook only records, export it through markSideEffectHooks(hooks, names, { observerCheck: true }); behind an upgrade hook, also set websocket.authorizeWireSubscribe to false.
+- **Runtime help:** `docs/errors.md#adapter-err-snapshot-unheld`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
 
 <a id="adapter-err-connection-unbounded"></a>

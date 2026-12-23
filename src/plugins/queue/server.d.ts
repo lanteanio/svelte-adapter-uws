@@ -68,7 +68,7 @@ export interface QueueOptions {
 	 * `reason` names the option that tripped. Useful for logging or
 	 * metrics.
 	 *
-	 * A throw from here is contained and counted as
+	 * A throw or a rejection from here is contained and counted as
 	 * `stats().onDropErrorsTotal`: a metrics sink cannot change the shed
 	 * decision, and cannot turn `push()`'s rejection into a synchronous
 	 * throw that a caller's `.catch()` would miss.

@@ -52,13 +52,14 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { brandedInstance } from '../_shared/error-brand.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
-import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks, sendBurst } from '../../runtime/utils.js';
+import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CURSOR_CAPABILITY_SPACE, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
+import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, afterServerGrant, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks, sendBurst } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
@@ -395,7 +396,10 @@ export function createCursor(options = {}) {
 		let p = null;
 		try { p = position(data); } catch { p = null; }
 		if (p && (typeof p.x !== 'number' || typeof p.y !== 'number'
-			|| !Number.isFinite(p.x) || !Number.isFinite(p.y))) p = null;
+			|| !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+			containRejection(p, 'cursor position');
+			p = null;
+		}
 		return p;
 	};
 
@@ -785,6 +789,7 @@ export function createCursor(options = {}) {
 				user: select(userData),
 				topics: new Set()
 			};
+			containRejection(state.user, 'cursor select');
 			wsState.set(ws, state);
 			// A connection that may no longer move its cursor on a topic loses it
 			// there, by whatever path the membership went.
@@ -946,6 +951,7 @@ export function createCursor(options = {}) {
 					try { pos = position(v.data); } catch { pos = null; }
 					if (pos && (typeof pos.x !== 'number' || typeof pos.y !== 'number'
 						|| !Number.isFinite(pos.x) || !Number.isFinite(pos.y))) {
+						containRejection(pos, 'cursor position');
 						pos = null;
 					}
 					flushPos.push(pos);
@@ -1183,12 +1189,13 @@ export function createCursor(options = {}) {
 	}
 
 	/**
-	 * Authorize `topic` and subscribe the socket to its tap channel. Resolves
-	 * to null once the socket holds `__cursor:{topic}`, otherwise to the
-	 * refusal: the check's denial reason (FORBIDDEN when it gives none or the
-	 * Platform cannot check), RATE_LIMITED at the subscription cap, or
-	 * WS_CLOSED when the socket is gone. Authorization runs first, so a
-	 * refused socket is never subscribed.
+	 * Authorize `topic`, subscribe the socket to its tap channel and send the
+	 * snapshot, or only its own key when it asked to move without the frames.
+	 * Resolves to null once the socket holds the tap, otherwise to the refusal:
+	 * the check's denial reason (FORBIDDEN when it gives none or the Platform
+	 * cannot check), RATE_LIMITED at the subscription cap, or WS_CLOSED when the
+	 * socket is gone. Authorization runs first, so a refused socket is never
+	 * subscribed.
 	 *
 	 * Two revocations cancel it while the check is parked: a
 	 * `platform.unsubscribe` of the base topic (the derived-subscribe guard) and
@@ -1227,7 +1234,12 @@ export function createCursor(options = {}) {
 			// (uWS fans those out itself) but silently miss every binary
 			// publishWire frame, whose per-subscriber walk reads the
 			// connection's subscription registry rather than asking uWS.
-			if (install()) return true;
+			// The answer goes out in the same step, before a revocation can land.
+			if (install()) {
+				if (prefix === MOVE_PREFIX) sendSelf(ws, topic, platform);
+				else sendBurst(platform, ws, () => sendSnapshot(ws, topic, platform));
+				return true;
+			}
 			refusedInstall = true;
 			return false;
 		});
@@ -1303,11 +1315,7 @@ export function createCursor(options = {}) {
 		const wait = limited ? snapshots?.request(ws, prefix.slice(TOPIC_PREFIX.length) + room) : undefined;
 		if (wait === false) return 'RATE_LIMITED';
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
-		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
-		// One frame needs no burst.
-		if (feed) sendBurst(platform, ws, () => sendSnapshot(ws, room, platform));
-		else sendSelf(ws, room, platform);
-		return null;
+		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
 
 	function forgetRoom(topic) {
@@ -1620,7 +1628,6 @@ export function createCursor(options = {}) {
 			const refused = await admitTap(ws, topic, platform, undefined);
 			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
 			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
-			sendBurst(platform, ws, () => sendSnapshot(ws, topic, platform));
 		},
 
 		detach(ws, topic, platform) {
@@ -1792,7 +1799,7 @@ export function createCursor(options = {}) {
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					observe(ws, parsed.topic, platform, true, parsed.feed !== false).catch(() => {});
+					afterServerGrant(ws, parsed.topic, () => observe(ws, parsed.topic, platform, true, parsed.feed !== false)).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
@@ -1874,9 +1881,10 @@ export function createCursorWireCodec(options = {}) {
 						// One linear ladder: stream implies stamped implies dictionary,
 						// so every client gets exactly its negotiated form.
 						if (caps.has(CURSOR_CAPABILITY_TIME)) {
-							return caps.has(CURSOR_CAPABILITY_STREAM)
-								? new CursorStreamEncodeDict(wallEpoch)
-								: new CursorTimeEncodeDict(wallEpoch);
+							if (!caps.has(CURSOR_CAPABILITY_STREAM)) return new CursorTimeEncodeDict(wallEpoch);
+							const state = new CursorStreamEncodeDict(wallEpoch);
+							state.space = caps.has(CURSOR_CAPABILITY_SPACE);
+							return state;
 						}
 						return new CursorEncodeDict();
 					},

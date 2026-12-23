@@ -237,7 +237,7 @@ export interface SimSwarmConfig {
 	checkRatio?: number;
 	gitCommit?: string;
 	/** Called as each run completes; a runner streams progress through it. */
-	onResult?: (run: SimSwarmRun, index: number) => void;
+	onResult?: (run: SimSwarmRun, index: number) => void | Promise<void>;
 }
 
 export interface SimSwarmResult {

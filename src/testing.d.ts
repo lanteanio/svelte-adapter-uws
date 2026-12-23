@@ -111,7 +111,8 @@ export interface TestServerOptions<UserData = unknown> {
 	 * Publish-egress ceilings, identical to `WebSocketOptions.egress` and
 	 * enforced by the same shared account: every fan-out mirror charges
 	 * serialized wire bytes times local recipients, refusals are pre-hoc
-	 * (the publish returns its refusal shape and delivers nothing), relayed
+	 * (the publish returns its refusal shape and reaches no local
+	 * subscriber or worker relay, a Redis bus can still relay it), relayed
 	 * frames are never refused, and the tenant resolver is the handler's
 	 * `egressTenantOf` export exactly as in production. Refusals increment
 	 * `egress_refused_total{scope}` on a configured `metrics` registry, and

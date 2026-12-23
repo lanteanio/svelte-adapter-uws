@@ -603,7 +603,7 @@ export function close(ws) {
 }
 ```
 
-**Reason precedence is fixed:** `MEMORY > PUBLISH_RATE > SUBSCRIBERS`. A worker under multiple stresses reports the most urgent one. Memory wins because the worker is approaching OOM and nothing else matters; publish rate is next because CPU saturation cascades fastest; subscriber ratio is last because heavy fan-out degrades gracefully.
+**Reason precedence is fixed:** `MEMORY > CAPACITY > CPU_QUOTA > PSI > PUBLISH_RATE > SUBSCRIBERS > NONE`. A worker under multiple stresses reports the most urgent one. Memory wins because the worker is approaching OOM and nothing else matters. `CAPACITY` appears only while the [protection posture](./adapter-options.md#backpressure-and-connection-limits) is `elevated` or `siege`. `CPU_QUOTA` (the container is throttled) and `PSI` (tasks stall on CPU, memory or I/O) appear only on Linux hosts that expose them. Publish rate is next because CPU saturation cascades fastest; subscriber ratio is last because heavy fan-out degrades gracefully.
 
 **Thresholds are configurable per-deployment.** Defaults are conservative - a healthy small app should never trip them in steady state. Override via `WebSocketOptions.pressure`:
 

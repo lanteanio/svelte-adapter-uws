@@ -401,7 +401,7 @@ describe('a failed sync', () => {
 		expect(ch.stats().remoteCount).toBe(1);
 	});
 
-	it.each(['FORBIDDEN', 'UNAUTHENTICATED'])('is not repeated after %s, also with input waiting', async (code) => {
+	it.each(['FORBIDDEN', 'UNAUTHENTICATED', 'OUTDATED'])('is not repeated after %s, also with input waiting', async (code) => {
 		const { t, ch, attempts } = await failing([code], ...consumers.frames);
 		for (let i = 0; i < 300; i++) {
 			ch.command({ dx: 1 });
@@ -413,6 +413,48 @@ describe('a failed sync', () => {
 		await vi.advanceTimersByTimeAsync(100);
 		expect(attempts).toHaveLength(2);
 		expect(t.sent.flat()).toHaveLength(256);
+	});
+
+	it('says why the server refused it, until one works', async () => {
+		const seen = [];
+		const { ch } = await failing(['ROOM_FULL', 'ROOM_FULL', 'TIMEOUT', 'RATE_LIMITED'], {}, (channel) => channel.onRefused((r) => seen.push(r)));
+		expect(ch.refused).toEqual({ code: 'ROOM_FULL', message: 'ROOM_FULL' });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(seen.map((r) => r && r.code)).toEqual(['ROOM_FULL', 'RATE_LIMITED', null]);
+		expect(ch.refused).toBe(null);
+		expect(ch.self).toBe('me');
+	});
+
+	it.each(['FORBIDDEN', 'ROOM_FULL'])('can be asked for again from the callback after %s', async (code) => {
+		const { ch, attempts } = await failing([code], {}, (channel) => channel.onRefused((r) => { if (r) channel.resync(); }));
+		await vi.advanceTimersByTimeAsync(1);
+		expect(attempts).toHaveLength(2);
+		expect(ch.refused).toBe(null);
+		expect(ch.self).toBe('me');
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(attempts).toHaveLength(2);
+	});
+
+	it.each(['TIMEOUT', 'DISCONNECTED', 'CONNECTION_CLOSED', undefined])('is no refusal without an answer (%s)', async (code) => {
+		const { t, ch } = await failing([null], ...consumers.none);
+		expect(ch.refused).toBe(null);
+		t.sync = () => Promise.reject(Object.assign(new Error('gone'), { code }));
+		ch.resync();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(ch.refused).toBe(null);
+	});
+
+	it('is refused as outdated again after every reconnect', async () => {
+		const { ch, attempts } = await failing(['OUTDATED', 'OUTDATED', 'OUTDATED'], ...consumers.none);
+		for (let n = 1; n <= 3; n++) {
+			expect(attempts).toHaveLength(n);
+			expect(ch.refused.code).toBe('OUTDATED');
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(attempts).toHaveLength(n);
+			MockWebSocket._last.close(1006);
+			await vi.advanceTimersByTimeAsync(5000);
+		}
+		expect(ch.refused).toBe(null);
 	});
 
 	it('is not repeated once the channel is destroyed', async () => {

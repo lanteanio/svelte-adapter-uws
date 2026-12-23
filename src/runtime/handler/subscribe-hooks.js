@@ -12,6 +12,7 @@ import { sendControl, sendControlBatch, CONTROL_DELIVERED } from './control-egre
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { noteRefusedSubscribe } from '../utils/open-subscribe-notice.js';
 import { reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from '../utils/subscribe-hook-runner.js';
 
@@ -157,8 +158,9 @@ export function sendSubscribedBatch(ws, topics, ref) {
  * @returns {0 | 1 | 2}
  */
 export function sendSubscribeDenied(ws, topic, ref, reason) {
+	if (ref !== null && joinedByServer(ws.getUserData(), topic)) return sendSubscribed(ws, /** @type {string} */ (topic), ref);
+	noteRefusedSubscribe(ws);
 	if (ref === null) return CONTROL_DELIVERED;
-	if (joinedByServer(ws.getUserData(), topic)) return sendSubscribed(ws, /** @type {string} */ (topic), ref);
 	const wireTopic = typeof topic === 'string' ? topic : '';
 	return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 }

@@ -106,7 +106,7 @@ describe('ADAPTER-ERR-EGRESS-REFUSED', () => {
 		expect(seen.filter((r) => r.event === 'egress.publish-refused'), 'the line is throttled, the counter is not').toHaveLength(1);
 		expect(server.platform.pressure.egress.refusedTopic).toBe(3);
 
-		// "The refused publish delivered nothing anywhere" - one frame on the
+		// "No local subscriber received the refused publish" - one frame on the
 		// wire, for the one publish that was admitted.
 		expect(client.frames.filter((f) => f.topic === topic && f.event === 'e').map((f) => f.data.n)).toEqual([1]);
 	});

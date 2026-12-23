@@ -3,7 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
-import { markSideEffectHooks, registerPrefixSubscribeGate } from '../src/subscriptions.js';
+import { markSideEffectHooks, registerPrefixSubscribeGate, trackedSubscribe } from '../src/subscriptions.js';
+import { createPresence } from '../src/plugins/presence/server.js';
+import { createCursor } from '../src/plugins/cursor/server.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { connectRealClient, freePort, hasUWS } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -13,6 +15,7 @@ import { variantOut } from './fixture/variants.js';
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 const EVENT = 'runtime.subscription.open';
 const REFUSED = 'runtime.subscription.ungranted';
+const UNHELD = 'runtime.subscription.snapshot-unheld';
 const SINGLE = { type: 'subscribe', topic: 'user:2' };
 const BATCH = { type: 'subscribe-batch', topics: ['user:2'] };
 
@@ -22,7 +25,7 @@ async function ask(client, frame, ref) {
 }
 
 describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
-	async function run(variant, env = {}, frames = []) {
+	async function run(variant, env = {}, frames = [], watchers = 0) {
 		expect(buildFixtureOnce(variant)).toBe(true);
 		const port = await freePort();
 		const child = spawn(process.execPath, [path.join(fixtureDir, variantOut(variant), 'index.js')], {
@@ -45,11 +48,18 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 				try { expect(await ask(client, frame, 1)).toMatch(/^subscribe/); }
 				finally { client.close(); }
 			}
+			for (let i = 0; i < watchers; i++) {
+				const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
+				for (const type of ['presence-snapshot', 'cursor-snapshot']) client.send({ type, topic: 'user:2' });
+				await new Promise((resolve) => setTimeout(resolve, 1500));
+				client.close();
+			}
 			if (frames.length) await new Promise((resolve) => setTimeout(resolve, 250));
 			const lines = output.split('\n');
 			return {
 				open: lines.filter(line => line.includes('event=' + EVENT)),
 				refused: lines.filter(line => line.includes('event=' + REFUSED)),
+				unheld: lines.filter(line => line.includes('event=' + UNHELD)),
 				unbounded: lines.filter(line => line.includes('event=runtime.connection.unbounded'))
 			};
 		} finally {
@@ -94,6 +104,13 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		}
 		expect(refused[0]).not.toContain('user:2');
 	}, 400000);
+
+	it.each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' }]])('says once in %s why a page that only watches stays empty', async (_name, env) => {
+		const { unheld } = await run('observermembership', env, [], 4);
+		expect(unheld).toHaveLength(1);
+		for (const way of ['on(topic)', 'platform.subscribe(ws, topic)']) expect(unheld[0]).toContain(way);
+		expect(unheld[0]).not.toContain('user:2');
+	}, 400000);
 });
 
 const GATE = '@notice/';
@@ -121,17 +138,40 @@ const cases = [
 	['authorization armed by init', { init: ({ platform }) => { platform.authorizeWireSubscribe('strict'); } }, {}, 0, 'refused'],
 	['a prefix gate registered by init', { init: () => registerPrefixSubscribeGate(GATE, () => null) }, {}, 0]
 ];
+
+// Pages that show who is in a room: how the application lets one watch, whether
+// it then gets both snapshots, is in the list itself, and what the server says.
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const join = (presence) => ({ subscribe: (ws, topic, ctx) => presence.hooks.subscribe(ws, topic, ctx) });
+const recording = () => markSideEffectHooks({ subscribe() {} }, ['subscribe'], { observerCheck: true });
+const watching = [
+	['only watches, with a subscribe hook of the app', join, {}, { warned: 1 }],
+	['reads the topic too', join, {}, { reads: true, sees: true, listed: true }],
+	['reads the topic too, behind a slow hook', (presence) => ({ async subscribe(...args) { if (!args[2].authorizationOnly) await pause(1300); return presence.hooks.subscribe(...args); } }), {}, { reads: true, sees: true, listed: true }],
+	['reads the topic too and is left after a moment', join, {}, { reads: true, sees: true, leaves: true }],
+	['reads the topic too and is left before its next snapshot', join, {}, { reads: true, sees: true, asksAgain: true, leaves: true }],
+	['reads the topic too and is left with its request on the way', join, {}, { reads: true, sees: null, asksAgain: true, leaves: true }],
+	['is left before its subscribe was sent', join, {}, { leaves: true }],
+	['is granted the topic', (presence) => ({ upgrade, subscribe: presence.hooks.subscribe, open: (ws, { platform }) => platform.subscribe(ws, 'room') }), {}, { sees: true, listed: true }],
+	['is subscribed by a tracked call', (presence) => ({ ...join(presence), open(ws) { trackedSubscribe(ws, 'room'); } }), {}, { sees: true }],
+	['watches a public room', recording, {}, { sees: true }],
+	['watches a public room behind an upgrade hook', () => ({ upgrade, ...recording() }), { authorizeWireSubscribe: false }, { sees: true }],
+	['is subscribed by the socket alone', (presence) => ({ ...join(presence), open(ws) { ws.subscribe('room'); ws.subscribe('__cursor:room'); } }), {}, { warned: 1 }],
+	['reads a topic that the hook refuses', () => ({ subscribe: () => 'FORBIDDEN' }), {}, { reads: true }],
+	['only watches with the authorization on', join, { authorizeWireSubscribe: true }, {}]
+];
 for (const surface of ['test server', 'vite dev']) {
 	describe.skipIf(surface === 'test server' && !hasUWS)('the open-subscription notice on ' + surface, () => {
 		let close = null;
-		const marks = ['open', 'ungranted'].map((name) => Symbol.for('adapter-uws.' + name + '-subscribe-noticed'));
+		const marks = ['open-subscribe', 'ungranted-subscribe', 'unheld-snapshot'].map((name) => Symbol.for('adapter-uws.' + name + '-noticed'));
+		const unheld = [];
 		const events = [];
 		const refusals = [];
 
 		async function start(handler, options) {
 			for (const mark of marks) delete globalThis[mark];
-			events.length = refusals.length = 0;
-			setOperationalEventSink((record) => { (record.event === EVENT ? events : record.event === REFUSED ? refusals : []).push(record); });
+			events.length = refusals.length = unheld.length = 0;
+			setOperationalEventSink((record) => { (record.event === EVENT ? events : record.event === REFUSED ? refusals : record.event === UNHELD ? unheld : []).push(record); });
 			if (surface === 'vite dev') {
 				const { onAdapter, warn, ...pluginOptions } = options;
 				const server = await bootViteDev({
@@ -183,6 +223,35 @@ for (const surface of ['test server', 'vite dev']) {
 					expect(refusals).toHaveLength(Number(outcome === 'warned'));
 				}
 			} finally { client.close(); }
+		});
+
+		it.each(watching)('answers a page that %s', async (_name, app, options, { reads = false, sees = false, listed = false, asksAgain = false, leaves = false, warned = 0 }) => {
+			const presence = createPresence({ select: () => ({ id: 'watcher' }) }), cursors = createCursor();
+			const port = await start({ ...app(presence), unsubscribe: presence.hooks.unsubscribe, message(ws, ctx) { presence.hooks.message(ws, ctx); cursors.hooks.message(ws, ctx); } }, options);
+			const client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
+			const snapshots = () => { for (const type of ['presence-snapshot', 'cursor-snapshot']) client.send({ type, topic: 'room' }); };
+			try {
+				if (reads) client.send({ type: 'subscribe', topic: 'room', ref: 1 });
+				// The bundled stores ask before their page is subscribed, and again after.
+				if (!asksAgain) snapshots();
+				if (reads) await client.waitFor((f) => f?.type?.startsWith('subscribe') && f.ref === 1, 5000);
+				if (reads && sees) snapshots();
+				if (leaves) {
+					if (sees) for (const topic of ['__presence:room', '__cursor:room']) await client.waitFor((f) => f?.topic === topic, 900);
+					// After an answer this recent, both wait for the snapshot limit.
+					if (asksAgain) snapshots();
+					client.send({ type: 'unsubscribe', topic: 'room' });
+				}
+				await pause(1400);
+				const topics = client.frames.map((raw) => JSON.parse(raw).topic);
+				if (sees !== null) for (const topic of ['__presence:room', '__cursor:room']) expect(topics.includes(topic), topic).toBe(sees);
+				expect(presence.list('room')).toEqual(listed ? [{ id: 'watcher' }] : []);
+				expect(unheld).toHaveLength(warned);
+			} finally {
+				client.close();
+				presence.clear();
+				cursors.clear();
+			}
 		});
 
 		if (surface === 'vite dev') it('says when the plugin replaces the policy of the adapter', async () => {

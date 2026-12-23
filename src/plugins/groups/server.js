@@ -25,6 +25,7 @@
 
 import { trackedSubscribe, trackedUnsubscribe, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -217,7 +218,7 @@ export function createGroup(name, options = {}) {
 			}
 
 			if (!held && members.size >= maxMembers) {
-				if (onFull) onFull(ws, role);
+				if (onFull) containRejection(onFull(ws, role), 'group onFull');
 				return false;
 			}
 
@@ -244,22 +245,20 @@ export function createGroup(name, options = {}) {
 					// callback has already created the Promise, so observe a later reject
 					// rather than turning this fail-closed configuration error into an
 					// unhandled rejection that can terminate the worker.
-					void Promise.resolve(decision).catch((err) => {
-						try {
-							emitOperationalEvent({
-								source: 'svelte-adapter-uws',
-								component: 'plugins.groups',
-								event: 'group.async-on-join.rejected',
-								severity: 'error',
-								dataClass: 'application',
-								message: 'An async group onJoin hook rejected after the join was refused.',
-								attributes: {
-									errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
-									group: privateValueMetadata(name, 'group'),
-									error: diagnosticError(err)
-								}
-							});
-						} catch { /* reporting must not turn a contained rejection unhandled */ }
+					containRejection(decision, (err) => {
+						emitOperationalEvent({
+							source: 'svelte-adapter-uws',
+							component: 'plugins.groups',
+							event: 'group.async-on-join.rejected',
+							severity: 'error',
+							dataClass: 'application',
+							message: 'An async group onJoin hook rejected after the join was refused.',
+							attributes: {
+								errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+								group: privateValueMetadata(name, 'group'),
+								error: diagnosticError(err)
+							}
+						});
 					});
 					throw new Error('group: onJoin must be synchronous');
 				}
@@ -284,7 +283,7 @@ export function createGroup(name, options = {}) {
 				return true;
 			}
 			if (members.size >= maxMembers) {
-				if (onFull) onFull(ws, role);
+				if (onFull) containRejection(onFull(ws, role), 'group onFull');
 				return false;
 			}
 
@@ -333,7 +332,7 @@ export function createGroup(name, options = {}) {
 
 			platform.publish(internalTopic, 'leave', { role: entry.role, count: members.size }, { seq: false });
 
-			if (onLeave) onLeave(ws, entry.role);
+			if (onLeave) containRejection(onLeave(ws, entry.role), 'group onLeave');
 		},
 
 		publish(platform, event, data, role) {
@@ -412,7 +411,7 @@ export function createGroup(name, options = {}) {
 			}
 
 			members.clear();
-			if (onClose) onClose();
+			if (onClose) containRejection(onClose(), 'group onClose');
 		},
 
 		// This subscribe hook decides for exactly one topic - the group's own

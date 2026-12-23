@@ -69,6 +69,8 @@ export function message(ws, ctx) {
 	if (request.type === 'presence-leave') presence.hooks.unsubscribe(ws, request.topic, ctx);
 	if (request.type === 'hold') holds.set(request.topic, null);
 	if (request.type === 'release') holds.get(request.topic)(request.answer);
+	if (request.type === 'server-unsubscribe') ctx.platform.unsubscribe(ws, request.topic);
+	if (request.type === 'read-roster') reply('roster', { members: presence.count(request.topic), held: ws.isSubscribed(request.topic), tap: ws.isSubscribed('__presence:' + request.topic) });
 	if (request.type === 'join') {
 		cursor.attach(ws, request.topic, ctx.platform).then(
 			() => reply('attached', {}),

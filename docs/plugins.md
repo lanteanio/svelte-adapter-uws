@@ -10,6 +10,8 @@ When a join needs the refusal reason rather than a boolean, use `attemptTrackedS
 
 For a plugin subscription that waits for authorization or shared-store setup, use `pendingSubscribe(ws, topic, land)` from the subscriptions entry. Check authorization inside `land` and call its `install()` as the final step. Detaching during the wait cancels installation. Check the returned `live` flag before retaining your plugin state.
 
+To answer a client's request that needs a topic, such as a snapshot, call `afterServerGrant(ws, topic, serve)` from the same entry in your message hook. It runs `serve` after a `platform.subscribe` that is still running for the topic, and not at all once the socket has closed. It grants nothing, so `serve` checks access itself, and it must never run in a subscribe hook of the same topic, which would wait for itself.
+
 To release per-connection plugin state when a topic is removed or a socket closes, call `observeSubscriptionRemovals(ws, listener)` from the same entry: `listener` receives the removed `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`, `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and `null` once on close after accounting has settled. It returns an idempotent stop function (or `null` when closed, settled, or without a registry), and `isSubscriptionSettled(ws)` reports whether a socket is already closed or settled.
 
 A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe(ws, topic, platform)`, where `platform` is the one the join was given and says whether the page or server code joined (without it, a join counts as the page's only while a subscribe for the topic is waiting for the hook); a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
@@ -86,7 +88,7 @@ export function close(ws, ctx) {
 
 ### Middleware
 
-Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain.
+Composable message processing pipeline. Chain functions that run on inbound messages before your handler logic. Each middleware receives a context and a `next` function - call `next()` to continue, skip it to stop the chain. `next()` returns a promise for the rest of the chain. Awaiting it is optional: `run()` waits for the whole chain and rejects when a later step fails. A middleware that handles the promise itself, with `try`/`catch` or a timeout, decides how long to wait and what an error means.
 
 #### Setup
 
@@ -154,7 +156,8 @@ The context object:
 
 - **Server-side only.** No client component.
 - **No state.** The middleware itself is stateless - it's a pure pipeline. Use `ctx.locals` to pass data between middlewares within a single message.
-- **Double `next()` guard.** Calling `next()` twice in the same middleware is a no-op (the second call does nothing).
+- **Double `next()` guard.** Calling `next()` twice in the same middleware is a no-op (it returns the promise of the first).
+- **`next()` has to be called before the middleware ends.** Once its function has returned, or its promise has settled, the chain is stopped and a later `next()` does nothing.
 
 ### Replay (SSR gap)
 
@@ -666,6 +669,9 @@ Use it on the client:
     <span>{user.name}</span>
   {/each}
 </aside>
+
+<!-- Reading $messages is what joins the room. -->
+{#if $messages}<p>{$messages.data.text}</p>{/if}
 ```
 
 Use `presence.list()` in load functions for SSR:
@@ -805,7 +811,7 @@ The wire stays additive: a deployment that never calls `update()` sends the exac
 
 - **In-memory only.** Same as replay - server restart clears presence. On restart, clients reconnect and re-subscribe, so the list rebuilds within seconds.
 - **Single-worker only.** Each worker tracks its own presence and publishes presence diffs and heartbeats locally (`relay: false`), never relaying them across workers. In clustered mode, each client sees only the members connected to its own worker, and one worker's heartbeats or leaves do not overwrite or remove members on another worker. Use Redis-backed presence in `svelte-adapter-uws-extensions` for cluster-wide presence.
-- **Requires subscription.** The client must subscribe to the topic (via `on()`, `crud()`, etc.) for the server's `subscribe` hook to fire. `presence('room')` alone shows you the list but doesn't register you as present unless you're also subscribed to `room`.
+- **Requires subscription.** A page must read the topic itself (`$messages` from `on()`, `crud()`, etc.) to be registered as present: that runs the server's `subscribe` hook. A page with `presence('room')` alone never appears in the list, and gets the list only where rooms are public. Once your app exports its own subscribe hook, or `upgrade` without `authorizeWireSubscribe: false`, the connection has to hold `room`. The [upgrade guide](./migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room) lists the ways.
 
 ### Typed channels
 
@@ -854,8 +860,8 @@ export async function POST({ request, platform }) {
   const todo = await db.save(data);
 
   todos.publish(platform, "created", todo); // validates, then publishes
-  todos.publish(platform, "typo", todo); // throws: unknown event "typo"
-  todos.publish(platform, "created", {}); // throws: validation failed (if validator rejects)
+  todos.publish(platform, "typo", todo); // throws: channel: unknown event. Check the configured events list.
+  todos.publish(platform, "created", {}); // throws: channel: event validation failed. (if the validator rejects)
 }
 ```
 
@@ -1185,6 +1191,7 @@ The binary wire forms, negotiated per connection by capability:
 - **Full-string keys (`cursor.protocol:2`, schema 1).** Every frame carries each cursor's key string. A 221-cursor coalesced `bulk` measured **82.9% smaller** than JSON with a **4.1x faster** decode.
 - **Short-id dictionary (`cursor.protocol:3`, schema 2), the default for capable clients.** Each cursor key is announced once, then referenced by a 1-2 byte per-connection id, so the key bytes leave the wire after the first frame and the decoder resolves the id from a cached map - **no per-entry string decode**. For realistic clustered keys this lands a warm `bulk` at **88.7% smaller than JSON** with a **14.6x faster decode than `JSON.parse`** (3.6x the full-string wire's in-process 4.1x). No `JSON.parse` on the cursor receive path at all.
 - **Temporally-streamed positions (`cursor.protocol:5`, schema 4), for smoothing clients.** On top of the stamped dictionary wire (`cursor.protocol:4`, schema 3 - see the interpolation section below), each cursor's position is bit-packed against that cursor's _previous_ sample instead of sent as two raw float32s: whole-pixel drift costs a few bits per axis, fractional drift a couple of bytes. The streamed value is the float32-narrowed position, so a client decodes exactly what the float32 wire would have delivered - the precision contract never changes across versions, only the bytes drop. Advertised automatically by smoothing cursor pipelines; the per-cursor stream state is per-connection, cleared by that cursor's `remove`, and reset on reconnect.
+- **Positions in space (`cursor.protocol:6`, schema 4), for pages with [`project`](#pointers-in-3d-scenes-project).** Two more operations carry `z`, `yaw` and `pitch` as float32 values beside `x` and `y`.
 
 The decoder accepts only complete frames with finite coordinates. Streamed
 positions preserve signed zero. A dropped frame leaves the last accepted
@@ -1286,8 +1293,11 @@ Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM ele
 
 ```svelte
 <script>
+  import { crud } from 'svelte-adapter-uws/client';
   import { cursor, move } from 'svelte-adapter-uws/plugins/cursor/store';
 
+  // Cursors reach a page that also reads the topic, here the shapes on it.
+  const shapes = crud('canvas');
   const positions = cursor('canvas');
 
   function onmousemove(e) {
@@ -1296,6 +1306,9 @@ Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM ele
 </script>
 
 <div on:mousemove={onmousemove}>
+  {#each $shapes as shape (shape.id)}
+    <div class="shape" style="left: {shape.x}px; top: {shape.y}px"></div>
+  {/each}
   {#each [...$positions] as [key, { user, data }] (key)}
     <div
       class="cursor-dot"
@@ -1456,6 +1469,42 @@ const handle = cursor("board:42", {
 
 `hideSelf` keeps the canvas from painting a trailing echo of the local pointer (the OS cursor already marks it). The filter key is this connection's server-assigned roster key - exposed as `handle.self`, `null` until the first `move()` on the topic triggers the server's single-target `you` event - and it always comes from the main connection: the worker's own socket has a different key and never self-filters from it. Remote cursors are unaffected, and the underlying data (`handle.store`, the plain store) stays complete - `hideSelf` filters pixels, never data.
 
+#### Pointers in 3D scenes (`project`)
+
+A position can have a height or depth `z` and a direction, as the angles `yaw` and `pitch` in radians. Send them with `move()` and tell `cursor()` with `project` how a position becomes a place on the canvas:
+
+```js
+// A model viewer with three.js: the canvas for the cursors lies on top of the scene.
+const point = new THREE.Vector3();
+
+const handle = cursor("model:42", {
+  canvas,
+  smooth: true,
+  project({ x, y, z = 0 }) {
+    point.set(x, y, z).project(camera);
+    if (point.z > 1) return null; // behind the camera
+    return {
+      x: ((point.x + 1) / 2) * canvas.clientWidth,
+      y: ((1 - point.y) / 2) * canvas.clientHeight,
+    };
+  },
+});
+
+// Where the pointer meets the model, not where it is on the screen.
+function onPointerMove(event) {
+  const hit = pick(event);
+  if (hit) move("model:42", { x: hit.x, y: hit.y, z: hit.z, yaw: camera.rotation.y });
+}
+```
+
+Everybody then sees a pointer at the same place of the model, whatever side they look from. With `smooth`, all five values glide, the angles the short way round. `project(position, key)` runs for every cursor in every frame, also when only the camera moves. To draw an arrow in the scene instead of the flat pointer, place it there and return `null`. A later `cursor()` call for the same canvas brings its own `project`. Without a canvas, read the raw values from the store that `cursor(topic)` returns.
+
+**Limits:** `project` needs the main thread, so it cannot be combined with `rendering: 'worker'`. It cannot be combined with `viewport` either, because the server culls by `x` and `y` alone.
+
+**Accessibility:** Say where somebody points in words of your product, for example "Ada points at the left wing". Find the part of the model that the position belongs to when the pointer comes to rest, and show it beside the name in the collaborator list. With `project`, `mainThreadFeed` lists everybody with the whole position, whether the camera sees them or not. Never read out coordinates or angles. The parts of the model need buttons or a list for people who use the keyboard, and choosing one there has to call `move()` with its position as well. The rest is as described in [accessible cursor composition](#accessible-cursor-composition).
+
+**Mechanics:** Such a page announces `cursor.protocol:6` and gets positions in space in binary form. For 64 cursors with all five values that is 1411 bytes a frame instead of 10201 as JSON. Other pages get JSON for them, and so does a connection that received cursors before the page announced it, until it reconnects. Frames with `x` and `y` alone are the same for everybody as before.
+
 #### Smooth remote cursors (`smooth`)
 
 **Decision:** Enable `smooth: true` when remote cursors look steppy at the chosen wire cadence. Smoothing changes rendered pixels, never stored or fed cursor data.
@@ -1561,7 +1610,7 @@ Latency cost vs. the alternate "fire-the-first-mover-synchronously" design: the 
 
 **Required action:** Read per-entity counts with `authority.stats(key)` in O(1) or through `clientEvicted` and `serverEvicted` on `authority.get(key)`. Read authority-wide totals and per-entity snapshots with `authority.stats()`.
 
-**Required action:** Pass `onEvict(key, count, reason)` to report drops in your application. Callback throws increment `onEvictErrorsTotal`. Pass `metrics`, such as `platform.metrics`, to emit the Prometheus counter `smooth_commands_evicted_total{queue}` with `queue` set to `'client'` or `'server'`.
+**Required action:** Pass `onEvict(key, count, reason)` to report drops in your application. A callback that throws or rejects increments `onEvictErrorsTotal`. Pass `metrics`, such as `platform.metrics`, to emit the Prometheus counter `smooth_commands_evicted_total{queue}` with `queue` set to `'client'` or `'server'`.
 
 **Required action:** Check `features.evictionStats` through a namespace import when targeting multiple adapter versions.
 
@@ -1583,7 +1632,7 @@ channel.command({ dx: 4, dy: 0 }); // applied locally this frame, reconciled on 
 
 The default `mode: "push"` schedules frames for `onFrame`. With that consumer attached, `sample()` reads the latest state and the last rendered coordinates, for example for a minimap or a hit test. Before the first paint it uses the current state coordinates. Sampling ignores `monoNow` and reports changes since the previous sample without flushing commands or advancing playback. `sample()`, `stats()` and `shoot()` only read the server clock estimate, so calling them before or between paints leaves the drawn motion unchanged. Treat the map and its values as read-only.
 
-For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
+For a canvas or WebGL renderer that already owns a frame loop, pass `mode: "pull"` to `createSmoothChannel`. Call `channel.sample(visitor)` each frame, or use `const frame = channel.sample()` and call `channel.forEachRemote(visitor)` when `frame.changed`. The visitor receives `(key, x, y, state, freshness, glide)`. The channel reuses its frame and local views and passes the original state objects, so treat them as read-only. Copy values you need to retain. The exported types are `SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample`, `SmoothRemoteVisitor`, `SmoothGlideKind` and `SmoothGlideValues`.
 
 Pull mode schedules no frame loop or fallback command timer. Keep sampling even when no redraw is needed, or queued commands will wait. The channel still honors `cmdRate`. In a browser omit the time argument. The timestamp from `requestAnimationFrame` is relative to the browser's time origin, while `sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
 
@@ -1601,7 +1650,9 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
 
-**Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'` or `'UNAUTHENTICATED'` is final until the next connection or an explicit `resync()`.
+**Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'`, `'UNAUTHENTICATED'` or `'OUTDATED'` is final until the next connection or an explicit `resync()`.
+
+**Required action:** Show `channel.refused` to the user, or observe it with `channel.onRefused(cb)`. It is `{ code, message }` as soon as the server refuses a `sync()`, for example because the room is full, and `null` again after the next one that works. Refuse with `OUTDATED` when the page was built with another `apply` than the server runs, and ask the user to reload. A `sync()` that got no answer is no refusal: reject it without a `code` or with `TIMEOUT`, `DISCONNECTED` or `CONNECTION_CLOSED`.
 
 **Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application can supply a safe absolute movement ceiling. Use a numeric world-units-per-second ceiling to add that limit, or `0` for pure interpolation.
 
@@ -1620,6 +1671,43 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 **Limits:** A remove that never arrives leaves the entity in place, reported `live` by its freshness tag if it was resting and `stale` if it was moving, until the next resync, reconnect or overflow rebuilds the roster from the server. A per-entity expiry would remove an entity that is merely resting.
 
 **Evidence:** The pure cores take time as arguments, so the same code runs in a worker, on the main thread, and under deterministic simulation. Replaying a five-command window measures about 85 ns in `bench/35-smooth-replay-ab.mjs`; steady state allocates only the configured window entries.
+
+#### Height, direction and other gliding fields
+
+`x` and `y` always glide between two updates. Every other field of a state shows its newest value, which looks like steps for a height or a turning head. Name the fields that should glide as well: `'linear'` for a plain number, `'radians'` or `'degrees'` for an angle, which then takes the short way round.
+
+```js
+// A 3D scene with x and y on the ground and z upwards. yaw is the heading as
+// Math.atan2(dy, dx) gives it: 0 along x, turning towards y.
+const channel = createSmoothChannel({
+  apply,
+  initial: { x: 0, y: 0, z: 0, yaw: 0, name: "" },
+  transport: { sendCommand, sync },
+  mode: "pull",
+  glide: { z: "linear", yaw: "radians" },
+});
+
+function place(object, x, y, glide) {
+  object.position.set(x, glide.z, y); // three.js has y upwards
+  object.rotation.y = -glide.yaw; // y became z, so the turn is mirrored
+}
+
+renderer.setAnimationLoop(() => {
+  const { local } = channel.sample((key, x, y, state, freshness, glide) => {
+    place(avatarOf(key, state.name), x, y, glide);
+  });
+  place(me, local.x, local.y, local.glide);
+  renderer.render(scene, camera);
+});
+```
+
+The visitor and `frame.local` get the drawn values in one reused `glide` object each. In `onFrame` they are in the states themselves. Nothing changes on the server or on the wire, where such a field is an ordinary part of the state.
+
+**Mechanics:** The fields share samples, delay, coasting and gaps with the position, so somebody who only turns their head is in motion. The local entity glides and is corrected in them, too. A correction in one of them eases even when `computeError` reports nothing, because the default looks at `x` and `y` only. It snaps where the position does: when the entity was placed elsewhere, and after a silence longer than `snapGapMs`. Send these fields as `apply` computes them. A server that rounds them corrects with every acknowledgement and starts the easing again each time.
+
+**Limits:** `x` and `y` alone decide what is a jump, since the other fields have units of their own. A jump is one in every field. When the server changes only the height, for example to put somebody on the floor above, the height glides for one update interval.
+
+**Limits:** A field that is missing or no finite number shows its newest value and does not disturb the others. A drawn angle can lie outside the range that your states use, such as 365 degrees.
 
 #### Binary state and spatial cells
 
@@ -1858,7 +1946,7 @@ const off = onCrdtFrame(({ topic, op, bytes }) => {
 off();
 ```
 
-A collaborative `text` facet additionally exposes **position anchors that survive concurrent edits** - the primitive a selection or cursor highlight needs so it stays on the same characters as other users type around it. `text.anchorRange(start, end)` encodes a `[start, end)` range as opaque bytes; `text.resolveRange(bytes)` maps them back to current `{ start, end }` offsets on any converged replica, after arbitrary concurrent inserts and deletes. The start binds right and the end binds left, so an insert exactly at either edge stays outside the range while one strictly inside extends it; deleting the anchored text collapses the range to a caret at the deletion point, and a malformed or unresolvable blob returns `null`. `anchorRange` is a read (no write access). The bytes are opaque - no CRDT-library type crosses the API - so they ride a presence roster or any side channel; this is what `svelte-realtime`'s `live.multiplayer({ selections: 'crdt' })` is built on.
+A collaborative `text` facet additionally exposes **position anchors that survive concurrent edits** - the primitive a selection or cursor highlight needs so it stays on the same characters as other users type around it. `text.anchorRange(start, end)` encodes a `[start, end)` range as opaque bytes; `text.resolveRange(bytes)` maps them back to current `{ start, end }` offsets on any converged replica, after arbitrary concurrent inserts and deletes. The start binds right and the end binds left, so an insert exactly at either edge stays outside the range while one strictly inside extends it. The two offsets may come in either order, such as the anchor and focus of a browser selection. Two equal offsets are a caret: it stays a caret, in front of text that others insert there. Deleting the anchored text collapses the range to a caret at the deletion point, and a malformed or unresolvable blob returns `null`. `anchorRange` is a read (no write access). The bytes are opaque - no CRDT-library type crosses the API - so they ride a presence roster or any side channel; this is what `svelte-realtime`'s `live.multiplayer({ selections: 'crdt' })` is built on.
 
 The properties that make it correct: the merge is commutative and idempotent, so apply order never matters and replaying overlap is a no-op - which collapses every recovery path (reconnect, offline, a frame lost to backpressure) into the same two-way exchange: the client sends its state vector, applies the server's diff, and uploads `encodeStateAsUpdate(localDoc, serverVector)`. The local replica IS the offline queue; there is no frame bookkeeping to lose. A dependency gap after any apply (the fingerprint of a lost frame, whatever dropped it) schedules a debounced resync through the same exchange - and because that detector needs a causally-later update to expose the gap, the healthy channel also runs the exchange on a low-frequency background cadence (`reconcileIntervalMs`, default 30s, `0` disables; finite values above 2147483647 ms are capped at that timer limit), so a lost frame with no successor - the last edit before everyone goes idle - converges within one cadence tick instead of standing until the next reconnect. If the server lacks the missing edit as well, its answer leaves the gap open. The channel then asks again at that cadence only and writes one `client.crdt.gap` warning with the topic to the browser console; an update that fills the gap still heals it at once. If that update is lost on the way to a tab, later edits of the same client make the tab ask again at once, unless they only continue edits that already wait there; then it heals at that cadence. An in-sync exchange costs one tiny request answered with an empty diff; the server re-runs the document guard on each exchange (that is also how a mid-session permission change reaches a connected client), so a guard that queries a database sees roughly one call per mounted client per cadence. Persistence is never on the message path: the authority captures a consistent full-state snapshot and writes it on a debounce/max-wait/compaction schedule, with the final store gating the unload so a dirty replica is never destroyed - and stores for one topic are chained so they can never race each other out of order.
 
@@ -1943,7 +2031,7 @@ export async function message(ws, { data, platform }) {
 | `maxPendingTotal` | `1_000_000` | Max waiting tasks summed across all keys. Rejects with `QUEUE_BACKLOG_FULL` regardless of how much room the selected key still has under `maxSize`. Pass `Infinity` to disable                                                                                                                                        |
 | `maxRunningTotal` | `1_000_000` | Max tasks in flight summed across all keys. A scheduling bound, not an admission bound: work above it waits its turn (and is then subject to `maxPendingTotal`) rather than being rejected. Pass `Infinity` to disable                                                                                                |
 | `maxKeyLength`    | `256`       | Reject keys longer than this at `push()` entry                                                                                                                                                                                                                                                                        |
-| `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
+| `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw or a rejection from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
 
 Different keys are independent - `push('room-a', ...)` and `push('room-b', ...)` run concurrently. Only tasks with the same key are queued.
 
@@ -2193,7 +2281,7 @@ Page loads need their own refresh: call `sessions.get(token)` or `sessions.touch
 | Option       | Default    | Description                                                                                                                                                                                                      |
 | ------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ttl`        | _required_ | Time to live in milliseconds. Each `get` / `touch` / `set` extends an entry's expiry to `Date.now() + ttl`. Must be positive.                                                                                    |
-| `maxEntries` | `10000`    | Soft cap on retained entries. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap after pruning, the oldest insertion-order entries are evicted regardless. |
+| `maxEntries` | `10000`    | Soft cap on retained entries. When the map grows past 110% of this cap, expired entries are pruned in a single pass; if still over cap after pruning, the entries that went longest without `get`, `set` or `touch` are evicted regardless. |
 
 #### Limitations
 

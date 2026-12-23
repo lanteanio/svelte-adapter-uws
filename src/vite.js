@@ -38,8 +38,9 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
-import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { containFilterRejection } from './runtime/utils/callback-result.js';
+import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
+import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -1662,9 +1663,11 @@ export default function uws(options = {}) {
 		// Filter pass first, sends after: the dev-live egress decision is
 		// pre-hoc over the whole recipient set, as production.
 		const targets = [];
+		let asyncAnswers = 0;
 		for (const [, wrapped] of wsWrappers) {
 			const decision = filter(wrapped.getUserData());
 			if (decision && typeof decision.then === 'function') {
+				containFilterRejection(decision, 'sendTo filter', asyncAnswers++);
 				if (!sendToAsyncWarnedV) {
 					sendToAsyncWarnedV = true;
 					console.error(
@@ -2273,10 +2276,14 @@ export default function uws(options = {}) {
 					? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
 					: '{"type":"reconnect","windowMs":' + windowMs + '}';
 				let count = 0;
+				let asyncAnswers = 0;
 				for (const [, wrapped] of wsWrappers) {
 					if (filter) {
 						const decision = filter(wrapped.getUserData());
-						if (decision && typeof decision.then === 'function') continue;
+						if (decision && typeof decision.then === 'function') {
+							containFilterRejection(decision, 'adviseReconnect filter', asyncAnswers++);
+							continue;
+						}
 						if (!decision) continue;
 					}
 					const result = controlAuthorizedV(wrapped, frame);
@@ -2407,7 +2414,7 @@ export default function uws(options = {}) {
 					// Enrolled, like the wire lanes and like production: a server-side
 					// kick racing a server-side join must cancel it, not install the
 					// grant a moment after `unsubscribe` answered "nothing to revoke".
-					const tokenS = beginPendingSubscribe(ud, topic, held);
+					const tokenS = beginPendingSubscribe(ud, topic, held, true);
 					const denial = await runUserSubscribeGateV(ws, topic, handlers, 'platform');
 					// A closed socket is a counted abort on the programmatic path.
 					if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
@@ -2477,6 +2484,7 @@ export default function uws(options = {}) {
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
 					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+						noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_V);
 						return 'FORBIDDEN';
 					}
 				}
@@ -2709,7 +2717,7 @@ export default function uws(options = {}) {
 				return topicEpochValue(name);
 			},
 			/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-			bumpTopicEpoch: mintTopicEpoch,
+			bumpTopicEpoch(topic) { return mintTopicEpoch(topic); },
 
 			// Clock and RNG, mirroring production. Both surfaces read through the
 			// same injectable runtime module, so dev and prod share one swappable
@@ -2954,8 +2962,10 @@ export default function uws(options = {}) {
 	 * @returns {0 | 1 | 2}
 	 */
 	function sendDenied(ws, topic, ref, reason) {
+		if (ref !== null && joinedByServer(/** @type {any} */ (ws).__userData, topic)) return sendSubscribedV(ws, topic, ref);
+		const wrapped = wsWrappers.get(ws);
+		if (wrapped) noteRefusedSubscribe(wrapped);
 		if (ref === null) return CONTROL_DELIVERED_V;
-		if (joinedByServer(/** @type {any} */ (ws).__userData, topic)) return sendSubscribedV(ws, topic, ref);
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		return sendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 	}
@@ -6177,7 +6187,16 @@ export default function uws(options = {}) {
 									// gate here.
 									const hooks = readSubscribeHooks(userHandlers);
 									let hasUserHook = hasUserSubscribeHookV(hooks);
-									if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: !isNew && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic })) {
+									const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, pendingUdV), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUdV, msg.topic), topic: msg.topic });
+									let refused = topicUngranted();
+									// A platform.subscribe that still waits for its hook decides instead.
+									const grant = refused ? runningServerGrants(wrapped, [msg.topic]) : undefined;
+									if (grant !== undefined) {
+										await grant;
+										if (isSettledSubscriptionRegistry(subs) || ws.readyState !== 1) return;
+										refused = topicUngranted();
+									}
+									if (refused) {
 										sendDenied(ws, msg.topic, ref, 'FORBIDDEN');
 										noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_V);
 										return;
@@ -6481,9 +6500,14 @@ export default function uws(options = {}) {
 									// everything, which is the correct reading of "the server
 									// has authorized nothing on this connection".
 									const _authzSubsV = batchUdV?.[WS_SUBSCRIPTIONS];
-									const authzDeniedV = _wireAuthzV
-										? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: _authzSubsV instanceof Set && _authzSubsV.has(t) && !membershipUnconfirmed(wrapped.getUserData(), t), topic: t }))
-										: null;
+									const ungranted = (/** @type {string} */ t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, batchUdV), hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: _authzSubsV instanceof Set && _authzSubsV.has(t) && !membershipUnconfirmed(wrapped.getUserData(), t), topic: t });
+									const authzDeniedV = _wireAuthzV ? valid.map(ungranted) : null;
+									const grants = authzDeniedV !== null ? runningServerGrants(wrapped, valid, authzDeniedV) : undefined;
+									if (authzDeniedV !== null && grants !== undefined) {
+										await grants;
+										if (isSettledSubscriptionRegistry(batchUdV?.[WS_SUBSCRIPTIONS]) || ws.readyState !== 1) return;
+										for (let i = 0; i < valid.length; i++) authzDeniedV[i] = ungranted(valid[i]);
+									}
 									// In-flight authorization capacity, mirroring production's
 									// batch lane: topics beyond the pending-attempt budget take
 									// no further part in the frame. Decided BEFORE the hook
@@ -6866,7 +6890,9 @@ export default function uws(options = {}) {
 						// Delegate to user handler. `msg` is the JSON-parsed envelope
 						// when the prefix matched + parsed to an object + no control
 						// type matched; otherwise undefined.
-						await (handlersSettled ? handlerReady : waitForHandlers());
+						// Settled, no turn is given up: an unsubscribe sent after this frame
+						// would run before it, which it does not in production.
+						if (!handlersSettled) await waitForHandlers();
 						if (ws.readyState !== 1) return;
 						await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV, true);
 					} catch (error) {

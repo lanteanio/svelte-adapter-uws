@@ -125,7 +125,7 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * Optional callback invoked whenever queued commands are evicted at `queueCap`.
 	 * `reason` is `'client'` for client-queue evictions (oversized `enqueue` batch,
 	 * `enqueue` overflow, or bounded `drain` failure rollback) and `'server'` for
-	 * server-injected `inject` queue evictions. Exceptions thrown by `onEvict` are
+	 * server-injected `inject` queue evictions. An `onEvict` that throws or rejects is
 	 * contained and counted in `stats().onEvictErrorsTotal`.
 	 */
 	onEvict?: (key: string, count: number, reason: SmoothEvictReason) => void;

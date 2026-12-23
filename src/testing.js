@@ -20,7 +20,7 @@ import { now, monotonicNow, processMonotonicNow, wallEpoch, setTimer, clearTimer
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, createRequest, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -28,7 +28,7 @@ import { buildBinaryFrame, buildBinaryGenerationFrame, allocWireId, retireWireId
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
-import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
+import { WS_REPLAY_AUTHORITY, createTopicEpochs, topicEpochValue as readTopicEpoch, overrideTopicEpoch, mintTopicEpoch, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
@@ -40,8 +40,9 @@ import { canonicalizeAddress } from './runtime/utils/address.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeContained, encodeStatelessWirePayload, encodedVersion, CODEC_FAILED, statefulEnvelopeLength, statefulEnvelopeReader, statefulWireData } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { openSharedRecords, reportsClosed, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { containFilterRejection } from './runtime/utils/callback-result.js';
+import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
+import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -747,7 +748,7 @@ export async function createTestServer(input = {}) {
 				));
 				mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
 					'egress_refused_total',
-					'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
+					'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them',
 					['scope']
 				));
 				mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(
@@ -904,13 +905,15 @@ export async function createTestServer(input = {}) {
 			const p = ws.getUserData()[WS_PLATFORM];
 			if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 		} catch { epoch = processEpoch(); }
+		topicEpochs.authority.tell(topic);
 		const payload = JSON.stringify({ type: 'subscribed', topic, ref, epoch });
 		return sendControlStatusT(ws, payload);
 	}
 	/** @param {any} ws @param {unknown} topic @param {number | string | null} ref @param {string} reason */
 	function sendDeniedT(ws, topic, ref, reason) {
+		if (ref !== null && joinedByServer(ws.getUserData(), topic)) return sendSubscribedT(ws, topic, ref);
+		noteRefusedSubscribe(ws);
 		if (ref === null) return CONTROL_DELIVERED_T;
-		if (joinedByServer(ws.getUserData(), topic)) return sendSubscribedT(ws, topic, ref);
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		const payload = JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason });
 		return sendControlStatusT(ws, payload);
@@ -941,6 +944,11 @@ export async function createTestServer(input = {}) {
 
 	/** @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 	const wsConnections = new Set();
+
+	// This server's own, so another test server in the process neither moves its
+	// topics nor counts as having delivered to its clients.
+	const topicEpochs = createTopicEpochs(Boolean(options.__app));
+	const topicEpochValue = (/** @type {string} */ topic) => readTopicEpoch(topic, topicEpochs);
 	// Client sockets registered via track(): close() terminates and JOINS
 	// them before the listen socket goes away, so no client-side dial or
 	// close handshake outlives this server into the next test's listen.
@@ -2136,9 +2144,9 @@ export async function createTestServer(input = {}) {
 				sendWireRetirement(ws, evictedTopicIds, sendControlStatusT);
 			}
 		},
-		[WS_REPLAY_AUTHORITY]: replayAuthority,
+		[WS_REPLAY_AUTHORITY]: topicEpochs.authority,
 		[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
-			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
+			if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch, topicEpochs);
 		},
 		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
 			return dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
@@ -2152,7 +2160,7 @@ export async function createTestServer(input = {}) {
 			const seqOption = options != null ? options.seq : undefined;
 			const proposedEpoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
 			const epochOption = proposedEpoch === null ? null
-				: replayAuthority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
+				: topicEpochs.authority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
 			const relayOption = options != null ? options.relay : undefined;
 			const compressOption = options != null ? options.compress : undefined;
 			const jitterOption = options != null ? options.jitterMs : undefined;
@@ -3255,12 +3263,14 @@ export async function createTestServer(input = {}) {
 			// Filter pass first, sends after: the egress decision is pre-hoc
 			// over the whole recipient set - as production.
 			const targets = [];
+			let asyncAnswers = 0;
 			for (const ws of wsConnections) {
 				let userData;
 				try { userData = ws.getUserData(); }
 				catch { closedWsAbortsT++; continue; }
 				const decision = filter(userData);
 				if (decision && typeof decision.then === 'function') {
+					containFilterRejection(decision, 'sendTo filter', asyncAnswers++);
 					if (!sendToAsyncWarnedT) {
 						sendToAsyncWarnedT = true;
 						console.error(
@@ -3307,13 +3317,17 @@ export async function createTestServer(input = {}) {
 				: '{"type":"reconnect","windowMs":' + windowMs + '}';
 			// Filter pass over the snapshot first, sends after - as production.
 			const targets = [];
+			let asyncAnswers = 0;
 			for (const ws of [...wsConnections]) {
 				let userData;
 				try { userData = ws.getUserData(); }
 				catch { closedWsAbortsT++; continue; }
 				if (filter) {
 					const decision = filter(userData);
-					if (decision && typeof decision.then === 'function') continue;
+					if (decision && typeof decision.then === 'function') {
+						containFilterRejection(decision, 'adviseReconnect filter', asyncAnswers++);
+						continue;
+					}
 					if (!decision) continue;
 				}
 				targets.push(ws);
@@ -3434,7 +3448,7 @@ export async function createTestServer(input = {}) {
 			const pending = pendingSubscribeTotal(ud);
 			if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
 			if (!canSubscribeImmediately(topic, handler, held, pending)) {
-				const token = beginPendingSubscribe(ud, topic, held);
+				const token = beginPendingSubscribe(ud, topic, held, true);
 				const denial = await runUserSubscribeGateT(ws, topic, 'platform');
 				// A closed socket is a counted abort on the programmatic path.
 				if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
@@ -3505,6 +3519,8 @@ export async function createTestServer(input = {}) {
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
 				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+					// A simulated run must not depend on what an earlier one reported.
+					if (!options.__app) noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_T);
 					return 'FORBIDDEN';
 				}
 			}
@@ -3824,8 +3840,8 @@ export async function createTestServer(input = {}) {
 		topicEpoch(topic) {
 			return topicEpochValue(topic);
 		},
-		/** Mirrors production bumpTopicEpoch: mint through the one shared epoch module. */
-		bumpTopicEpoch: mintTopicEpoch,
+		/** @param {string} topic */
+		bumpTopicEpoch(topic) { return mintTopicEpoch(topic, topicEpochs); },
 		/**
 		 * Live protection posture: `'normal'`, `'elevated'`, or `'siege'`.
 		 * Mirrors the production platform getter; read-only.
@@ -4663,7 +4679,16 @@ export async function createTestServer(input = {}) {
 								// landing re-check below re-tests real membership.
 								const hooks = readSubscribeHooks(handler);
 								let hasUserHook = hasUserSubscribeHookT(hooks);
-								if (deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic })) {
+								const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && !membershipUnconfirmed(pendingUd, msg.topic), topic: msg.topic });
+								let refused = topicUngranted();
+								// A platform.subscribe that still waits for its hook decides instead.
+								const grant = refused ? runningServerGrants(ws, [msg.topic]) : undefined;
+								if (grant !== undefined) {
+									await grant;
+									if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(ws)) return;
+									refused = topicUngranted();
+								}
+								if (refused) {
 									sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 									noticeUngrantedSubscribe(SUBSCRIBE_AUTHZ_T);
 									return;
@@ -5013,9 +5038,14 @@ export async function createTestServer(input = {}) {
 								const hooks = readSubscribeHooks(handler);
 								let _hasUserHookT = hasUserSubscribeHookT(hooks);
 								const _wireAuthzT = wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd) && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT);
-								const authzDeniedT = _wireAuthzT
-									? valid.map((t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t }))
-									: null;
+								const ungranted = (/** @type {string} */ t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, batchUd), hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: udSubs.has(t) && !membershipUnconfirmed(batchUd, t), topic: t });
+								const authzDeniedT = _wireAuthzT ? valid.map(ungranted) : null;
+								const grants = authzDeniedT !== null ? runningServerGrants(ws, valid, authzDeniedT) : undefined;
+								if (authzDeniedT !== null && grants !== undefined) {
+									await grants;
+									if (isSettledSubscriptionRegistry(udSubs) || !wsConnections.has(ws)) return;
+									for (let i = 0; i < valid.length; i++) authzDeniedT[i] = ungranted(valid[i]);
+								}
 								// Track every topic in this batch as in-flight, for the same reason
 								// the single path does: platform.unsubscribe cannot remove a
 								// membership that does not exist yet, so it tombstones the topic
@@ -5865,7 +5895,7 @@ export async function createTestServer(input = {}) {
 			// result is surfaced as `workerData` - null when unset, matching
 			// single-process mode which has no primary thread.
 			try {
-				advertiseReplayAuthority(platform, () => subscribedTopics(wsConnections));
+				advertiseReplayAuthority(platform, () => subscribedTopics(wsConnections), topicEpochs);
 				if (metrics != null) bindMetricsT(metrics);
 				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'

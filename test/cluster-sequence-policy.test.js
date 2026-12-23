@@ -197,7 +197,8 @@ describe('cluster sequence authority policy', () => {
 
 	it('checks the exact options handed to delivery, once per entry, before touching payloads', () => {
 		const reads = [];
-		const onCommit = () => {};
+		const commits = [];
+		const onCommit = (commit) => { commits.push(commit); };
 		const options = Object.create({
 			get seq() { reads.push('seq'); return 41; },
 			get epoch() { reads.push('epoch'); return 3; },
@@ -219,7 +220,9 @@ describe('cluster sequence authority policy', () => {
 		expect(reads).toEqual(['seq', 'epoch', 'relay', 'compress', 'jitterMs', 'onCommit']);
 		expect(checked).toHaveLength(2);
 		expect(entries).toHaveLength(checked.length);
-		expect(checked[1]).toEqual({ seq: 41, epoch: 3, relay: false, compress: true, jitterMs: 12, onCommit });
+		expect(checked[1]).toEqual({ seq: 41, epoch: 3, relay: false, compress: true, jitterMs: 12, onCommit: expect.any(Function) });
+		checked[1].onCommit('commit');
+		expect(commits).toEqual(['commit']);
 		expect(checked[1]).not.toBe(options);
 		for (const [i, row] of entries.entries()) expect(row.options).toBe(checked[i]);
 

@@ -1,13 +1,21 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { hasUWS, freePort, connectRealClient } from './helpers/real-runtime.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { variantOut } from './fixture/variants.js';
 import {
 	checkExamples,
 	inventoryMarkdown,
 	loadSources,
 	packageImportProblems,
-	syntaxProblem
+	syntaxProblem,
+	typeCommentBlocks,
+	typeCommentExamples,
+	typeCommentProblems
 } from '../scripts/check-doc-code.js';
 
 const PACKAGE = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -180,6 +188,50 @@ describe('README code-block contract', () => {
 			content: "import { withLock } from 'svelte-adapter-uws/plugins/lock';\n"
 		})).toContain('svelte-adapter-uws/plugins/lock has no declared export withLock');
 	});
+
+	it('checks the imports and names of the examples in type comments', () => {
+		const blocks = typeCommentBlocks();
+		expect(blocks.length).toBeGreaterThan(100);
+		expect(typeCommentProblems(blocks)).toEqual([]);
+		const comment = (...code) => typeCommentProblems(typeCommentExamples(['/** First. */', '/**', ' * @example', ' * ```js', ...code.map(line => ' * ' + line), ' * ```', ' */'].join('\n'), 'src/x.d.ts'));
+		expect(comment("import { live } from 'svelte-realtime/server';")).toEqual(['src/x.d.ts:4: imports svelte-realtime, whose names this package cannot check']);
+		expect(comment("import { withLock } from 'svelte-adapter-uws/plugins/lock';")).toEqual(['src/x.d.ts:4: svelte-adapter-uws/plugins/lock has no declared export withLock']);
+		expect(comment("import * as client from 'svelte-adapter-uws/client';", 'client.vanishedCall();')).toEqual(['src/x.d.ts:4: svelte-adapter-uws/client declaration does not mention member vanishedCall']);
+		expect(comment("import { on } from 'svelte-adapter-uws/client';", 'return on;')).toEqual([]);
+	});
+
+	it.skipIf(!hasUWS).each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' }]])('runs the init and shutdown examples of the type comments as a hooks file with %s', async (_name, env) => {
+		const examples = typeCommentBlocks().filter(block => /\bticks\b/.test(block.content));
+		expect(readFileSync(new URL('./fixture/src/hooks.ws.hook-examples.js', import.meta.url), 'utf8').replaceAll('\r', '')).toBe(examples.map(block => block.content).join('\n').replace(/^(?: {2})+/gm, indent => '\t'.repeat(indent.length / 2)));
+		expect(buildFixtureOnce('hookexamples')).toBe(true);
+		const dir = mkdtempSync(join(tmpdir(), 'uws-hook-examples-'));
+		const port = await freePort();
+		const child = spawn(process.execPath, [fileURLToPath(new URL('./fixture/' + variantOut('hookexamples') + '/index.js', import.meta.url))], {
+			cwd: dir,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ORIGIN: 'http://127.0.0.1:' + port, ...env }
+		});
+		const exited = new Promise(resolve => child.once('exit', resolve));
+		let output = '', client;
+		for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+		try {
+			await expect.poll(() => fetch('http://127.0.0.1:' + port + '/readyz').then(res => res.status, () => 0), { timeout: 30000 }).toBe(200);
+			client = await connectRealClient('ws://127.0.0.1:' + port + '/ws');
+			client.send({ type: 'subscribe', topic: 'clock' });
+			// A worker that ended in its timer would never reach its second tick.
+			expect(await client.waitFor(frame => frame?.event === 'tick' && frame.data > 1, 10000), output).not.toBeNull();
+			expect(output).not.toContain('worker-error');
+			if (process.platform === 'win32') return;
+			child.kill('SIGTERM');
+			expect(await exited, output).toBe(0);
+			expect(Number(readFileSync(join(dir, 'ticks.txt'), 'utf8'))).toBeGreaterThan(1);
+		} finally {
+			client?.close();
+			child.kill('SIGKILL');
+			await exited;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 400000);
 
 	it('runs in normal, docs, test, and publication gates', () => {
 		expect(PACKAGE.scripts['check:docs-code']).toBe('node scripts/check-doc-code.js');

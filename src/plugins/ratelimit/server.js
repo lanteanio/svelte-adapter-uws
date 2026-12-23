@@ -35,6 +35,7 @@
  * @module svelte-adapter-uws/plugins/ratelimit
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { now, monotonicNow, wallEpoch } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
@@ -102,6 +103,7 @@ function escapeKey(raw) {
 function customKeyString(key, source = 'keyBy must return') {
 	if (key === undefined || key === null) return NO_KEY_BUCKET;
 	if (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol') return String(key);
+	containRejection(key, 'ratelimit keyBy');
 	throw new Error(
 		`ratelimit: ${source} a string (or a number) - got ${describeKind(key)}. ` +
 		'Join the parts into one string yourself, e.g. `${user}:${ip}`.'
@@ -817,7 +819,7 @@ export function createRateLimit(options) {
 			// Reported last, once the map is whole again AND this call has finished
 			// deciding: a listener that throws must not be able to leave the new key
 			// without its bucket, nor to skip the charge or the ban this call owed.
-			if (evicted !== null && onEvict) onEvict(evicted);
+			if (evicted !== null && onEvict) containRejection(onEvict(evicted), 'ratelimit onEvict');
 
 			return result;
 		},
@@ -872,7 +874,7 @@ export function createRateLimit(options) {
 			bucket.banSeq = ++banSeq;
 			// Reported only once this ban is recorded, so a throwing listener cannot
 			// leave the key inserted but unbanned.
-			if (evicted !== null && onEvict) onEvict(evicted);
+			if (evicted !== null && onEvict) containRejection(onEvict(evicted), 'ratelimit onEvict');
 		},
 
 		unban(key, tenantId) {

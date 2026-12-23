@@ -153,6 +153,9 @@ export interface RateLimitOptions<UserData = unknown> {
 	 *   onEvict: ({ banned }) => { if (banned) metrics.bansLost++; }
 	 * })
 	 * ```
+	 *
+	 * May be async: nothing waits for it, and a rejection is logged as
+	 * `runtime.callback.rejected`.
 	 */
 	onEvict?: (evicted: { key: string; banned: boolean }) => void;
 }

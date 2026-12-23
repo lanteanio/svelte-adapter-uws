@@ -1,3 +1,4 @@
+import { containRejection } from '../utils/callback-result.js';
 import v8 from 'node:v8';
 import { computePressureReason, computeTopPublishers, buildPublishRateTable, applyCapacityReason, WS_STATS, WS_SUBSCRIPTIONS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
@@ -512,12 +513,10 @@ function samplePressure(thresholds) {
 		// this sweep and run the newcomer against a transition it never saw
 		// begin. Allocation only on transitions, which are rare.
 		for (const cb of [...pressureListeners]) {
-			try {
-				cb(pressureSnapshot);
-			} catch (err) {
-				// The emit sits in a catch on the 1 Hz timer: a user callback
-				// error must come out as one structured event, never as an
-				// exception that escapes the interval and kills the worker.
+			// This runs on the 1 Hz timer: a user callback error must come out
+			// as one structured event, never as an exception or a rejection
+			// that escapes the interval and kills the worker.
+			const failed = (/** @type {unknown} */ err) => {
 				emitOperationalEvent({
 					source: 'svelte-adapter-uws',
 					component: 'runtime.pressure',
@@ -527,7 +526,8 @@ function samplePressure(thresholds) {
 					message: 'A pressure listener failed.',
 					attributes: { error: diagnosticError(err) }
 				});
-			}
+			};
+			try { containRejection(cb(pressureSnapshot), failed); } catch (err) { failed(err); }
 		}
 	}
 
@@ -535,9 +535,7 @@ function samplePressure(thresholds) {
 		if (publishRateListeners.size > 0) {
 			// Snapshot for the same reason as the pressure sweep above.
 			for (const cb of [...publishRateListeners]) {
-				try {
-					cb(overThreshold);
-				} catch (err) {
+				const failed = (/** @type {unknown} */ err) => {
 					emitOperationalEvent({
 						source: 'svelte-adapter-uws',
 						component: 'runtime.pressure',
@@ -547,7 +545,8 @@ function samplePressure(thresholds) {
 						message: 'A publish-rate listener failed.',
 						attributes: { error: diagnosticError(err) }
 					});
-				}
+				};
+				try { containRejection(cb(overThreshold), failed); } catch (err) { failed(err); }
 			}
 		} else {
 			// Default: throttled console.warn per topic so a sustained

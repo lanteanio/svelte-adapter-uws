@@ -175,6 +175,13 @@ function cursorOnCanvas(topic, options) {
 	// init message and feeds the fallback's interpolator identically, so the
 	// worker/fallback split paints the same motion for the same frames.
 	const smooth = resolveSmoothOptions(options.smooth);
+	let project = options.project ?? undefined;
+	if (project !== undefined) {
+		if (typeof project !== 'function') throw new Error('cursor: project must be a function (position, key) => ({ x, y }) or null');
+		if (rendering === 'worker') throw new Error('cursor: project runs on the main thread - use rendering "auto" or "main"');
+		// The server culls by x and y, which say nothing about a view into space.
+		if (options.viewport) throw new Error('cursor: project cannot be combined with viewport');
+	}
 
 	// SSR: an inert handle so `$effect(() => cursor(t, { canvas }).mount())`
 	// is safe in universal components (effects only run in the browser, but
@@ -202,6 +209,7 @@ function cursorOnCanvas(topic, options) {
 	const cached = host.handles.get(topic);
 	if (cached) {
 		if (options.viewport) cached._setViewportSource(options.viewport);
+		if (project) cached._setProject(project);
 		return cached;
 	}
 
@@ -587,7 +595,7 @@ function cursorOnCanvas(topic, options) {
 	function mountFallback() {
 		const storeOpts = {};
 		if (maxAge > 0) storeOpts.maxAge = maxAge;
-		if (viewportSource) storeOpts.viewport = viewportSource;
+		if (viewportSource && !project) storeOpts.viewport = viewportSource;
 		const source = handle.store || cursorStore(topic, storeOpts);
 		const bufferedEvents = [];
 		const fb = {
@@ -613,8 +621,8 @@ function cursorOnCanvas(topic, options) {
 		// times for smoothing, which cannot recover timing from the merged Map.
 		let tapUnsub = null;
 		let reconnectUnsub = null;
+		if (smooth || project) advertiseTimeCap(project !== undefined);
 		if (smooth) {
-			advertiseTimeCap();
 			tapUnsub = on(TOPIC_PREFIX + topic).subscribe((event) => {
 				if (!event) return;
 				const receivedAt = monotonicNow();
@@ -651,6 +659,7 @@ function cursorOnCanvas(topic, options) {
 			if (fallback !== fb) return;
 			stopRenderer = startCanvasFallback(fb, {
 				canvas, gpu, gpuThreshold, smooth, hideSelf, feedStore, feedRate,
+				project: project && ((position, key) => project(position, key)),
 				readViewport: () => viewportSource,
 				readSelf: () => selfKey
 			}, bufferedEvents);
@@ -722,7 +731,7 @@ function cursorOnCanvas(topic, options) {
 				unwatchMotionPreference();
 				throw new Error('cursor: canvas is already rendering topic ' + JSON.stringify(host.activeTopic) + '; one canvas renders one topic at a time');
 			}
-			const useWorker = workerViable && rendering !== 'main' && !managedTopics.has(topic) && clientConnection.get()._url() !== null;
+			const useWorker = workerViable && !project && rendering !== 'main' && !managedTopics.has(topic) && clientConnection.get()._url() !== null;
 			if (!useWorker && (rendering === 'worker' || host.off !== null)) {
 				refCount--;
 				unwatchMotionPreference();
@@ -801,6 +810,11 @@ function cursorOnCanvas(topic, options) {
 				host.activeTopic = null;
 			}
 			host.handles.delete(topic);
+		},
+
+		/** @internal A later call for the same canvas brings its own camera. */
+		_setProject(next) {
+			project = next;
 		},
 
 		/** @internal Late viewport source adoption, mirroring the store path. */

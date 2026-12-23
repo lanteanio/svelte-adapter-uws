@@ -91,7 +91,9 @@ export interface CrdtTextFacet {
 	 * it). Returns opaque bytes; resolve them with `resolveRange` on any converged
 	 * replica. The start binds right and the end binds left, so an insert exactly at
 	 * either edge stays outside the range and an insert strictly inside it extends the
-	 * range. A read - no write access required.
+	 * range. The two offsets may come in either order, such as the anchor and focus of
+	 * a browser selection. Two equal ones are a caret, which stays in front of text that
+	 * others insert there. A read - no write access required.
 	 */
 	anchorRange(start: number, end: number): Uint8Array;
 	/**

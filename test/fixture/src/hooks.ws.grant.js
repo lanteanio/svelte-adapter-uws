@@ -51,8 +51,7 @@ async function subscribe(ws, topic, { platform }) {
 	platform.send(ws, 'probe', 'hook-entered', { topic });
 	if (topic === 'delayed-room') {
 		const gate = delayed.get(ws);
-		if (gate) await gate.promise;
-		return;
+		return gate?.promise;
 	}
 	return pluginSubscribe(ws, topic, { platform });
 }
@@ -214,6 +213,14 @@ export async function message(ws, { data, platform }) {
 		void platform.subscribe(ws, msg.topic).then((denial) => {
 			platform.send(ws, 'probe', 'delayed-result', { topic: msg.topic, denial: denial ?? null });
 		});
+	}
+	// A second grant of the same topic, refused by its hook at once.
+	if (msg.type === 'refused-grant') {
+		const first = delayed.get(ws);
+		delayed.set(ws, { promise: Promise.resolve(false) });
+		const denial = await platform.subscribe(ws, msg.topic);
+		delayed.set(ws, first);
+		platform.send(ws, 'probe', 'grant-refused', { topic: msg.topic, denial });
 	}
 	if (msg.type === 'release-delayed') {
 		const gate = delayed.get(ws) ?? delayedByTopic.get(msg.topic);

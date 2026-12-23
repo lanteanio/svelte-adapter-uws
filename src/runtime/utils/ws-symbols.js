@@ -125,6 +125,41 @@ export function membershipUnconfirmed(ud, topic) {
 }
 
 /**
+ * Whether the topic was given up while an attempt for it was in flight, one
+ * that still is.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function leftWhilePending(ws, topic) {
+	try { return ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(topic)?.epoch > 0; } catch { return true; }
+}
+
+/** The topic that {@link watchTopicGivenUp} waits for. @type {{ ud: any, topic: string, left: boolean } | null} */
+let watched = null;
+
+/**
+ * Watch whether a connection gives up a topic from now on, one at a time. An
+ * unsubscribe counts for a topic it does not hold as well: a page can be left
+ * before its subscribe was sent.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {(() => boolean) | null} ends the watch and answers, or null for a closed socket
+ */
+export function watchTopicGivenUp(ws, topic) {
+	/** @type {{ ud: any, topic: string, left: boolean }} */
+	let watch;
+	const stop = observeSubscriptionRemovals(ws, (removed) => { if (removed === topic) watch.left = true; });
+	if (stop === null) return null;
+	watched = watch = { ud: ws.getUserData(), topic, left: false };
+	return () => {
+		stop();
+		watched = null;
+		return watch.left;
+	};
+}
+
+/**
  * Read the held landing's verdict without settling the attempt. Recovery must
  * establish this authority before handing message history to the resume hook.
  * @param {any} ud
@@ -151,6 +186,10 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
 		|| (isPluginOwnedTopic(topic) && heldLandingWouldAck(ud, topic, token));
 }
 
+// Requests that may wait at once for the server grants of one topic, however many
+// of those overlap. This bounds what a client can park behind them.
+const MAX_GRANT_WAITERS = 16;
+
 /**
  * Open an in-flight subscribe for `topic`, returning the token the landing
  * must present to {@link settlePendingSubscribe}. The token is the topic's
@@ -167,16 +206,19 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
  * @param {any} ud - the connection's userData
  * @param {string} topic
  * @param {boolean} [held] - whether the connection already holds `topic`
+ * @param {boolean} [server] - whether this is a `platform.subscribe`, which a
+ * client request for the topic may wait for (see {@link runningServerGrants})
  * @returns {number} token to hand back on landing
  */
-export function beginPendingSubscribe(ud, topic, held = false) {
+export function beginPendingSubscribe(ud, topic, held = false, server = false) {
 	let pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) pending = ud[WS_PENDING_SUBSCRIBES] = new Map();
 	let entry = pending.get(topic);
 	if (!entry) {
-		entry = { epoch: 0, inflight: 0, granted: held === true };
+		entry = { epoch: 0, inflight: 0, granted: held === true, server: false };
 		pending.set(topic, entry);
 	}
+	if (server) entry.server = true;
 	entry.inflight++;
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0) + 1;
 	return entry.epoch;
@@ -230,12 +272,51 @@ export function waitForPendingSubscribe(ws, topic) {
 	/** @type {() => void} */
 	let resolve;
 	const promise = new Promise((r) => { resolve = r; });
-	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
+	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null), requests: 0 };
 	entry.settled = settled;
 	settled.stop = observeSubscriptionRemovals(ws, (removed) => {
 		if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
 	});
 	return promise;
+}
+
+/**
+ * What a refusal for lack of a grant has to wait for before it stands: the
+ * server grants still running for these topics. `undefined` when there are none.
+ * Ends with the socket. The caller judges the topics again afterwards.
+ * @param {any} ws @param {string[]} topics @param {boolean[]} [refused] which of them, all by default
+ * @returns {Promise<unknown> | undefined}
+ */
+export function runningServerGrants(ws, topics, refused) {
+	const pending = ws.getUserData()[WS_PENDING_SUBSCRIBES];
+	if (pending === undefined || pending.size === 0) return undefined;
+	const running = [];
+	for (let i = 0; i < topics.length; i++) {
+		const entry = refused === undefined || refused[i] ? pending.get(topics[i]) : undefined;
+		if (!entry?.server || entry.settled?.requests >= MAX_GRANT_WAITERS) continue;
+		running.push(waitForPendingSubscribe(ws, topics[i]));
+		// Counted on the wait itself, so the count ends with it.
+		if (entry.settled) entry.settled.requests++;
+	}
+	return running.length > 0 ? Promise.all(running) : undefined;
+}
+
+/**
+ * Serve a client's snapshot request, after a server grant that is still running
+ * for the topic. For message frames only: a subscribe hook that waited for the
+ * grant it decides would never end.
+ * @template T
+ * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
+ * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed
+ */
+export async function afterServerGrant(ws, topic, serve) {
+	if (isSubscriptionSettled(ws)) return undefined;
+	const grant = runningServerGrants(ws, [topic]);
+	if (grant !== undefined) {
+		await grant;
+		if (isSubscriptionSettled(ws)) return undefined;
+	}
+	return serve();
 }
 
 /**
@@ -492,9 +573,11 @@ export const WS_REVOKED_UNSUBSCRIBE = Symbol.for('adapter-uws.platform.revoked-u
  * which is only sound when the allow really is the app's decision.
  * @param {string} [tap] - the derived topic, when an unsubscribe of it alone has
  * to cancel the attempt too; a caller inside {@link pendingSubscribe} has that
- * @returns {Promise<boolean>} true when the caller may install its tap
+ * @param {() => boolean} [install] - installs the tap in the step that confirms
+ * the grant, so no revocation can fall in between; answers whether it could
+ * @returns {Promise<boolean>} true when the caller may install its tap, or `install` did
  */
-export async function authorizeDerivedSubscribe(ws, topic, authorize, tap) {
+export async function authorizeDerivedSubscribe(ws, topic, authorize, tap, install) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -517,7 +600,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize, tap) {
 	}
 	// Settled without a verdict on a tap that is held: it is not this attempt's.
 	const wanted = tap === undefined || settlePendingSubscribe(ud, tap, tapToken);
-	return closeEnrolment(ws, ud, topic, token, !denied, false) && wanted;
+	return closeEnrolment(ws, ud, topic, token, !denied, false) && wanted && (install === undefined || install());
 }
 
 /**
@@ -594,6 +677,7 @@ function closeEnrolment(ws, ud, topic, token, allowed, granted) {
  * @returns {boolean}
  */
 export function tombstonePendingSubscribe(ud, topic) {
+	if (watched !== null && watched.topic === topic && watched.ud === ud) watched.left = true;
 	const pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) return false;
 	const entry = pending.get(topic);
@@ -1394,6 +1478,21 @@ export function releaseSubscription(ws, topic) {
 		if (releaseMembership(ws, ud, prefix + topic)) removed = true;
 	}
 	return removed;
+}
+
+/**
+ * Subscribe a member of a plugin to its tap. The client may have a subscribe of
+ * its own for the tap waiting for a hook: when that is refused, the member keeps
+ * the tap. Undo it with {@link releaseMemberTap}.
+ * @param {any} ws
+ * @param {string} tap
+ * @returns {boolean}
+ */
+export function subscribeMemberTap(ws, tap) {
+	if (!trackedSubscribe(ws, tap)) return false;
+	const waiting = ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(tap);
+	if (waiting) waiting.granted = true;
+	return true;
 }
 
 /**

@@ -35,7 +35,7 @@ export interface CursorStore<UserInfo = unknown, Data = unknown>
  * `{ user, data }` join plus the resolved display color. */
 export interface CursorFeedEntry<UserInfo = unknown> {
 	user: UserInfo;
-	data: { x: number; y: number };
+	data: CursorSpacePosition;
 	/** Packed 0xRRGGBBAA, after display-config resolution. */
 	colorRGBA: number;
 }
@@ -128,6 +128,16 @@ export interface CursorStoreOptions {
 	viewport?: ViewportSource;
 }
 
+/** A position in space: what {@link move} sends for a scene with depth. The
+ * angles are in radians and say which way somebody points. */
+export interface CursorSpacePosition {
+	x: number;
+	y: number;
+	z?: number;
+	yaw?: number;
+	pitch?: number;
+}
+
 /** Options accepted when a `canvas` is supplied. */
 export interface CursorCanvasOptions extends CursorStoreOptions {
 	/** Render target. Its drawing surface is transferred to a dedicated
@@ -207,6 +217,21 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * cursor on the board yet. Remote cursors are unaffected. Off by default.
 	 */
 	hideSelf?: boolean;
+	/**
+	 * For a scene in space: turn a position into a place on the canvas, in CSS
+	 * pixels from its top left corner, or return `null` when the camera does
+	 * not see it. Called for every cursor in every frame, so a camera that
+	 * moves needs no extra call. `position` can be reused, copy what you keep.
+	 * With `smooth`, `z`, `yaw` and `pitch` glide like `x` and `y`, the angles
+	 * the short way round. To draw a cursor in the scene yourself, do it here
+	 * and return `null`.
+	 *
+	 * Renders on the main thread and cannot be combined with `viewport` or
+	 * `rendering: 'worker'`. The `mainThreadFeed` then lists every cursor with
+	 * its whole position, also those the camera does not see. A later
+	 * `cursor()` call for the same canvas and topic replaces the function.
+	 */
+	project?: (position: CursorSpacePosition, key: string) => { x: number; y: number } | null | undefined;
 }
 
 /**

@@ -37,6 +37,10 @@
  *   - `snapSpeedPerSec` names an absolute bound on top of that, for a topic
  *     that knows its own scale and wants an exact ceiling; `snapSpeedPerSec:
  *     0` turns both tests off and restores pure interpolation everywhere.
+ *   - Further named fields (`glide`) share all of this: the same samples, the
+ *     same render time, the same coasting. A change in one of them is motion.
+ *     What counts as a jump is decided by x and y alone, whose units the other
+ *     fields do not share, and a jump is one for every field.
  *
  * Rendering remote entities slightly in the past is what makes a dropped or
  * late frame invisible: with the delay at two update intervals there is
@@ -51,7 +55,7 @@
  * Map is the only dynamic structure (entries appear on first sight of a key
  * and leave on remove/expiry/compaction).
  *
- * Pure: no clocks, no timers, no imports beyond the sibling clock module.
+ * Pure: no clocks, no timers, no imports beyond the sibling clock and glide modules.
  * Callers pass every time reading in, so worker, main-thread fallback, and a
  * deterministic simulation harness run identical code.
  *
@@ -59,6 +63,7 @@
  */
 
 import { createServerClock } from './clock.js';
+import { offset, readFields, way } from './glide.js';
 
 /** Ring capacity per entity. At a 16ms stamp interval this holds ~500ms of
  * history - the maximum interpolation delay plus the extrapolation cap with
@@ -133,17 +138,25 @@ function overSpeed(dx, dy, span, perMs) {
  *   extrapolateMs: number,
  *   snapGapMs: number,
  *   snapSpeedPerMs: number,
- *   autoSnap: boolean
- * }} SampleBounds
+ *   autoSnap: boolean,
+ *   turns: Float64Array | null
+ * }} SampleBounds `turns` has the full turn of every gliding field, 0 for a
+ *   plain number, or is null without any
  */
 
 /** One entity's position history on the server time axis. */
 export const SampleRing = /* @__PURE__ */ (() => {
 	class SampleRing {
-		constructor() {
+		/** @param {number} [fields] how many further fields glide */
+		constructor(fields = 0) {
 		this.t = new Float64Array(RING_CAP);
 		this.x = new Float64Array(RING_CAP);
 		this.y = new Float64Array(RING_CAP);
+		// The gliding fields, a row of `fields` values per slot. Three more rows
+		// hold their resume-ease offsets, the values the ease starts from and the
+		// last rendered ones, as offX, easeFromX and lastX do for x.
+		this.fields = fields;
+		this.g = fields > 0 ? new Float64Array((RING_CAP + 3) * fields) : null;
 		// The whole jump verdict for the pair ENDING at each slot, resolved as
 		// samples land rather than on every frame that straddles them: bit i is
 		// set where that pair outruns the pair before it by `JUMP_FACTOR` and
@@ -201,21 +214,50 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	 * the sample itself, as without the repeat. After more of them the sender
 	 * repeats positions all the time, and the motion plays from the last one.
 	 * @param {number} t @param {number} x @param {number} y
+	 * @param {Float64Array | null} [values] the gliding fields
 	 * @returns {boolean} true for a repeat
 	 */
-	push(t, x, y) {
+	push(t, x, y, values = null) {
 		if (this.len > 0) {
 			const ni = (this.head + this.len - 1) % RING_CAP;
-			if (x === this.x[ni] && y === this.y[ni]) {
+			if (x === this.x[ni] && y === this.y[ni] && (values === null || this.sameFields(ni, values))) {
 				this.repeats++;
 				this.restT = t;
 				return true;
 			}
-			if (this.repeats > 1) this.append(this.restT, this.x[ni], this.y[ni]);
+			if (this.repeats > 1) this.append(this.restT, this.x[ni], this.y[ni], null);
 			this.repeats = 0;
 		}
-		this.append(t, x, y);
+		this.append(t, x, y, values);
 		return false;
+	}
+
+	/** @param {number} slot @param {Float64Array} values */
+	sameFields(slot, values) {
+		const n = this.fields;
+		for (let j = 0; j < n; j++) {
+			// NaN is the same missing value every time.
+			const v = this.g[slot * n + j];
+			if (v !== values[j] && (v === v || values[j] === values[j])) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Write the gliding fields between two slots into `out.g`: `f` is the part
+	 * of the way from `lo` to `hi`, above 1 when coasting on.
+	 * @param {any} out @param {number} lo @param {number} hi @param {number} f
+	 * @param {Float64Array} turns
+	 */
+	fieldsInto(out, lo, hi, f, turns) {
+		const g = this.g;
+		const n = this.fields;
+		for (let j = 0; j < n; j++) {
+			const from = g[lo * n + j];
+			const to = g[hi * n + j];
+			// From a value that cannot glide there is no way, so take the newer one.
+			out.g[j] = from === from ? from + way(from, to, turns[j]) * f : to;
+		}
 	}
 
 	/**
@@ -223,8 +265,10 @@ export const SampleRing = /* @__PURE__ */ (() => {
 	 * entry (an NTP step or an estimator correction must not break the
 	 * backward scan's ordering invariant). Overwrites oldest-first at capacity.
 	 * @param {number} t @param {number} x @param {number} y
+	 * @param {Float64Array | null} values the gliding fields, null repeats the
+	 *   newest ones
 	 */
-	append(t, x, y) {
+	append(t, x, y, values) {
 		let prev = -1;
 		if (this.len > 0) {
 			prev = (this.head + this.len - 1) % RING_CAP;
@@ -239,6 +283,10 @@ export const SampleRing = /* @__PURE__ */ (() => {
 		this.t[i] = t;
 		this.x[i] = x;
 		this.y[i] = y;
+		if (this.g !== null) {
+			const n = this.fields;
+			for (let j = 0; j < n; j++) this.g[i * n + j] = values === null ? this.g[prev * n + j] : values[j];
+		}
 		let v2 = -1;
 		if (prev >= 0) {
 			const span = t - this.t[prev];
@@ -329,9 +377,9 @@ export const SampleRing = /* @__PURE__ */ (() => {
 
 	/**
 	 * Resolve the position at `renderTime` into `out` (a caller-owned
-	 * `{ x, y }` scratch). Returns one of the SAMPLE_* statuses.
+	 * `{ x, y }` scratch, with a `g` array when fields glide). Returns one of the SAMPLE_* statuses.
 	 * @param {number} renderTime
-	 * @param {{ x: number, y: number }} out
+	 * @param {{ x: number, y: number, g?: Float64Array | null }} out
 	 * @param {SampleBounds} bounds
 	 * @returns {number}
 	 */
@@ -349,6 +397,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 			// velocity up to the cap, then return to the sample.
 			out.x = this.x[ni];
 			out.y = this.y[ni];
+			if (this.g !== null) this.fieldsInto(out, ni, ni, 0, bounds.turns);
 			if (!this.moving) {
 				out.fresh = FRESH_LIVE;
 				return SAMPLE_SETTLED;
@@ -374,6 +423,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 			if (!(span > 0) || span > snapGapMs || this.isJump(pi, ni, dx, dy, span, bounds)) return SAMPLE_SETTLED;
 			out.x += (dx / span) * dt;
 			out.y += (dy / span) * dt;
+			if (this.g !== null) this.fieldsInto(out, pi, ni, 1 + dt / span, bounds.turns);
 			return SAMPLE_ACTIVE;
 		}
 
@@ -384,6 +434,7 @@ export const SampleRing = /* @__PURE__ */ (() => {
 			// as the render time advances into the buffer.
 			out.x = this.x[oi];
 			out.y = this.y[oi];
+			if (this.g !== null) this.fieldsInto(out, oi, oi, 0, bounds.turns);
 			out.fresh = FRESH_LIVE;
 			return SAMPLE_ACTIVE;
 		}
@@ -412,12 +463,14 @@ export const SampleRing = /* @__PURE__ */ (() => {
 			// cadence that delivered it.
 			out.x = this.x[upper];
 			out.y = this.y[upper];
+			if (this.g !== null) this.fieldsInto(out, upper, upper, 0, bounds.turns);
 			out.fresh = FRESH_LIVE;
 			return SAMPLE_ACTIVE;
 		}
 		const f = span > 0 ? (renderTime - tl) / span : 1;
 		out.x = this.x[lower] + dx * f;
 		out.y = this.y[lower] + dy * f;
+		if (this.g !== null) this.fieldsInto(out, lower, upper, f, bounds.turns);
 		out.fresh = FRESH_LIVE;
 		return SAMPLE_ACTIVE;
 	}
@@ -447,11 +500,12 @@ export const SampleRing = /* @__PURE__ */ (() => {
  * worker, or one on the main-thread fallback).
  *
  * @param {{ delayMs: 'auto' | number, extrapolateMs: number, snapGapMs: number,
- *   snapSpeedPerSec?: 'auto' | number }} options
+ *   snapSpeedPerSec?: 'auto' | number, sameTickMs?: number, glide?: import('./glide.js').Glide | null }} options
  *   resolved knobs - validation belongs to the caller's public surface.
  *   `snapSpeedPerSec` omitted or `'auto'` detects jumps from each entity's own
  *   neighbouring motion; a positive number adds an absolute ceiling on top;
- *   `0` turns both off.
+ *   `0` turns both off. `sameTickMs` is the largest step between the stamps of
+ *   two frames of one tick, for a sender that stamps each entity by itself.
  */
 export function createSmoother(options) {
 	const delayOpt = options.delayMs;
@@ -464,8 +518,17 @@ export function createSmoother(options) {
 		// Held per millisecond because every ring time is in milliseconds: the
 		// render frame's absolute test is then one multiply instead of a divide.
 		snapSpeedPerMs: typeof perSec === 'number' && perSec > 0 ? perSec / 1000 : 0,
-		autoSnap: perSec !== 0
+		autoSnap: perSec !== 0,
+		turns: options.glide ? options.glide.turns : null
 	};
+	const names = options.glide ? options.glide.names : null;
+	const turns = bounds.turns;
+	const fields = names === null ? 0 : names.length;
+	const values = names === null ? null : new Float64Array(fields);
+	// The rows behind the samples, see SampleRing.
+	const OFF = RING_CAP * fields;
+	const FROM = OFF + fields;
+	const LAST = FROM + fields;
 
 	const clock = createServerClock();
 	/** @type {Map<string, SampleRing>} */
@@ -474,7 +537,13 @@ export function createSmoother(options) {
 	// Measured server stamp interval (ms), seeded at a 50ms guess. Drives the
 	// 'auto' delay; meaningless (and unused) when frames carry no stamps.
 	let ewmaIntervalMs = 50;
+	const sameTickMs = options.sameTickMs ?? 0;
+	// The freshest stamp of any frame, for the echo of a shot.
 	let lastStampT = -1;
+	// The last stamp of a position frame, and the one its tick began with. Only
+	// these measure the interval: acknowledgements can come more often.
+	let lastPositionT = -1;
+	let tickT = -1;
 	// The delay actually applied, slewed toward the target so the render time
 	// axis never jumps when the measured interval shifts.
 	let appliedDelay = -1;
@@ -498,10 +567,12 @@ export function createSmoother(options) {
 		const t = event.t;
 		if (typeof t === 'number' && Number.isFinite(t)) {
 			clock.sample(t, recvMono);
-			if (lastStampT >= 0) {
-				const d = t - lastStampT;
-				if (d > 0 && d < 2000) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+			if (lastPositionT < 0 || t - lastPositionT > sameTickMs) {
+				const d = t - tickT;
+				if (tickT >= 0 && d < 2000) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+				tickT = t;
 			}
+			if (t > lastPositionT) lastPositionT = t;
 			if (t > lastStampT) lastStampT = t;
 			return t;
 		}
@@ -519,21 +590,23 @@ export function createSmoother(options) {
 		if (typeof x !== 'number' || typeof y !== 'number') return;
 		let ring = rings.get(key);
 		if (ring === undefined) {
-			ring = new SampleRing();
+			ring = new SampleRing(fields);
 			rings.set(key, ring);
 		}
-		if (ring.push(t, x, y) && ring.drawn && ring.lastFresh > FRESH_LIVE && (ring.lastX !== x || ring.lastY !== y)) {
+		if (names !== null) readFields(data, names, values);
+		if (ring.push(t, x, y, values) && ring.drawn && ring.lastFresh > FRESH_LIVE && (fields > 0 || ring.lastX !== x || ring.lastY !== y)) {
 			// Extrapolated past the place it rests at: ease back from there. With
 			// a sample that came after the last render the ring decides instead,
 			// so a placement still snaps.
 			ring.offX = ring.lastX - x;
 			ring.offY = ring.lastY - y;
+			for (let j = 0; j < fields; j++) ring.g[OFF + j] = offset(ring.g[LAST + j], values[j], turns[j]);
 			ring.offAt = lastRenderTime;
 			ring.offMs = RETURN_MS;
 		}
 	}
 
-	return {
+	const smoother = {
 		/**
 		 * Feed one decoded cursor-shaped topic event. Position events append
 		 * ring samples; `remove` drops the ring; a `time` event is a clock
@@ -663,6 +736,7 @@ export function createSmoother(options) {
 			if (!ring || ring.lastFresh < 0) return SAMPLE_EMPTY;
 			out.x = ring.lastX;
 			out.y = ring.lastY;
+			for (let j = 0; j < fields; j++) out.g[j] = ring.g[LAST + j];
 			out.fresh = ring.lastFresh;
 			return SAMPLE_SETTLED;
 		},
@@ -676,13 +750,13 @@ export function createSmoother(options) {
 		 * the only surviving evidence of how fast this entity actually moves -
 		 * the ease measures its own slide against it. Allocates and scans the
 		 * rings; called once per resume, never per frame.
-		 * @returns {Map<string, { x: number, y: number, perMs: number }>}
+		 * @returns {Map<string, { x: number, y: number, perMs: number, g: Float64Array | null }>}
 		 */
 		renderedSnapshot() {
 			const snap = new Map();
 			for (const [key, ring] of rings) {
 				if (ring.lastFresh >= 0) {
-					snap.set(key, { x: ring.lastX, y: ring.lastY, perMs: ring.peakSpeedPerMs(snapGapMs) });
+					snap.set(key, { x: ring.lastX, y: ring.lastY, perMs: ring.peakSpeedPerMs(snapGapMs), g: ring.g === null ? null : ring.g.slice(LAST) });
 				}
 			}
 			return snap;
@@ -696,7 +770,7 @@ export function createSmoother(options) {
 		 * `easeMs <= 0` (snap). Arming is only an intent: the first eased frame
 		 * measures the offset the rebuild actually produced and snaps instead
 		 * when that offset is a placement rather than a correction.
-		 * @param {Map<string, { x: number, y: number, perMs?: number }>} fromMap
+		 * @param {Map<string, { x: number, y: number, perMs?: number, g?: Float64Array | null }>} fromMap
 		 * @param {number} easeMs
 		 */
 		armResumeEase(fromMap, easeMs) {
@@ -706,6 +780,7 @@ export function createSmoother(options) {
 				if (ring === undefined) continue;
 				ring.easeFromX = pos.x;
 				ring.easeFromY = pos.y;
+				if (fields > 0) ring.g.set(pos.g, FROM);
 				ring.easePending = true;
 				ring.offMs = easeMs;
 				ring.easeMaxPerMs = typeof pos.perMs === 'number' && pos.perMs > 0 ? pos.perMs : 0;
@@ -788,10 +863,32 @@ export function createSmoother(options) {
 			rings.clear();
 			clock.reset();
 			ewmaIntervalMs = 50;
-			lastStampT = -1;
+			lastStampT = lastPositionT = tickT = -1;
 			appliedDelay = -1;
 			lastFrameMono = -1;
 			motion = false;
 		}
 	};
+	if (fields > 0) {
+		// Ease the gliding fields by the offsets that the position just used.
+		// Apart from it, so that sampling without them costs what it did.
+		const samplePosition = smoother.sampleInto;
+		smoother.sampleInto = (key, renderTime, out) => {
+			const ring = rings.get(key);
+			if (ring === undefined) return SAMPLE_EMPTY;
+			const armed = ring.easePending;
+			const s = samplePosition(key, renderTime, out);
+			const g = ring.g;
+			if (ring.offAt >= 0) {
+				const f = 1 - (renderTime - ring.offAt) / ring.offMs;
+				for (let j = 0; j < fields; j++) {
+					if (armed) g[OFF + j] = offset(g[FROM + j], out.g[j], turns[j]);
+					out.g[j] += g[OFF + j] * f;
+				}
+			}
+			for (let j = 0; j < fields; j++) g[LAST + j] = out.g[j];
+			return s;
+		};
+	}
+	return smoother;
 }

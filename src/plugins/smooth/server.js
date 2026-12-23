@@ -53,6 +53,7 @@
  * @module svelte-adapter-uws/plugins/smooth/server
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { createSharedRandom } from './random.js';
 import {
@@ -425,7 +426,7 @@ export function createSmoothAuthority(options) {
 		}
 		if (onEvict !== undefined) {
 			try {
-				onEvict(key, count, reason);
+				containRejection(onEvict(key, count, reason), () => { onEvictErrorsTotal++; });
 			} catch {
 				onEvictErrorsTotal++;
 			}
@@ -552,7 +553,7 @@ export function createSmoothAuthority(options) {
 						if (verdict !== true) {
 							// Validation is synchronous. Observe a returned promise's
 							// rejection even though its command cannot be admitted.
-							if (verdict && typeof verdict.then === 'function') Promise.resolve(verdict).catch(() => {});
+							containRejection(verdict, () => {});
 							continue;
 						}
 					} catch { continue; }

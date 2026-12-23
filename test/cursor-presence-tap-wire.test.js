@@ -278,6 +278,48 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		}, WAIT_OPTS);
 	});
 
+	it('keeps no tap for a room that is revoked while the snapshot check returns', async () => {
+		const { presence, cursor, sockets } = await startServer(false);
+		const viewer = await client('viewer');
+		const mover = await client('mover');
+		// Revoke this many microtasks after the check has answered; undefined: never.
+		const positions = [undefined, ...Array.from({ length: 25 }, (_, i) => i)];
+		for (const [plugin, prefix] of [[presence, '__presence:'], [cursor, '__cursor:']]) {
+			for (const position of positions) {
+				const room = prefix.slice(2, -1) + '-' + position;
+				await server.platform.subscribe(sockets[0], room);
+				const platform = Object.create(server.platform, {
+					checkSubscribe: {
+						async value(...args) {
+							const denial = await server.platform.checkSubscribe(...args);
+							if (position !== undefined) void (async () => {
+								for (let i = 0; i < position; i++) await null;
+								server.platform.unsubscribe(sockets[0], room);
+								server.platform.send(sockets[0], 'mark', 'revoked', room);
+							})();
+							return denial;
+						}
+					}
+				});
+				const msg = { type: prefix.slice(2, -1) + '-snapshot', topic: room };
+				plugin.hooks.message(sockets[0], { data: Buffer.from(JSON.stringify(msg)), msg, platform });
+				await viewer.sync();
+				expect(sockets[0].isSubscribed(prefix + room), prefix + position).toBe(position === undefined);
+				await server.platform.subscribe(sockets[1], room);
+				presence.join(sockets[1], room, server.platform);
+				presence.flushDiffs();
+				await cursor.attach(sockets[1], room, server.platform);
+				cursor.update(sockets[1], room, { x: 1, y: 1 }, server.platform);
+				await viewer.sync();
+				const frames = viewer.frames.splice(0).map((raw) => JSON.parse(raw));
+				const after = frames.slice(frames.findIndex((frame) => frame.topic === 'mark') + 1).filter((frame) => frame.topic === prefix + room);
+				if (position === undefined) expect(after.map((frame) => frame.event)).toEqual(expect.arrayContaining(prefix === '__presence:' ? ['state', 'diff'] : ['bulk', 'update']));
+				else expect(after, prefix + position).toEqual([]);
+				mover.clear();
+			}
+		}
+	});
+
 	describe('presence', () => {
 		it.each([
 			['ASCII', 'a'.repeat(256), false],

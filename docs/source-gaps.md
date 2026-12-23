@@ -51,6 +51,12 @@ on('todos').subscribe((event) => {
 `on(topic, '__realtime.gap')` delivers `{ data, sourceGap: true }` for a notice
 and `{ data }` for any other event of that name.
 
+The stores that build up state from a whole topic leave a notice out: `latest()`,
+`crud()`, `lookup()`, `count()` and the `.scan()` of `on(topic)` and `onReplay()`.
+`once(topic)` keeps waiting for an event of the application. To react to a notice,
+read `on(topic)`, `on(topic, '__realtime.gap')`, `onDerived()`, `onReplay()` or
+the connection's `events`.
+
 A missing mark cannot tell "not a notice" from "a client that predates the
 mark". A library that supports both reads the client's `features` record
 through a namespace import, which an older client leaves undefined instead of

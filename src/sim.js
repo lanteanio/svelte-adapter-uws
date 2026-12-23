@@ -596,6 +596,7 @@ async function runClusterSim(config) {
 			};
 			server.platform[WS_REPLAY_AUTHORITY] = createReplayAuthority({
 				topicEpoch: server.platform.topicEpoch,
+				sync: server.platform[WS_SYNC_TOPIC_EPOCH],
 				forget: server.platform.bumpTopicEpoch
 			});
 			releaseAdvertisedReplayAuthority(server.platform);
@@ -988,7 +989,7 @@ function runFailed(result) {
  *   faultProbability?: number,
  *   checkRatio?: number,
  *   gitCommit?: string,
- *   onResult?: (run: any, index: number) => void
+ *   onResult?: (run: any, index: number) => void | Promise<void>
  * }} [config]
  * @returns {Promise<{ summary: any, runs: any[] }>}
  */
@@ -1050,7 +1051,7 @@ export async function runSimSwarm(config = {}) {
 		};
 		runs.push(run);
 		if (failed) failingSeeds.push(seed);
-		if (config.onResult) config.onResult(run, i);
+		if (config.onResult) await config.onResult(run, i);
 	}
 
 	const determinismFailures = determinismFailingSeeds.length;

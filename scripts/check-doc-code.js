@@ -35,9 +35,12 @@
  *
  * A parse failure requires a fragment marker. Adding "run" after the language
  * on a fence requires the example to remain standalone and executable.
+ *
+ * The js, ts and svelte examples in the type comments of src are read as
+ * well, for their imports and names only: some are excerpts that do not parse alone.
  */
 import { isScriptEntry } from './script-entry.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -864,8 +867,42 @@ export function loadSources(rootDirectory = root) {
 	]));
 }
 
+/** The js, ts and svelte examples in the comments of the shipped declarations. */
+export function typeCommentBlocks(rootDirectory = root) {
+	return readdirSync(join(rootDirectory, 'src'), { recursive: true })
+		.map((name) => 'src/' + String(name).replaceAll('\\', '/'))
+		.filter((name) => name.endsWith('.d.ts'))
+		.sort()
+		.flatMap((name) => typeCommentExamples(readFileSync(join(rootDirectory, name), 'utf8'), name));
+}
+
+/**
+ * @param {string} declarations
+ * @param {string} document
+ */
+export function typeCommentExamples(declarations, document) {
+	const source = normalized(declarations);
+	return [...source.matchAll(/\/\*\*[\s\S]*?\*\//g)].flatMap((comment) => {
+		const line = source.slice(0, comment.index).split('\n').length;
+		return inventoryMarkdown(comment[0].replace(/^[ \t]*\*(?!\/) ?/gm, ''), document)
+			.filter((block) => ['js', 'ts', 'svelte'].includes(block.language))
+			.map((block) => ({ ...block, line: line + block.line - 1 }));
+	});
+}
+
+/** Check the imports and names of examples from type comments. */
+export function typeCommentProblems(blocks, rootDirectory = root) {
+	return blocks.flatMap((block) => [
+		...packageImportProblems(block, rootDirectory),
+		...memberSurfaceProblems(block, rootDirectory),
+		.../['"]svelte-realtime(?:\/[^'"]*)?['"]/.test(scriptSource(block)) ? ['imports svelte-realtime, whose names this package cannot check'] : []
+	].map((problem) => block.document + ':' + block.line + ': ' + problem));
+}
+
 function main() {
 	const { blocks, errors } = checkExamples(loadSources());
+	const comments = typeCommentBlocks();
+	errors.push(...typeCommentProblems(comments));
 	if (errors.length) {
 		console.error('check-doc-code FAILED:');
 		for (const error of errors) console.error('  x ' + error);
@@ -877,7 +914,8 @@ function main() {
 		'check-doc-code: ' + blocks.length + ' documentation fences classified; classes ' +
 		Object.entries(classifications).map(([name, count]) => name + '=' + count).join(', ') +
 		'; channels ' + Object.entries(channels).map(([name, count]) => name + '=' + count).join(', ') +
-		'; not runnable ' + Object.entries(notRunnable).map(([name, count]) => name + '=' + count).join(', ')
+		'; not runnable ' + Object.entries(notRunnable).map(([name, count]) => name + '=' + count).join(', ') +
+		'; type comment examples=' + comments.length
 	);
 }
 

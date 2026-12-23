@@ -1299,3 +1299,40 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		}
 	});
 });
+
+describe('automatic delay of a user who moves', () => {
+	it('draws the others as late as for a user who only watches', async () => {
+		const page = async (moves) => {
+			const t = makeTransport();
+			const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, mode: 'pull' });
+			await drainMicrotasks();
+			return { t, ch, moves, late: [], inbox: [] };
+		};
+		const pages = [await page(true), await page(false)];
+		// Ticks of 16 ms, a broadcast on every third, up to 40 ms of jitter on
+		// each frame, delivered in order. The other user runs 0.3 units per ms.
+		let seed = 7;
+		const jitter = () => (seed = (seed * 16807) % 2147483647) % 41;
+		const start = fakeMono;
+		for (let ms = 1; ms <= 8000; ms++) {
+			fakeMono = start + ms;
+			const now = fakeServerBase + ms;
+			for (const p of pages) {
+				const send = (event, data) => {
+					const at = Math.max(ms + jitter(), p.inbox.at(-1)?.at ?? 0);
+					p.inbox.push({ at, frame: { topic: wire(p.t), event, data, t: now } });
+				};
+				if (ms % 16 === 0) {
+					if (ms % 48 === 0) send('update', { key: 'other', data: { x: ms * 0.3, y: 0 } });
+					if (p.moves) send('ack', { id: p.ch.command({ dx: 1 }), state: p.ch.predicted, t: now });
+				}
+				while (p.inbox[0]?.at <= ms) MockWebSocket._last.emit(p.inbox.shift().frame);
+				if (ms % 16 === 8) p.ch.sample((_key, x) => { if (ms > 5000) p.late.push(ms - x / 0.3); });
+			}
+		}
+		const [mover, watcher] = pages.map((p) => p.late.reduce((a, b) => a + b) / p.late.length);
+		for (const p of pages) p.ch.destroy();
+		expect(watcher).toBeGreaterThan(90);
+		expect(Math.abs(mover - watcher)).toBeLessThan(10);
+	});
+});

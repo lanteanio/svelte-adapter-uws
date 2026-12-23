@@ -796,7 +796,8 @@ export function createReplay(options = {}) {
 		let observed = null;
 		/** @type {number | undefined} */
 		let epoch;
-		const source = platform ?? lastPlatform;
+		// A server that has closed no longer speaks for the topic if another runs.
+		const source = platform ?? (authorityFor(lastPlatform)?.closed && globalAuthority() !== null ? null : lastPlatform);
 		if (source != null) {
 			authority = authorityFor(source);
 			if (!resolvingEpochs.includes(topic)) {
@@ -855,7 +856,8 @@ export function createReplay(options = {}) {
 	// Only reads that return a generation can give the caller a cursor.
 	// since() checks a supplied generation without reserving one of its own.
 	function readVacantEpoch(topic) {
-		const { epoch, authority } = resolveVacant(topic);
+		let { epoch, authority } = resolveVacant(topic);
+		if (authority?.tell?.(topic)) ({ epoch, authority } = resolveVacant(topic));
 		if (lastPlatform === null && authority === null) {
 			startup ??= { epoch, active: true, authority: null };
 			reserveStartupEpoch(topic, startup);
@@ -891,16 +893,18 @@ export function createReplay(options = {}) {
 
 	function syncPlatformEpoch(platform, topic, epoch, state = undefined, reservation = undefined) {
 		try {
-			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
 			// A provider getter can replace the topic or rotate its epoch.
+			const direct = platform?.[WS_SYNC_TOPIC_EPOCH];
 			const live = state ?? topics.get(topic);
+			// A wrapper cannot set it, the server its frames reached can.
+			const sync = direct ?? live?.authority?.sync;
 			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return false;
 			if (typeof sync === 'function') {
 				if (live) {
 					const skipLookup = resolvingEpochs.includes(topic);
 					rememberDelivery(live, live.seq, platform, skipLookup);
 					if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
-					const authority = authorityFor(platform, true);
+					const authority = authorityFor(platform, typeof direct === 'function');
 					if (authority !== null && authority !== live.authority) {
 						const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
 						const answered = !keepEnded && authority.deliveries.has(topic) ? answeredFor(authority, topic, platform) : undefined;
@@ -1172,7 +1176,10 @@ export function createReplay(options = {}) {
 		const epoch = state.epoch;
 		try {
 			const sync = platform[WS_SYNC_TOPIC_EPOCH];
-			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+			if (state.retired || reservation.superseded || epoch !== state.epoch) return;
+			// A wrapper cannot set it, the server its frames reached can.
+			if (sync === undefined) state.authority?.sync?.(state.topic, epoch);
+			if (typeof sync === 'function') {
 				const authority = authorityFor(platform, true);
 				if (authority !== null && authority !== state.authority) {
 					const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
@@ -1524,6 +1531,7 @@ export function createReplay(options = {}) {
 				lastPlatform = platform;
 			}
 			const state = topics.get(topic);
+			if (!state && sinceSeq > 0) authorityFor(platform)?.untell?.(topic);
 			const effectiveEpoch = state ? state.epoch : resolveVacant(topic, platform).epoch;
 			const synced = syncPlatformEpoch(platform, topic, effectiveEpoch, state);
 			// Once our local vacant token has been advertised onto the platform,

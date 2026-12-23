@@ -26,6 +26,7 @@ export {
 	attemptTrackedSubscribe,
 	trackedUnsubscribe,
 	pendingSubscribe,
+	afterServerGrant,
 	releaseSubscription,
 	observeSubscriptionRemovals,
 	isSubscriptionSettled,
