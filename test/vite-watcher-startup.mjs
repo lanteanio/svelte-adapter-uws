@@ -342,7 +342,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const clients = [];
 	const origin = () => 'http://127.0.0.1:' + server.httpServer.address().port;
 	return {
-		server, handler, life, source, mutated, held, transformSettled, releaseTransform: () => finishTransform(),
+		server, handler, key, life, source, mutated, held, transformSettled, releaseTransform: () => finishTransform(),
 		get preloaded() { return preloaded; },
 		get updates() { return updates; },
 		get backendChanges() { return backendChanges; },
@@ -564,6 +564,66 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			await new Promise(resolve => setImmediate(resolve));
 			assert.deepEqual(f.notifications, ['change', 'all:change']);
 			assert.deepEqual(f.life.events, events);
+		} finally { await f.close(); }
+	});
+
+	for (const hmr of [undefined, false]) it('imports a handler that creates a file and throws once, and retries for its missing import: hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+const life = globalThis[${JSON.stringify(f.key)}];
+life.failures++;
+writeFileSync(${JSON.stringify(viteFile(path.dirname(f.handler)))} + '/import-' + life.failures + '.log', 'x');
+throw new Error('no luck');
+`);
+			await until(() => assert.ok(f.life.failures > 0));
+			await delay(800);
+			const { failures } = f.life;
+			// One save can reach Vite as two change events.
+			assert.ok(failures <= 2, failures + ' imports');
+			writeFileSync(f.handler, `import './late-dependency.js';\n` + f.source(3));
+			await delay(300);
+			writeFileSync(path.join(path.dirname(f.handler), 'late-dependency.js'), 'export {};\n');
+			await until(() => assert.deepEqual(f.life.events.at(-1)?.slice(0, 2), ['init', 3]));
+			assert.equal((await f.connect()).version, 3);
+		} finally { await f.close(); }
+	});
+
+	for (const hmr of [undefined, false]) for (const [name, body] of [
+		['names in its error', `writeFileSync(file, 'x'); throw new Error('failed, see ' + file);`],
+		// Five milliseconds later is after the import failed.
+		['writes just after the failure', `setImmediate(() => { const from = Date.now(); while (Date.now() - from < 5); writeFileSync(file, 'x'); }); throw new Error('no luck');`]
+	]) it('does not import a handler again for a file that it ' + name + ': hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+const life = globalThis[${JSON.stringify(f.key)}];
+life.failures++;
+const file = ${JSON.stringify(viteFile(path.dirname(f.handler)))} + '/crash-' + life.failures + '.json';
+${body}
+`);
+			await until(() => assert.ok(f.life.failures > 0));
+			await delay(800);
+			const { failures } = f.life;
+			assert.ok(failures <= 2, failures + ' imports');
+		} finally { await f.close(); }
+	});
+
+	for (const hmr of [undefined, false]) it('imports a handler again when its missing import appears right after the failure: hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			const late = viteFile(path.join(path.dirname(f.handler), 'late-dependency.js'));
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+await import('./late-dependency.js').catch((error) => { setTimeout(() => writeFileSync(${JSON.stringify(late)}, 'export {};'), 20); throw error; });
+` + f.source(3));
+			await until(() => assert.deepEqual(f.life.events.at(-1)?.slice(0, 2), ['init', 3]));
+			assert.equal((await f.connect()).version, 3);
 		} finally { await f.close(); }
 	});
 

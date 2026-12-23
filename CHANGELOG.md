@@ -581,6 +581,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vite dev` and `createTestServer` print the error a WebSocket hook threw, with its
   stack, after the error ID. A failed delayed publish of `throttle()` or
   `debounce()` gives a sink the name, code and message of the error.
+- A WebSocket handler whose import creates a file and then throws is no longer
+  imported without end under `vite dev`.
 - With Vite 8, a file saved while only an HTTP route was importing it no longer
   leaves the WebSocket handler on the old revision under `vite dev`.
 - On SvelteKit 2, a WebSocket handler that is deleted and created again under

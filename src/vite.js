@@ -3594,7 +3594,11 @@ export default function uws(options = {}) {
 			}
 			let mod;
 			let failure = null;
-			try { mod = await loading; } catch (error) { failure = { error }; }
+			try { mod = await loading; } catch (error) {
+				failure = { error };
+				(state.failedImports ??= []).push({ startedAt, endedAt: Date.now(), message: String(error?.message), code: error?.code });
+				if (state.failedImports.length > 20) state.failedImports.shift();
+			}
 			if (state.activeLoad === activeLoad) state.activeLoad = null;
 			if (!isCurrent(state, generation)) return;
 			if (useEnvironmentRunner && (state.repairRunnerGraph || state.supersededFetches?.size)) {
@@ -3943,6 +3947,26 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
+	// Whether a created file is a reason to import a failed handler again. A file
+	// that appeared while an import ran was made by the import itself, such as a
+	// log, and would start the next one without end. The missing import can appear
+	// then too, but an error about a missing module names it.
+	function retriesFor(state, file) {
+		if (!handlerFailed || !state.failedImport) return false;
+		const failures = state.failedImports ?? [];
+		const last = failures.at(-1);
+		const missing = last && (/^(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_LOAD_URL)$/.test(last.code) ||
+			/Failed to (?:resolve import|load url)|Cannot find (?:module|package)|Could not load /.test(last.message));
+		if (missing && last.message.includes(path.basename(file, path.extname(file)))) return true;
+		try {
+			const { birthtimeMs, ctimeMs } = statSync(file);
+			const created = Math.floor(birthtimeMs || ctimeMs);
+			// The clock of a file system can be a few milliseconds off, and an import
+			// can leave a write behind that ends just after it.
+			return !failures.some(({ startedAt, endedAt }) => created >= startedAt - 10 && created <= endedAt + 50);
+		} catch { return true; }
+	}
+
 	// File creation and deletion when server.hmr is false. Runs once Vite's
 	// plugins have finished watchChange (onFileDelete for unlink, or after
 	// pluginContainer.watchChange promises settle for add).
@@ -3954,7 +3978,7 @@ export default function uws(options = {}) {
 		if (!(state.path || state.metrics)) return;
 		const runner = useEnvironmentRunner ? state.server.environments?.ssr?.runner : state.server._ssrCompatModuleRunner;
 		const own = (state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics));
-		if (event === 'create' && handlerFailed && state.failedImport && !state.importPending && !own) {
+		if (event === 'create' && retriesFor(state, file) && !state.importPending && !own) {
 			markSupersededFetches(state, runner);
 			invalidateFailedGraph(state.server);
 			state.retryOnCreate = true;
@@ -6904,7 +6928,7 @@ export default function uws(options = {}) {
 			// A handler that failed to load retries when any file appears: the
 			// import it was missing has no graph node to report an update for.
 			// Vite 6+ with HMR enabled runs this retry through its update coordinator.
-			if (state.vite5 && change.event === 'create' && handlerFailed && state.failedImport && !state.importPending && !samePath(id, state.path)) {
+			if (state.vite5 && change.event === 'create' && retriesFor(state, id) && !state.importPending && !samePath(id, state.path)) {
 				markSupersededFetches(state, viteServer._ssrCompatModuleRunner);
 				invalidateFailedGraph(viteServer);
 				state.retryOnCreate = true;
@@ -6945,7 +6969,7 @@ export default function uws(options = {}) {
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;
 					if ((state.path || state.metrics) && !(ownFile && type === 'create')) {
-						if (type === 'create' && handlerFailed && state.failedImport && state.path) {
+						if (type === 'create' && state.path && retriesFor(state, file)) {
 							invalidateFailedGraph(viteServer);
 							state.retryOnCreate = true;
 							state.legacyDirty = true;
