@@ -145,6 +145,14 @@ describe('the rounds of notices', () => {
 		expect(sent).toHaveLength(1099);
 	});
 
+	it('are noted without a call on the socket, which is in the middle of a publish', () => {
+		const untouchable = new Proxy({}, { get(_target, name) { throw new Error('read ' + String(name)); }, set() { throw new Error('written'); } });
+		const events = createSkippedEvents(() => { throw new Error('sent'); });
+		const ud = { [WS_CAPS]: new Set([RELAY_RESYNC_CAP]), [WS_SUBSCRIPTIONS]: new Set(['rows']) };
+		for (let i = 0; i < 3; i++) events.lost(untouchable, ud);
+		events.lost(untouchable, null);
+	});
+
 	it('count a connection once whose notice is refused without another loss', () => {
 		const spread = [];
 		let full = true;

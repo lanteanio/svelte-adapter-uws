@@ -521,6 +521,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The docs say that `droppedFrames`, `droppedBytes` and the `ws_dropped_*` metrics
+  are lower bounds. uWebSockets.js names only the first of several small events
+  it skips for a connection in one turn.
 - A client that stopped reading for a moment and missed events is told so once it
   reads again, with a `__realtime.gap` notice for each of its topics. Its page
   kept the old rows until they changed again. See

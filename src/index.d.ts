@@ -1288,9 +1288,10 @@ export interface WebSocketOptions {
 	 *   bytes over the sampled connection set (gauge, sampled; `0` when healthy).
 	 * - `ws_backpressure_connections` - sampled connections holding a
 	 *   backpressured outbound queue (gauge, sampled; `0` when healthy).
-	 * - `ws_dropped_frames_total` - exact outbound frames uWS shed at the
-	 *   configured backpressure limit (counter).
-	 * - `ws_dropped_bytes_total` - exact payload bytes in those shed frames
+	 * - `ws_dropped_frames_total` - outbound frames uWS reported as shed at the
+	 *   configured backpressure limit (counter). A lower bound: of several small
+	 *   events skipped for a connection in one turn uWS names the first only.
+	 * - `ws_dropped_bytes_total` - payload bytes in those frames
 	 *   (counter, bytes).
 	 * - `egress_refused_total{scope}` - publishes refused pre-hoc by a
 	 *   configured `websocket.egress` ceiling (counter); nothing was
@@ -3005,9 +3006,13 @@ export interface PressureSnapshot {
 	 * the same per-tick sample cap as `maxBufferedBytes`.
 	 */
 	readonly backpressuredConnections: number;
-	/** Exact frames reported by uWS as dropped during the last sample window. */
+	/**
+	 * Frames uWS reported as dropped during the last sample window. A lower
+	 * bound: of several small events skipped for a connection in one turn it
+	 * names the first only.
+	 */
 	readonly droppedFrames: number;
-	/** Exact payload bytes reported by uWS as dropped during the last sample window. */
+	/** Payload bytes of those frames. */
 	readonly droppedBytes: number;
 	/**
 	 * Worker publish-egress figures for the last sample window: local
