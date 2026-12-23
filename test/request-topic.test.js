@@ -1,6 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
+import { WS_PENDING_REQUESTS } from '../src/runtime/utils/ws-symbols.js';
 
 // platform.requestTopic: broadcast a request to every subscriber of a topic and
 // aggregate per-subscriber replies, with partial success (a non-replying
@@ -160,3 +161,39 @@ it.each(serverSurfaces)('returns the replies at the deadline although one subscr
 		await instance.stop();
 	}
 }, REAL_BOOT_BUDGET_MS + 10_000);
+
+it.runIf(hasUWS)('arms one timer for all subscribers of a call on the built server', async () => {
+	const instance = await serverSurfaces[0][1]();
+	const topic = 'room:one-timer';
+	const peers = [];
+	const armed = vi.spyOn(globalThis, 'setTimeout');
+	try {
+		for (const answer of ['a', 'b', undefined]) peers.push(await connectSubscribed(instance.wsUrl, topic, () => answer));
+		const results = await instance.platform.requestTopic(topic, 'ask', null, { timeoutMs: 401 });
+		expect(results.map((result) => result.ok ? result.reply : result.error).sort()).toEqual(['a', 'b', expect.stringMatching(/^request timed out/)]);
+		expect(armed.mock.calls.filter(([, delay]) => delay === 401)).toHaveLength(1);
+	} finally {
+		armed.mockRestore();
+		for (const peer of peers) peer.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);
+it.each(serverSurfaces)('leaves nothing behind for data without a JSON form on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:no-json';
+	let peer;
+	try {
+		peer = await connectSubscribed(instance.wsUrl, topic, () => 'here');
+		let socket;
+		instance.platform.forEachSubscriber(topic, (ws) => { socket = ws; });
+		for (let i = 0; i < 3; i++) {
+			const [result] = await instance.platform.requestTopic(topic, 'ask', { n: 1n }, { timeoutMs: 50 });
+			expect(result).toEqual({ ok: false, error: expect.stringContaining('BigInt') });
+		}
+		expect(await instance.platform.requestTopic(topic, 'ask', 1)).toEqual([{ ok: true, reply: 'here' }]);
+		await expect.poll(() => socket.getUserData()[WS_PENDING_REQUESTS].size).toBe(0);
+	} finally {
+		peer?.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);

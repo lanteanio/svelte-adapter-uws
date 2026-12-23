@@ -309,34 +309,25 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 const requestTimeoutWheel = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });
 
 /**
- * Ask every socket and collect the answers until `timeoutMs` has passed. The
- * wheel above can fire up to one tick late, and one silent socket must not
- * hold back the answers that came in time.
+ * Ask every socket and collect the answers until `timeoutMs` has passed. One
+ * exact timer ends the requests that are still open: the wheel above can fire up
+ * to one tick late, and one silent socket must not hold back the answers that
+ * came in time.
  *
  * @param {any[]} sockets
  * @param {number} timeoutMs
- * @param {(ws: any) => Promise<any>} request
+ * @param {(ws: any, deadline: Array<() => void>) => Promise<any>} request
  * @returns {Promise<Array<{ ok: true, reply: any } | { ok: false, error: string }>>}
  */
 function collectReplies(sockets, timeoutMs, request) {
 	if (sockets.length === 0) return Promise.resolve([]);
-	return new Promise((resolve) => {
-		const results = new Array(sockets.length);
-		let open = sockets.length;
-		const timer = setTimer(finish, Math.min(timeoutMs, 2 ** 31 - 1));
-		function finish() {
-			clearTimer(timer);
-			resolve(Array.from(results, (result) => result ?? { ok: false, error: adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT) }));
-		}
-		sockets.forEach((ws, i) => {
-			request(ws)
-				.then((reply) => ({ ok: true, reply }), (err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
-				.then((result) => {
-					results[i] ??= result;
-					if (--open === 0) finish();
-				});
-		});
-	});
+	/** @type {Array<() => void>} */
+	const deadline = [];
+	const timer = setTimer(() => { for (const expire of deadline) expire(); }, Math.min(timeoutMs, 2 ** 31 - 1));
+	return Promise.all(sockets.map((ws) => request(ws, deadline).then(
+		(reply) => ({ ok: true, reply }),
+		(err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })
+	))).finally(() => clearTimer(timer));
 }
 
 /**
@@ -347,7 +338,15 @@ export function cancelRequestTimer(handle) {
 	requestTimeoutWheel.cancel(handle);
 }
 
-function requestSocket(ws, event, data, options, topic) {
+/**
+ * @param {any} ws
+ * @param {string} event
+ * @param {any} data
+ * @param {number} timeoutMs
+ * @param {string | null} topic
+ * @param {Array<() => void>} [deadline] - takes what ends the request on time; without it the request has its own timer
+ */
+function requestSocket(ws, event, data, timeoutMs, topic, deadline) {
 	let userData;
 	try { userData = ws.getUserData(); }
 	catch {
@@ -370,14 +369,16 @@ function requestSocket(ws, event, data, options, topic) {
 		));
 	}
 	const ref = counters.nextRequestRef++;
-	const timeoutMs = (options && options.timeoutMs) || 5000;
 	return new Promise((resolve, reject) => {
-		const timer = requestTimeoutWheel.schedule(timeoutMs, () => {
+		// First, as it can throw: a request that never was must not stay pending.
+		const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+		const expire = () => {
 			if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-		});
+		};
+		const timer = deadline ? null : requestTimeoutWheel.schedule(timeoutMs, expire);
+		deadline?.push(expire);
 		const entry = { resolve, reject, timer, status: 2, held: false };
 		pending.set(ref, entry);
-		const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
 		// The send outcome is recorded so the close sweep can say which
 		// side of transmission the close landed on: 2 (DROPPED) means the
 		// frame never reached the transport even though the call returned,
@@ -3451,7 +3452,7 @@ export const platform = {
 	 * so cleanup is automatic on close - no module-level leak risk.
 	 */
 	request(ws, event, data, options) {
-		return requestSocket(ws, event, data, options, null);
+		return requestSocket(ws, event, data, (options && options.timeoutMs) || 5000, null);
 	},
 
 	/**
@@ -3478,7 +3479,6 @@ export const platform = {
 	 * @returns {Promise<Array<{ ok: true, reply: any } | { ok: false, error: string }>>}
 	 */
 	requestTopic(topic, event, data, options) {
-		const timeoutMs = (options && options.timeoutMs) || 5000;
 		const targets = [];
 		for (const ws of topicSubscribers.members(topic)) {
 			let ud;
@@ -3488,7 +3488,8 @@ export const platform = {
 		}
 		const fanout = deliveryAuthorization.begin();
 		try {
-			return collectReplies(targets, timeoutMs, (ws) => requestSocket(ws, event, data, { timeoutMs }, topic));
+			const timeoutMs = (options && options.timeoutMs) || 5000;
+			return collectReplies(targets, timeoutMs, (ws, deadline) => requestSocket(ws, event, data, timeoutMs, topic, deadline));
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
