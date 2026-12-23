@@ -215,6 +215,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update `svelte-adapter-uws-extensions` in the same step. Handing a platform
   from an older `bus.wrap()` to `bridge.activate()` fails at startup, because
   it does not carry the new member.
+- `persist.store` of `createCrdtAuthority` can reject with `retryAfterMs` when it
+  only has to wait, for example for a lease. The last edit of a visitor who left is
+  then written after that time instead of 10 seconds, and `persistNow()` waits for it,
+  so a server that stops does not lose it. See
+  [the CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `createCrdtAuthority` takes `maxUpdateStructs`, a limit for the items in a
   single client update. A larger one is refused with `UPDATE_TOO_COMPLEX`. Off
   by default.
@@ -621,6 +626,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRDT documents whose store keeps failing no longer fill the memory. A minute after the
+  last visitor left they take [a 128th of the heap limit](./docs/plugins.md#crdt-documents-replicas-sync-persistence)
+  at most, past that the largest are dropped and reported. They also no longer keep a
+  process alive that has nothing else to do. A store that never answers needs a timeout
+  of its own.
+- A CRDT document that is edited while its store hangs no longer queues a full copy for
+  each save, about 1 GB an hour for a document of 0.9 MB. Only the newest state waits.
+- `persistNow()` of `createCrdtAuthority` lists a topic in `dirty` while a newer write of
+  it is under way. It answered `ok: true` without the newest edits.
 - A smooth channel draws the others as late for a user who moves as for one who only
   watches: twice the interval between position updates. Acknowledgements of the user's own
   commands used to count as well and shortened the delay to 32 ms, which made the others

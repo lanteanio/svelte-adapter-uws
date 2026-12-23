@@ -55,9 +55,11 @@
  */
 
 import { containRejection } from '../../runtime/utils/callback-result.js';
+import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import v8 from 'node:v8';
 import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
-import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { now, monotonicNow, randomFloat, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -139,6 +141,81 @@ const MAX_CACHED_NOOP_BYTES = 256;
 const MAX_LARGE_REPEATS = 8;
 /** Ceiling on the bytes of all larger proven no-ops an authority keeps. */
 const MAX_LARGE_REPEAT_BYTES = 1024 * 1024;
+/** Soonest retry a rejected store can ask for. */
+const MIN_RETRY_MS = 100;
+/** A flush asks for the last time this long before its budget ends. */
+const LAST_TRY_MS = 1000;
+/**
+ * A document nobody has open that is not stored after this long no longer
+ * keeps the process alive, and counts for the limit below.
+ */
+const UNSAVED_MS = 60_000;
+/**
+ * Encoded size of all such documents, as a share of the heap limit. Measured,
+ * a document takes up to 18 times its encoded size as a text and 25 to 47 times
+ * as a list of small maps, so those stay below half of the heap. One of empty
+ * containers takes 72 times.
+ */
+const UNSAVED_HEAP_SHARE = 1 / 128;
+/** Counted for each document on top. An empty one takes 5 KB. */
+const UNSAVED_DOC_BYTES = 256;
+
+/** What gives up each document that counts, for all authorities of the thread. @type {Map<TopicState, () => void>} */
+const unsaved = new Map();
+let unsavedBytes = 0;
+/** @type {number | undefined} */
+let unsavedShare;
+/** @type {ReturnType<typeof setTimer> | null} */
+let trimTimer = null;
+/** What the last look allowed. */
+let unsavedLimit = 0;
+/** Dropped ones that no onError has heard of. */
+let unreported = 0;
+/** @typedef {{ unsavedBytes: number, inflight: Set<unknown>, chosen: boolean }} TopicState */
+
+/**
+ * Look soon after the documents have exceeded the limit whether they still do.
+ * Sorting many takes time, and the writes of many often end together.
+ */
+function trimSoon() {
+	unsavedShare ??= v8.getHeapStatistics().heap_size_limit * UNSAVED_HEAP_SHARE;
+	if (unsavedBytes <= unsavedShare || trimTimer !== null) return;
+	trimTimer = setTimer(trimUnsaved, 500);
+}
+
+/**
+ * Drop the largest documents down to the limit, which is at least twice the
+ * largest one. One that is being written stays chosen and goes when that write
+ * has failed, whoever starts the next one. No other goes in its place.
+ */
+function trimUnsaved() {
+	trimTimer = null;
+	const docs = [...unsaved.keys()].sort((a, b) => b.unsavedBytes - a.unsavedBytes);
+	unsavedLimit = Math.max(unsavedShare, 2 * docs[0].unsavedBytes);
+	let left = unsavedBytes;
+	for (const doc of docs) {
+		doc.chosen = left > unsavedLimit;
+		if (!doc.chosen) continue;
+		left -= doc.unsavedBytes;
+		if (doc.inflight.size === 0) unsaved.get(doc)?.();
+	}
+}
+
+/** One line for all that were dropped in half a second. */
+function reportDropped() {
+	const documents = unreported;
+	unreported = 0;
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'plugins.crdt',
+		event: 'crdt.edits-dropped',
+		severity: 'error',
+		dataClass: 'operational',
+		message: 'Unsaved edits of shared documents were dropped. persist.store has failed for more than a minute and the documents nobody has open took too much memory.',
+		attributes: { documents }
+	});
+}
+
 // Match lib0/string.utf8TextDecoder (`ignoreBOM: true`) so leading U+FEFF bytes
 // are preserved verbatim instead of stripped into colliding root names.
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
@@ -3565,10 +3642,10 @@ function checkTimeout(v, label) {
  * own (the initial resolved promise, or a flush that found nothing to write)
  * resolves undefined, which means there is nothing unwritten.
  * @param {any} value
- * @returns {'durable' | 'declined' | 'failed'}
+ * @returns {'durable' | 'declined' | 'failed' | 'refused'}
  */
 function asOutcome(value) {
-	return value === 'declined' || value === 'failed' ? value : 'durable';
+	return value === 'declined' || value === 'failed' || value === 'refused' ? value : 'durable';
 }
 
 /**
@@ -3708,6 +3785,8 @@ export function createCrdtAuthority(options = {}) {
 	const gc = options.gc !== false;
 	const onError = options.onError;
 	const hasStore = !!(persist && typeof persist.store === 'function');
+	// Floored, so a zero max-wait cannot spin a hot loop against a down backend.
+	const retryPace = Math.max(1000, debounceMaxWait);
 
 	/**
 	 * One in-flight host call. `waiters` holds the explicit flushes currently
@@ -3726,7 +3805,8 @@ export function createCrdtAuthority(options = {}) {
 	 *   waiters: Set<FlushToken>,
 	 *   abandoned: boolean,
 	 *   silent: boolean,
-	 *   release: (() => void) | null
+	 *   release: (() => void) | null,
+	 *   blob?: Uint8Array | null, the bytes of a store that waits behind another
 	 * }} CallHandle
 	 */
 	/**
@@ -3753,8 +3833,12 @@ export function createCrdtAuthority(options = {}) {
 	 *   storing: Promise<any>,
 	 *   newest: CallHandle | null,
 	 *   storeAttempt: number,
-	 *   inflight: Set<CallHandle>,
-	 *   unloading: boolean
+	 *   retryAfterMs: number | null,
+	 *   askedRetry: boolean,
+	 *   leftAt: number,
+	 *   unsavedBytes: number,
+	 *   chosen: boolean, goes when the write that is under way has failed
+	 *   inflight: Set<CallHandle>
 	 * }} TopicRecord
 	 */
 	/** @type {Map<string, TopicRecord>} */
@@ -3838,27 +3922,76 @@ export function createCrdtAuthority(options = {}) {
 		}
 	}
 
+	/** Documents that wait for the retry their store asked for. */
+	let askedRetries = 0;
+	/** Ends the wait of a flush for its next try. @type {Set<() => void>} */
+	const naps = new Set();
+
 	function clearSchedule(rec) {
 		if (rec.debounceTimer !== null) {
 			clearTimer(rec.debounceTimer);
 			rec.debounceTimer = null;
 		}
 		rec.maxWaitStart = null;
+		if (rec.askedRetry) {
+			rec.askedRetry = false;
+			askedRetries--;
+		}
+	}
+
+	/** @param {any} err @returns {number | null} how soon a rejected store wants to be asked again */
+	function retryAfter(err) {
+		const ms = err?.retryAfterMs;
+		return typeof ms === 'number' && ms >= 0 ? Math.min(Math.max(MIN_RETRY_MS, ms), retryPace) : null;
+	}
+
+	/** @param {TopicRecord} rec a document that is stored, open again or gone */
+	function uncount(rec) {
+		unsavedBytes -= rec.unsavedBytes;
+		rec.unsavedBytes = 0;
+		unsaved.delete(rec);
+		if (unsavedBytes > 0) return;
+		clearTimer(trimTimer);
+		trimTimer = null;
+	}
+
+	/** @param {string} topic @param {TopicRecord} rec */
+	function giveUp(topic, rec) {
+		unload(topic, rec);
+		rec.dirty = true; // for a flush that has not answered yet
+		reportError(new Error('crdt: dropped the unsaved edits of a document nobody has open, because all of them take too much memory'), topic, 'store');
+		if (!onError && unreported++ === 0) setTimer(reportDropped, 500);
 	}
 
 	/**
 	 * Arm the recovery timer for a record holding unstored bytes: retry at the
-	 * max-wait cadence, floored so a zero max-wait configuration cannot spin a
-	 * hot retry loop against a down backend.
+	 * max-wait cadence, or when the store asked for it once nobody references
+	 * the replica. Many that asked spread their retries, by 1 ms for each.
 	 * @param {string} topic @param {TopicRecord} rec
 	 */
 	function armRetry(topic, rec) {
-		if (rec.debounceTimer !== null) return;
-		rec.debounceTimer = setTimer(() => {
-			rec.debounceTimer = null;
-			if (destroyed || topics.get(topic) !== rec || !rec.dirty) return;
-			storeNow(topic, rec);
-		}, Math.max(1000, debounceMaxWait));
+		const counts = rec.refs === 0 && monotonicNow() - rec.leftAt >= UNSAVED_MS;
+		if (rec.debounceTimer === null) {
+			let wait = retryPace;
+			if (rec.refs === 0 && rec.retryAfterMs !== null) {
+				wait = Math.min(wait, rec.retryAfterMs + randomFloat() * askedRetries);
+				rec.askedRetry = true;
+				askedRetries++;
+			}
+			rec.debounceTimer = setTimer(() => {
+				rec.debounceTimer = null;
+				if (destroyed || topics.get(topic) !== rec || !rec.dirty) return;
+				storeNow(topic, rec);
+			}, wait);
+		}
+		if (!counts) return;
+		rec.debounceTimer.unref?.();
+		unsavedBytes -= rec.unsavedBytes;
+		rec.unsavedBytes = rec.docBytes + UNSAVED_DOC_BYTES;
+		unsavedBytes += rec.unsavedBytes;
+		unsaved.set(rec, () => giveUp(topic, rec));
+		if (rec.chosen && rec.inflight.size === 0 && unsavedBytes > unsavedLimit) giveUp(topic, rec);
+		trimSoon();
 	}
 
 	/**
@@ -3885,6 +4018,7 @@ export function createCrdtAuthority(options = {}) {
 		handle.abandoned = true;
 		handle.silent = silent;
 		rec.inflight.delete(handle);
+		handle.blob = null;
 		try { handle.aborter.abort(reason); } catch { /* an already-settled controller must not break teardown */ }
 		if (handle.release) handle.release();
 		if (handle.kind !== 'store' || silent) return;
@@ -3938,10 +4072,9 @@ export function createCrdtAuthority(options = {}) {
 	 * signal can see the rescheduled write overlap the one the flush gave up
 	 * on. Success completes a deferred on-empty unload; anything short of
 	 * success - a failure, a decline, or a write a flush deadline abandoned -
-	 * marks the record dirty again and retries at the `debounceMaxWait` cadence
-	 * (with a genuine failure surfaced through `onError` each attempt), so an
-	 * edit-then-silence is never stranded in memory and a dirty replica is
-	 * never unloaded.
+	 * marks the record dirty again and retries (see {@link armRetry}, with a
+	 * failure surfaced through `onError` each attempt), so an edit-then-silence
+	 * is never stranded in memory. Only a decline lets a dirty replica go.
 	 * The returned promise never rejects: it resolves to this attempt's outcome
 	 * so an explicit flush can report what actually happened to the bytes.
 	 * @param {string} topic @param {TopicRecord} rec
@@ -3951,11 +4084,14 @@ export function createCrdtAuthority(options = {}) {
 	 *   is handed; null for a store the background schedule owns.
 	 * @param {Uint8Array | null} [preencoded] - optional already-encoded full
 	 *   snapshot captured during atomic update admission.
-	 * @returns {Promise<'durable' | 'declined' | 'failed'>}
+	 * @returns {Promise<'durable' | 'declined' | 'failed' | 'refused'>} `refused`
+	 *   when the store rejected and asked for another try
 	 */
 	function storeNow(topic, rec, flush = null, preencoded = null) {
 		clearSchedule(rec);
 		rec.dirty = false;
+		rec.retryAfterMs = null;
+		rec.chosen = false;
 		rec.updatesSinceStore = 0;
 		if (!persist || typeof persist.store !== 'function') return rec.storing.then(asOutcome, () => 'failed');
 		let blob;
@@ -3963,7 +4099,10 @@ export function createCrdtAuthority(options = {}) {
 			blob = preencoded;
 		} else {
 			try {
-				blob = encodeState(rec.doc);
+				// A store that rejects while nobody edits is asked again with the
+				// same bytes. The host gets a copy, it may change or transfer them.
+				if (rec.storeAttempt > 0) blob = (rec.cachedEncoded ??= encodeState(rec.doc)).slice();
+				else blob = encodeState(rec.doc);
 			} catch (err) {
 				rec.dirty = true;
 				if (!destroyed) reportError(err, topic, 'store');
@@ -3975,6 +4114,12 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytes = blob.byteLength + pendingBytes;
 			rec.docBytesBound = rec.docBytes;
 			rec.docBytesExact = true;
+		}
+		// A write that still waits behind another one takes the newer bytes, so a
+		// store that hangs while somebody edits holds two copies and not one per save.
+		if (rec.newest?.blob) {
+			rec.newest.blob = blob;
+			return rec.storing;
 		}
 		// 1 for the first write of the current unstored state. The count only
 		// grows where the documented meaning says it does - a write of that
@@ -3991,7 +4136,8 @@ export function createCrdtAuthority(options = {}) {
 			waiters: new Set(),
 			abandoned: false,
 			silent: false,
-			release: null
+			release: null,
+			blob
 		};
 		if (flush !== null) handle.waiters.add(flush);
 		rec.inflight.add(handle);
@@ -4001,7 +4147,11 @@ export function createCrdtAuthority(options = {}) {
 			// fired would be a write nobody wants. The deadline is read HERE,
 			// not at capture time, so a longer-budget flush that joined while
 			// this write was queued is already part of it.
-			.then(() => (handle.abandoned ? undefined : persist.store(topic, blob, { signal: handle.aborter.signal, deadline: waiterDeadline(handle), attempt })))
+			.then(() => {
+				const bytes = handle.blob;
+				handle.blob = null;
+				if (!handle.abandoned) return persist.store(topic, bytes, { signal: handle.aborter.signal, deadline: waiterDeadline(handle), attempt });
+			})
 			.then((result) => {
 				rec.inflight.delete(handle);
 				// An abandoned attempt is not evidence. The flush that owned it
@@ -4023,25 +4173,23 @@ export function createCrdtAuthority(options = {}) {
 				// settlement does.
 				if (rec.newest !== handle) return outcome;
 				if (outcome === 'declined') {
-					// The host declined to write this captured state (e.g. a
-					// cluster instance that does not currently hold the
-					// per-topic persist lease). The bytes are NOT durable here,
-					// so keep the record dirty and re-probe at the max-wait
-					// cadence until a write succeeds - tightening a stale
-					// snapshot to debounceMaxWait rather than next-edit. The
-					// data is not lost: it lives in this replica and (in a
-					// cluster) was relayed to the lease holder, which persists
-					// it. On the unload path we still let the replica go - the
-					// holder owns the durable write - so a decline never pins a
-					// replica in memory.
+					// The host says that this state is safe elsewhere. The
+					// bytes are NOT durable here, so keep the record dirty and
+					// re-probe at the max-wait cadence while the replica is in
+					// use. On the unload path it goes, so a host that always
+					// declines never pins one. A host that only cannot write
+					// NOW, such as an instance without the persist lease, has
+					// to reject: the lease holder may never have seen the edit.
 					rec.storeAttempt = attempt;
 					rec.dirty = true;
-					if (rec.unloading && rec.refs === 0) unload(topic, rec);
+					if (rec.refs === 0) unload(topic, rec);
 					else armRetry(topic, rec);
 					return outcome;
 				}
 				rec.storeAttempt = 0;
-				if (rec.unloading && rec.refs === 0) {
+				rec.leftAt = monotonicNow();
+				uncount(rec);
+				if (rec.refs === 0) {
 					// Edits that landed while the store was in flight re-store
 					// before the deferred unload completes; a clean store
 					// finishes the empty transition.
@@ -4066,11 +4214,16 @@ export function createCrdtAuthority(options = {}) {
 				// full state captured later), so its settlement owns the
 				// dirty/retry decision; this older failure is already
 				// superseded.
-				if (rec.newest !== handle) return 'failed';
+				const wait = retryAfter(err);
+				const outcome = wait === null ? 'failed' : 'refused';
+				// Also for a flush that goes on when a shorter one gave the newer
+				// write up.
+				rec.retryAfterMs = wait;
+				if (rec.newest !== handle) return outcome;
 				rec.storeAttempt = attempt;
 				rec.dirty = true;
 				armRetry(topic, rec);
-				return 'failed';
+				return outcome;
 			});
 		// What the NEXT store for this topic waits behind. It completes when
 		// this attempt settles OR when this attempt is abandoned, so a host
@@ -4109,7 +4262,9 @@ export function createCrdtAuthority(options = {}) {
 	/** Destroy a record's doc and forget the topic. */
 	function unload(topic, rec) {
 		forgetLargeRepeats(rec);
+		uncount(rec);
 		clearSchedule(rec);
+		rec.dirty = false;
 		rec.cachedEncoded = null;
 		// Nothing is normally in flight here (a clean unload follows a settled
 		// store), but an erasure can land on top of live I/O: whatever it was
@@ -4120,11 +4275,13 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
-	 * Ensure the topic's replica exists and is loaded, coalescing concurrent
+	 * Reference the topic's replica and load it, coalescing concurrent
 	 * cold joins onto ONE `persist.load` (the hydrate-stampede gate: N
 	 * simultaneous joiners to an empty topic produce exactly one load; the
 	 * rest await the same promise). A failed load forgets the topic and
-	 * rejects every coalesced waiter, so a retry re-attempts the load.
+	 * rejects every coalesced waiter, so a retry re-attempts the load. The
+	 * reference counts from the call on: `refs === 0` is the one sign that
+	 * nobody has the document.
 	 * @param {string} topic
 	 * @returns {Promise<TopicRecord>}
 	 */
@@ -4133,8 +4290,9 @@ export function createCrdtAuthority(options = {}) {
 		let rec = topics.get(topic);
 		if (rec) {
 			// A re-join during the on-empty store keeps the live replica: the
-			// store completes in the background and the unload is cancelled.
-			rec.unloading = false;
+			// store completes in the background and nothing is unloaded.
+			rec.refs++;
+			uncount(rec);
 			if (rec.loaded) return Promise.resolve(rec);
 			return rec.loading.then(() => rec);
 		}
@@ -4153,7 +4311,7 @@ export function createCrdtAuthority(options = {}) {
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			knownRootTypes: new Set(),
-			refs: 0,
+			refs: 1,
 			loading: null,
 			loaded: false,
 			dirty: false,
@@ -4165,8 +4323,12 @@ export function createCrdtAuthority(options = {}) {
 			storing: Promise.resolve(),
 			newest: null,
 			storeAttempt: 0,
-			inflight: new Set(),
-			unloading: false
+			retryAfterMs: null,
+			askedRetry: false,
+			leftAt: 0,
+			unsavedBytes: 0,
+			chosen: false,
+			inflight: new Set()
 		};
 		detachName(topic);
 		topics.set(topic, rec);
@@ -4289,13 +4451,13 @@ export function createCrdtAuthority(options = {}) {
 	 * is still waiting on it", and so a write not yet dispatched is handed this
 	 * flush's budget too.
 	 * @param {string} topic @param {TopicRecord} rec @param {FlushToken} flush
-	 * @returns {Promise<'durable' | 'declined' | 'failed'>}
+	 * @returns {Promise<'durable' | 'declined' | 'failed' | 'refused'>}
 	 */
 	function flushOne(topic, rec, flush) {
 		for (const handle of rec.inflight) {
 			if (handle.kind === 'store') handle.waiters.add(flush);
 		}
-		if (rec.loaded && rec.dirty && hasStore) return storeNow(topic, rec, flush);
+		if (rec.loaded && rec.dirty && hasStore && topics.get(topic) === rec) return storeNow(topic, rec, flush);
 		return rec.storing.then(asOutcome, () => 'failed');
 	}
 
@@ -4324,7 +4486,9 @@ export function createCrdtAuthority(options = {}) {
 			// A timed-out store reads clean (the record is cleared when the
 			// capture is taken, not when it lands), so the outcome - not
 			// `rec.dirty` alone - decides whether the bytes are unconfirmed.
-			if (outcome !== 'durable' || (rec.dirty && topics.get(topic) === rec)) dirty.push(topic);
+			// The same goes for a newer write that is still under way, and for
+			// a document that was dropped since.
+			if (outcome !== 'durable' || rec.dirty || rec.inflight.has(rec.newest)) dirty.push(topic);
 		}
 		return {
 			// The shutdown question in one boolean, so it has to answer for
@@ -4345,15 +4509,17 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
-	 * Run one bounded flush over a snapshot of records. The deadline stops the
-	 * WAIT, not the work: topics still in flight when it expires are reported
-	 * as timed out, and every write this flush was the last one waiting on is
-	 * abandoned - its signal fires, its captured state goes back to dirty, and
-	 * the retry schedule picks it up - so a flush can never leave bytes it
-	 * failed to confirm looking stored. A write another flush is still waiting
-	 * on keeps running, and keeps being handed the LATER deadline: the shortest
-	 * budget in the room must not decide for everybody, through the signal or
-	 * through the hint.
+	 * Run one bounded flush over a snapshot of records. A topic is done when a
+	 * write with all that was there at the call has landed. Each write holds the
+	 * whole document, so when one is refused a newer one or the next try does.
+	 * The deadline stops the WAIT, not the work: topics still in flight when it
+	 * expires are reported as timed out, and every write this flush was the last
+	 * one waiting on is abandoned - its signal fires, its captured state goes
+	 * back to dirty, and the retry schedule picks it up - so a flush can never
+	 * leave bytes it failed to confirm looking stored. A write another flush is
+	 * still waiting on keeps running, and keeps being handed the LATER deadline:
+	 * the shortest budget in the room must not decide for everybody, through the
+	 * signal or through the hint.
 	 * @param {Array<[string, TopicRecord]>} targets @param {number} timeout
 	 */
 	function runFlush(targets, timeout) {
@@ -4380,16 +4546,49 @@ export function createCrdtAuthority(options = {}) {
 				}
 				resolve(buildFlushResult(targets, outcomes));
 			};
-			for (const [topic, rec] of targets) {
-				pending.set(topic, rec);
+			const end = monotonicNow() + timeout;
+			/** @param {string} topic @param {TopicRecord} rec @param {{ last: boolean, newer: boolean }} tried @returns {boolean} whether the topic is tried again */
+			const tryLater = (topic, rec, tried) => {
+				let wait = rec.retryAfterMs;
+				if (wait === null) return false;
+				const left = end - monotonicNow();
+				if (wait >= left) {
+					if (tried.last) return false;
+					tried.last = true;
+					wait = left - Math.min(LAST_TRY_MS, left / 4);
+				}
+				const wake = () => {
+					clearTimer(timer);
+					naps.delete(wake);
+					flushTopic(topic, rec, tried);
+				};
+				const timer = setTimer(wake, wait);
+				naps.add(wake);
+				return true;
+			};
+			/** @param {string} topic @param {TopicRecord} rec @param {{ last: boolean, newer: boolean }} tried what this flush had: its try shortly before the end, and a newer write after a failure */
+			const flushTopic = (topic, rec, tried) => {
+				// The deadline already answered for this topic: its late
+				// settlement belongs to the schedule, not to this flush.
+				if (!pending.has(topic)) return;
 				flushOne(topic, rec, token).then((outcome) => {
-					// The deadline already answered for this topic: its late
-					// settlement belongs to the schedule, not to this flush.
 					if (!pending.has(topic)) return;
+					if ((outcome === 'failed' || outcome === 'refused') && topics.get(topic) === rec) {
+						if (rec.inflight.has(rec.newest) && (outcome === 'refused' || !tried.newer)) {
+							tried.newer = true;
+							flushTopic(topic, rec, tried);
+							return;
+						}
+						if (tryLater(topic, rec, tried)) return;
+					}
 					pending.delete(topic);
-					outcomes.set(topic, outcome);
+					outcomes.set(topic, outcome === 'refused' ? 'failed' : outcome);
 					if (--waiting === 0) finish();
 				});
+			};
+			for (const [topic, rec] of targets) {
+				pending.set(topic, rec);
+				flushTopic(topic, rec, { last: false, newer: false });
 			}
 			if (waiting === 0) {
 				finish();
@@ -4400,12 +4599,15 @@ export function createCrdtAuthority(options = {}) {
 				timer = null;
 				const reason = new Error('crdt: persist flush deadline exceeded');
 				for (const [topic, rec] of pending) {
-					outcomes.set(topic, 'timedout');
+					// Without a write under way, the store has refused and was to be
+					// asked again.
+					outcomes.set(topic, 'failed');
 					for (const handle of [...rec.inflight]) {
 						// Only writes THIS flush was waiting on, and only once
 						// it is the last one waiting: a concurrent flush with a
 						// longer budget still needs its write to land.
 						if (!handle.waiters.delete(token)) continue;
+						outcomes.set(topic, 'timedout');
 						if (handle.waiters.size > 0) continue;
 						abandon(topic, rec, handle, reason, false);
 					}
@@ -4789,9 +4991,7 @@ export function createCrdtAuthority(options = {}) {
 		 * @returns {Promise<void>}
 		 */
 		acquire(topic) {
-			return ensure(topic).then((rec) => {
-				rec.refs++;
-			});
+			return ensure(topic).then(() => {});
 		},
 
 		/**
@@ -4807,7 +5007,7 @@ export function createCrdtAuthority(options = {}) {
 			if (!rec || !rec.loaded) return;
 			if (rec.refs > 0) rec.refs--;
 			if (rec.refs > 0) return;
-			rec.unloading = true;
+			rec.leftAt = monotonicNow();
 			if (persistOnEmpty && rec.dirty && hasStore) {
 				// The unload completes in the store's success path, so a dirty
 				// replica is never destroyed before its bytes are durable.
@@ -4819,8 +5019,9 @@ export function createCrdtAuthority(options = {}) {
 				// Dirty blocks the unload only when an on-empty store could
 				// still make the bytes durable: with no store hook there is
 				// nothing to write, and with persistOnEmpty off the caller
-				// opted out of the final write by contract.
-				if (rec.refs === 0 && rec.unloading && (!rec.dirty || !hasStore || !persistOnEmpty)) unload(topic, rec);
+				// opted out of the final write by contract. The newest write
+				// unloads the replica itself, and can hold a newer edit.
+				if (rec.refs === 0 && !rec.inflight.has(rec.newest) && (!rec.dirty || !hasStore || !persistOnEmpty)) unload(topic, rec);
 			});
 		},
 
@@ -4939,6 +5140,7 @@ export function createCrdtAuthority(options = {}) {
 		 * the bytes are safe: a store that rejected lands in `failed`, one that
 		 * declined in `declined`, one that never settled within the budget in
 		 * `timedOut`, and anything still holding unconfirmed bytes in `dirty`.
+		 * A store that rejects with `retryAfterMs` is asked again within the budget.
 		 * `ok` is the single shutdown question, "did everything land here": it
 		 * is false whenever `dirty` is non-empty, including for an authority
 		 * with no `store` hook, which can never make bytes durable.
@@ -5041,11 +5243,13 @@ export function createCrdtAuthority(options = {}) {
 			const reason = new Error('crdt: authority destroyed');
 			for (const [topic, rec] of topics) {
 				clearSchedule(rec);
+				uncount(rec);
 				rec.cachedEncoded = null;
 				abortInFlight(topic, rec, reason);
 				try { rec.doc.destroy(); } catch { /* ignore */ }
 			}
 			topics.clear();
+			for (const wake of naps) wake();
 			forgetLargeRepeats(null);
 		}
 	};
