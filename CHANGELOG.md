@@ -526,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On SvelteKit 2, a WebSocket handler that is deleted and created again under
+  `vite dev` no longer comes back with its old code when HMR is off or a plugin
+  has a slow `hotUpdate` hook.
 - With Vite 8, a file saved while only an HTTP route was importing it no longer
   leaves the WebSocket handler on the old revision under `vite dev`.
 - A room revoked at the moment its presence or cursor snapshot request was allowed no

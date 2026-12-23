@@ -480,7 +480,7 @@ function handlerNodes(graph, state) {
 		keys.push(diskSpelling(state.path), handlerImport(state), underRoot(state.root, state.rootDisk, state.path) ?? state.path);
 	}
 	const nodes = new Set();
-	for (const key of new Set(keys.map(viteFile))) for (const node of graph?.getModulesByFile(key) ?? []) nodes.add(node);
+	for (const key of new Set(keys.map(viteFile))) for (const node of graph?.getModulesByFile?.(key) ?? []) nodes.add(node);
 	return nodes;
 }
 
@@ -4188,6 +4188,12 @@ export default function uws(options = {}) {
 				environment.hot.send({ type: 'full-reload' });
 				return true;
 			}
+		} else if (viteServer) {
+			// Vite does not invalidate a file that was deleted and created again
+			// with HMR off, and with HMR on only after every hotUpdate hook.
+			const graph = viteServer.environments?.ssr?.moduleGraph ?? viteServer.moduleGraph;
+			markSupersededFetches(state, viteServer._ssrCompatModuleRunner);
+			for (const node of handlerNodes(graph, state)) graph.invalidateModule(node);
 		}
 		void reloadHandlers(state);
 		return true;
