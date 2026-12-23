@@ -2526,14 +2526,20 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * @example
 	 * ```js
 	 * // hooks.ws.js
-	 * import { live } from 'svelte-realtime/server';
+	 * let ticks = 0;
+	 * let timer;
 	 *
 	 * export function init({ platform }) {
-	 *   // Capture platform so live.cron can publish without waiting
-	 *   // for the first WebSocket connection.
-	 *   live.setCronPlatform(platform);
+	 *   // Publish without waiting for the first WebSocket connection. Every worker
+	 *   // runs this timer, for its own connections only.
+	 *   timer = setInterval(() => {
+	 *     platform.publish('clock', 'tick', ++ticks, { relay: false, seq: false });
+	 *   }, 1000);
 	 * }
 	 * ```
+	 *
+	 * An app with svelte-realtime exports the `init` and `shutdown` that its
+	 * `realtime()` returns, and calls them from its own hook when it needs both.
 	 *
 	 * **`workerData`** is whatever the `websocket.primaryInit` module returned,
 	 * replayed identically to every worker (and every respawn) - the cross-worker
@@ -2588,10 +2594,13 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * @example
 	 * ```js
 	 * // hooks.ws.js
-	 * import { live } from 'svelte-realtime/server';
+	 * import { writeFile } from 'node:fs/promises';
 	 *
-	 * export async function shutdown({ platform, signal }) {
-	 *   await live.flushPendingCronTicks(platform, { signal });
+	 * // With the `init` example above.
+	 * export async function shutdown({ signal }) {
+	 *   clearInterval(timer);
+	 *   // The last write gives up when the shutdown budget is spent.
+	 *   await writeFile('ticks.txt', String(ticks), { signal: signal ?? undefined });
 	 * }
 	 * ```
 	 */
