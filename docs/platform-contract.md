@@ -206,6 +206,31 @@ The socket object a hook receives keeps the runtime's own `send`, `publish`,
 UTF-8 never delivers a message, so an application that writes to the raw
 socket owns what it writes.
 
+## Message text
+
+A runtime that receives text messages as strings has to encode each one for
+`data`, which is always an `ArrayBuffer`. A library that wants the text asks first:
+
+```ts
+import { messageText } from "svelte-adapter-uws/connection";
+
+// ignoreBOM: a string of the runtime keeps a leading byte order mark too.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+export function message(ws, ctx) {
+  const text = messageText(ctx) ?? decoder.decode(ctx.data);
+}
+```
+
+`text.length` is not the size in bytes: check a limit in bytes with
+`Buffer.byteLength(text)`.
+
+An adapter for such a runtime sets `Symbol.for("adapter-uws.ws.message-text")` on
+the context it passes to the hook, to `{ owner: context, text }`, and encodes
+`data` only when it is read. It sets `text` to `undefined` as soon as `context.data`
+has been read or assigned: whoever has the bytes can change them in place, for
+example to blank out a number before the library sees the message.
+svelte-adapter-uws receives bytes and never sets it.
+
 ## Socket methods on every adapter
 
 The `ws` object of a hook is typed as the whole `WebSocket<UserData>` of

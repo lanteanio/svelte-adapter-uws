@@ -1,4 +1,5 @@
 import { leftDirectly } from './ws-symbols.js';
+import { corkSocket } from './close-frame.js';
 
 /**
  * Marks an opened socket. A Proxy or a copy of the socket does not carry the mark.
@@ -91,6 +92,10 @@ export function guardSocketReceiver(ws) {
 				catch (error) { throw isSocketClosed(this) ? topicsAfterClose(name) : error; }
 			};
 		}
+		if (prototype.cork) checked.cork = function (/** @type {unknown} */ callback) {
+			if (!OpenSocket.is(this)) throw withoutSocket('cork');
+			return corkSocket(this, prototype.cork, callback);
+		};
 		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);
 		checkedMethods.set(prototype, checked);
 	}

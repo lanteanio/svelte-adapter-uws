@@ -4,11 +4,11 @@ import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send400, send405, refuseRequ
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { resolveTransportAddress, ADMIN_PATH } from './config.js';
-import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
+import { answersPrerendered, serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
 import { handleSSR } from './ssr.js';
 import { requestDone } from './lifecycle.js';
 import { adminRouteMounted } from './admin.js';
-import { traceOperation, tracingEnabled } from '../tracing.js';
+import { traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { windowsReservedPath } from '../utils/windows-path.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
@@ -118,7 +118,7 @@ export function handleRequest(res, req) {
 				ifModifiedSince
 			);
 		}
-		return traceOperation('adapter.http.static', {
+		return traceHttp('adapter.http.static', res, {
 			kind: 'server',
 			parent: requestTraceContext(req, res),
 			attributes: { 'http.request.method': method, 'http.route.type': 'static' }
@@ -236,8 +236,8 @@ export function handleRequest(res, req) {
 		// Share the optional date reads with the encoded-file fallback.
 		const ifUnmodifiedSince = STATIC_LAST_MODIFIED ? req.getHeader('if-unmodified-since') : '';
 		const ifModifiedSince = STATIC_LAST_MODIFIED ? req.getHeader('if-modified-since') : '';
-		const served = tracingEnabled
-			? traceOperation('adapter.http.prerendered', {
+		const served = tracingEnabled && answersPrerendered(pathname)
+			? traceHttp('adapter.http.prerendered', res, {
 				kind: 'server',
 				parent: requestTraceContext(req, res),
 				attributes: { 'http.request.method': METHOD, 'http.route.type': 'prerendered' }
@@ -271,7 +271,7 @@ export function handleRequest(res, req) {
 					ifModifiedSince
 				);
 			}
-			return traceOperation('adapter.http.static', {
+			return traceHttp('adapter.http.static', res, {
 				kind: 'server',
 				parent: requestTraceContext(req, res),
 				attributes: { 'http.request.method': METHOD, 'http.route.type': 'static' }

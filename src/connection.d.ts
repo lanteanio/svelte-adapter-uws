@@ -115,3 +115,12 @@ export type RevocationReason = (typeof REVOCATION_REASONS)[number];
 export declare function mayHoldAfterClose(
 	close: { readonly code?: number; readonly leave?: boolean; readonly recovery?: boolean } | null | undefined
 ): boolean;
+
+/**
+ * The text of a message whose runtime received it as a string, for a library
+ * that parses message text itself. Takes the context the `message` hook received.
+ * Undefined for binary messages, on runtimes that receive bytes, as this one does,
+ * once `context.data` has been read, and for a context a wrapper has copied:
+ * decode `context.data` then.
+ */
+export declare function messageText(context: { readonly data: ArrayBuffer }): string | undefined;

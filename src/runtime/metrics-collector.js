@@ -19,6 +19,7 @@
 // consistent than collecting twice.
 
 import { SIGNALS_BY_NAME } from './observability-manifest.js';
+import { roundedAway } from './utils/metrics-merge.js';
 
 /**
  * @typedef {object} Collection
@@ -43,6 +44,7 @@ import { SIGNALS_BY_NAME } from './observability-manifest.js';
  *   join(requester: any, id: string): boolean,
  *   note(threadId: number, samples: unknown): boolean,
  *   missed(): boolean,
+ *   noteFinal(threadId: number, samples: unknown): void,
  *   retire(threadId: number): void,
  *   retiredReport(): { worker: string, samples: Array<{ name: string, labels: Record<string, string>, value: number }> } | null,
  *   take(): Collection | null,
@@ -68,9 +70,10 @@ export function createMetricsCollections() {
 	// describes a live worker (its connections, its heap) and a dead one
 	// contributes nothing to it.
 	//
-	// The residual is bounded and one-directional: activity between a worker's
-	// last report and its death is not counted, so the total can lag by at most
-	// one collection interval of one worker's traffic. It never decreases.
+	// A worker that ends itself reports once more on its way out. One that is
+	// killed cannot: activity after its last report is not counted, so the total
+	// can lag by one collection interval of one worker's traffic. It never
+	// decreases.
 	/** @type {Map<number, any[]>} */
 	const lastByThread = new Map();
 	/** @type {Map<string, any>} */
@@ -250,6 +253,11 @@ export function createMetricsCollections() {
 			return open.pending <= 0;
 		},
 
+		/** The last report of a worker that is about to end, for `retire`. */
+		noteFinal(threadId, samples) {
+			if (Array.isArray(samples) && samples.length > 0) lastByThread.set(threadId, samples);
+		},
+
 		/**
 		 * Fold an exited worker's final counter and histogram totals into the
 		 * carried set, so cumulative families do not drop when its replacement
@@ -272,6 +280,8 @@ export function createMetricsCollections() {
 			}
 			const samples = lastByThread.get(threadId);
 			if (samples === undefined) return;
+			// `rest` keeps what each addition rounds away. The merge adds it back, so
+			// that a total is the same before and after its worker has ended.
 			lastByThread.delete(threadId);
 			for (const sample of cumulativeSamplesOf(samples)) {
 				const key = keyOf(sample.name, sample.labels);
@@ -286,9 +296,11 @@ export function createMetricsCollections() {
 							existing.histogram.counts[i] += sample.histogram.counts[i];
 						}
 						existing.histogram.count += sample.histogram.count;
+						existing.histogram.rest = (existing.histogram.rest ?? 0) + roundedAway(existing.histogram.sum, sample.histogram.sum);
 						existing.histogram.sum += sample.histogram.sum;
 					}
 				} else if (typeof existing.value === 'number' && typeof sample.value === 'number') {
+					existing.rest = (existing.rest ?? 0) + roundedAway(existing.value, sample.value);
 					existing.value += sample.value;
 				}
 			}

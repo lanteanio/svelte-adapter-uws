@@ -125,7 +125,7 @@ export const DATA_CLASSES = Object.freeze({
 });
 
 export const NO_DATA_POLICIES = Object.freeze({
-	registry_zero: 'A registered counter exists at zero before its first event.',
+	registry_zero: 'A registered counter without labels exists at zero before its first event. One with labels has no line until then.',
 	zero_when_complete: 'A complete snapshot emits the registered counter family at zero.',
 	last_sample: 'A local gauge exists only after the registry has a value.',
 	incomplete_until_sampled: 'A required unsampled gauge makes the snapshot incomplete.',

@@ -165,8 +165,13 @@ function blockedClosingSubscribe() {
 }
 Object.defineProperty(blockedClosingSubscribe, CLOSE_PENDING_SUBSCRIBE, { value: true });
 
-/** Non-enumerable `close` installed while a socket is pending-close: cancels the deadline timer and closes natively. */
+/**
+ * Non-enumerable `close` installed while a socket is pending-close: cancels the
+ * deadline timer and closes natively. A close that waits only for the end of a
+ * cork is as good as sent, so its frame still goes out.
+ */
 function guardedClosingClose() {
+	if (corked.includes(this) && pendingCloses.get(this)?.neededBytes === 0) return;
 	clearPendingClose(this);
 	const proto = Object.getPrototypeOf(this);
 	if (proto !== null && typeof proto.close === 'function') return proto.close.call(this);
@@ -318,6 +323,59 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 }
 
 /**
+ * The sockets inside a `cork` callback, innermost last. uWS sends the close frame
+ * of a socket that is ended in there, but ends its TCP connection only when the
+ * cork is one of its own callbacks for incoming data. In any other, a timer's for
+ * example, the client would see the close with the next timeout, so `end` waits
+ * for the end of the cork.
+ * @type {object[]}
+ */
+const corked = [];
+
+/** The outermost cork of `ws` is over: send the close that waited for it. */
+function uncorked() {
+	const ws = corked.pop();
+	if (pendingClosesState.count !== 0 && !corked.includes(ws)) flushPendingClose(/** @type {object} */ (ws));
+}
+
+/**
+ * @param {object} ws
+ * @param {Function} native - the `cork` of the transport
+ * @param {unknown} callback
+ */
+export function corkSocket(ws, native, callback) {
+	corked.push(ws);
+	try { return native.call(ws, callback); }
+	finally { uncorked(); }
+}
+
+let upgrading = false;
+
+/** Called before the open hook of the application. @param {object} ws */
+export function beforeOpenHook(ws) {
+	if (upgrading) corked.push(ws);
+}
+
+/**
+ * Run `upgrade`, which calls `res.upgrade`, inside `res.cork`. `late` says that
+ * the request handler has returned: the open hook then runs in a cork that uWS
+ * does not follow up on, see `corked`.
+ *
+ * @param {{ cork(callback: () => void): unknown }} res
+ * @param {boolean} late
+ * @param {() => void} upgrade
+ */
+export function corkUpgrade(res, late, upgrade) {
+	const depth = corked.length;
+	upgrading = late;
+	try { res.cork(upgrade); }
+	finally {
+		upgrading = false;
+		if (corked.length > depth) uncorked();
+	}
+}
+
+/**
  * The `end` a guarded socket answers with. The transport's own `end` is the
  * one on the socket's prototype, which the guard shadows and never changes.
  * @this {any}
@@ -357,6 +415,10 @@ function guardedEnd(code, reason) {
 				return;
 			}
 		}
+	}
+	if (corked.length !== 0 && corked.includes(this) && Object.isExtensible(this)) {
+		deferClose(this, proto, cfg ?? {}, normalizedCode, sent, 0);
+		return;
 	}
 	return invokeNativeEnd(this, nativeEnd, normalizedCode, sent);
 }
@@ -398,9 +460,7 @@ export function guardCloseFrames(ws, config) {
 	if (hasOwnEnd && guardConfigs.has(ws)) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
-	if (config !== undefined && config !== null && config.maxBackpressure > 0) {
-		guardConfigs.set(ws, config);
-	}
+	if (config != null) guardConfigs.set(ws, config);
 	if (hasOwnEnd) return;
 	Object.defineProperty(ws, 'end', GUARDED_END);
 }

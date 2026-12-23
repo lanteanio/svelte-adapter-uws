@@ -70,6 +70,18 @@ provider a new Error with the name and optional code bounded to 80 UTF-16 code
 units each and the message bounded to 512. The projection omits the stack,
 cause, and other original properties. The `error.type` attribute uses the
 bounded name. Treat the exception text as `application` data when exporting it.
+
+### Failures in spans
+
+A span whose operation threw gets `setStatus({ code: 2 })`, OpenTelemetry's
+`ERROR`, when the provider's span has that method. What SvelteKit's `redirect()`
+and `error()` below 500 throw is an answer and no failure.
+
+The `adapter.http.*` spans have the status of the answer in
+`http.response.status_code`. SvelteKit answers the error of a page or endpoint
+with a 500 instead of throwing it, so from 500 on the span is a failure as well,
+with the code in `error.type`. A 4xx is none. A refusal that waits for the rest of
+the request body is written after its span has ended and has no code there.
 Without a provider the tracing boundary is a no-op and allocates no spans.
 
 ## Data classes and retention defaults
@@ -85,7 +97,7 @@ Without a provider the tracing boundary is a no-op and allocates no spans.
 
 | Policy | Meaning |
 | --- | --- |
-| `registry_zero` | A registered counter exists at zero before its first event. |
+| `registry_zero` | A registered counter without labels exists at zero before its first event. One with labels has no line until then. |
 | `zero_when_complete` | A complete snapshot emits the registered counter family at zero. |
 | `last_sample` | A local gauge exists only after the registry has a value. |
 | `incomplete_until_sampled` | A required unsampled gauge makes the snapshot incomplete. |
@@ -98,6 +110,22 @@ Without a provider the tracing boundary is a no-op and allocates no spans.
 A zero is never substituted for an unavailable optional source. Required
 registered counters may produce a real zero only when every reporting worker
 attests the family; a required unsampled gauge makes the snapshot incomplete.
+
+A counter with labels begins at its first event, with 1 instead of 0, so
+`increase(relay_frame_refused_total[15m]) > 0` misses that event. In rules of your
+own add the labels up and fill in the zero from a series that every complete
+document has:
+
+```promql
+increase((
+  sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"})
+  or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0)
+)[15m:30s]) > 0
+```
+
+The labels you add up are missing from the alert. The
+[shipped rules](../examples/observability/rules.yml) keep them, with a longer
+expression.
 
 ## Transport metric sources
 

@@ -225,9 +225,9 @@
         "type": { "const": "subscribed" },
         "topic": { "type": "string" },
         "ref": { "$ref": "#/$defs/ref" },
-        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets." }
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets. Absent when the server does not know the generation." }
       },
-      "required": ["type", "topic", "ref", "epoch"]
+      "required": ["type", "topic", "ref"]
     },
     "subscribe-denied": {
       "type": "object",

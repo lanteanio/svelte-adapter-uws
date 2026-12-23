@@ -68,8 +68,25 @@ function contextFromSpan(span, parent) {
 	return parent;
 }
 
+// OpenTelemetry's SpanStatusCode.ERROR.
+const ERROR_STATUS = Object.freeze({ code: 2 });
+
+/** Spans that named their failure by an exception. @type {WeakSet<object>} */
+const failed = new WeakSet();
+
 /**
- * Send a bounded exception to the provider without exposing the original value.
+ * Whether the thrown value is an answer rather than a failure: what SvelteKit's
+ * redirect() and error() below 500 throw is no Error and carries its status.
+ * @param {any} error
+ */
+function isAnswer(error) {
+	try { return !(error instanceof Error) && Number.isInteger(error?.status) && error.status < 500; }
+	catch { return false; }
+}
+
+/**
+ * Send a bounded exception to the provider without exposing the original value,
+ * and mark the span as failed.
  * @param {any} span
  * @param {unknown} error
  */
@@ -81,7 +98,10 @@ export function recordTraceException(span, error) {
 	if (code !== null) /** @type {any} */ (projected).code = code;
 	projected.stack = undefined;
 	try { span.recordException?.(projected); } catch {}
+	if (isAnswer(error)) return;
+	failed.add(span);
 	try { span.setAttribute?.('error.type', name); } catch {}
+	try { span.setStatus?.(ERROR_STATUS); } catch {}
 }
 
 function finishSpan(span) {
@@ -131,6 +151,34 @@ export function traceOperation(name, options, fn) {
 		return result;
 	};
 	return active.run(context, execute);
+}
+
+/**
+ * A span for one HTTP request that also gets the status code of the answer. From
+ * 500 on it is marked as failed; a 4xx is no failure of a server.
+ *
+ * @template T
+ * @param {string} name
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Parameters<typeof traceOperation>[1]} options
+ * @param {(span: unknown) => T} fn
+ * @returns {T}
+ */
+export function traceHttp(name, res, options, fn) {
+	return traceOperation(name, options, (/** @type {any} */ span) => {
+		if (span === null) return fn(span);
+		const { writeStatus } = res;
+		res.writeStatus = (line) => {
+			const status = parseInt(String(line), 10);
+			try { span.setAttribute?.('http.response.status_code', status); } catch {}
+			if (status >= 500) {
+				if (!failed.has(span)) try { span.setAttribute?.('error.type', String(status)); } catch {}
+				try { span.setStatus?.(ERROR_STATUS); } catch {}
+			}
+			return writeStatus.call(res, line);
+		};
+		return fn(span);
+	});
 }
 
 export const trace = Object.freeze({

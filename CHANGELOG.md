@@ -187,6 +187,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty: its connection asked for the snapshot of a topic it does not hold. The
   [upgrade guide](./docs/migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room)
   names the ways out for apps that come from 0.5.
+- `messageText(context)` in `svelte-adapter-uws/connection` gives a library the text
+  of a message on adapters whose runtime receives strings, without the way through
+  bytes. See [message text](./docs/platform-contract.md#message-text).
 - The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
   JSON text of the published data. A bus can relay it without serializing the
   data a second time.
@@ -696,6 +699,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `createTestServer`, replay recovery works on every server of a test file. From
   the second one on, a client lost its first recovery when a server before it had
   used the topic with another buffer.
+- Tracing shows failures. A span whose operation threw and an HTTP span with a 5xx
+  answer get the error status, and HTTP spans carry `http.response.status_code`. A
+  page request no longer writes a second, empty `adapter.http.prerendered` span. The
+  [OpenTelemetry recipe](./docs/platform.md#distributed-tracing-with-platformtrace)
+  links messages to their connection.
+- A client learns at once that `ws.end()` inside a `ws.cork()` ended its connection,
+  also from a timer or after an `await`. It could take 16 seconds. The `close` hook
+  then runs when the cork is over.
+- A client learns at once that the `open` hook ended its connection, with code and
+  reason. After an `upgrade` hook that waited for something, browsers heard of it
+  two seconds late. The `close` hook then runs after the `open` hook.
+- A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
+  restarted when a worker hangs or has used up its restarts. The server could not
+  kill itself there and went on with connections that hang. See
+  [Deploying with Docker](./docs/docker.md).
+- Six alerts of the shipped Prometheus rules fire at the first event of their
+  counter, not only at the second: state divergence, relay quarantine, refused
+  relay frames, both assertion alerts and resource growth. In a cluster the counts
+  of a worker that ends itself survive, so a fatal assertion is visible. Copy
+  [`rules.yml`](./examples/observability/rules.yml) again; it now needs Prometheus
+  2.42 or newer.
+- With three or more workers, or after a worker has ended, the `_sum` values and
+  fractional counters of `platform.metricsSnapshot()` no longer fall by a rounding
+  error, which Prometheus read as a restart and showed as a peak.
+- A page that catches up through the `resume` hook no longer gets the same messages
+  again at the next interruption, and no longer loses messages later on. The client
+  counts replayed messages once the server has answered. A `subscribed` answer may
+  leave out its epoch.
 - A client no longer misses events after a reconnect when two replay buffers of one
   topic publish at the same time and one of them could not move the platform to a
   new epoch, or when they come from two copies of the package in one process.

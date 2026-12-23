@@ -1878,7 +1878,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'console',
 		problemPrefix: null,
 		messagePrefix: '[primary] worker ',
-		cause: 'A worker was asked to exit and had not done so within the exit grace period, so the primary killed the WHOLE PROCESS with SIGKILL. A wedged worker cannot close itself, and worker.terminate() would abort the process anyway.',
+		cause: 'A worker was asked to exit and had not done so within the exit grace period, so the primary killed the WHOLE PROCESS with SIGKILL. A wedged worker cannot close itself, and worker.terminate() would abort the process anyway. As process 1 of a container, where Linux ignores that signal, it aborts instead: a native stack trace from Node follows in the log and the exit code is 139 on x86-64, not 137. That is this event and no crash of its own.',
 		consequence: 'Every worker dies, not just the wedged one: all connections drop, in-flight requests are lost, and no shutdown hook runs. The process is expected to be respawned by whatever supervises it - systemd, a container runtime, an orchestrator. Without one, the service stays down.',
 		automaticRecovery: 'None inside the process. Recovery is the supervisor restarting it.',
 		nextAction: "Find why the worker would not exit. A blocked event loop is the usual cause - a synchronous hook, an unbounded loop, or a native call that does not return - and it will happen again at the next exit request. Most exit requests print their reason above this line; the one that does not is the shutdown budget expiring, where the request went to every worker at once and this one did not go.",

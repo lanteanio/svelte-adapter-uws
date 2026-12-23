@@ -76,7 +76,7 @@ jobs:
   # again. Unit tests cannot establish the external recovery contract.
   respawner-drill:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -91,6 +91,8 @@ jobs:
         run: npm ci
       - name: Kill a wedged worker and primary under an external respawner
         run: npm run drill:respawner
+      - name: Repeat it with the server as process 1, as in a container
+        run: sudo -E env "PATH=$PATH" node scripts/drill-respawner.js --pid1
 
   suite:
     strategy:

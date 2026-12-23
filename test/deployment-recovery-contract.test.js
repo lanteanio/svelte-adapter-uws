@@ -46,7 +46,7 @@ describe('external recovery deployment examples', () => {
 describe('Linux external-respawner drill wiring', () => {
 	it('has a dedicated Ubuntu job that runs the public drill command', () => {
 		expect(pkg.scripts['drill:respawner']).toBe('node scripts/drill-respawner.js');
-		expect(workflow).toMatch(/respawner-drill:\s*[\s\S]*?runs-on: ubuntu-latest[\s\S]*?run: npm run drill:respawner/);
+		expect(workflow).toMatch(/respawner-drill:\s*[\s\S]*?runs-on: ubuntu-latest[\s\S]*?run: npm run drill:respawner\n[\s\S]*?node scripts\/drill-respawner\.js --pid1\n/);
 	});
 
 	it('drives both clustered worker escalation and a direct primary kill', () => {

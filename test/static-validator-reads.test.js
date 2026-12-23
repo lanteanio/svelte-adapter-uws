@@ -24,7 +24,7 @@ vi.mock('../src/runtime/handler/ssr.js', () => ({}));
 const tracing = vi.hoisted(() => ({ enabled: false }));
 vi.mock('../src/runtime/tracing.js', () => ({
 	get tracingEnabled() { return tracing.enabled; },
-	traceOperation: (_name, _opts, run) => run(),
+	traceHttp: (_name, _res, _opts, run) => run(),
 	extractTraceContext: () => undefined
 }));
 

@@ -1133,6 +1133,12 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	closeinopen: {
+		out: 'build-close-in-open',
+		handler: './src/hooks.ws.close-in-open.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 0 }
+	},
+
 	// Low maxBackpressure + short bounded closeDrainTimeoutMs so slow-reader
 	// close-frame delivery (4429, 4403, 1013) and never-draining forced close
 	// execute deterministically against the real uWS production runtime.
@@ -1151,6 +1157,14 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-drain',
 		handler: './src/hooks.ws.drain.js',
 		websocket: { allowedOrigins: '*', compression: false }
+	},
+
+	// A cluster whose document is read over a WebSocket, with a message that ends
+	// one worker by a fatal assertion.
+	clustermetrics: {
+		out: 'build-cluster-metrics',
+		handler: './src/hooks.ws.cluster-metrics.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 0 }
 	},
 
 	admissionmetrics: {

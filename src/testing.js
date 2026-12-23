@@ -55,7 +55,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, ru
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { guardSocketReceiver, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -4345,11 +4345,11 @@ export async function createTestServer(input = {}) {
 				if (ADMISSION_PER_TICK_BUDGET > 0) {
 					res.onAborted(() => { fastPathAborted = true; releaseInFlight(); });
 				}
-				const pacingOutcome = admission.admit(() => {
+				const pacingOutcome = admission.admit((deferred) => {
 					if (fastPathAborted) return;
 					if (refuseShutdownUpgrade(releaseInFlight)) return;
 					try {
-						res.cork(() => {
+						corkUpgrade(res, deferred, () => {
 							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, startedAt, requireGrants: false, permit: false });
 						});
 						mUpgradeAdmittedT?.inc();
@@ -4382,8 +4382,9 @@ export async function createTestServer(input = {}) {
 			// Completed outside every uWS callback unless the hook answered within
 			// this upgrade's own turn, as production does; see handler.js.
 			let upgradeTurnOpen = true;
+			let answeredInTurn = true;
 			Promise.resolve(upgradeHookResult)
-				.then((result) => upgradeTurnOpen
+				.then((result) => (answeredInTurn = upgradeTurnOpen)
 					? result
 					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
@@ -4427,12 +4428,12 @@ export async function createTestServer(input = {}) {
 					}
 					userData = copyUpgradeUserData(userData);
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
-					const pacingOutcome = admission.admit(() => {
+					const pacingOutcome = admission.admit((deferred) => {
 						if (aborted) { releaseInFlight(); return; }
 						if (refuseShutdownUpgrade(releaseInFlight)) return;
 						try {
 							responseStarted = true;
-							res.cork(() => {
+							corkUpgrade(res, deferred || !answeredInTurn, () => {
 								if (responseHeaders) {
 									// Status line first: uWS emits an implicit "200 OK" on
 									// the first writeHeader, and a 200 makes spec-compliant
@@ -4567,7 +4568,10 @@ export async function createTestServer(input = {}) {
 				return;
 			}
 			firstMessage?.schedule(ws, null);
-			if (handler.open) runOpenHook(handler, ws, openContext);
+			if (handler.open) {
+				beforeOpenHook(ws);
+				runOpenHook(handler, ws, openContext);
+			}
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},

@@ -74,3 +74,22 @@ export function attribution(connection) {
 		return null;
 	}
 }
+
+const MESSAGE_TEXT = Symbol.for('adapter-uws.ws.message-text');
+
+/**
+ * The text of a message whose runtime received it as a string, for a library
+ * that parses the text itself. `data` would be encoded for it and decoded again.
+ *
+ * The runtime puts `{ owner, text }` on the context it hands to the message
+ * hook, `owner` being that context, and drops `text` once `data` has been read or
+ * assigned, because the bytes can be changed then. A copy of the context, or an
+ * object that inherits from it, may carry other data and has no text.
+ *
+ * @param {object} context - what the message hook received
+ * @returns {string | undefined} undefined: read `context.data`
+ */
+export function messageText(context) {
+	const slot = /** @type {any} */ (context)[MESSAGE_TEXT];
+	return slot !== undefined && slot.owner === context ? slot.text : undefined;
+}

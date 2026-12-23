@@ -315,11 +315,28 @@ groups:
             fifteen minutes; admission is not draining it.
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterwaitingroombacklog'
 
+  # A counter with labels has no line before its first event, and a series that
+  # begins with 1 has not increased. So the rules on such counters have a second
+  # half: the counter is there now, and is missing in a scrape of the window that
+  # carried counters. A degraded document carries none and does not count.
+  # keep_firing_for bridges a failed or degraded scrape, which that half reads as
+  # no event.
   - name: svelte-adapter-uws.integrity
     rules:
       - alert: AdapterStateDivergence
-        expr: increase(state_divergence_total{adapter="svelte-adapter-uws"}[15m]) > 0
+        expr: >-
+          (increase(state_divergence_total{adapter="svelte-adapter-uws"}[15m]) > 0)
+          or
+          (
+            state_divergence_total{adapter="svelte-adapter-uws"} > 0
+            and
+            count_over_time(state_divergence_total{adapter="svelte-adapter-uws"}[15m])
+              < ignoring (role) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: critical
         annotations:
@@ -341,8 +358,19 @@ groups:
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterrelaygap'
 
       - alert: AdapterRelaySpillQuarantine
-        expr: increase(relay_spill_quarantines_total{adapter="svelte-adapter-uws"}[15m]) > 0
+        expr: >-
+          (increase(relay_spill_quarantines_total{adapter="svelte-adapter-uws"}[15m]) > 0)
+          or
+          (
+            relay_spill_quarantines_total{adapter="svelte-adapter-uws"} > 0
+            and
+            count_over_time(relay_spill_quarantines_total{adapter="svelte-adapter-uws"}[15m])
+              < ignoring (reason) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: critical
         annotations:
@@ -353,8 +381,19 @@ groups:
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterrelayspillquarantine'
 
       - alert: AdapterRelayFrameRefused
-        expr: increase(relay_frame_refused_total{adapter="svelte-adapter-uws"}[15m]) > 0
+        expr: >-
+          (increase(relay_frame_refused_total{adapter="svelte-adapter-uws"}[15m]) > 0)
+          or
+          (
+            relay_frame_refused_total{adapter="svelte-adapter-uws"} > 0
+            and
+            count_over_time(relay_frame_refused_total{adapter="svelte-adapter-uws"}[15m])
+              < ignoring (lane) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: warning
         annotations:
@@ -380,8 +419,19 @@ groups:
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterrelayframeoversized'
 
       - alert: AdapterFatalAssertion
-        expr: increase(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="fatal"}[15m]) > 0
+        expr: >-
+          (increase(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="fatal"}[15m]) > 0)
+          or
+          (
+            framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="fatal"} > 0
+            and
+            count_over_time(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="fatal"}[15m])
+              < ignoring (category, severity) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[15m]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: critical
         annotations:
@@ -390,8 +440,19 @@ groups:
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterfatalassertion'
 
       - alert: AdapterAssertionViolations
-        expr: increase(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="soft"}[1h]) > 0
+        expr: >-
+          (increase(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="soft"}[1h]) > 0)
+          or
+          (
+            framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="soft"} > 0
+            and
+            count_over_time(framework_assertion_violations_total{adapter="svelte-adapter-uws",severity="soft"}[1h])
+              < ignoring (category, severity) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[1h])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[1h]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: warning
         annotations:
@@ -400,8 +461,19 @@ groups:
           runbook_url: '{{ $externalLabels.adapter_runbook_url }}#adapterfatalassertion'
 
       - alert: AdapterResourceGrowth
-        expr: increase(framework_resource_growth_suspected_total{adapter="svelte-adapter-uws"}[1h]) > 0
+        expr: >-
+          (increase(framework_resource_growth_suspected_total{adapter="svelte-adapter-uws"}[1h]) > 0)
+          or
+          (
+            framework_resource_growth_suspected_total{adapter="svelte-adapter-uws"} > 0
+            and
+            count_over_time(framework_resource_growth_suspected_total{adapter="svelte-adapter-uws"}[1h])
+              < ignoring (resource) group_left ()
+            (count_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[1h])
+              - sum_over_time(metrics_snapshot_degraded{adapter="svelte-adapter-uws"}[1h]))
+          )
         for: 0m
+        keep_firing_for: 2m
         labels:
           severity: warning
         annotations:

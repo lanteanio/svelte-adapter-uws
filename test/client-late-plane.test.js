@@ -170,7 +170,7 @@ function find(node, match) {
 const PENDING_ONLY = new Set([
 	'constpending=pendingRecoveries.size===0?undefined:pendingRecoveries.get(msg.topic);',
 	'constpending=pendingRecoveries.get(baseTopic);',
-	'if(pending){pending.highest=undefined;pending.highestEpoch=undefined;}'
+	'if(pending){pending.highest=undefined;pending.lost=true;}'
 ]);
 // The plane's seq rule splits on a pending recovery; its `else` is the rule
 // the frame state keeps, and its `if` may do exactly this.
@@ -234,7 +234,9 @@ function sequenceRules(file, locate) {
 		seq,
 		replayCondition: source(rule.alternate.test).replace('msg.topic.charCodeAt(0)===95&&msg.topic.charCodeAt(1)===95&&', ''),
 		replay,
-		afterReplay: rule.alternate.alternate === null ? null : source(rule.alternate.alternate),
+		// The rule for replayed messages reads nothing but pending recoveries.
+		afterReplay: rule.alternate.alternate === null || source(rule.alternate.alternate.test).includes('pendingRecoveries.size>0')
+			? rule.alternate.alternate?.alternate ?? null : source(rule.alternate.alternate),
 		tail: body.slice(tracking + 1).map(source)
 	};
 }

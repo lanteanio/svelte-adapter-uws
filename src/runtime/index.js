@@ -4,6 +4,7 @@
 /* global EXTRA_ENTRIES */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
+import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env, readBootSettings } from 'ENV';
@@ -652,6 +653,16 @@ if (is_primary) {
 				() => console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready'));
 		}
 	}
+	/** End the whole process at once, with threads that cannot be asked any more. */
+	function killProcess() {
+		process.kill(process.pid, 'SIGKILL');
+		// Process 1 of a container is still here: Linux drops a SIGKILL that comes
+		// from inside. An abort ends in a processor fault, which it does not drop.
+		// Without the filter its core file would hold the memory of the server.
+		if (process.pid !== 1) return;
+		try { writeFileSync('/proc/self/coredump_filter', '0'); } catch { /* aborting still ends it */ }
+		process.abort();
+	}
 	/** @param {import('node:worker_threads').Worker} worker @param {number} code */
 	function requestWorkerExit(worker, code) {
 		if (exit_requested.has(worker)) return;
@@ -666,7 +677,7 @@ if (is_primary) {
 					'SIGKILL-ing the process for a clean respawn (a wedged worker cannot self-close, ' +
 					'and worker.terminate() would abort the process).'
 				));
-				process.kill(process.pid, 'SIGKILL');
+				killProcess();
 			}
 		}, WORKER_EXIT_GRACE_MS);
 		if (t && t.unref) t.unref();
@@ -681,7 +692,7 @@ if (is_primary) {
 	function primaryHardExit(code) {
 		if (workers.size > 0) {
 			console.error(`[primary] hard exit with ${workers.size} live worker(s); SIGKILL for a clean teardown (orchestrator respawns).`);
-			process.kill(process.pid, 'SIGKILL');
+			killProcess();
 		} else {
 			process.exit(code);
 		}
@@ -1170,6 +1181,8 @@ if (is_primary) {
 				}
 			} else if (msg.type === 'metrics-report') {
 				if (metricsCollections.note(msg.id, msg.threadId, msg.samples)) finishMetricsCollection();
+			} else if (msg.type === 'metrics-final') {
+				metricsCollections.noteFinal(msg.threadId, msg.samples);
 			} else if (msg.type === 'relay-gap') {
 				// A worker found a hole in a relay stream that is dense by
 				// construction, so it lost frames its siblings received - it has
@@ -1596,6 +1609,9 @@ if (is_primary) {
 		if (isMainThread) { process.exit(code); return; }
 		if (workerExiting) return;
 		workerExiting = true;
+		// The counts since the last scrape, among them the fatal assertion that may
+		// be the reason for this exit. The message arrives before the exit does.
+		try { parentPort?.postMessage({ type: 'metrics-final', threadId, samples: collectLocalMetrics() }); } catch { /* the exit below still stands */ }
 		// Release the worker's relay rings before teardown so no Atomics.waitAsync
 		// promise remains parked on either SharedArrayBuffer when the thread exits.
 		closeWorkerRelay();

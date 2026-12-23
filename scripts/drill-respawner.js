@@ -16,6 +16,8 @@ if (process.platform !== 'linux') {
 const fixtureDir = fileURLToPath(new URL('../test/fixture/', import.meta.url));
 const entry = fileURLToPath(new URL('../test/fixture/build-respawner/index.js', import.meta.url));
 const supervisorEntry = fileURLToPath(new URL('../test/fixtures/external-respawner.mjs', import.meta.url));
+// With --pid1 (root only) the server is process 1, as in a container without an init.
+const pid1 = process.argv.includes('--pid1');
 const token = `respawner-${process.pid}-${Date.now()}`;
 const events = [];
 const bus = new EventEmitter();
@@ -104,6 +106,7 @@ try {
 			...process.env,
 			RESPAWNER_CWD: fixtureDir,
 			RESPAWNER_DRILL_TOKEN: token,
+			RESPAWNER_PID1: pid1 ? '1' : '',
 			HOST: '127.0.0.1',
 			PORT: String(port),
 			CLUSTER_WORKERS: '2',
@@ -127,7 +130,9 @@ try {
 	await waitForReady(port, 30000, 1);
 	const socket = await wedgeWorker(port);
 	const workerExit = await waitForEvent((event) => event.type === 'exit' && event.generation === 1, 65000, 'wedged-worker hard exit');
-	assert.equal(workerExit.signal, 'SIGKILL');
+	// Process 1 cannot receive its own SIGKILL and ends by a processor fault.
+	if (pid1) assert.match(String(workerExit.signal), /^SIG(SEGV|ILL|TRAP|ABRT|BUS)$/);
+	else assert.equal(workerExit.signal, 'SIGKILL');
 	assert.match(output, /__RESPAWNER_DRILL_WORKER_WEDGED__/);
 	const second = await waitForEvent((event) => event.type === 'spawn' && event.generation === 2, 10000, 'worker-failure respawn');
 	assert.notEqual(second.pid, first.pid);
@@ -141,7 +146,7 @@ try {
 	assert.notEqual(third.pid, second.pid);
 	await waitForReady(port, 30000, 3);
 
-	console.log(`external-respawner drill: PASS (generations ${first.pid} -> ${second.pid} -> ${third.pid})`);
+	console.log(`external-respawner drill${pid1 ? ' as process 1' : ''}: PASS (generations ${first.pid} -> ${second.pid} -> ${third.pid})`);
 } finally {
 	await stopSupervisor();
 }

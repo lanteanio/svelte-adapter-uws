@@ -46,6 +46,13 @@ export function message(ws, { data, platform }) {
 		platform.send(ws, 'probe', 'published', { data: msg.data, subscribers: platform.subscribers(msg.topic) });
 		return;
 	}
+	if (msg.type === 'cache-drop') {
+		platform.forEachSubscriber(msg.topic, (other) => other.close());
+		// Published before any of them can be back.
+		for (const data of msg.missed) replay.publish(platform, msg.topic, 'update', data);
+		platform.send(ws, 'probe', 'dropped', null);
+		return;
+	}
 	if (msg.type === 'cache-state') {
 		platform.send(ws, 'probe', 'state', { closeCodes: closeCodes.slice(), subscribers: platform.subscribers(msg.topic) });
 	}

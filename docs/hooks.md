@@ -125,7 +125,7 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
 
 On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","wireRevision":1,"sessionId":"..."}`).
 
-If the socket refuses the welcome frame, the adapter releases the connection permit and closes with code 1011 before either the application `open` or `close` hook runs. A welcome queued by the transport under backpressure counts as accepted. The client stores the id in `sessionStorage` (keyed per ws path) and tracks the highest `seq` it has seen for each topic.
+If the socket refuses the welcome frame, the adapter releases the connection permit and closes with code 1011 before either the application `open` or `close` hook runs. A welcome queued by the transport under backpressure counts as accepted. The client stores the id in `sessionStorage` (keyed per ws path) and tracks the highest `seq` it has seen for each topic. A replayed message counts once the server has answered the recovery it belongs to.
 
 Server-side integrations can read that adapter-owned transport id without
 loading test helpers or reaching into `ws.getUserData()` symbols:
@@ -159,6 +159,11 @@ their offsets intact.
 store and the stores built on it do not apply them. Read them from
 `on('__replay:' + topic)`, or use [`onReplay()`](./plugins.md#reconnects), which
 asks for its own gap.
+
+Everything up to the highest replayed number counts as received. A hook that
+sends the messages itself has to look at what `platform.send()` answers: on `2`
+the message was dropped, so stop there and send
+`platform.send(ws, "__replay:" + topic, "truncated", null)`.
 
 ### Whole-session recovery
 
@@ -228,7 +233,7 @@ export function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 }
 ```
 
-A custom client may omit the epoch, and the server then treats its offset as a match. The bundled client records an offset only from a message that carries the epoch of its topic. In a single worker every topic shares the one per-process generation, so a restart cold-rehydrates every tracked topic at once - correct, since the whole in-memory seq map reset together.
+A custom client may omit the epoch, and the server then treats its offset as a match. The bundled client records an offset only from a live message that carries the epoch of its topic, or from a replayed one, which belongs to the epoch the client asked with. In a single worker every topic shares the one per-process generation, so a restart cold-rehydrates every tracked topic at once - correct, since the whole in-memory seq map reset together.
 
 ## Subscribe acknowledgements
 
@@ -488,6 +493,8 @@ export function open(ws, { platform }) {
   }, 60_000);
 }
 ```
+
+A `ws.end()` inside `ws.cork()` closes the connection when the cork is over, and after an `upgrade` hook that waited, one in `open` when `open` returns. Until then `ws.send` answers `2`, `ws.subscribe` answers `false`, and another `ws.end()` or `ws.close()` changes nothing.
 
 Call these methods on `ws` itself: `const { send } = ws; send(data)` throws a `TypeError`.
 

@@ -1081,13 +1081,23 @@ const kinds = {
 };
 
 export const tracing = {
-  startSpan(name, { kind, parent, attributes }) {
+  startSpan(name, { kind, parent, links = [], attributes }) {
     const parentContext = parent
       ? propagation.extract(ROOT_CONTEXT, parent)
       : ROOT_CONTEXT;
     return tracer.startSpan(
       name,
-      { kind: kinds[kind], attributes },
+      {
+        kind: kinds[kind],
+        attributes,
+        // A WebSocket message links to the upgrade of its connection.
+        links: links.flatMap((link) => {
+          const context = trace.getSpanContext(
+            propagation.extract(ROOT_CONTEXT, link),
+          );
+          return context ? [{ context }] : [];
+        }),
+      },
       parentContext,
     );
   },
@@ -1101,7 +1111,8 @@ tracing. The adapter validates W3C `traceparent` and `tracestate` at ingress, an
 creates spans for native SSR/static/admin, WebSocket admission/upgrade/message,
 and authentication work. It recognizes an OpenTelemetry `Span` directly, or
 another object exposing the small `TraceSpan` shape from
-`svelte-adapter-uws/observability`.
+`svelte-adapter-uws/observability`. A failed operation gets the status `ERROR`,
+see [failures in spans](./observability.md#failures-in-spans).
 
 Inside SvelteKit and WebSocket handlers, `platform.traceContext` is the
 validated context for the active operation. `platform.trace.run()` creates a

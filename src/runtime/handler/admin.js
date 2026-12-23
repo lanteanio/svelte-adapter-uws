@@ -5,7 +5,7 @@ import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, createRequest, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { readResponseBytes, discardResponseBody } from './response-body.js';
@@ -346,7 +346,7 @@ export function handleAdminRequest(res, req) {
 		void runAdminHandler(request, res, state, null, headOnly).then(done, escaped);
 		return;
 	}
-	traceOperation('adapter.http.admin', {
+	traceHttp('adapter.http.admin', res, {
 		kind: 'server',
 		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: { 'http.request.method': METHOD, 'http.route.type': 'admin' }
