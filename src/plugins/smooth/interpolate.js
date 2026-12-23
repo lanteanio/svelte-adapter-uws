@@ -500,11 +500,12 @@ export const SampleRing = /* @__PURE__ */ (() => {
  * worker, or one on the main-thread fallback).
  *
  * @param {{ delayMs: 'auto' | number, extrapolateMs: number, snapGapMs: number,
- *   snapSpeedPerSec?: 'auto' | number, glide?: import('./glide.js').Glide | null }} options
+ *   snapSpeedPerSec?: 'auto' | number, sameTickMs?: number, glide?: import('./glide.js').Glide | null }} options
  *   resolved knobs - validation belongs to the caller's public surface.
  *   `snapSpeedPerSec` omitted or `'auto'` detects jumps from each entity's own
  *   neighbouring motion; a positive number adds an absolute ceiling on top;
- *   `0` turns both off.
+ *   `0` turns both off. `sameTickMs` is the largest step between the stamps of
+ *   two frames of one tick, for a sender that stamps each entity by itself.
  */
 export function createSmoother(options) {
 	const delayOpt = options.delayMs;
@@ -536,7 +537,13 @@ export function createSmoother(options) {
 	// Measured server stamp interval (ms), seeded at a 50ms guess. Drives the
 	// 'auto' delay; meaningless (and unused) when frames carry no stamps.
 	let ewmaIntervalMs = 50;
+	const sameTickMs = options.sameTickMs ?? 0;
+	// The freshest stamp of any frame, for the echo of a shot.
 	let lastStampT = -1;
+	// The last stamp of a position frame, and the one its tick began with. Only
+	// these measure the interval: acknowledgements can come more often.
+	let lastPositionT = -1;
+	let tickT = -1;
 	// The delay actually applied, slewed toward the target so the render time
 	// axis never jumps when the measured interval shifts.
 	let appliedDelay = -1;
@@ -560,10 +567,12 @@ export function createSmoother(options) {
 		const t = event.t;
 		if (typeof t === 'number' && Number.isFinite(t)) {
 			clock.sample(t, recvMono);
-			if (lastStampT >= 0) {
-				const d = t - lastStampT;
-				if (d > 0 && d < 2000) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+			if (lastPositionT < 0 || t - lastPositionT > sameTickMs) {
+				const d = t - tickT;
+				if (tickT >= 0 && d < 2000) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+				tickT = t;
 			}
+			if (t > lastPositionT) lastPositionT = t;
 			if (t > lastStampT) lastStampT = t;
 			return t;
 		}
@@ -854,7 +863,7 @@ export function createSmoother(options) {
 			rings.clear();
 			clock.reset();
 			ewmaIntervalMs = 50;
-			lastStampT = -1;
+			lastStampT = lastPositionT = tickT = -1;
 			appliedDelay = -1;
 			lastFrameMono = -1;
 			motion = false;

@@ -472,6 +472,9 @@ export function createSmoothChannel(options) {
 		// and is why it can be the default; a number adds an absolute world-
 		// units-per-second ceiling; 0 turns both off.
 		snapSpeedPerSec: options.snapSpeedPerSec === undefined ? 'auto' : options.snapSpeedPerSec,
+		// A server that passes the changes of a room on one by one stamps each
+		// frame when it is written, a millisecond or two apart.
+		sameTickMs: 2,
 		glide
 	});
 	const peekServerNow = (mono = monotonicNow()) => smoother.clock.estServerNow(mono, true);

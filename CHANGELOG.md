@@ -533,6 +533,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A smooth channel draws the others as late for a user who moves as for one who only
+  watches: twice the interval between position updates. Acknowledgements of the user's own
+  commands used to count as well and shortened the delay to 32 ms, which made the others
+  jump. Set `interpolationMs` to choose a shorter delay.
 - The `init` and `shutdown` examples in the type comments run as they stand. They called
   two functions that `svelte-realtime` does not have, and the server did not start.
 - The [upgrade guide](./docs/migrations/0.5-to-0.6.md) also names the home page rendered at

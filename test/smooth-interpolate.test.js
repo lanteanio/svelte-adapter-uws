@@ -521,6 +521,35 @@ describe('createSmoother', () => {
 		expect(s.delay).toBeLessThan(60);
 	});
 
+	it('measures the auto delay between position frames only', () => {
+		const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500 });
+		for (let t = 0; t < 10_000; t += 2) {
+			if (t % 50 === 0) s.ingest(update('a', t, 0, 10_000 + t), t);
+			// The acknowledgements of the user's own commands.
+			if (t % 16 === 0) s.noteServerStamp(10_000 + t);
+		}
+		s.ingest({ event: 'time', data: { t: 19_998 } }, 9998);
+		expect(s.delay).toBeCloseTo(100, 5);
+		// The echo of a shot is as fresh as the last acknowledgement.
+		expect(s.lastServerT).toBe(19_984);
+		s.reset();
+		expect(s.lastServerT).toBe(-1);
+		// Nothing of the old axis counts after a reset.
+		s.ingest(update('a', 0, 0, 20_500), 0);
+		expect(s.delay).toBe(100);
+	});
+
+	it.each([
+		['one tick for a smooth channel', 2, 100],
+		['frames of their own for a cursor', undefined, 32]
+	])('takes frames one or two milliseconds apart as %s', (_name, sameTickMs, delay) => {
+		const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500, sameTickMs });
+		for (let tick = 0; tick < 400; tick++) {
+			for (const step of [0, 1, 3, 4, 5]) s.ingest(update('k' + step, tick, 0, 10_000 + tick * 50 + step), tick * 50 + step);
+		}
+		expect(s.delay).toBeCloseTo(delay, 0);
+	});
+
 	it('detects a placement with no configuration, and honours 0 and a ceiling', () => {
 		// Four frames on the arrival axis, 16ms apart: steady 1 unit/ms motion
 		// with a 5000-unit placement in the middle of it.
