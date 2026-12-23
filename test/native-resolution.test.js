@@ -7,7 +7,7 @@ import pkg from '../package.json' with { type: 'json' };
 
 // Run the same import the generated server uses, from outside the application.
 // Keep both copies installed so the result identifies which one ran.
-function start({ declared, broken = false, missingEntry = false, omitted = false }) {
+function start({ declared, broken = false, missingEntry = false, omitted = false, version = '20.72.0', nested = false }) {
 	const base = mkdtempSync(join(tmpdir(), 'native-resolution-'));
 	try {
 		const app = join(base, 'app');
@@ -27,14 +27,17 @@ function start({ declared, broken = false, missingEntry = false, omitted = false
 			const directory = join(location, 'node_modules/uWebSockets.js');
 			mkdirSync(directory, { recursive: true });
 			writeFileSync(join(directory, 'package.json'), JSON.stringify({
-				name: 'uWebSockets.js', version: label, exports: { require: location === app && missingEntry ? './missing.js' : './index.js' }
+				name: 'uWebSockets.js', version: location === app ? version : '20.72.0',
+				exports: { require: location === app && missingEntry ? './missing.js' : nested ? './dist/index.js' : './index.js' }
 			}));
-			writeFileSync(join(directory, 'index.js'), location === app && broken
+			if (nested) mkdirSync(join(directory, 'dist'));
+			writeFileSync(join(directory, nested ? 'dist/index.js' : 'index.js'), location === app && broken
 				? 'throw new Error("custom native load failure");'
 				: 'module.exports = ' + JSON.stringify(label) + ';');
 		}
 		const server = join(app, 'server.mjs');
-		writeFileSync(server, 'import native from "svelte-adapter-uws/internal/native"; console.log(native);');
+		writeFileSync(server, 'import native from "svelte-adapter-uws/internal/native"; import { isMainThread, Worker } from "node:worker_threads"; ' +
+			'if (isMainThread) { console.log(native); new Worker(new URL(import.meta.url)); }');
 		return spawnSync(process.execPath, [server], { cwd: elsewhere, encoding: 'utf8', timeout: 10000 });
 	} finally {
 		rmSync(base, { recursive: true, force: true });
@@ -67,6 +70,26 @@ describe('native transport selection', () => {
 		expect(run.status).toBe(1);
 		expect(run.stderr).toContain('[ADAPTER-ERR-NATIVE-LOAD]');
 		expect(run.stderr).toContain('missing.js');
+	});
+
+	it('warns once, and not in its workers, about a version below the supported ones', () => {
+		const run = start({ declared: true, version: '20.67.0' });
+		expect(run.status, run.stderr).toBe(0);
+		expect(run.stdout.trim()).toBe('custom');
+		expect(run.stderr.split('uWebSockets.js 20.67.0 is older than 20.69.0')).toHaveLength(2);
+		expect(run.stderr).toContain('Remove uWebSockets.js from the package.json of the application');
+	});
+
+	it.each([
+		['the oldest supported version', { version: '20.69.0' }],
+		['a later major', { version: '21.0.0' }],
+		['a copy without a version', { version: null }],
+		['a copy whose entry is not beside its package.json', { version: '20.67.0', nested: true }]
+	])('starts without a warning on %s', (_name, change) => {
+		const run = start({ declared: true, ...change });
+		expect(run.status, run.stderr).toBe(0);
+		expect(run.stdout.trim()).toBe('custom');
+		expect(run.stderr).toBe('');
 	});
 
 	it('surfaces a broken application choice without silently loading the default', () => {

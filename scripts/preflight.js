@@ -9,7 +9,7 @@ const scriptUrl = pathToFileURL(realpathSync(fileURLToPath(import.meta.url)));
 const { isScriptEntry } = await import(new URL('./script-entry.js', scriptUrl));
 const { compareVersions, platformVerdict } = await import(new URL('./doctor.js', scriptUrl));
 const { nativeLoadAction, readAdapterPackageJson, uwsRecovery } = await import(new URL('../src/uws-load-hint.js', scriptUrl));
-const { probeNativeVersion } = await import(new URL('../src/internal/native-require.js', scriptUrl));
+const { oldNativeNotice, probeNativeVersion } = await import(new URL('../src/internal/native-require.js', scriptUrl));
 
 export function detectLibc(report = process.report) {
 	if (process.platform !== 'linux') return null;
@@ -62,7 +62,8 @@ export function evaluatePreflight({
 			...(results.every((result) => result.status === 'ok') && { fix: nativeLoadAction(nativeCause, bun) ?? uwsRecovery(pkg) })
 		});
 	} else {
-		results.push({ name: 'uWebSockets.js', status: 'ok', detail: nativeVersion });
+		const notice = oldNativeNotice(nativeVersion);
+		results.push({ name: 'uWebSockets.js', status: notice ? 'warn' : 'ok', detail: notice ?? nativeVersion });
 	}
 	return results;
 }
@@ -96,7 +97,7 @@ export async function runPreflight({
 	log('preflight: ' + pkg.name + '@' + pkg.version + ' | Node ' + nodeVersion +
 		' | ABI ' + process.versions.modules + ' | ' + platform + '/' + arch);
 	for (const result of results) {
-		const line = '  ' + (result.status === 'ok' ? 'OK  ' : 'FAIL') + ' ' +
+		const line = '  ' + ({ ok: 'OK  ', warn: 'WARN' }[result.status] ?? 'FAIL') + ' ' +
 			result.name + '  ' + result.detail;
 		(result.status === 'ok' ? log : error)(line);
 		if (result.status !== 'ok' && result.fix) error('       fix: ' + result.fix);

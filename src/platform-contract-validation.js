@@ -126,7 +126,8 @@ export function assertPlatformContract(platform, contract, options) {
 				: failure.problem === 'unreadable' ? 'unreadable; expected ' + failure.expected
 					: 'expected ' + failure.expected));
 		const error = new TypeError('Platform activation failed for ' + declared.adapter + ' (' + settings.context + '): ' +
-			text.join('; ') + '. Supply the complete platform or the explicit contract declared by its adapter.');
+			text.join('; ') + '. Supply the complete platform or the explicit contract declared by its adapter. ' +
+			'If a package such as svelte-adapter-uws-extensions wrapped the platform, update it together with the adapter.');
 		error.code = PLATFORM_ACTIVATION_FAILED;
 		error.adapter = declared.adapter;
 		error.context = settings.context;
