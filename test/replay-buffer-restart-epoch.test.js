@@ -16,6 +16,7 @@ import { createTestServer } from '../src/testing.js';
 import { WS_REPLAY_AUTHORITY } from '../src/runtime/utils/epoch.js';
 import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import { createReplay } from '../src/plugins/replay/server.js';
+import { createReplay as otherCopy } from '../src/plugins/replay/server.js?copy';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
 
@@ -570,6 +571,31 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(second, server.platform, topic, firstSeq, 102);
 		expect(second.read(topic, firstSeq, oldEpoch)).toMatchObject({ complete: false, events: [] });
 		expect(second.read(topic, firstSeq, newEpoch)).toMatchObject({ complete: true, seq: firstSeq + 1 });
+	});
+
+	it.each([['delivered', createReplay], ['failed after it was sent', createReplay], ['delivered, for another copy of the plugin', otherCopy]])('fences an outer stamp that another buffer has overtaken when platform sync fails, %s', (mode, createThird) => {
+		const topic = topicName('overtaken');
+		const fail = mode.startsWith('failed');
+		const second = createReplay();
+		const third = createThird();
+		const stamps = [];
+		const platform = {
+			topicEpoch: () => 42,
+			[WS_SYNC_TOPIC_EPOCH]() { throw new Error('sync unavailable'); },
+			publish(name, event, data, { epoch }) {
+				stamps.push(epoch);
+				if (data === 'outer') {
+					second.publish(this, name, event, 'nested');
+					if (fail) throw new Error('uncertain');
+				}
+				return true;
+			}
+		};
+		expect(createReplay().publish(platform, topic, 'row', 'outer').outcome).toBe(fail ? 'indeterminate' : 'committed');
+		third.publish(platform, topic, 'row', 'later');
+		expect(stamps[0]).toBe(42);
+		expect(stamps.slice(1)).not.toContain(42);
+		expect(third.read(topic, 1, 42)).toMatchObject({ complete: false, events: [] });
 	});
 
 	it('fences the outer stamp when a nested failure rotates its ring and platform sync fails', () => {

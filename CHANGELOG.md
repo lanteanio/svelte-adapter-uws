@@ -528,6 +528,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client no longer misses events after a reconnect when two replay buffers of one
+  topic publish at the same time and one of them could not move the platform to a
+  new epoch, or when they come from two copies of the package in one process.
 - The docs say that `droppedFrames`, `droppedBytes` and the `ws_dropped_*` metrics
   are lower bounds. uWebSockets.js names only the first of several small events
   it skips for a connection in one turn.
