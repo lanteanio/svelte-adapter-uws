@@ -526,6 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A room revoked at the moment its presence or cursor snapshot request was allowed no
+  longer leaves the presence channel open, nor sends the cursor list.
 - A client no longer misses events after a reconnect when two replay buffers of one
   topic publish at the same time and one of them could not move the platform to a
   new epoch, or when they come from two copies of the package in one process.
