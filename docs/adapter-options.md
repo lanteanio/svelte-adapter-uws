@@ -129,7 +129,8 @@ the handler, both endpoint paths and `authorizeWireSubscribe` from the adapter.
 If you also name a handler or path on the plugin, the two settings must agree.
 Keep custom paths on the adapter so the production server uses them too. A
 different `authorizeWireSubscribe` on the plugin applies to development only
-and prints a warning.
+and prints a warning. So does `true` or `'strict'` on the plugin when the adapter
+does not set the option, because the build then uses its default.
 
 For matching policies in development, repeat each other relevant setting at the
 top level of `uws({ ... })`. For example, `adapter({ websocket: {
