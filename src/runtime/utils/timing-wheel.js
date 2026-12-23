@@ -2,14 +2,28 @@
  * Shared O(1)-timer scheduling structures for fixed-delay queues, variable
  * short-deadline queues, and coarse hashed timing wheels.
  *
- * All timing runs through `src/runtime/runtime.js` (`setTimer`, `clearTimer`,
- * `monotonicNow`) so deterministic virtual-clock simulations and tests observe
- * exact behavior, and idle structures keep zero active timers.
+ * Entries share a timer only while the timers are the native ones. On those of a
+ * test or a simulation (`vi.useFakeTimers()`, `mock.timers`, `setRuntimeEnv()`)
+ * each entry has a timer of its own: such timers can disappear with entries
+ * pending and do not always bring a clock. Idle structures keep zero active timers.
+ *
+ * The callback of a queue runs in the async context its entry was scheduled in, as
+ * with a timer for each: what it publishes carries the trace of its own request and
+ * finds the AsyncLocalStorage values of it. The wheel does not keep that context.
  *
  * @module svelte-adapter-uws/src/runtime/utils/timing-wheel
  */
 
-import { setTimer, clearTimer, monotonicNow } from '../runtime.js';
+import { AsyncResource, executionAsyncId } from 'node:async_hooks';
+import { setTimer, clearTimer, nativeTimers } from '../runtime.js';
+
+/** The longest delay a timer can hold. A longer wait is armed in parts. */
+const MAX_WAIT = 0x7fffffff;
+
+/** @param {number} time @param {number} now */
+function waitUntil(time, now) {
+	return Math.min(Math.max(0, Math.ceil(time - now)), MAX_WAIT);
+}
 
 /**
  * Unref a timer handle when requested and supported by the runtime.
@@ -20,35 +34,121 @@ function maybeUnref(timer, unref) {
 	if (unref && timer && typeof timer.unref === 'function') timer.unref();
 }
 
+/** An entry of a shared timer. Starting a key again makes a new one, for the new context. */
+class Entry extends AsyncResource {
+	/** @param {any} key @param {any} value @param {number} deadline @param {number} seq */
+	constructor(key, value, deadline, seq) {
+		// The id is the default. Given as a number it halves the cost of an entry.
+		super('adapter-uws.deadline', executionAsyncId());
+		this.key = key;
+		this.value = value;
+		this.deadline = deadline;
+		this.seq = seq;
+	}
+}
+
+// Assigned in the constructors: as class fields they cost another 9 ns per entry.
+
+/** Linked to its neighbours by deadline. */
+class ListEntry extends Entry {
+	/** @param {any} key @param {any} value @param {number} deadline @param {number} seq */
+	constructor(key, value, deadline, seq) {
+		super(key, value, deadline, seq);
+		/** @type {ListEntry | null} */
+		this.next = null;
+		/** @type {ListEntry | null} */
+		this.previous = null;
+		this.linked = false;
+	}
+}
+
+/** Knows its place in the heap. */
+class HeapEntry extends Entry {
+	/** @param {any} key @param {any} value @param {number} deadline @param {number} seq */
+	constructor(key, value, deadline, seq) {
+		super(key, value, deadline, seq);
+		this.index = -1;
+	}
+}
+
 /**
- * Fixed-delay FIFO expiration queue backed by a single underlying timer.
- *
- * Because every entry uses the same `delayMs`, insertion order in a `Map` is
- * strictly monotonic by deadline: `schedule`, refresh (re-schedule an existing
- * key), and `cancel` are all O(1) with zero syscalls on refresh when a timer is
- * already armed.
+ * The entries of a queue whose timers are not native, each with its own.
+ * @template K
+ * @template V
+ * @param {(key: K, value: V) => void} onExpire
+ * @param {boolean} unref
+ */
+function createOwnTimers(onExpire, unref) {
+	/** @type {Map<K, { timer: any }>} */
+	const entries = new Map();
+	return {
+		entries,
+		/** @param {K} key @param {number} delay @param {V} value */
+		schedule(key, delay, value) {
+			const entry = { timer: null };
+			entries.set(key, entry);
+			entry.timer = setTimer(() => {
+				if (entries.get(key) !== entry) return;
+				entries.delete(key);
+				onExpire(key, value);
+			}, delay);
+			maybeUnref(entry.timer, unref);
+		},
+		/** @param {K} key */
+		cancel(key) {
+			const entry = entries.get(key);
+			if (entry === undefined) return false;
+			entries.delete(key);
+			clearTimer(entry.timer);
+			return true;
+		},
+		clear() {
+			for (const { timer } of entries.values()) clearTimer(timer);
+			entries.clear();
+		}
+	};
+}
+
+/**
+ * Deadlines that all lie the same delay ahead, behind a single timer. They end in
+ * the order they were started, so a linked list keeps them sorted, and starting or
+ * cancelling one touches only its neighbours. The caller keeps the entry.
  *
  * @template K
  * @template V
  * @param {number} delayMs - Non-negative finite delay in milliseconds
- * @param {(key: K, value: V) => void} onExpire - Invoked when an entry expires
+ * @param {(key: K, value: V) => void} onExpire
  * @param {{ unref?: boolean }} [options]
  */
-export function createFixedDelayQueue(delayMs, onExpire, options = {}) {
+export function createDelayList(delayMs, onExpire, options = {}) {
 	const delay = typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
 	const unref = Boolean(options && options.unref);
-	/** @type {Map<K, { deadline: number, value: V, seq: number }>} */
-	const entries = new Map();
+	/** @type {ListEntry | null} */
+	let head = null;
+	/** @type {ListEntry | null} */
+	let tail = null;
+	/** Made when the timers are not native for the first time. @type {ReturnType<typeof createOwnTimers<ListEntry, any>> | null} */
+	let own = null;
 	/** @type {any} */
 	let timer = null;
 	let draining = false;
 	let nextSeq = 0;
 
-	function arm() {
-		if (timer !== null || entries.size === 0) return;
-		const head = entries.values().next().value;
-		const wait = Math.max(0, Math.ceil(head.deadline - monotonicNow()));
-		timer = setTimer(drain, wait);
+	/** @param {ListEntry} entry */
+	function unlink(entry) {
+		const { next, previous } = entry;
+		if (previous === null) head = next;
+		else previous.next = next;
+		if (next === null) tail = previous;
+		else next.previous = previous;
+		entry.next = entry.previous = null;
+		entry.linked = false;
+	}
+
+	/** @param {number} now */
+	function arm(now) {
+		if (timer !== null || head === null) return;
+		timer = nativeTimers.set(drain, waitUntil(head.deadline, now));
 		maybeUnref(timer, unref);
 	}
 
@@ -56,19 +156,16 @@ export function createFixedDelayQueue(delayMs, onExpire, options = {}) {
 		timer = null;
 		if (draining) return;
 		draining = true;
-		const now = monotonicNow();
+		const now = nativeTimers.now();
 		const cutoff = nextSeq;
 		let firstError;
 		let hasError = false;
 		try {
-			while (entries.size > 0) {
-				const first = entries.entries().next().value;
-				const key = first[0];
-				const item = first[1];
-				if (item.seq >= cutoff || item.deadline > now) break;
-				entries.delete(key);
+			while (head !== null && head.seq < cutoff && head.deadline <= now) {
+				const entry = head;
+				unlink(entry);
 				try {
-					onExpire(key, item.value);
+					entry.runInAsyncScope(onExpire, undefined, entry.key, entry.value);
 				} catch (err) {
 					if (!hasError) {
 						firstError = err;
@@ -78,41 +175,95 @@ export function createFixedDelayQueue(delayMs, onExpire, options = {}) {
 			}
 		} finally {
 			draining = false;
-			arm();
+			if (head !== null) arm(nativeTimers.now());
 		}
 		if (hasError) throw firstError;
 	}
 
+	/** @param {ListEntry} entry @returns {boolean} whether it was still waiting */
+	function cancel(entry) {
+		if (!entry.linked) return own !== null && own.cancel(entry);
+		unlink(entry);
+		if (head === null && timer !== null) {
+			nativeTimers.clear(timer);
+			timer = null;
+		}
+		return true;
+	}
+
 	return {
 		/**
-		 * Schedule or refresh `key` to expire after `delayMs`.
+		 * Start the delay, in place of `replaced` if that is given. The timer then
+		 * goes on instead of being cleared and set again.
 		 * @param {K} key
 		 * @param {V} value
+		 * @param {ListEntry | null} [replaced]
+		 * @returns {ListEntry}
 		 */
-		schedule(key, value) {
-			if (entries.has(key)) entries.delete(key);
-			entries.set(key, { deadline: monotonicNow() + delay, value, seq: nextSeq++ });
-			if (!draining && timer === null) arm();
+		start(key, value, replaced) {
+			const now = nativeTimers.now();
+			const entry = new ListEntry(key, value, now + delay, nextSeq++);
+			if (nativeTimers.active()) {
+				entry.linked = true;
+				entry.previous = tail;
+				if (tail === null) head = entry;
+				else tail.next = entry;
+				tail = entry;
+				if (timer === null && !draining) arm(now);
+			} else {
+				own ??= createOwnTimers((waiting, waited) => onExpire(waiting.key, waited), unref);
+				own.schedule(entry, delay, value);
+			}
+			if (replaced != null) cancel(replaced);
+			return entry;
 		},
 
-		/**
-		 * Cancel a pending entry in O(1). Clears the underlying timer when empty.
-		 * @param {K} key
-		 * @returns {boolean}
-		 */
-		cancel(key) {
-			const removed = entries.delete(key);
-			if (removed && entries.size === 0 && timer !== null) {
-				clearTimer(timer);
+		cancel,
+
+		/** Cancel all entries and disarm the timer. */
+		clear() {
+			while (head !== null) unlink(head);
+			own?.clear();
+			if (timer !== null) {
+				nativeTimers.clear(timer);
 				timer = null;
 			}
-			return removed;
+		}
+	};
+}
+
+/**
+ * {@link createDelayList} by key: scheduling a key again starts its delay anew.
+ *
+ * @template K
+ * @template V
+ * @param {number} delayMs - Non-negative finite delay in milliseconds
+ * @param {(key: K, value: V) => void} onExpire - Invoked when an entry expires
+ * @param {{ unref?: boolean }} [options]
+ */
+export function createFixedDelayQueue(delayMs, onExpire, options) {
+	/** @type {Map<K, ListEntry>} */
+	const entries = new Map();
+	const list = createDelayList(delayMs, (/** @type {K} */ key, /** @type {V} */ value) => {
+		entries.delete(key);
+		onExpire(key, value);
+	}, options);
+
+	return {
+		/** @param {K} key @param {V} value */
+		schedule(key, value) {
+			entries.set(key, list.start(key, value, entries.get(key)));
 		},
 
-		/**
-		 * @param {K} key
-		 * @returns {boolean}
-		 */
+		/** @param {K} key @returns {boolean} whether it was still waiting */
+		cancel(key) {
+			const entry = entries.get(key);
+			if (entry === undefined) return false;
+			entries.delete(key);
+			return list.cancel(entry);
+		},
+
+		/** @param {K} key @returns {boolean} */
 		has(key) {
 			return entries.has(key);
 		},
@@ -120,10 +271,7 @@ export function createFixedDelayQueue(delayMs, onExpire, options = {}) {
 		/** Cancel all pending entries and disarm the timer. */
 		clear() {
 			entries.clear();
-			if (timer !== null) {
-				clearTimer(timer);
-				timer = null;
-			}
+			list.clear();
 		},
 
 		/** Number of pending entries. */
@@ -148,10 +296,12 @@ export function createFixedDelayQueue(delayMs, onExpire, options = {}) {
  */
 export function createDeadlineQueue(onExpire, options = {}) {
 	const unref = Boolean(options && options.unref);
-	/** @type {Array<{ key: K, deadline: number, value: V, seq: number, index: number }>} */
+	/** @type {HeapEntry[]} */
 	const heap = [];
-	/** @type {Map<K, { key: K, deadline: number, value: V, seq: number, index: number }>} */
+	/** @type {Map<K, HeapEntry>} */
 	const byKey = new Map();
+	/** Made when the timers are not native for the first time. @type {ReturnType<typeof createOwnTimers<K, V>> | null} */
+	let own = null;
 	/** @type {any} */
 	let timer = null;
 	let armedFor = Infinity;
@@ -207,10 +357,11 @@ export function createDeadlineQueue(onExpire, options = {}) {
 		return node;
 	}
 
-	function arm() {
+	/** @param {number} [now] the time, when it was just read */
+	function arm(now = nativeTimers.now()) {
 		if (heap.length === 0) {
 			if (timer !== null) {
-				clearTimer(timer);
+				nativeTimers.clear(timer);
 				timer = null;
 				armedFor = Infinity;
 			}
@@ -218,10 +369,9 @@ export function createDeadlineQueue(onExpire, options = {}) {
 		}
 		const earliest = heap[0].deadline;
 		if (timer !== null && armedFor <= earliest) return;
-		if (timer !== null) clearTimer(timer);
+		if (timer !== null) nativeTimers.clear(timer);
 		armedFor = earliest;
-		const wait = Math.max(0, Math.ceil(earliest - monotonicNow()));
-		timer = setTimer(drain, wait);
+		timer = nativeTimers.set(drain, waitUntil(earliest, now));
 		maybeUnref(timer, unref);
 	}
 
@@ -230,9 +380,9 @@ export function createDeadlineQueue(onExpire, options = {}) {
 		armedFor = Infinity;
 		if (draining) return;
 		draining = true;
-		const now = monotonicNow();
+		const now = nativeTimers.now();
 		const cutoff = nextSeq;
-		/** @type {Array<{ key: K, deadline: number, value: V, seq: number, index: number }>} */
+		/** @type {HeapEntry[]} */
 		const deferred = [];
 		let firstError;
 		let hasError = false;
@@ -245,7 +395,7 @@ export function createDeadlineQueue(onExpire, options = {}) {
 				}
 				byKey.delete(top.key);
 				try {
-					onExpire(top.key, top.value);
+					top.runInAsyncScope(onExpire, undefined, top.key, top.value);
 				} catch (err) {
 					if (!hasError) {
 						firstError = err;
@@ -268,32 +418,42 @@ export function createDeadlineQueue(onExpire, options = {}) {
 		if (hasError) throw firstError;
 	}
 
+	/** @param {K} key */
+	function cancel(key) {
+		const node = byKey.get(key);
+		if (node === undefined) return own !== null && own.cancel(key);
+		byKey.delete(key);
+		if (node.index >= 0) removeAt(node.index);
+		if (heap.length === 0 && timer !== null) {
+			nativeTimers.clear(timer);
+			timer = null;
+			armedFor = Infinity;
+		}
+		return true;
+	}
+
 	return {
 		/**
-		 * Schedule or update `key` to expire at `monotonicNow() + delayMs`.
+		 * Schedule or update `key` to expire after `delayMs`.
 		 * @param {K} key
 		 * @param {number} delayMs
 		 * @param {V} value
 		 */
 		schedule(key, delayMs, value) {
 			const delay = typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
-			const deadline = monotonicNow() + delay;
-			const existing = byKey.get(key);
-			if (existing !== undefined) {
-				existing.deadline = deadline;
-				existing.value = value;
-				existing.seq = nextSeq++;
-				if (existing.index >= 0) {
-					siftUp(existing.index);
-					siftDown(existing.index);
-				}
-			} else {
-				const node = { key, deadline, value, seq: nextSeq++, index: heap.length };
-				byKey.set(key, node);
-				heap.push(node);
-				siftUp(node.index);
+			if (own !== null || !nativeTimers.active()) {
+				cancel(key);
+				if (!nativeTimers.active()) return (own ??= createOwnTimers(onExpire, unref)).schedule(key, delay, value);
 			}
-			if (!draining) arm();
+			const now = nativeTimers.now();
+			const node = new HeapEntry(key, value, now + delay, nextSeq++);
+			const index = byKey.get(key)?.index ?? -1;
+			byKey.set(key, node);
+			node.index = index >= 0 ? index : heap.length;
+			heap[node.index] = node;
+			siftUp(node.index);
+			siftDown(node.index);
+			if (!draining) arm(now);
 		},
 
 		/**
@@ -301,33 +461,23 @@ export function createDeadlineQueue(onExpire, options = {}) {
 		 * @param {K} key
 		 * @returns {boolean}
 		 */
-		cancel(key) {
-			const node = byKey.get(key);
-			if (node === undefined) return false;
-			byKey.delete(key);
-			if (node.index >= 0) removeAt(node.index);
-			if (heap.length === 0 && timer !== null) {
-				clearTimer(timer);
-				timer = null;
-				armedFor = Infinity;
-			}
-			return true;
-		},
+		cancel,
 
 		/**
 		 * @param {K} key
 		 * @returns {boolean}
 		 */
 		has(key) {
-			return byKey.has(key);
+			return byKey.has(key) || (own !== null && own.entries.has(key));
 		},
 
 		/** Cancel all pending entries and disarm the timer. */
 		clear() {
 			heap.length = 0;
 			byKey.clear();
+			own?.clear();
 			if (timer !== null) {
-				clearTimer(timer);
+				nativeTimers.clear(timer);
 				timer = null;
 				armedFor = Infinity;
 			}
@@ -335,7 +485,7 @@ export function createDeadlineQueue(onExpire, options = {}) {
 
 		/** Number of pending entries. */
 		get size() {
-			return byKey.size;
+			return byKey.size + (own?.entries.size ?? 0);
 		}
 	};
 }
@@ -343,8 +493,8 @@ export function createDeadlineQueue(onExpire, options = {}) {
 /**
  * Coarse hashed timing wheel for varied long-horizon timeouts (e.g. RPC request
  * timeouts) with O(1) schedule and cancel and a single periodic timer when
- * non-empty. Timeouts shorter than `exactThresholdMs` fall back to exact
- * `setTimer` so short unit-test deadlines retain exact millisecond precision.
+ * non-empty. Timeouts shorter than `exactThresholdMs`, and all of them on timers
+ * that are not native, have a timer of their own and end on the millisecond.
  *
  * @param {{ tickMs?: number, slots?: number, exactThresholdMs?: number, unref?: boolean }} [options]
  */
@@ -377,8 +527,7 @@ export function createCoarseTimingWheel(options = {}) {
 
 	function armWheel() {
 		if (timer !== null || wheelCount === 0) return;
-		const wait = Math.max(1, Math.ceil(lastTickAt + tickMs - monotonicNow()));
-		timer = setTimer(tick, wait);
+		timer = nativeTimers.set(tick, Math.max(1, waitUntil(lastTickAt + tickMs, nativeTimers.now())));
 		maybeUnref(timer, unref);
 	}
 
@@ -392,7 +541,7 @@ export function createCoarseTimingWheel(options = {}) {
 		const due = [];
 
 		try {
-			const now = monotonicNow();
+			const now = nativeTimers.now();
 			const elapsed = now - lastTickAt;
 			let steps = Math.floor(elapsed / tickMs);
 			if (steps <= 0) return;
@@ -494,7 +643,7 @@ export function createCoarseTimingWheel(options = {}) {
 		 */
 		schedule(delayMs, callback) {
 			const delay = typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
-			if (delay < exactThresholdMs) {
+			if (delay < exactThresholdMs || !nativeTimers.active()) {
 				/** @type {{ exact: true, timer: any, cancelled: boolean }} */
 				const handle = { exact: true, timer: null, cancelled: false };
 				exactHandles.add(handle);
@@ -509,7 +658,7 @@ export function createCoarseTimingWheel(options = {}) {
 				return handle;
 			}
 
-			const now = monotonicNow();
+			const now = nativeTimers.now();
 			if (wheelCount === 0 && timer === null && !ticking) {
 				lastTickAt = now;
 			}
@@ -553,7 +702,7 @@ export function createCoarseTimingWheel(options = {}) {
 				}
 				wheelCount--;
 				if (wheelCount === 0 && timer !== null) {
-					clearTimer(timer);
+					nativeTimers.clear(timer);
 					timer = null;
 				}
 			}
@@ -583,7 +732,7 @@ export function createCoarseTimingWheel(options = {}) {
 			}
 			wheelCount = 0;
 			if (timer !== null) {
-				clearTimer(timer);
+				nativeTimers.clear(timer);
 				timer = null;
 			}
 		},
