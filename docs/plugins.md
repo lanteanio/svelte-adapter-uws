@@ -936,23 +936,27 @@ export function message(ws, { data, platform }) {
 
   if (msg.type === "cursor") {
     positions.set(id, { x: msg.x, y: msg.y });
-    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions));
+    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions), { seq: false });
   }
 
   if (msg.type === "search") {
     // One topic per user: each user's last query is answered, to that user only.
     // Let nobody else subscribe to it.
-    search.publish(platform, "search:" + id, "query", { q: msg.q });
+    search.publish(platform, "search:" + id, "query", { q: msg.q }, { seq: false });
   }
 }
 
 export function close(ws, { platform }) {
   if (positions.delete(ws.getUserData().id))
-    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions));
+    cursors.publish(platform, "cursors", "all", Object.fromEntries(positions), { seq: false });
 }
 ```
 
-For shared cursors the [cursor plugin](#cursor-ephemeral-state) does this for you, per user.
+With [several workers](./clustering.md) `{ seq: false }` is required. Without it
+`throttle()` throws, and what `debounce()` holds back never goes out. Each worker also has
+a `positions` map of its own here, so their lists would replace each other on the page. The
+[cursor plugin](#cursor-ephemeral-state) sends shared cursors per user and works with
+several workers.
 
 Rate limiting is per-topic. If you call `cursors.publish()` for topics `'room-a'` and `'room-b'`, each topic has its own independent timer.
 
@@ -964,7 +968,7 @@ The limiter stays within `maxTopics` also when a send caused by an eviction publ
 
 | Method                                          | Description                                    |
 | ----------------------------------------------- | ---------------------------------------------- |
-| `limiter.publish(platform, topic, event, data)` | Publish with rate limiting                     |
+| `limiter.publish(platform, topic, event, data, options?)` | Publish with rate limiting. `options` go to `platform.publish()` |
 | `limiter.flush()`                               | Send all pending immediately, clear all timers |
 | `limiter.flush(topic)`                          | Send pending for one topic                     |
 | `limiter.cancel()`                              | Discard all pending, clear all timers          |
@@ -998,6 +1002,7 @@ t=260  [timer fires, 100ms]  --> sends {q:"hel"}
 - **Server-side only.** No client component - the client receives messages at the throttled rate naturally.
 - **One publisher per topic.** A topic holds one pending value. If several users publish to it, one user's value replaces another's, and a user who stops can stay at an old value on every screen. Publish an aggregate, or give each user a topic.
 - **Latest value only.** Intermediate values within an interval are discarded, not queued. If you need every message delivered, don't throttle.
+- **One timer per worker.** With several workers each one holds back and sends its own last value, so a page can get a value per worker and interval.
 - **Timer-based.** Uses `setTimeout` internally. Precision depends on Node.js event loop load (typically < 1ms drift).
 
 ### Rate limiting
@@ -1990,7 +1995,7 @@ queue.stats();
 #### Limitations
 
 - **Server-side only.** No client component.
-- **In-memory.** Queue state lives in the process. Not durable across restarts.
+- **In-memory.** With several workers each one has its own queue, so tasks of one key can run at the same time on two of them. Not durable across restarts.
 - **No cancellation.** Running tasks cannot be aborted. `clear()` only rejects waiting tasks, with `QUEUE_CLEARED`.
 
 ### Lock (per-key serialization)
@@ -2185,7 +2190,7 @@ Page loads need their own refresh: call `sessions.get(token)` or `sessions.touch
 
 #### Limitations
 
-- **In-memory and per-process.** In cluster mode, each worker has its own store. A user's WebSocket connection sticks to one worker (uWS sticky-routing), so this is fine for the connect-time read; if you need cross-worker session sharing, swap to Redis or database-backed sessions.
+- **In-memory and per-process.** With several workers each one has its own store and does not see what another one wrote. The login, the WebSocket and the next page can all reach different workers, so the example above then refuses many signed-in users. Use `createDistributedSession` from [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) or a table of your own.
 - **No persistence.** A worker restart forgets all sessions. For long-lived sessions across restarts, store the canonical record in a durable store and use this plugin only as a hot cache.
 - **No pubsub on expiry.** Sessions silently disappear when their TTL elapses. If you need a logout-on-expiry signal to the client, layer your own timer on top.
 

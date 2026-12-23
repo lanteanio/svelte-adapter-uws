@@ -106,13 +106,16 @@ affected connection misses that frame with `wire.json-fallback.unserializable`.
 Local delivery reports the same event if JSON becomes necessary after
 stamping the sequence.
 
-Per-worker limitations (acceptable for most apps):
+What each worker has for itself:
 
 - `platform.connections` - returns the count for the local worker only
 - `platform.subscribers(topic)` - returns the count for the local worker only
 - `platform.sendTo(filter, ...)` - iterates the local worker's connections only, no cross-worker relay
 - `platform.closedWsAborts` - per-worker counter; sum across workers for cluster total
 - `platform.assertions` - per-worker counter Map
+- `upgradeRateLimit`, `authPathRateLimit` and the `upgradeAdmission` limits - each worker counts for itself, so four workers together let through up to four times as much
+
+The [plugins](./plugins.md) that keep their state in memory have one per worker as well: session, lock, dedup, queue, rate limiting, throttle and debounce, groups, presence, revocation and CRDT documents. What one worker knows, the others do not. Two workers that store the same document overwrite each other's edits. A login is unknown when another worker gets the next request, and `revoke()` closes only the connections of the worker that calls it. [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) has versions of most of them that share their state through Redis. The in-memory replay refuses to start with several workers.
 
 ## Shared memory across workers, and compute workers
 

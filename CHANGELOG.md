@@ -945,6 +945,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [webhook docs](./docs/adapter-options.md#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)
   show how to recognize a delivery that was already handled. They suggested the
   `x-webhook-signature` header, which a copy can change and still pass the check.
+- The docs say what each worker keeps for itself with
+  [`CLUSTER_WORKERS`](./docs/clustering.md#websocket--clustering). A login in the
+  in-memory session store is known to one worker only, and `throttle()` and
+  `debounce()` need `{ seq: false }`.
 
 ## [0.6.0] - Unreleased
 
