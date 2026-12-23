@@ -200,7 +200,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The optional native addon is absent or has no binary for the active Node ABI, CPU, OS, or libc.',
 		consequence: 'The adapter cannot build or start the native server. There is no JavaScript transport fallback.',
 		automaticRecovery: 'None. The adapter stops the build or server startup.',
-		nextAction: 'Install the upstream uWebSockets.js archive shown in the error. If GitHub is unavailable, use svelte-adapter-ws. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.',
+		nextAction: 'Do what the error says. It shows the uWebSockets.js archive to install when an install can help. If GitHub is unavailable, use svelte-adapter-ws. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.',
 		sources: Object.freeze(['src/uws-load-hint.js']),
 		anchor: 'adapter-err-native-load',
 		help: 'docs/errors.md#adapter-err-native-load',
@@ -1876,7 +1876,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The platform threw while publishing a pending update. The path attribute identifies the throttle timer, debounce timer or eviction. With eviction it can also mean that more evicted values were waiting than the limiter keeps, and the oldest were dropped.',
 		consequence: 'Subscribers may have missed this update.',
 		automaticRecovery: 'Other updates continue. The limiter does not retry the failed call. Dropped values are reported once until no value waits any more.',
-		nextAction: 'Check the publisher for the indicated path. For eviction, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.',
+		nextAction: 'Check the publisher for the indicated path. vite dev prints the thrown error, a sink registered with setOperationalEventSink gets its name, code and message. For eviction, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.',
 		sources: Object.freeze(['src/plugins/throttle/server.js']),
 		anchor: 'adapter-err-throttle-publish',
 		help: 'docs/errors.md#adapter-err-throttle-publish'

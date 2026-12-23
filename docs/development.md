@@ -10,6 +10,8 @@ SvelteKit runs server hooks during prerendering and `vite preview` too. `event.p
 
 It is a behavioural implementation of those contracts, not the production handler: it runs on `ws` and does not exercise the built uWS artifact, worker/cluster lifecycle, TLS, upgrade admission, or build-time option substitution. Security-sensitive runtime tests should also boot the built fixture; a passing dev-server test alone is not production evidence.
 
+Messages that arrive together are handled in order, as in production, with one difference: when a client subscribes and closes in one write, the dev server can close before the subscription is recorded, and the `close` hook gets an empty `subscriptions` set.
+
 Handler replacements serialize socket close, shutdown and initialization; see [Development lifecycle](./development-lifecycle.md) for resource ownership and timeout behavior.
 
 Inbound message size does match production: both default to 1 MiB. The Vite plugin has a separate size limit. Repeat a custom production ceiling as `uws({ maxPayloadLength: 64 * 1024 })`; `platform.maxPayloadLength` reports the exact limit the dev server enforces.

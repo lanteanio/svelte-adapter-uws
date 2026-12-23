@@ -49,7 +49,7 @@ import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { followStore } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
-import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay } from '../../client-runtime.js';
+import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
@@ -262,19 +262,6 @@ registerWireCodec(CELL_TOPIC_PREFIX, {
 		if (decoded) entry.ingest(decoded, cell.cellKey);
 	}
 });
-
-// Resolve `requestAnimationFrame` at call time so a polyfill installed after
-// this module imports (or a test harness substitution) is honored.
-function scheduleFrame(cb) {
-	if (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);
-	return setTimer(cb, 16);
-}
-
-function cancelFrame(handle) {
-	if (handle == null) return;
-	if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
-	else clearTimer(handle);
-}
 
 function smoothError(msg) {
 	return new Error('smooth: ' + msg);

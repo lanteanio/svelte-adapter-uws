@@ -66,7 +66,7 @@ import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake,
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
 import { trace } from './runtime/tracing.js';
-import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
+import { emitOperationalEvent, diagnosticError, printThrownErrors } from './runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 
 // Vite 5 keeps unfinished SSR imports in one process-wide map keyed by URL, and
@@ -480,7 +480,7 @@ function handlerNodes(graph, state) {
 		keys.push(diskSpelling(state.path), handlerImport(state), underRoot(state.root, state.rootDisk, state.path) ?? state.path);
 	}
 	const nodes = new Set();
-	for (const key of new Set(keys.map(viteFile))) for (const node of graph?.getModulesByFile(key) ?? []) nodes.add(node);
+	for (const key of new Set(keys.map(viteFile))) for (const node of graph?.getModulesByFile?.(key) ?? []) nodes.add(node);
 	return nodes;
 }
 
@@ -633,6 +633,12 @@ import { registerGameIngress, relayClientGame, prepareGamePublish } from './runt
 import { describeValue } from './runtime/utils/option-values.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { now, monotonicNow, processMonotonicNow, wallEpoch, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+
+/** The topics of a dev socket, and whether it ever held one. */
+class SocketTopics extends Set {
+	joined = false;
+	add(topic) { this.joined = true; return super.add(topic); }
+}
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -978,6 +984,8 @@ export default function uws(options = {}) {
 	const wsWrappers = new Map();
 	/** @type {WeakSet<import('ws').WebSocket>} */
 	const locallyClosing = new WeakSet();
+	/** Sockets this side ended without a code, which the close hook reads as 0. */
+	const endedWithoutCode = new WeakSet();
 	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
 	const deliveryAuthorization = createDeliveryAuthorization({
@@ -1051,7 +1059,10 @@ export default function uws(options = {}) {
 	 * @param {string | Buffer | undefined} [reason]
 	 */
 	function endDevSocket(ws, code, reason) {
-		if (ws.readyState === 1) locallyClosing.add(ws);
+		if (ws.readyState === 1) {
+			locallyClosing.add(ws);
+			if (code === undefined) endedWithoutCode.add(ws);
+		}
 		ws.close(code, reason);
 	}
 
@@ -1061,7 +1072,11 @@ export default function uws(options = {}) {
 	 * @param {unknown} userData
 	 */
 	function wrapWebSocket(rawWs, userData) {
-		const topics = subscriptions.get(rawWs) || new Set();
+		const topics = subscriptions.get(rawWs) || new SocketTopics();
+		// These methods of a closed native socket throw, in the close hook too.
+		const assertOpen = () => {
+			if (rawWs.readyState > 1) throw new Error('Cannot use a closed WebSocket');
+		};
 		return guardDevSocketReceiver({
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
@@ -1089,37 +1104,42 @@ export default function uws(options = {}) {
 					: Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength);
 				endDevSocket(rawWs, code, wireReason);
 			},
-			// As on a closed native socket, subscribing a closing or closed
-			// connection throws instead of recording a topic nothing will read.
 			subscribe(topic) {
 				assertSubscriptionTopic(topic);
-				if (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');
+				assertOpen();
 				topics.add(topic);
 				return true;
 			},
-			unsubscribe(topic) { topics.delete(topic); return true; },
+			unsubscribe(topic) { assertOpen(); return topics.delete(topic); },
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
+				assertOpen();
+				// The native socket publishes only once it has subscribed to any
+				// topic, whether it still holds one or not.
+				if (!topics.joined) return false;
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
 				const opts = { binary: !!isBinary };
+				let sent = false;
 				// A raw socket publish, like the native one, is outside the
 				// delivery policy: only adapter platform methods pass it.
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
 						// The write callback hands on anything the policy held behind it.
 						ws.send(msg, opts, () => afterWriteV(ws));
+						sent = true;
 					}
 				}
-				return true;
+				return sent;
 			},
-			isSubscribed(topic) { return rawWs.readyState === 1 && topics.has(topic); },
-			getTopics() { return [...topics]; },
+			isSubscribed(topic) { assertOpen(); return topics.has(topic); },
+			getTopics() { assertOpen(); return [...topics]; },
 			getUserData() { return userData; },
 			getBufferedAmount() {
-				if (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');
+				assertOpen();
 				return rawWs.bufferedAmount || 0;
 			},
 			getRemoteAddress() {
+				assertOpen();
 				// uWS returns raw binary bytes (4 for IPv4, 16 for IPv6).
 				const ip = rawWs._socket?.remoteAddress || '127.0.0.1';
 				const v4 = ip.replace(/^::ffff:/, '');
@@ -1139,9 +1159,10 @@ export default function uws(options = {}) {
 				return buf.buffer;
 			},
 			getRemoteAddressAsText() {
+				assertOpen();
 				return new TextEncoder().encode(rawWs._socket?.remoteAddress || '127.0.0.1').buffer;
 			},
-			cork(fn) { fn(); }
+			cork(fn) { assertOpen(); fn(); return this; }
 		});
 	}
 
@@ -2482,7 +2503,7 @@ export default function uws(options = {}) {
 				// truthfully even when no established membership was present - the
 				// same contract production reports.
 				if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
-				ws.unsubscribe(topic);
+				try { ws.unsubscribe(topic); } catch { closedWsAbortsV++; return false; }
 				removeLogicalSubscription(subs, topic);
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				return true;
@@ -2568,8 +2589,10 @@ export default function uws(options = {}) {
 			},
 			subscribers(topic) {
 				let count = 0;
-				for (const [, topics] of subscriptions) {
-					if (topics.has(topic)) count++;
+				// In the close hook the leaving connection is still in this map, for
+				// forEachSubscriber(), but production no longer counts it.
+				for (const [ws, topics] of subscriptions) {
+					if (topics.has(topic) && ws.readyState === 1) count++;
 				}
 				return count;
 			},
@@ -3171,7 +3194,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -3198,17 +3221,14 @@ export default function uws(options = {}) {
 	// concurrentModuleNodePromises and receive stale dependency namespaces;
 	// rebuilding once after they settle converges HTTP and WebSocket onto one
 	// fresh graph without matching only by entry namespace identity.
-	// When `evaluatedOnly` is true (an unrelated full-reload that still clears
-	// runner.evaluatedModules), only capture fetches whose URL already exists
-	// in evaluatedModules so unrelated first-time transforms stay untouched.
-	function markSupersededFetches(state, runner, evaluatedOnly = false) {
+	// `only` picks fetches by their URL, all of them when it is left out.
+	function markSupersededFetches(state, runner, only) {
 		const fetches = runner?.concurrentModuleNodePromises;
 		if (!(fetches instanceof Map) || fetches.size === 0) return false;
-		const evaluated = evaluatedOnly ? runner?.evaluatedModules : null;
 		const superseded = state.supersededFetches ??= new Set();
 		let marked = false;
 		for (const [url, promise] of fetches.entries()) {
-			if (evaluatedOnly && !evaluated?.getModuleByUrl?.(url) && !evaluated?.getModuleById?.(url)) continue;
+			if (only && !only(url)) continue;
 			marked = true;
 			if (superseded.has(promise)) continue;
 			superseded.add(promise);
@@ -3306,6 +3326,24 @@ export default function uws(options = {}) {
 		ssrGraph.invalidateAll();
 		if (useEnvironmentRunner && state.runnerReloadConnected) sendRepairReload(state);
 		else void reloadHandlers(state);
+	}
+
+	// Vite 6 drops a transform that starts in the millisecond its module was
+	// invalidated in, and the runner evaluates a module whose transform was
+	// dropped again on its next import. A framework that invalidates a module
+	// and imports it right away would hold another instance than HTTP routes
+	// do. Later majors never give two events one timestamp.
+	function keepSsrTransforms(environment, state) {
+		const { transformRequest, moduleGraph } = environment;
+		async function transformAfterInvalidation(url, ...args) {
+			const node = await moduleGraph.getModuleByUrl(url);
+			while (node && Date.now() === node.lastInvalidationTimestamp) await new Promise(resolve => setTimeout(resolve, 1));
+			return transformRequest.call(this, url, ...args);
+		}
+		environment.transformRequest = transformAfterInvalidation;
+		state.closeTransformWatch = () => {
+			if (environment.transformRequest === transformAfterInvalidation) environment.transformRequest = transformRequest;
+		};
 	}
 
 	function waitLegacyUpdatesIdle(state) {
@@ -3484,10 +3522,10 @@ export default function uws(options = {}) {
 			if (state.startupUpdate) await state.startupUpdate.ready;
 			if (!isCurrent(state, generation)) return;
 			state.activeLoad = activeLoad;
-			// Transforms started in the same millisecond as module invalidation are
-			// not cached by Vite (`timestamp > mod.lastInvalidationTimestamp`), in
-			// both legacy ssrLoadModule and Vite 6/7/8 environment-runner reloads,
-			// leaving `transformResult` null and splitting the HTTP and WS graphs.
+			// Vite 5 and 6 do not cache a transform started in the millisecond its
+			// module was invalidated in (`timestamp > mod.lastInvalidationTimestamp`),
+			// which leaves `transformResult` null and splits the HTTP and WS graphs.
+			// Later majors never give two events one timestamp.
 			// Wait for `Date.now()` to advance past `invalidatedAt` before importing.
 			const invalidatedAt = Date.now();
 			do { await new Promise(resolve => setTimeout(resolve, 1)); }
@@ -3556,7 +3594,11 @@ export default function uws(options = {}) {
 			}
 			let mod;
 			let failure = null;
-			try { mod = await loading; } catch (error) { failure = { error }; }
+			try { mod = await loading; } catch (error) {
+				failure = { error };
+				(state.failedImports ??= []).push({ startedAt, endedAt: Date.now(), message: String(error?.message), code: error?.code });
+				if (state.failedImports.length > 20) state.failedImports.shift();
+			}
 			if (state.activeLoad === activeLoad) state.activeLoad = null;
 			if (!isCurrent(state, generation)) return;
 			if (useEnvironmentRunner && (state.repairRunnerGraph || state.supersededFetches?.size)) {
@@ -3905,6 +3947,26 @@ export default function uws(options = {}) {
 		(server.environments?.ssr?.moduleGraph ?? server.moduleGraph).invalidateAll();
 	}
 
+	// Whether a created file is a reason to import a failed handler again. A file
+	// that appeared while an import ran was made by the import itself, such as a
+	// log, and would start the next one without end. The missing import can appear
+	// then too, but an error about a missing module names it.
+	function retriesFor(state, file) {
+		if (!handlerFailed || !state.failedImport) return false;
+		const failures = state.failedImports ?? [];
+		const last = failures.at(-1);
+		const missing = last && (/^(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_LOAD_URL)$/.test(last.code) ||
+			/Failed to (?:resolve import|load url)|Cannot find (?:module|package)|Could not load /.test(last.message));
+		if (missing && last.message.includes(path.basename(file, path.extname(file)))) return true;
+		try {
+			const { birthtimeMs, ctimeMs } = statSync(file);
+			const created = Math.floor(birthtimeMs || ctimeMs);
+			// The clock of a file system can be a few milliseconds off, and an import
+			// can leave a write behind that ends just after it.
+			return !failures.some(({ startedAt, endedAt }) => created >= startedAt - 10 && created <= endedAt + 50);
+		} catch { return true; }
+	}
+
 	// File creation and deletion when server.hmr is false. Runs once Vite's
 	// plugins have finished watchChange (onFileDelete for unlink, or after
 	// pluginContainer.watchChange promises settle for add).
@@ -3916,7 +3978,7 @@ export default function uws(options = {}) {
 		if (!(state.path || state.metrics)) return;
 		const runner = useEnvironmentRunner ? state.server.environments?.ssr?.runner : state.server._ssrCompatModuleRunner;
 		const own = (state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics));
-		if (event === 'create' && handlerFailed && state.failedImport && !state.importPending && !own) {
+		if (event === 'create' && retriesFor(state, file) && !state.importPending && !own) {
 			markSupersededFetches(state, runner);
 			invalidateFailedGraph(state.server);
 			state.retryOnCreate = true;
@@ -4096,14 +4158,15 @@ export default function uws(options = {}) {
 			const affected = (forwarded && affectsLegacyHandler(state.server, state, file)) || pending.some(entry =>
 				affectsLegacyHandler(state.server, { ...state, path: entry.id, metrics: null }, file));
 			const initial = !state.active && ((state.path && samePath(file, state.path)) || (state.metrics && samePath(file, state.metrics)));
-			if (affected && state.active && !forwarded) {
-				// A reload of the loaded handler is in flight and the edit reaches
-				// its graph. Vite has invalidated the edited module and its
+			const fetches = environment.runner?.concurrentModuleNodePromises;
+			if (affected && !forwarded && (state.active || (!initial && !fetches?.size))) {
+				// A load of the handler is in flight and the edit reaches its
+				// graph. Vite has invalidated the edited module and its
 				// importers, so a new reload re-evaluates only those; it imports
 				// once the fetches started so far settle, so it cannot join a
 				// stale one. Rebuilding the whole graph would give every other
-				// module, and the state it holds, a new instance.
-				const fetches = environment.runner?.concurrentModuleNodePromises;
+				// module, and the state it holds, a new instance. A first load
+				// with fetches in flight is rebuilt below, which repairs them.
 				void reloadHandlers(state, Promise.allSettled(fetches instanceof Map ? [...fetches.values()] : []));
 				return;
 			}
@@ -4112,6 +4175,12 @@ export default function uws(options = {}) {
 				environment.moduleGraph.invalidateAll();
 				environment.hot.send({ type: 'full-reload' });
 				return [];
+			}
+			if (!state.active && fetches?.size) {
+				// Only an HTTP request is importing the edited file so far. The first
+				// load of the handler may still join that import, and is then rebuilt.
+				const names = new Set([...environment.moduleGraph.getModulesByFile(file) ?? []].flatMap(node => [node.url, node.id]));
+				markSupersededFetches(state, environment.runner, url => names.has(url));
 			}
 			return;
 		}
@@ -4166,6 +4235,12 @@ export default function uws(options = {}) {
 				environment.hot.send({ type: 'full-reload' });
 				return true;
 			}
+		} else if (viteServer) {
+			// Vite does not invalidate a file that was deleted and created again
+			// with HMR off, and with HMR on only after every hotUpdate hook.
+			const graph = viteServer.environments?.ssr?.moduleGraph ?? viteServer.moduleGraph;
+			markSupersededFetches(state, viteServer._ssrCompatModuleRunner);
+			for (const node of handlerNodes(graph, state)) graph.invalidateModule(node);
 		}
 		void reloadHandlers(state);
 		return true;
@@ -4494,7 +4569,10 @@ export default function uws(options = {}) {
 					if (!payload.triggeredBy || affectsLegacyHandler(server, state, payload.triggeredBy)) {
 						markSupersededFetches(state, environment.runner);
 					} else {
-						markSupersededFetches(state, environment.runner, true);
+						// The reload clears every evaluated module. Leave a fetch alone
+						// whose module was never evaluated.
+						const evaluated = environment.runner?.evaluatedModules;
+						markSupersededFetches(state, environment.runner, url => evaluated?.getModuleByUrl?.(url) || evaluated?.getModuleById?.(url));
 					}
 				}
 				id = ++token;
@@ -4714,6 +4792,7 @@ export default function uws(options = {}) {
 			});
 		},
 		async configureServer(server) {
+			printThrownErrors();
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
 				if (devSnapshots.get(server.config) === pendingSnapshot) devSnapshots.delete(server.config);
@@ -4916,6 +4995,9 @@ export default function uws(options = {}) {
 			wss = new WebSocketServer({
 				noServer: true,
 				maxPayload: MAX_PAYLOAD_LENGTH_V,
+				// One frame per turn. A message that arrives in one read with the
+				// subscribe before it must not overtake it, as on uWebSockets.js.
+				allowSynchronousEvents: false,
 				// Echo the client's offered subprotocol. The production upgrade
 				// passes Sec-WebSocket-Protocol straight through, and a client
 				// that offered one (the cursor render worker dials with the
@@ -5015,6 +5097,7 @@ export default function uws(options = {}) {
 			};
 
 			if (state.vite5) watchLegacySsrUrls(server, state);
+			else if (!this?.meta?.viteVersion) keepSsrTransforms(server.environments.ssr, state);
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
 			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
@@ -5731,7 +5814,8 @@ export default function uws(options = {}) {
 									cookies: parseCookies(upgradeHeaders['cookie']),
 									url: target,
 									remoteAddress: req.socket?.remoteAddress || '',
-									requestId: wsRequestId
+									requestId: wsRequestId,
+									traceContext: trace.current()
 								})
 							);
 							if (socket.destroyed) { discardUpgradeRefusal(result); return; }
@@ -5803,7 +5887,7 @@ export default function uws(options = {}) {
 						const remoteAddress = /** @type {any} */ (userData).remoteAddress
 							|| req.socket?.remoteAddress
 							|| '';
-						const merged = { remoteAddress, .../** @type {any} */ (userData), [WS_UPGRADE_GRANTS]: requireGrants, [WS_UPGRADE_STARTED]: startedAt };
+						const merged = { .../** @type {any} */ (userData), remoteAddress, [WS_UPGRADE_GRANTS]: requireGrants, [WS_UPGRADE_STARTED]: startedAt };
 						pendingUpgradeRequestIds.set(ws, wsRequestId);
 						/** @type {any} */ (ws).__userData = merged;
 						wss.emit('connection', ws, req, upgradeHandlers.instance);
@@ -5841,7 +5925,7 @@ export default function uws(options = {}) {
 				// listener is registered further down, so neither app hook runs.
 				try {
 					connections.add(ws);
-					subscriptions.set(ws, new Set());
+					subscriptions.set(ws, new SocketTopics());
 					// Same decision as the production handler and the test harness:
 					// claim the slots as own properties before anything writes one,
 					// so an accessor on the prototype chain cannot swallow the write.
@@ -6747,6 +6831,7 @@ export default function uws(options = {}) {
 						code = 1006;
 						reason = Buffer.from('Received invalid close payload');
 					}
+					if (endedWithoutCode.has(ws)) code = 0;
 					deliveryAuthorization.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
@@ -6843,7 +6928,7 @@ export default function uws(options = {}) {
 			// A handler that failed to load retries when any file appears: the
 			// import it was missing has no graph node to report an update for.
 			// Vite 6+ with HMR enabled runs this retry through its update coordinator.
-			if (state.vite5 && change.event === 'create' && handlerFailed && state.failedImport && !state.importPending && !samePath(id, state.path)) {
+			if (state.vite5 && change.event === 'create' && retriesFor(state, id) && !state.importPending && !samePath(id, state.path)) {
 				markSupersededFetches(state, viteServer._ssrCompatModuleRunner);
 				invalidateFailedGraph(viteServer);
 				state.retryOnCreate = true;
@@ -6884,7 +6969,7 @@ export default function uws(options = {}) {
 					const ownFile = state.createdHandler && samePath(file, state.path);
 					if (ownFile) state.createdHandler = false;
 					if ((state.path || state.metrics) && !(ownFile && type === 'create')) {
-						if (type === 'create' && handlerFailed && state.failedImport && state.path) {
+						if (type === 'create' && state.path && retriesFor(state, file)) {
 							invalidateFailedGraph(viteServer);
 							state.retryOnCreate = true;
 							state.legacyDirty = true;

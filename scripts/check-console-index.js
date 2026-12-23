@@ -122,6 +122,8 @@ const ENTRY_BY_ID = new Map(ADAPTER_ERROR_REGISTRY.map((entry) => [entry.id, ent
  * and a stable route.
  */
 export const UNINDEXED = new Map(Object.entries({
+	'runtime/diagnostic.js::[adapter-uws] What was thrown:': 'the error behind the indexed line before it, printed by the dev server and createTestServer only',
+
 	// Debug-gated: printed only under the WS debug flag, for someone reading
 	// their own wire codec.
 	'runtime/handler/wire-state.js::[ws] wire.state.onAttach threw for': 'debug-flag-gated aid for the author of the codec, not an operator-facing failure',

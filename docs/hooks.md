@@ -446,8 +446,8 @@ Omitting the hook allows ordinary subscriptions by default.
 
 ### Handle hook failures
 
-A throw or rejection affects only its own connection. Production,
-`createTestServer` and `vite dev` use the same reporting behavior.
+A throw or rejection affects only its own connection, in production, in
+`createTestServer` and under `vite dev` alike.
 
 | Hook | Effect and diagnostic IDs |
 | --- | --- |
@@ -457,16 +457,19 @@ A throw or rejection affects only its own connection. Production,
 | `unsubscribe` | `ADAPTER-ERR-UNSUBSCRIBE-HOOK`. |
 | `resume` and subscribe-time recovery | The client gets `truncated` for each topic it asked for. `ADAPTER-ERR-RESUME-HOOK`, `ADAPTER-ERR-RESUME-HOOK-READ` or `ADAPTER-ERR-RECOVER-HOOK`. |
 
-The default console prints the [error ID](./errors.md). To receive bounded
-exception details (`name`, `code` and `message`), register
-`setOperationalEventSink` from `svelte-adapter-uws/observability`.
-Log inside the hook if you need a full stack trace.
+`vite dev` and `createTestServer` print the [error ID](./errors.md) and then the
+error itself with its stack, for `upgrade` and `authenticate` too, as long as no
+event sink is set. Production prints only the ID, because an error can contain user data. To get its `name`,
+`code` and `message` there, register `setOperationalEventSink` from
+`svelte-adapter-uws/observability`. For the stack, catch and log the error inside
+the hook.
 
 The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js WebSocket](https://github.com/uNetworking/uWebSockets.js). Key methods:
 
 - `ws.getUserData()` - returns whatever `upgrade` returned
 - `ws.subscribe(topic)` - subscribe to a topic for `app.publish()`
 - `ws.unsubscribe(topic)` - unsubscribe from a topic
+- `ws.publish(topic, data)` - send to every other subscriber of the topic. It does nothing for a connection that has never subscribed to a topic; use `platform.publish()` there
 - `ws.send(data)` - send a message to this connection
 - `ws.end(code?, reason?)` - close with a close frame the client reads: `code` must be 1000-1003, 1007-1014 or 3000-4999 (anything else throws a `TypeError`, as does a reason without a code), and a reason over 123 UTF-8 bytes is shortened at a character boundary. `ws.close()` drops the connection with no close frame, so the client reads 1006 and reconnects
 

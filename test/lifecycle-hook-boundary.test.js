@@ -11,6 +11,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { WebSocket } from 'ws';
 import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { runDrainHook } from '../src/runtime/utils/hook-boundary.js';
 import { hasUWS } from './helpers/real-runtime.js';
 
 /** Teardown registered by whichever surface a case booted. */
@@ -178,6 +179,32 @@ describe.each(SURFACES)('lifecycle hook boundary on $label', ({ boot }) => {
 			await servesNewConnection(url, mode);
 		});
 	}
+
+	it.each(['open', 'message', 'subscribe', 'subscribeBatch', 'unsubscribe', 'resume', 'close', 'upgrade', 'rejected message'])('prints what the %s hook threw, with its stack, after the diagnostic line', async (name) => {
+		const thrown = new Error('__THROWN_BY_HOOK__');
+		const hook = name.split(' ').at(-1);
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const url = await boot({ [hook]: name === hook ? () => { throw thrown; } : () => Promise.reject(thrown) });
+		const c = await client(url).catch(() => null);
+		c?.ws.send(JSON.stringify(hook === 'subscribeBatch' ? { type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 } : { type: 'subscribe', topic: 'a', ref: 1 }));
+		c?.ws.send(JSON.stringify({ type: 'resume', sessionId: 's1', lastSeenSeqs: { a: 1 } }));
+		await new Promise((r) => setTimeout(r, 20));
+		c?.ws.send(JSON.stringify({ type: 'unsubscribe', topic: 'a' }));
+		c?.ws.send('an app message');
+		if (hook === 'close') c.ws.close(1000);
+		expect(await until(() => error.mock.calls.some((call) => call.at(-1) === thrown)), 'the error itself is printed').toBe(true);
+		const calls = error.mock.calls.map((call) => call.at(-1));
+		expect(parseDiagnostic(calls[calls.indexOf(thrown) - 1])?.format).toBe('canonical');
+		expect(calls.filter((value) => value === thrown)).toHaveLength(calls.filter((value) => parseDiagnostic(value)).length);
+	});
+
+	it('prints what a drain hook threw', async () => {
+		await boot({});
+		const thrown = new Error('__THROWN_BY_HOOK__');
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		runDrainHook({ drain() { throw thrown; } }, { end() {} }, {});
+		expect(error.mock.calls.map((call) => call.at(-1))).toEqual([expect.stringContaining('ADAPTER-ERR-DRAIN-HOOK'), thrown]);
+	});
 
 	it('a healthy open and close print nothing', async () => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {});

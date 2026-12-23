@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `parse5` 8.1.1 or newer is now required
+  ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
+  Older versions throw on two low surrogates in a row, and a custom waiting-room
+  page with such a name was replaced by the default page.
 - `adapter({ out })` also refuses the project and working directories and
   their parents when they are written as another path to the same directory,
   such as `\\localhost\C$\app` or a mapped drive.
@@ -599,6 +603,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- Under `vite dev` the socket in a hook and `platform.subscribers()` answer as in
+  production. In the `close` hook the leaving connection is no longer counted,
+  `ws.publish()` does nothing before the first subscription, and the methods of a
+  closed socket throw.
+- Under `vite dev` a message that arrives together with a `subscribe` no longer
+  runs its hook before the subscription exists.
+- The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
+  too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
+  keeps the client address under `vite dev`.
+- A runtime set with `setRuntimeEnv` also drives the chaos mode, the warmup deadline
+  and the animation frames of the cursor and smooth clients.
+- `vite dev` and `createTestServer` print the error a WebSocket hook threw, with its
+  stack, after the error ID. A failed delayed publish of `throttle()` or
+  `debounce()` gives a sink the name, code and message of the error.
+- A WebSocket handler whose import creates a file and then throws is no longer
+  imported without end under `vite dev`.
+- With Vite 8, a file saved while only an HTTP route was importing it no longer
+  leaves the WebSocket handler on the old revision under `vite dev`.
+- On SvelteKit 2, a WebSocket handler that is deleted and created again under
+  `vite dev` no longer comes back with its old code when HMR is off or a plugin
+  has a slow `hotUpdate` hook.
+- `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
+  `.svelte-kit` instead of clearing them. On a Windows drive without a native
+  `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.
+- A `hooks.ws` file bundled without the Vite plugin gets the names from `$env/*`
+  that a route gets when `kit.env.privatePrefix` is set. It got every other name
+  as well.
+- The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
+  no longer offer an install where it cannot help. An old glibc, musl, a Node
+  version or CPU without a binary, and Bun each get the step that does.
+- Saving a file while the Vite dev server loads the WebSocket handler for the
+  first time no longer leaves HTTP routes and a framework that had already
+  imported the module on two instances of the same modules. On Vite 6 this also
+  happened when a plugin invalidated a module and imported it right away.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

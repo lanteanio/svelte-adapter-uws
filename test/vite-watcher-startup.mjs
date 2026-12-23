@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,6 +21,13 @@ after(async () => {
 });
 const vite5 = Number(version.split('.')[0]) === 5;
 const viteFile = file => file.replaceAll('\\', '/');
+
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+const freePort = () => new Promise((resolve, reject) => {
+	const probe = createTcpServer().once('error', reject);
+	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
 
 async function until(check) {
 	const deadline = Date.now() + 7000;
@@ -52,7 +60,7 @@ async function boundedPreload(promise, label, timeout = 5000) {
 	finally { clearTimeout(timer); }
 }
 
-async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase, onWatchChange } = {}) {
+async function fixture({ shape = 'auto', mode = 'legacy', startup = 'change', dropBackend = true, sharedPlugin, beforePreload, observerPost = false, watchCwd = false, handlerQuery = '', loaderCase, onWatchChange, hmr, latePlugin } = {}) {
 	const root = await mkdtemp(path.join(base, 'app-'));
 	const key = 'watcher-lifecycle:' + root;
 	const life = globalThis[key] = { events: [], active: new Set(), failures: 0, failureVersions: [], error: new Error('shared startup failure') };
@@ -304,7 +312,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			updates++;
 			return onWatchChange?.(file, change);
 		}
-	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), {
+	}, sharedPlugin ?? uws({ ...options, allowedOrigins: '*' }), latePlugin, {
 		name: 'late-handler-observer',
 		handleHotUpdate({ file }) {
 			// Vite 5 invalidates the legacy graph before these hooks. This
@@ -323,7 +331,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const server = await createServer({
 		root, configFile: false, logLevel: 'silent', plugins,
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: 0, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
+		server: { host: '127.0.0.1', port: await freePort(), hmr, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
 			hotUpdateEnvironments: async (server, update) => {
 				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				finishUpdate();
@@ -334,7 +342,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const clients = [];
 	const origin = () => 'http://127.0.0.1:' + server.httpServer.address().port;
 	return {
-		server, handler, life, source, mutated, held, transformSettled, releaseTransform: () => finishTransform(),
+		server, handler, key, life, source, mutated, held, transformSettled, releaseTransform: () => finishTransform(),
 		get preloaded() { return preloaded; },
 		get updates() { return updates; },
 		get backendChanges() { return backendChanges; },
@@ -559,6 +567,84 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		} finally { await f.close(); }
 	});
 
+	for (const hmr of [undefined, false]) it('imports a handler that creates a file and throws once, and retries for its missing import: hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+const life = globalThis[${JSON.stringify(f.key)}];
+life.failures++;
+writeFileSync(${JSON.stringify(viteFile(path.dirname(f.handler)))} + '/import-' + life.failures + '.log', 'x');
+throw new Error('no luck');
+`);
+			await until(() => assert.ok(f.life.failures > 0));
+			await delay(800);
+			const { failures } = f.life;
+			// One save can reach Vite as two change events.
+			assert.ok(failures <= 2, failures + ' imports');
+			writeFileSync(f.handler, `import './late-dependency.js';\n` + f.source(3));
+			await delay(300);
+			writeFileSync(path.join(path.dirname(f.handler), 'late-dependency.js'), 'export {};\n');
+			await until(() => assert.deepEqual(f.life.events.at(-1)?.slice(0, 2), ['init', 3]));
+			assert.equal((await f.connect()).version, 3);
+		} finally { await f.close(); }
+	});
+
+	for (const hmr of [undefined, false]) for (const [name, body] of [
+		['names in its error', `writeFileSync(file, 'x'); throw new Error('failed, see ' + file);`],
+		// Five milliseconds later is after the import failed.
+		['writes just after the failure', `setImmediate(() => { const from = Date.now(); while (Date.now() - from < 5); writeFileSync(file, 'x'); }); throw new Error('no luck');`]
+	]) it('does not import a handler again for a file that it ' + name + ': hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+const life = globalThis[${JSON.stringify(f.key)}];
+life.failures++;
+const file = ${JSON.stringify(viteFile(path.dirname(f.handler)))} + '/crash-' + life.failures + '.json';
+${body}
+`);
+			await until(() => assert.ok(f.life.failures > 0));
+			await delay(800);
+			const { failures } = f.life;
+			assert.ok(failures <= 2, failures + ' imports');
+		} finally { await f.close(); }
+	});
+
+	for (const hmr of [undefined, false]) it('imports a handler again when its missing import appears right after the failure: hmr ' + (hmr ?? true), async () => {
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			const late = viteFile(path.join(path.dirname(f.handler), 'late-dependency.js'));
+			writeFileSync(f.handler, `import { writeFileSync } from 'node:fs';
+await import('./late-dependency.js').catch((error) => { setTimeout(() => writeFileSync(${JSON.stringify(late)}, 'export {};'), 20); throw error; });
+` + f.source(3));
+			await until(() => assert.deepEqual(f.life.events.at(-1)?.slice(0, 2), ['init', 3]));
+			assert.equal((await f.connect()).version, 3);
+		} finally { await f.close(); }
+	});
+
+	for (const setup of ['hmr off', 'slow hotUpdate']) it('loads the new code of a handler that is deleted and created again: ' + setup, async () => {
+		const slow = setup === 'slow hotUpdate';
+		const f = await fixture({ mode, startup: 'none', dropBackend: false, hmr: slow ? undefined : false, latePlugin: slow && { name: 'slow-hot-update', enforce: 'post', hotUpdate: { order: 'post', handler: () => delay(300) } } });
+		try {
+			await until(async () => assert.equal((await f.connect()).version, 1));
+			await waitForWatchedFile(f.server.watcher, f.handler);
+			unlinkSync(f.handler);
+			await until(() => assert.equal(f.life.active.size, 0));
+			await until(() => f.connect(false));
+			writeFileSync(f.handler, f.source(2));
+			await until(() => assert.deepEqual(f.life.events.map(([kind]) => kind), ['init', 'shutdown', 'init']));
+			// A second load would run here.
+			await delay(slow ? 700 : 300);
+			assert.equal((await f.connect()).version, 2);
+			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1], ['shutdown', 1], ['init', 2]]);
+		} finally { await f.close(); }
+	});
+
 	it('deduplicates delayed backend notifications for plugins registered after the adapter', async () => {
 		const f = await fixture({ mode, startup: 'ready-change' });
 		try {
@@ -574,16 +660,22 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 
 	for (const startup of ['ready-change', 'ready-unlink']) it('handles ' + startup + ' at the first timer turn after ready', async () => {
 		for (let attempt = 0; attempt < 3; attempt++) {
-			const f = await fixture({ mode, startup, dropBackend: false });
+			const f = await fixture({ mode, startup, dropBackend: false, onWatchChange: () => delay(attempt * 20) });
 			try {
 				await f.mutated;
 				if (startup === 'ready-change') {
-					await until(async () => assert.equal((await f.connect()).version, 2));
-					const current = await f.connect();
-					assert.deepEqual(current.state, await f.http());
+					// The first load can read the new file before its change event
+					// arrives, which then reloads the handler once more.
+					await until(async () => {
+						const current = await f.connect();
+						assert.equal(current.version, 2);
+						assert.deepEqual(current.state, await f.http());
+					});
 				} else {
 					await until(() => { assert.ok(f.updates > 0); assert.equal(f.life.active.size, 0); });
-					await f.connect(false);
+					// Until the deletion has been handled, the handler counts as failed
+					// and upgrades answer 500.
+					await until(() => f.connect(false));
 				}
 			} finally { await f.close(); }
 		}
@@ -602,6 +694,8 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 	if (mode === 'runner') for (const startup of ['during-import-dependency', 'during-import-joined-dependency', 'during-import-joined-dependency-reject', 'during-import-dependency-native']) it('keeps the shared dependency current during its first transform: ' + startup, async () => {
 		const f = await fixture({ mode, startup, dropBackend: false });
 		try {
+			// An HTTP request imports the dependency as well while it is held.
+			if (startup.includes('-joined')) void f.http().catch(() => {});
 			const current = await f.connect();
 			assert.equal(current.state.revision, 2);
 			assert.deepEqual(current.state, await f.http(), 'HTTP and WebSocket share the dependency namespace');
@@ -752,7 +846,7 @@ export function open(ws) { ws.send(JSON.stringify({ version, id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0 },
+			server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -858,7 +952,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, hmr: false },
+			server: { host: '127.0.0.1', port: await freePort(), hmr: false },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -978,7 +1072,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1272,7 +1366,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1378,7 +1472,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1449,7 +1543,7 @@ it('matches native Vite cwd paths and deduplicates the delayed native change', a
 	const root = await mkdtemp(path.join(base, 'cwd-'));
 	const file = path.join(root, 'entry.js');
 	await writeFile(file, 'export const version = 1;\n');
-	const server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { hmr: false, watch: { cwd: root }, host: '127.0.0.1', port: 0 } });
+	const server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { hmr: false, watch: { cwd: root }, host: '127.0.0.1', port: await freePort() } });
 	ownedServers.add(server);
 	let watch;
 	try {
@@ -1557,7 +1651,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, proto })); }
 				{ find: '//proto-alias', replacement: viteFile(genDir) }
 			]
 		},
-		server: { host: '127.0.0.1', port: 0, watch: null },
+		server: { host: '127.0.0.1', port: await freePort(), watch: null },
 		plugins: [
 			{
 				name: 'vite-plugin-sveltekit-setup',

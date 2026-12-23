@@ -21,6 +21,8 @@
 //     test harness handles this directly inside its `__chaos` setter; the
 //     chaos state machine does NOT track it.
 
+import { randomFloat } from '../runtime.js';
+
 /** Cap on the jitter window for `ipc-reorder` to keep the delay bounded. */
 const CHAOS_MAX_JITTER_MS = 60_000;
 
@@ -29,10 +31,10 @@ const CHAOS_MAX_JITTER_MS = 60_000;
  * interception logic on `state.scenario !== null`.
  *
  * @param {{ random?: () => number }} [opts] Optional injection point for
- *   tests that need a deterministic RNG (default `Math.random`).
+ *   tests that need a deterministic RNG (default: the current runtime RNG).
  */
 export function createChaosState(opts) {
-	const random = (opts && opts.random) || Math.random;
+	const random = (opts && opts.random) || randomFloat;
 	/** @type {{ scenario: string | null, dropRate: number, delayMs: number, maxJitterMs: number }} */
 	const state = { scenario: null, dropRate: 0, delayMs: 0, maxJitterMs: 0 };
 

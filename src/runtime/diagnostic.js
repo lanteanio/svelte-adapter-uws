@@ -57,6 +57,9 @@ function consoleSafeHookDiagnostic(record) {
 		}
 	} else if (record.component === 'plugins.groups' && record.event === 'group.async-on-join.rejected') {
 		errorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;
+	} else if (record.component === 'plugins.throttle' && record.event === 'throttle.publish-failed') {
+		const path = ['throttle', 'debounce', 'eviction'].find(name => name === record.attributes?.path);
+		return { ...record, dataClass: 'operational', attributes: { errorId: ADAPTER_ERROR_IDS.THROTTLE_PUBLISH, path } };
 	} else {
 		return record;
 	}
@@ -103,6 +106,19 @@ function defaultOperationalEventSink(record) {
 	}
 }
 
+/**
+ * The thrown value behind each projection of diagnosticError(). Only the dev
+ * server and createTestServer keep them: a developer needs the text and the
+ * stack, while an error in production can hold user data.
+ * @type {WeakMap<object, unknown> | null}
+ */
+let thrownErrors = null;
+
+/** Print the thrown value after each diagnostic line that describes one. */
+export function printThrownErrors() {
+	thrownErrors ??= new WeakMap();
+}
+
 // Captured at module evaluation, so a getter on the value being described
 // cannot replace the slicer that bounds its own fields.
 const stringSlice = String.prototype.slice;
@@ -146,7 +162,9 @@ export function diagnosticError(error) {
 		const text = String(value ?? error);
 		if (typeof text === 'string') message = sliceDiagnosticText(text, 512);
 	} catch { /* hostile getter or conversion */ }
-	return { name, code, message };
+	const projection = { name, code, message };
+	thrownErrors?.set(projection, error);
+	return projection;
 }
 
 function sinkFailureFallback(record) {
@@ -290,6 +308,10 @@ export function emitOperationalEvent(input) {
 	const sink = globalThis[OPERATIONAL_EVENT_SINK];
 	if (typeof sink !== 'function') {
 		defaultOperationalEventSink(record);
+		const described = thrownErrors && /** @type {any} */ (input.attributes)?.error;
+		if (described && thrownErrors.has(described)) {
+			try { console.error('[adapter-uws] What was thrown:', thrownErrors.get(described)); } catch { /* console gone */ }
+		}
 		return record;
 	}
 	try {

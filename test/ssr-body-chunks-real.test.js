@@ -11,7 +11,7 @@ function read(url, options = {}) {
 			res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
 			res.on('error', reject);
 		});
-		req.setTimeout(3000, () => req.destroy(new Error('response deadline')));
+		req.setTimeout(options.deadline ?? 3000, () => req.destroy(new Error('response deadline')));
 		req.on('error', reject); req.end();
 	});
 }
@@ -197,12 +197,12 @@ function read(url, options = {}) {
 	});
 	it('streams a ready body over the limit and keeps its bytes in order', async () => {
 		for (const [count, size] of [[1025, 1024], [30, 102400], [3, 700000], [200000, 6]]) {
-			const response = await read(server.httpUrl + `/body-chunks?shape=ready&count=${count}&size=${size}`, { method: 'POST', headers: { 'accept-encoding': 'gzip' } });
+			const response = await read(server.httpUrl + `/body-chunks?shape=ready&count=${count}&size=${size}`, { method: 'POST', deadline: 25_000, headers: { 'accept-encoding': 'gzip' } });
 			expect(response.headers['transfer-encoding'], `${count} x ${size}`).toBe('chunked');
 			expect(response.headers['content-encoding']).toBeUndefined();
 			expect(response.body.equals(readyBody(count, size)), `${count} x ${size}`).toBe(true);
 		}
-	});
+	}, 30_000); // 200,000 chunks take more than 3 s on a busy machine under coverage
 	it('answers 500 for a refused chunk behind ready ones', async () => {
 		const agent = new Agent({ keepAlive: true, maxSockets: 1 });
 		try {

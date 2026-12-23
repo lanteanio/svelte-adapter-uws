@@ -66,6 +66,24 @@ export const clearIntervalTimer = h => timers ? timers.clearInterval(h) : clearI
 export const microtask = cb => timers ? timers.queueMicrotask(cb) : enqueue(cb);
 export const effectiveTimeZone = () => current?.tz;
 
+let frames;
+// Frames stay on the display clock unless the timer is injected. An injected
+// timer owns its handle even if the runtime is restored before the cancel.
+export function scheduleFrame(cb) {
+	const active = frames;
+	if (active) {
+		const handle = active.set(cb, 16);
+		return () => active.clear(handle);
+	}
+	return typeof requestAnimationFrame === 'undefined' ? setTimer(cb, 16) : requestAnimationFrame(cb);
+}
+
+export function cancelFrame(handle) {
+	if (typeof handle === 'function') handle();
+	else if (typeof cancelAnimationFrame === 'undefined') clearTimer(handle);
+	else if (handle != null) cancelAnimationFrame(handle);
+}
+
 export const UNAUTHORIZED_CLOSE_CODE = 4401;
 
 /**
@@ -188,11 +206,12 @@ export function setRuntimeEnv(env, opts) {
 		tz: env && Object.prototype.hasOwnProperty.call(env, 'tz') ? env.tz : defaultEnv.tz
 	});
 	({ clock, rng, timers } = current);
+	frames = env?.timers?.set && timers;
 	return current;
 }
 
 export function resetRuntimeEnv() {
-	clock = rng = timers = current = undefined;
+	clock = rng = timers = frames = current = undefined;
 }
 
 // Read-only accessor for the active env (test/sim introspection only).

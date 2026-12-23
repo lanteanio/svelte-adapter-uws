@@ -41,7 +41,8 @@ const legacy = {
 			'GHSA-587h-7wmj-h5pm': 'The Windows editor file existence check is fixed on newer Vite lines. The Svelte 4 fixture uses Vite 5.',
 			'GHSA-9jrq-w75r-8gcw': 'The middleware origin fix has no Vite 5 release. This local test application retains the Vite 5 dev server.',
 			'GHSA-rq7h-c2jc-7f22': 'The filesystem allow-list fix is on newer Vite lines. This fixture covers the last Vite 5 release.',
-			'GHSA-fx2h-pf6j-xcff': 'The Windows alternate-path deny-list fix has no Vite 5 release. This test application retains Vite 5.'
+			'GHSA-fx2h-pf6j-xcff': 'The Windows alternate-path deny-list fix has no Vite 5 release. This test application retains Vite 5.',
+			'GHSA-p4f5-76q4-ffq7': 'The fix for network-exposed dev servers has no Vite 5 release. This fixture serves its dev server on loopback only.'
 		}
 	},
 	esbuild: {

@@ -43,7 +43,7 @@ export const TOPIC_PREFIX = '__cursor:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { withIngress } from '../../client-ingress.js';
 import { clientConnection } from '../../client-connection.js';
-import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
+import { setIntervalTimer, clearIntervalTimer, microtask, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import {
@@ -564,19 +564,6 @@ function ensureMoveBinding(conn, topic) {
 	const binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic }, true);
 	byTopic.set(topic, binding);
 	return binding;
-}
-
-// Resolve `requestAnimationFrame` at call time so a polyfill installed
-// after this module imports (or a test harness substitution) is honored.
-function scheduleFrame(cb) {
-	if (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);
-	return setTimer(cb, 16);
-}
-
-function cancelFrame(handle) {
-	if (handle == null) return;
-	if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
-	else clearTimer(handle);
 }
 
 /**

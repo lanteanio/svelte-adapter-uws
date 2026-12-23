@@ -21,6 +21,7 @@ import { minVersion } from 'semver';
 import { LANES } from '../scripts/verify.js';
 import { checkAudit } from '../scripts/check-dependency-audits.js';
 import { setupCommand, shellExamples } from '../scripts/setup-commands.js';
+import { floorSuites, relativeModules } from '../scripts/test-floor.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8');
 
@@ -633,16 +634,9 @@ describe('the locked tree is checked for advisories', () => {
 });
 
 describe('the declared support floor is executed, not just declared', () => {
-	const filters = (pkg.scripts['test:floor'] || '').replace(/^vitest run\s*/, '').split(/\s+/).filter(Boolean);
-	// Every suite's source, read once when the file is collected so the timed
-	// test body below only matches. Reading several hundred files inside it ran
-	// into the per-test timeout on a loaded machine.
-	const testDir = new URL('./', import.meta.url);
-	const suiteSources = readdirSync(testDir)
-		.filter((f) => f.endsWith('.test.js'))
-		.map((f) => [f, readFileSync(new URL(f, testDir), 'utf8')]);
-
 	const steps = parse(testWorkflow).jobs.floor.steps;
+	// Reads every suite, so outside the time limit of one test.
+	const suites = floorSuites();
 	const minimum = (name) => minVersion(pkg.peerDependencies[name]).version;
 
 	it('installs and verifies the minimum client peers before testing them', () => {
@@ -700,9 +694,7 @@ describe('the declared support floor is executed, not just declared', () => {
 	});
 
 	// The client is the only thing in this package that imports a peer at
-	// runtime, so a suite that loads it is a suite the floor lane has to run. A
-	// new one landing outside the filters would leave the lane quietly proving
-	// less than it did, which is the failure mode a scoped lane has.
+	// runtime, so a suite that loads it is a suite the floor lane has to run.
 	it('installs the backend fixture before running client integration tests', () => {
 		const floor = testWorkflow.slice(testWorkflow.indexOf('  floor:'));
 		const install = floor.indexOf('name: Install the backend fixture for client integration tests');
@@ -712,15 +704,25 @@ describe('the declared support floor is executed, not just declared', () => {
 		expect(floor.slice(install, run)).toMatch(/working-directory: test\/fixture\s+run: npm ci/);
 	});
 
-	it('covers every suite that loads the browser client', () => {
-		const loadsClient = suiteSources
-			.filter(([, source]) => /import\(\s*'\.\.\/src\/(client\.js|plugins\/[a-z]+\/client\.js)'/.test(source)
-				|| /^import .*from 'svelte\/store'/m.test(source))
-			.map(([f]) => 'test/' + f);
-
-		expect(loadsClient.length).toBeGreaterThan(0);
-		for (const file of loadsClient) {
-			expect(filters.some((f) => file.includes(f)), `${file} is outside the floor lane`).toBe(true);
+	it('runs every suite that loads the browser client', () => {
+		expect(pkg.scripts['test:floor']).toBe('node scripts/test-floor.js');
+		// A static import, a dynamic one, a plugin client, a cache-busting suffix,
+		// and a client loaded without an import.
+		for (const name of ['codec-version', 'client', 'cursor-roster-real', 'lease-regrant-real', 'client-bundles']) {
+			expect(suites).toContain('test/' + name + '.test.js');
 		}
+		expect(suites).not.toContain('test/ci-workflows.test.js');
+		expect(suites).not.toContain('test/preflight.test.js');
+	});
+
+	it.each([
+		["import { connect } from '../src/x.js';", ['../src/x.js']],
+		["import {\n\tconnect\n} from '../src/x.js';", ['../src/x.js']],
+		["import '../src/x.js';", ['../src/x.js']],
+		["const { connect } = await import('../src/x.js?fresh-' + Date.now());", ['../src/x.js']],
+		["export * from \"../src/plugins/x/y.js\";", ['../src/plugins/x/y.js']],
+		["import { it } from 'vitest';", []]
+	])('finds the modules in %j', (source, modules) => {
+		expect(relativeModules(source)).toEqual(modules);
 	});
 });

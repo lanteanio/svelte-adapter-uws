@@ -1,5 +1,6 @@
 import { describe, it, after } from 'node:test';
 import { once } from 'node:events';
+import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +17,13 @@ if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process
 // module ids. The fixtures model an app in a canonical project directory.
 const fixtureBase = realpathSync.native(process.env.UWS_HMR_TEST_ROOT || await mkdtemp(path.join(tmpdir(), 'uws-hmr-')));
 after(() => rm(fixtureBase, { recursive: true, force: true }));
+
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+const freePort = () => new Promise((resolve, reject) => {
+	const probe = createTcpServer().once('error', reject);
+	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
 
 async function waitFor(check, timeout = 5000) {
 	const deadline = Date.now() + timeout;
@@ -126,7 +134,7 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 		cacheDir: path.join(root, '.cache'),
 		logLevel: 'error',
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: 0, hmr },
+		server: { host: '127.0.0.1', port: await freePort(), hmr },
 		plugins: [{
 			name: 'vite-plugin-sveltekit-setup',
 			api: { options: { paths: {}, kit: {}, adapter: { name: 'adapter-uws' } } },
@@ -697,10 +705,14 @@ export function authenticate() { return Response.json(state); }
 	// the previous module when the new one fails, and handles the update.
 	function liveRegistry(key) {
 		let vite;
-		return {
+		return [{
 			name: 'test-live-registry',
 			enforce: 'pre',
-			configureServer(server) { vite = server; },
+			// The registry's import of the live module must find its file.
+			async configureServer(server) {
+				vite = server;
+				await writeFile(path.join(server.config.root, 'live.js'), liveSource(1));
+			},
 			resolveId(id) { if (id === '/@test-registry') return '\0test-registry'; },
 			load(id) {
 				if (id !== '\0test-registry') return;
@@ -709,6 +721,8 @@ export function authenticate() { return Response.json(state); }
 			async hotUpdate({ file }) {
 				if (this.environment.name !== 'ssr' || path.basename(file) !== 'live.js') return;
 				const graph = vite.environments.ssr.moduleGraph;
+				// At the start of a millisecond, so the import below begins in the same one.
+				for (const now = Date.now(); Date.now() === now;);
 				for (const mod of graph.getModulesByFile(file) ?? []) graph.invalidateModule(mod);
 				const registry = graph.getModuleById('\0test-registry');
 				if (registry) graph.invalidateModule(registry);
@@ -725,14 +739,21 @@ export function authenticate() { return Response.json(state); }
 				await delay(50);
 				return [];
 			}
-		};
+		}, {
+			// The adapter has seen the update by the time this hook runs.
+			name: 'test-live-registry:updated',
+			enforce: 'post',
+			hotUpdate({ file }) {
+				if (this.environment.name === 'ssr' && path.basename(file) === 'live.js') globalThis[key].updates++;
+			}
+		}];
 	}
 	const liveSource = version => `import { state } from './shared.js';\nexport { state };\nexport const version = ${version};\n`;
 	const registryHandler = key => `
 import '/@test-registry';
 const box = globalThis[${JSON.stringify(key)}];
 box.handlerLoads++;
-await new Promise(resolve => setTimeout(resolve, 300));
+await (box.gate ?? new Promise(resolve => setTimeout(resolve, 300)));
 const current = async () => box.live ??= await box.loadLive();
 export async function open(ws) { const live = await current(); ws.send(JSON.stringify({ state: live.state, version: live.version })); }
 export async function message(ws, { data }) {
@@ -741,12 +762,11 @@ export async function message(ws, { data }) {
 	ws.send(JSON.stringify({ state: live.state, version: live.version }));
 }
 `;
-	async function liveRegistryFixture() {
+	async function liveRegistryFixture(gate) {
 		const key = 'uws-live-registry:' + crypto.randomUUID();
-		const box = globalThis[key] = { handlerLoads: 0, saves: 0 };
+		const box = globalThis[key] = { handlerLoads: 0, saves: 0, updates: 0, gate };
 		const fixture = await createFixture(true, registryHandler(key), undefined, [liveRegistry(key)]);
 		const writeLive = source => saveSource(path.join(fixture.server.config.root, 'live.js'), source);
-		await writeLive(liveSource(1));
 		return { fixture, box, writeLive, close: async () => { try { await fixture.close(); } finally { delete globalThis[key]; } } };
 	}
 	async function read(client, command = 'read') {
@@ -799,6 +819,24 @@ export async function message(ws, { data }) {
 			assert.deepEqual((await read(kept)).state, { id: shared, count: 1 });
 			assert.deepEqual((await fixture.http()).state, { id: shared, count: 1 });
 		} finally { await close(); }
+	});
+
+	for (const event of ['add', 'change']) it(`keeps a framework-loaded module and HTTP on one shared instance when its file fires ${event} during the first handler load`, async () => {
+		const { promise: gate, resolve: open } = Promise.withResolvers();
+		const { fixture, box, close } = await liveRegistryFixture(gate);
+		try {
+			await waitFor(() => assert.equal(box.handlerLoads, 1));
+			const updates = box.updates;
+			fixture.server.watcher.emit(event, path.join(fixture.server.config.root, 'live.js'));
+			await waitFor(() => assert.ok(box.updates > updates));
+			open();
+			const client = await fixture.connect();
+			assert.equal((await read(client, 'increment')).state.count, 1);
+			assert.deepEqual((await fixture.http()).state, { id: client.initial.state.id, count: 1 });
+		} finally {
+			open();
+			await close();
+		}
 	});
 
 	it('follows an edit during a pending handler reload without rebuilding the module graph', async () => {
@@ -912,7 +950,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		let ssrContainer;
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0, hmr: false },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort(), hmr: false },
 			plugins: [
 				{
 					name: 'capture-graph',
@@ -1043,7 +1081,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [
 				{ name: 'earlier', enforce: 'pre', configureServer(vite) { vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('earlier'); return runUpdates(s, u); }; } },
 				uws({ handler: './handler.js', allowedOrigins: '*' }),
@@ -1101,7 +1139,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		for (const which of ['node', 'esm', 'def', 'index']) await writeFile(path.join(root, 'ws', which + '.js'), source(which, 1));
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [uws({ handler: './ws', allowedOrigins: '*' })]
 		});
 		const sockets = [];

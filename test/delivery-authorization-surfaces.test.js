@@ -530,7 +530,8 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		const app = application();
 		app.handler.message = (ws, { data }) => {
 			const msg = JSON.parse(Buffer.from(data).toString());
-			if (msg.type === 'raw') ws.publish('scan', 'raw-' + msg.nonce);
+			// A socket publishes only after a first subscription.
+			if (msg.type === 'raw') { ws.subscribe('sender'); ws.publish('scan', 'raw-' + msg.nonce); }
 		};
 		const dev = await bootDev({ current: app.handler });
 		const reader = await client(dev.url, { 'x-id': 'reader' });
@@ -559,6 +560,7 @@ describe('authorizeDelivery through the Vite plugin', () => {
 			const reader = app.sockets.get('reader');
 			let unflushed = true;
 			reader.getBufferedAmount = () => (unflushed ? ((unflushed = false), 1) : 0);
+			ws.subscribe('sender');
 			ws.publish('scan', 'raw');
 			status = app.platform.send(reader, 'scan', 'after-raw', 1);
 		};

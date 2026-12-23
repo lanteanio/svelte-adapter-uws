@@ -70,7 +70,7 @@ const RELAY_RECEIVE_T = Symbol('adapter-uws.relay-receive');
 const BATCH_PREPARED_T = Symbol('adapter-uws.batch-prepared');
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
-import { emitOperationalEvent, formatDiagnostic, diagnosticError } from './runtime/diagnostic.js';
+import { emitOperationalEvent, formatDiagnostic, diagnosticError, printThrownErrors } from './runtime/diagnostic.js';
 import { createRelayCodecReporter } from './runtime/utils/relay-codec-report.js';
 import { createDivergenceDiagnosticStore } from './runtime/divergence-diagnostics.js';
 
@@ -314,6 +314,7 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
  * @returns {Promise<import('./testing.js').TestServer>}
  */
 export async function createTestServer(input = {}) {
+	printThrownErrors();
 	const { options, warnings, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
 	// A permissive test double for a restrictive production deployment creates a
 	// false-green authorization test. Apply the same value guard as the adapter
@@ -4259,7 +4260,7 @@ export async function createTestServer(input = {}) {
 			// slot (releaseInFlight would never run).
 			let upgradeHookResult;
 			try {
-				upgradeHookResult = Reflect.apply(upgrade, handler, [{ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId }]);
+				upgradeHookResult = Reflect.apply(upgrade, handler, [{ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId, traceContext: activeTraceContext() }]);
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
