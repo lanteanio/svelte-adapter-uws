@@ -50,6 +50,8 @@ const note = (ws, line) => {
 	log.set(name, [...(log.get(name) ?? []), line]);
 };
 
+export function authenticate() { throw new Error('authentication failed on purpose'); }
+
 export function subscribe(ws, topic) { note(ws, 'subscribe ' + topic); }
 
 export function unsubscribe(ws, topic) { note(ws, 'unsubscribe ' + topic); }

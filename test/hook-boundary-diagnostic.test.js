@@ -65,6 +65,27 @@ function consoleRecords(error) {
 	});
 }
 
+it.each(['throttle', 'debounce'])('a failed delayed %s publish gives the sink its error and prints none of it', async (name) => {
+	const limiter = (await import('../src/plugins/throttle/server.js'))[name](5);
+	const failing = (events) => async () => {
+		let calls = 0;
+		const platform = { publish() { if (name === 'debounce' || ++calls > 1) throw privateError(); } };
+		limiter.publish(platform, 'topic', 'event', 1);
+		limiter.publish(platform, 'topic', 'event', 2);
+		await vi.waitFor(() => expect(events()).toBe(1));
+	};
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+	await failing(() => error.mock.calls.length)();
+	expect(consoleRecords(error)[0].attributes).toEqual({ errorId: 'ADAPTER-ERR-THROTTLE-PUBLISH', path: name });
+	expect(JSON.stringify(error.mock.calls)).not.toContain('private-');
+	const seen = [];
+	setOperationalEventSink((record) => { seen.push(record); });
+	await failing(() => seen.length)();
+	const { name: type, code, message } = privateError();
+	expect(seen[0].attributes).toEqual({ errorId: 'ADAPTER-ERR-THROTTLE-PUBLISH', path: name, error: { name: type, code, message } });
+	expect(error).toHaveBeenCalledTimes(1);
+});
+
 for (const entry of REPORTERS) {
 	describe(entry.event, () => {
 		it('sends one bounded projection to the configured sink without retaining the thrown value', async () => {

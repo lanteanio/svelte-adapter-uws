@@ -22,7 +22,7 @@
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
 import { esc } from '../../runtime/utils.js';
-import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
@@ -33,8 +33,9 @@ const OPTION_KEYS = new Set(['maxTopics', 'maxTopicLength']);
  * Only automatic sends need a report. A leading publish or an explicit
  * flush throws back to the caller.
  * @param {'throttle' | 'debounce' | 'eviction'} path
+ * @param {[unknown?]} thrown what the publish threw, nothing when values were dropped
  */
-function reportPublishFailure(path) {
+function reportPublishFailure(path, ...thrown) {
 	try {
 		const failure = adapterErrorDefinition(ADAPTER_ERROR_IDS.THROTTLE_PUBLISH);
 		emitOperationalEvent({
@@ -42,8 +43,9 @@ function reportPublishFailure(path) {
 			component: failure.component,
 			event: failure.event,
 			severity: failure.severity,
+			dataClass: 'application',
 			message: failure.problemPrefix,
-			attributes: { errorId: failure.id, path }
+			attributes: { errorId: failure.id, path, ...(thrown.length > 0 && { error: diagnosticError(thrown[0]) }) }
 		});
 	} catch { /* Reporting cannot interrupt the remaining sends. */ }
 }
@@ -281,7 +283,7 @@ function createEvictions(topics, queue, maxTopics, interval) {
 	/** @param {string} topic @param {any} p */
 	function send(topic, p) {
 		try { p.platform.publish(topic, p.event, p.data, p.options); }
-		catch { reportPublishFailure('eviction'); }
+		catch (error) { reportPublishFailure('eviction', error); }
 	}
 
 	function sendNext() {
@@ -414,8 +416,8 @@ export function throttle(interval, options) {
 			state.sending = true;
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
-			} catch {
-				reportPublishFailure('throttle');
+			} catch (error) {
+				reportPublishFailure('throttle', error);
 			} finally {
 				state.sending = false;
 				if (topics.get(topic) === state && !state.armed) {
@@ -538,8 +540,8 @@ export function debounce(interval, options) {
 		if (p) {
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
-			} catch {
-				reportPublishFailure('debounce');
+			} catch (error) {
+				reportPublishFailure('debounce', error);
 			}
 		}
 	});

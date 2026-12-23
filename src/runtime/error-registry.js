@@ -1876,7 +1876,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The platform threw while publishing a pending update. The path attribute identifies the throttle timer, debounce timer or eviction. With eviction it can also mean that more evicted values were waiting than the limiter keeps, and the oldest were dropped.',
 		consequence: 'Subscribers may have missed this update.',
 		automaticRecovery: 'Other updates continue. The limiter does not retry the failed call. Dropped values are reported once until no value waits any more.',
-		nextAction: 'Check the publisher for the indicated path. For eviction, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.',
+		nextAction: 'Check the publisher for the indicated path. vite dev prints the thrown error, a sink registered with setOperationalEventSink gets its name, code and message. For eviction, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.',
 		sources: Object.freeze(['src/plugins/throttle/server.js']),
 		anchor: 'adapter-err-throttle-publish',
 		help: 'docs/errors.md#adapter-err-throttle-publish'

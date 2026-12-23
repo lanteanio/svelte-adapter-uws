@@ -446,8 +446,8 @@ Omitting the hook allows ordinary subscriptions by default.
 
 ### Handle hook failures
 
-A throw or rejection affects only its own connection. Production,
-`createTestServer` and `vite dev` use the same reporting behavior.
+A throw or rejection affects only its own connection, in production, in
+`createTestServer` and under `vite dev` alike.
 
 | Hook | Effect and diagnostic IDs |
 | --- | --- |
@@ -457,10 +457,12 @@ A throw or rejection affects only its own connection. Production,
 | `unsubscribe` | `ADAPTER-ERR-UNSUBSCRIBE-HOOK`. |
 | `resume` and subscribe-time recovery | The client gets `truncated` for each topic it asked for. `ADAPTER-ERR-RESUME-HOOK`, `ADAPTER-ERR-RESUME-HOOK-READ` or `ADAPTER-ERR-RECOVER-HOOK`. |
 
-The default console prints the [error ID](./errors.md). To receive bounded
-exception details (`name`, `code` and `message`), register
-`setOperationalEventSink` from `svelte-adapter-uws/observability`.
-Log inside the hook if you need a full stack trace.
+`vite dev` and `createTestServer` print the [error ID](./errors.md) and then the
+error itself with its stack, for `upgrade` and `authenticate` too, as long as no
+event sink is set. Production prints only the ID, because an error can contain user data. To get its `name`,
+`code` and `message` there, register `setOperationalEventSink` from
+`svelte-adapter-uws/observability`. For the stack, catch and log the error inside
+the hook.
 
 The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js WebSocket](https://github.com/uNetworking/uWebSockets.js). Key methods:
 

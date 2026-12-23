@@ -3,6 +3,8 @@
 Search this page with the exact stable ID, code, event, or beginning of the message you saw.
 Each failure has a stable ID, a searchable message prefix and guidance on recovery.
 Console messages carry the ID even when they bypass the diagnostic event pipeline.
+After a failed hook `vite dev` and `createTestServer` also print the error with its
+stack, unless an event sink is set. Production does not, see [how to get it there](./hooks.md#handle-hook-failures).
 [Event coverage](#emitted-diagnostic-event-coverage) also lists informational events
 that need no recovery action.
 
@@ -1481,6 +1483,6 @@ searchable log prefix is:
 - **Cause** The platform threw while publishing a pending update. The `path` attribute identifies the timer (`throttle` or `debounce`) or a send at the topic limit (`eviction`). With `eviction` it can also mean that more evicted values were waiting than the limiter keeps, and the oldest were dropped.
 - **Consequence** Subscribers may have missed this update.
 - **Automatic recovery** Other updates continue. The limiter does not retry the failed call. Dropped values are reported once until no value waits any more.
-- **Next action** Check the publisher for the indicated path. For `eviction`, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.
+- **Next action** Check the publisher for the indicated path. `vite dev` prints the thrown error, a sink registered with `setOperationalEventSink` gets its name, code and message. For `eviction`, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.
 - **Runtime help** `docs/errors.md#adapter-err-throttle-publish`
 - **Runtime sources** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)

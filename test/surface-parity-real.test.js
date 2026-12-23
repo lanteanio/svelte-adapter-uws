@@ -1,7 +1,7 @@
 // The same hooks give the same answers on the built server, createTestServer
 // and the dev server.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectRealClient } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import * as hooks from './fixture/src/hooks.ws.surface-parity.js';
@@ -109,6 +109,27 @@ describe.each(serverSurfaces)('%s', (surface, boot) => {
 		const visitor = await connect();
 		expect(await visitor.ask('user')).toEqual({ traceContext: null, remoteAddress: expect.stringMatching(/^(127\.0\.0\.1|::1)$/) });
 		visitor.client.ws.close();
+	});
+
+	it('prints a thrown error only outside production', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const { client } = await connect();
+			client.send({ cmd: 'fail' });
+			await expect.poll(() => error.mock.calls.some(([line]) => String(line).includes('ADAPTER-ERR-MESSAGE-HOOK'))).toBe(true);
+			const expected = surface === 'built production' ? [] : ['failed on purpose'];
+			// createTestServer has no authentication endpoint.
+			if (surface !== 'createTestServer') {
+				const answer = await fetch(server.wsUrl.replace('ws:', 'http:').replace(/\/ws$/, '/__ws/auth'), { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } });
+				expect(answer.status).toBe(500);
+				if (surface === 'Vite dev') expected.push('authentication failed on purpose');
+			}
+			await new Promise((resolve) => setImmediate(resolve));
+			const thrown = error.mock.calls.map((call) => call.at(-1)).filter((value) => value instanceof Error);
+			expect(thrown.map(({ message }) => message)).toEqual(expected);
+			for (const { stack } of thrown) expect(stack).toContain('hooks.ws.surface-parity.js');
+			if (surface === 'built production') expect(JSON.stringify(error.mock.calls)).not.toContain('"failed on purpose');
+		} finally { error.mockRestore(); }
 	});
 
 	it('returns the socket from cork and reports a bare end as code 0', async () => {

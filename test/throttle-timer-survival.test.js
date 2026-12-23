@@ -162,7 +162,9 @@ try {
 		assert.equal(r.event, 'throttle.publish-failed');
 		assert.equal(r.severity, 'error');
 		assert.equal(r.attributes.errorId, 'ADAPTER-ERR-THROTTLE-PUBLISH');
-		assert.deepEqual(Object.keys(r.attributes).sort(), ['errorId', 'path']);
+		assert.deepEqual(Object.keys(r.attributes).sort(), ['error', 'errorId', 'path']);
+		assert.equal(r.attributes.error.name, 'TypeError');
+		assert.match(r.attributes.error.message, /BigInt|circular/);
 	}
 	console.log('SURVIVED_THROTTLE_DEBOUNCE');
 } finally {

@@ -66,7 +66,7 @@ import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake,
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
 import { trace } from './runtime/tracing.js';
-import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
+import { emitOperationalEvent, diagnosticError, printThrownErrors } from './runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
 
 // Vite 5 keeps unfinished SSR imports in one process-wide map keyed by URL, and
@@ -4768,6 +4768,7 @@ export default function uws(options = {}) {
 			});
 		},
 		async configureServer(server) {
+			printThrownErrors();
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
 				if (devSnapshots.get(server.config) === pendingSnapshot) devSnapshots.delete(server.config);
