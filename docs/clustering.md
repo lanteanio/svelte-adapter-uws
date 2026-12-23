@@ -269,7 +269,7 @@ Unlike the state-divergence reporter, the auditor runs in single-process **and**
 
 On Linux, `SO_REUSEPORT` is set on every `app.listen()` call - including single-process mode. This means multiple independent `node build` processes can bind to the same port without any adapter-level clustering. The kernel distributes connections across them.
 
-If you already have external pub/sub (Redis, Postgres LISTEN/NOTIFY) handling cross-process messaging, you do not need `CLUSTER_WORKERS` at all. Just run multiple replicas and let your infrastructure handle the rest. [Docker Compose](./deployment.md#docker-compose) has an example with four replicas.
+If you already have external pub/sub (Redis, Postgres LISTEN/NOTIFY) handling cross-process messaging, you do not need `CLUSTER_WORKERS` at all. Run several replicas behind a [proxy that knows when each is ready](./proxies.md#several-servers). [Docker Compose](./deployment.md#docker-compose) has an example with four.
 
 Each replica is a plain single-process `node build`. No coordinator thread, no built-in relay. Redis or Postgres handles cross-process messaging.
 

@@ -201,8 +201,8 @@ web: node build
 ## The proxy
 
 The [proxy page](./proxies.md) has a block to copy for nginx, Caddy, Apache, HAProxy and
-Traefik. They fit the settings of this page. For the four copies of Compose name
-the ports 3000, 3001, 3002 and 3003 in it.
+Traefik. They fit the settings of this page. For the four copies of Compose take a block from
+[Several servers](./proxies.md#several-servers) and name the ports 3000, 3001, 3002 and 3003 in it.
 
 The app refuses request bodies of more than 512 KB, whatever the proxy lets through. If visitors
 send larger files, add `BODY_SIZE_LIMIT=20M` to the settings of the app.
@@ -253,3 +253,5 @@ worker, `platform.publish()` needs [`{ seq: false }`](./clustering.md#websocket-
 Separate processes, such as the copies of a Compose service or servers on two machines, do
 not know each other. They need Redis or Postgres in between, for example through
 [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions).
+[Several servers](./proxies.md#several-servers) has the proxy configuration and says how to
+restart them one after the other.

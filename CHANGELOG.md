@@ -939,6 +939,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [proxy configurations](./docs/proxies.md) keep forms that arrive while the app
   hangs for some seconds, and nginx and Apache no longer answer 502 for a page with
   a long `Link` header.
+- The proxy page has configurations for [several servers](./docs/proxies.md#several-servers)
+  behind nginx, HAProxy, Caddy or Traefik. The site stays up while you restart one
+  server after the other. Behind nginx a form can still get lost now and then.
 
 ## [0.6.0] - Unreleased
 

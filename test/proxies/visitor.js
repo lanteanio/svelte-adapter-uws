@@ -30,8 +30,8 @@ function request(path, { method = 'GET', headers = {}, body, onChunk } = {}) {
 }
 
 /** A plain WebSocket that remembers the events it received. */
-async function socket(topic) {
-	const ws = new WebSocket('wss://' + HOST + '/ws', { origin: ORIGIN });
+async function socket(topic, headers) {
+	const ws = new WebSocket('wss://' + HOST + '/ws', { origin: ORIGIN, headers });
 	const events = [];
 	ws.on('message', (data, binary) => { if (!binary) events.push(JSON.parse(data.toString())); });
 	ws.on('error', () => {});
@@ -61,6 +61,71 @@ async function ask(action) {
 	console.log(JSON.stringify({ ask: action }));
 	await answers.next();
 }
+
+/** Repeat `visit` in `lanes` rows side by side while run.js does `action`. None may fail, or at most `spare` with a 502. */
+async function during(action, lanes, visit, spare = 0) {
+	const failures = [];
+	let visits = 0;
+	let running = true;
+	const rows = Array.from({ length: lanes }, async (_, row) => {
+		while (running) {
+			await visit(row).then(() => { visits++; }, (error) => { failures.push(error.message); });
+			await sleep(20);
+		}
+	});
+	await sleep(1000);
+	await ask(action);
+	running = false;
+	await Promise.all(rows);
+	expect(visits > 100, `only ${visits} visits`);
+	const lost = failures.filter((message) => message.endsWith(' 502')).length;
+	expect(failures.length <= spare && (spare === 0 || lost === failures.length), `${failures.length} of ${visits + failures.length} failed: ${[...new Set(failures)].slice(0, 5).join('; ')}`);
+	return spare ? `${lost} of ${visits + lost} answered with 502` : undefined;
+}
+
+const answered = async (what, response) => {
+	const { status, headers, body } = await response;
+	expect(status === 200, `${what} ${status}`);
+	return { headers, body };
+};
+
+// Behind two servers that share no messages.
+const checksOfTwo = {
+	async 'a restart of one server after the other loses no page'() {
+		await during('roll', 6, () => answered('page', request('/')));
+	},
+	async 'a restart of one server after the other loses no form'() {
+		// nginx asks a server until it stops, and must not send a form twice.
+		return during('roll', 6, () => answered('form', request('/ssr-echo', {
+			method: 'POST', body: 'name=value',
+			headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', 'content-length': 10 }
+		})), process.argv[2].startsWith('two-nginx') ? 10 : 0);
+	},
+	async 'every visitor gets a working page while a new build is deployed'() {
+		const builds = new Set();
+		await during('deploy', 5, async (row) => {
+			const { headers, body } = await answered('page', request('/'));
+			const cookie = (headers['set-cookie'] ?? []).map((line) => line.split(';')[0]).join('; ');
+			const assets = [...new Set(body.toString().match(/_app\/immutable\/[\w./-]+/g))];
+			expect(assets.length > 0, 'a page without scripts');
+			builds.add(assets.join());
+			const answers = await Promise.all(assets.map((asset) => request('/' + asset, { headers: { cookie } })));
+			if (answers.some(({ status }) => status !== 200)) {
+				// The last server with the build of this page may have stopped meanwhile.
+				for (let i = 0; i < 10; i++) {
+					const later = (await answered('page', request('/'))).body.toString();
+					expect(!assets.every((asset) => later.includes(asset)), 'files of a build that still runs: ' + answers.map(({ status }) => status).join(' '));
+				}
+			}
+			// The app takes ten WebSockets in ten seconds from one address.
+			if (row === 0) {
+				(await socket(undefined, { cookie })).ws.terminate();
+				await sleep(1200);
+			}
+		});
+		expect(builds.size === 2, `pages of ${builds.size} builds were seen`);
+	}
+};
 
 const checks = {
 	async 'a page opens over HTTPS'() {
@@ -194,8 +259,8 @@ async function ready() {
 let failed = 0;
 const run = async (name, fn) => {
 	try {
-		await fn();
-		console.log(JSON.stringify({ check: name, ok: true }));
+		const note = await fn();
+		console.log(JSON.stringify({ check: name, ok: true, note }));
 	} catch (error) {
 		failed++;
 		console.log(JSON.stringify({ check: name, ok: false, error: error.message }));
@@ -206,7 +271,14 @@ if (!failed) {
 	// The last two hold up or restart the app, which would disturb the others.
 	const names = Object.keys(checks);
 	const alone = names.splice(-2);
-	await Promise.all(names.map((name) => run(name, checks[name])));
-	for (const name of alone) await run(name, checks[name]);
+	if (process.argv[3] === '1') {
+		await Promise.all(names.map((name) => run(name, checks[name])));
+		for (const name of alone) await run(name, checks[name]);
+	} else {
+		// The other proxies ask after the health of a server and turn away visitors
+		// while both hang.
+		if (process.argv[2].startsWith('two-nginx')) await run(alone[0], checks[alone[0]]);
+		for (const [name, check] of Object.entries(checksOfTwo)) await run(name, check);
+	}
 }
 process.exit(failed ? 1 : 0);

@@ -4,17 +4,19 @@
 //
 //   npm run test:proxies                 every proxy
 //   npm run test:proxies -- nginx caddy  only those whose name starts so
+//   npm run test:proxies -- two          the ones in front of two servers
 //
 // Needs Docker. Each proxy gets a network of its own. One container holds the
 // site's address and network, and the app and the proxy join it, so the
 // `127.0.0.1:3000` and `:443` of the documented blocks mean what they say.
 
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { parse, stringify } from 'yaml';
 import { buildFixture } from '../e2e/build-fixture.js';
 
@@ -22,6 +24,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const page = readFileSync(path.join(root, 'docs/proxies.md'), 'utf8');
 const NODE_IMAGE = `node:${process.versions.node.split('.')[0]}-trixie-slim`;
 const CERTS = '/etc/ssl/example.com';
+const OLD_BUILD = 'build-proxies-old';
 
 /** The code blocks of one section of the page, in order. */
 function blocks(heading, language) {
@@ -35,6 +38,13 @@ function blocks(heading, language) {
 // The start command at the top of the page, as environment variables.
 const APP_ENV = [...page.slice(0, page.indexOf('\n## ')).match(/^```bash\n([\s\S]*?)^```/m)[1].matchAll(/([A-Z_]+)=(\S+)/g)]
 	.map((match) => `${match[1]}=${match[2]}`);
+
+/** `text` with one part of it exchanged. A part that is not there is an error. */
+function exchange(text, part, replacement) {
+	const changed = text.replace(part, () => replacement);
+	if (changed === text) throw new Error(`docs/proxies.md: nothing to replace with ${part}`);
+	return changed;
+}
 
 const nginx = (tag) => ({
 	image: `nginx:${tag}`,
@@ -88,7 +98,32 @@ const PROXIES = {
 	}
 };
 
+// The same proxies in front of two servers, put together as the page says.
+const TWO = 'Several servers';
+const [upstream, assets] = blocks(TWO, 'nginx');
+const nginxTwo = (tag) => ({
+	...nginx(tag),
+	files: {
+		'/etc/nginx/conf.d/default.conf': upstream + exchange(exchange(blocks('nginx', 'nginx')[0], 'http://127.0.0.1:3000', 'http://app'), /\n}\n$/, '\n' + assets + '}\n')
+	}
+});
+const [traefikStatic, traefikDynamic] = Object.keys(PROXIES.traefik.files);
+Object.assign(PROXIES, Object.fromEntries(Object.entries({
+	'two-nginx-stable': nginxTwo('stable'),
+	'two-nginx-mainline': nginxTwo('mainline'),
+	'two-caddy': { ...PROXIES.caddy, files: { '/etc/caddy/Caddyfile': '{\n\tlocal_certs\n}\n' + blocks(TWO, 'caddyfile')[0] } },
+	'two-haproxy': { ...PROXIES.haproxy, files: { '/usr/local/etc/haproxy/haproxy.cfg': exchange(blocks('HAProxy', 'haproxy')[0], /^backend app\n[^]*/m, blocks(TWO, 'haproxy')[0]) } },
+	'two-traefik': {
+		...PROXIES.traefik,
+		files: {
+			[traefikStatic]: PROXIES.traefik.files[traefikStatic],
+			[traefikDynamic]: stringify((({ http, ...rest }) => ({ ...rest, http: { ...http, ...parse(blocks(TWO, 'yaml')[0]).http } }))(parse(PROXIES.traefik.files[traefikDynamic])))
+		}
+	}
+}).map(([name, proxy]) => [name, { ...proxy, servers: 2 }])));
+
 const docker = (args, options = {}) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
+const later = promisify(execFile);
 const quietly = (args) => { try { docker(args); } catch { /* not there any more */ } };
 
 try {
@@ -112,6 +147,7 @@ const created = [];
 function cleanUp() {
 	for (const args of created.splice(0).reverse()) quietly(args);
 	rmSync(work, { recursive: true, force: true });
+	rmSync(path.join(root, 'test/fixture', OLD_BUILD), { recursive: true, force: true });
 }
 process.on('SIGINT', () => { cleanUp(); process.exit(130); });
 process.on('SIGTERM', () => { cleanUp(); process.exit(143); });
@@ -142,7 +178,15 @@ async function testProxy(name, certs) {
 	// A Windows npm junction cannot resolve in the Linux container. Make the
 	// checkout visible to the built fixture under its actual package name.
 	const adapter = '/node_modules/svelte-adapter-uws';
-	start('app', [...site, '--init', '-v', `${root}:${adapter}:ro`, '-w', `${adapter}/test/fixture`, ...APP_ENV.flatMap((entry) => ['-e', entry]), NODE_IMAGE, 'node', 'build']);
+	// Each server starts the build that its file names, so a restart can deploy.
+	const apps = Array.from({ length: proxy.servers ?? 1 }, (_, i) => {
+		const app = { part: i ? 'app-' + (i + 1) : 'app', port: 3000 + i, build: path.join(work, `${name}-build-${i}`) };
+		writeFileSync(app.build, proxy.servers ? OLD_BUILD : 'build');
+		const env = [...APP_ENV, `PORT=${app.port}`, ...(proxy.servers ? [page.match(/SHUTDOWN_DELAY_MS=\d+/)[0]] : [])];
+		start(app.part, [...site, '--init', '-v', `${root}:${adapter}:ro`, '-v', `${app.build}:/build:ro`, '-w', `${adapter}/test/fixture`,
+			...env.flatMap((entry) => ['-e', entry]), NODE_IMAGE, 'sh', '-c', 'exec node "$(cat /build)"']);
+		return app;
+	});
 
 	const files = {};
 	const mounts = Object.entries(proxy.files).flatMap(([target, text], i) => {
@@ -174,13 +218,31 @@ async function testProxy(name, certs) {
 			else docker(['exec', container('proxy'), ...proxy.reload]);
 		},
 		'restart-app'() { docker(['restart', '-t', '15', container('app')]); },
-		'hang-app'() { docker(['exec', '-d', container('app'), 'node', '-e', "fetch('http://127.0.0.1:3000/hold?block=5000')"]); }
+		'hang-app'() {
+			for (const { part, port } of apps) docker(['exec', '-d', container(part), 'node', '-e', `fetch('http://127.0.0.1:${port}/hold?block=5000')`]);
+		},
+		// One server after the other, the next one when the last has been ready
+		// for the three seconds of the page.
+		async 'roll'() {
+			for (const { part, port } of apps) {
+				await later('docker', ['restart', '-t', '15', container(part)]);
+				await later('docker', ['exec', container(part), 'node', '-e', `(async () => {
+					while (!(await fetch('http://127.0.0.1:${port}/readyz').catch(() => ({}))).ok) await new Promise((r) => setTimeout(r, 100));
+					await new Promise((r) => setTimeout(r, 3000));
+				})()`]);
+			}
+		},
+		async 'deploy'() {
+			for (const { build } of apps) writeFileSync(build, 'build');
+			await actions.roll();
+		}
 	};
 
 	created.push(['rm', '-f', container('visitor')]);
 	const visitor = spawn('docker', ['run', '--rm', '-i', '--name', container('visitor'), '--network', id, '-v', `${root}:/repo:ro`,
-		'-v', `${authority}:/authority.pem:ro`, '-e', 'NODE_EXTRA_CA_CERTS=/authority.pem', '-w', '/repo/test/proxies', NODE_IMAGE, 'node', 'visitor.js', name],
+		'-v', `${authority}:/authority.pem:ro`, '-e', 'NODE_EXTRA_CA_CERTS=/authority.pem', '-w', '/repo/test/proxies', NODE_IMAGE, 'node', 'visitor.js', name, String(apps.length)],
 	{ stdio: ['pipe', 'pipe', 'pipe'] });
+	visitor.stdin.on('error', () => { /* it has ended, and its exit code is reported */ });
 	let stderr = '';
 	visitor.stderr.on('data', (chunk) => { stderr += chunk; });
 	const results = [];
@@ -190,7 +252,7 @@ async function testProxy(name, certs) {
 		try { message = JSON.parse(line); } catch { stderr += line + '\n'; continue; }
 		if (message.ask) {
 			try {
-				actions[message.ask]();
+				await actions[message.ask]();
 			} catch (error) {
 				const detail = String(error.stderr || error.message).trim();
 				results.push({ check: message.ask, ok: false, error: detail });
@@ -200,35 +262,44 @@ async function testProxy(name, certs) {
 			continue;
 		}
 		results.push(message);
-		console.log(`${message.ok ? 'ok    ' : 'FAILED'} ${name}: ${message.check}${message.ok ? '' : ' - ' + message.error}`);
+		console.log(`${message.ok ? 'ok    ' : 'FAILED'} ${name}: ${message.check}${message.ok ? message.note ? ` (${message.note})` : '' : ' - ' + message.error}`);
 	}
 	const code = await exited;
 	if (code !== 0 && results.every((result) => result.ok)) results.push({ check: 'visitor', ok: false, error: `exit ${code}: ${stderr.slice(-1500)}` });
 	const failures = results.filter((result) => !result.ok);
 	if (failures.length > 0) {
-		for (const part of ['proxy', 'app']) console.log(`--- ${name} ${part} log\n${logs(container(part))}`);
+		for (const part of ['proxy', ...apps.map((app) => app.part)]) console.log(`--- ${name} ${part} log\n${logs(container(part))}`);
 		if (stderr) console.log(`--- ${name} visitor\n${stderr.slice(-3000)}`);
 	}
 	return failures;
 }
 
-/** The end of a container's output. A proxy writes its errors to stderr. */
+/** The end of a container's output. A proxy writes its errors to stderr, nginx one line per request to stdout. */
 function logs(container) {
-	const { stdout, stderr } = spawnSync('docker', ['logs', '--tail', '40', container], { encoding: 'utf8' });
-	return stdout + stderr;
+	const { stdout, stderr } = spawnSync('docker', ['logs', '--tail', '20000', container], { encoding: 'utf8', maxBuffer: 1 << 26 });
+	return [stdout, stderr].map((text) => text.split('\n').slice(-40).join('\n')).join('\n');
 }
 
-let failures = [];
+const failures = [];
 try {
 	buildFixture();
+	if (names.some((name) => PROXIES[name].servers)) {
+		// SvelteKit gives every build a version of its own, so two builds of the
+		// same app differ in the names of their files.
+		cpSync(path.join(root, 'test/fixture/build'), path.join(root, 'test/fixture', OLD_BUILD), { recursive: true });
+		buildFixture();
+	}
 	for (const image of new Set([NODE_IMAGE, ...names.map((name) => PROXIES[name].image)])) {
 		docker(['pull', '--quiet', image], { stdio: ['ignore', 'ignore', 'inherit'] });
 	}
 	const certs = certificate();
-	failures = (await Promise.all(names.map((name) => testProxy(name, certs).catch((error) => {
-		console.log(`FAILED ${name}: ${error.message}`);
-		return [{ check: 'setup' }];
-	})))).flat();
+	// The ones with two servers come on their own: they are under load.
+	for (const group of [names.filter((name) => !PROXIES[name].servers), names.filter((name) => PROXIES[name].servers)]) {
+		failures.push(...(await Promise.all(group.map((name) => testProxy(name, certs).catch((error) => {
+			console.log(`FAILED ${name}: ${error.message}`);
+			return [{ check: 'setup' }];
+		})))).flat());
+	}
 } finally {
 	cleanUp();
 }
