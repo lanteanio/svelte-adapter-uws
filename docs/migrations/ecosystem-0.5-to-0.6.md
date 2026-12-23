@@ -31,9 +31,24 @@ on the target platform with optional dependencies installed.
 Run your application's checks, tests and production build. Start the build
 and verify a page load, WebSocket connection, publish and reconnect against
 the backends you use. Commit the updated manifest and lockfile together.
-Deploy matching browser assets and server workers together. Open tabs keep
-the old client until they reload, see
-[rolling deployments](../wire-compatibility.md).
+Deploy matching browser assets and server workers together.
+
+## Pages left open on 0.5
+
+A page opened on 0.5 reconnects by itself and goes on working with the old client. The
+new server cannot make it reload, that only works for
+[pages from 0.6](../wire-compatibility.md). Two things can look wrong until the visitor
+loads the page again:
+
+- A page that shows cursors without reading their topic keeps the old cursor of a person
+  next to the new one.
+- With svelte-realtime every stream topic is answered once with `FORBIDDEN` after the
+  reconnect, although its data keeps coming. An app that shows `$denials` to visitors
+  shows a false error. The `error` store of the stream has it too, until the stream is
+  loaded again.
+
+A notice that asks visitors to load the page again has to be in your last 0.5 build, for
+example with `updated` from SvelteKit and `version.pollInterval` set.
 
 ## Rollback order
 

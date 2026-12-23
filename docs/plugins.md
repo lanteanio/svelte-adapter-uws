@@ -858,8 +858,8 @@ export async function POST({ request, platform }) {
   const todo = await db.save(data);
 
   todos.publish(platform, "created", todo); // validates, then publishes
-  todos.publish(platform, "typo", todo); // throws: unknown event "typo"
-  todos.publish(platform, "created", {}); // throws: validation failed (if validator rejects)
+  todos.publish(platform, "typo", todo); // throws: channel: unknown event. Check the configured events list.
+  todos.publish(platform, "created", {}); // throws: channel: event validation failed. (if the validator rejects)
 }
 ```
 

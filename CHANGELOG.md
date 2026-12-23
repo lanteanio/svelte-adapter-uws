@@ -532,6 +532,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `init` and `shutdown` examples in the type comments run as they stand. They called
   two functions that `svelte-realtime` does not have, and the server did not start.
+- The [upgrade guide](./docs/migrations/0.5-to-0.6.md) also names the home page rendered at
+  every start, the requests that the new HTTP parser refuses, the shorter errors of
+  channels, queues and locks, and what a page left open on 0.5 does.
 - The client guide shows how to type a topic, as in `on<Todo>('todos')`. Two of its first
   examples fail in a strict TypeScript component.
 - A presence member keeps receiving joins and leaves when its own subscribe to
