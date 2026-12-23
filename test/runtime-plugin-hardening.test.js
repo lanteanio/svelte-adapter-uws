@@ -1,6 +1,6 @@
 import http from 'node:http';
 import WebSocket from 'ws';
-import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { createRateLimit } from '../src/plugins/ratelimit/server.js';
 import { createLock } from '../src/plugins/lock/server.js';
 import { throttle, debounce } from '../src/plugins/throttle/server.js';
@@ -22,6 +22,7 @@ import { getWireCodec } from '../src/runtime/handler/codec-registry.js';
 import { WS_CAPS, WS_HELLO_RATE, copyUpgradeUserData, declareConnectionSlots } from '../src/runtime/utils/ws-symbols.js';
 import { createTestServer } from '../src/testing.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import { countLargeMapWalks } from './helpers/large-map-walks.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 
 function mockWs(ip) {
@@ -35,30 +36,32 @@ describe('runtime and plugin hardening', () => {
 	});
 
 	describe('ratelimit cleanup throttling', () => {
+		let sweeps;
+		beforeEach(() => { sweeps = countLargeMapWalks(); });
+		afterEach(() => sweeps.stop());
+
 		it('throttles cleanup above 1,000 active buckets and avoids O(N^2) stalls', () => {
 			let nowMs = 10_000;
-			// A sweep reads the exact clock once; an unbanned consume never does.
-			let sweeps = 0;
-			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => { sweeps++; return nowMs; } } });
+			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => nowMs } });
 
 			// Unexpired buckets: without the cooldown every consume walks all of them.
 			const live = createRateLimit({ points: 100, interval: 60_000 });
 			for (let i = 0; i < 2000; i++) live.consume(mockWs('ip-' + i));
 			nowMs += 200;
-			sweeps = 0;
+			sweeps.count = 0;
 			for (let i = 0; i < 4000; i++) live.consume(mockWs('hot-' + (i % 50)));
-			expect(sweeps).toBe(0);
+			expect(sweeps.count).toBe(0);
 			nowMs += 60_000;
 			live.consume(mockWs('hot-0'));
-			expect(sweeps).toBe(1);
+			expect(sweeps.count).toBe(1);
 
 			// Advance 200ms (> interval 50ms, < 1000ms floor): cleanup must stay throttled.
 			const rl = createRateLimit({ points: 100, interval: 50 });
 			for (let i = 0; i < 2000; i++) rl.consume(mockWs('ip-' + i));
 			nowMs += 200;
-			sweeps = 0;
+			sweeps.count = 0;
 			for (let i = 0; i < 4000; i++) rl.consume(mockWs('hot-' + (i % 50)));
-			expect(sweeps).toBe(0);
+			expect(sweeps.count).toBe(0);
 		});
 
 		it('runs throttled cap-pressure sweep between 1,000ms and cleanupInterval before evictOne in consume() and ban()', () => {
@@ -96,8 +99,7 @@ describe('runtime and plugin hardening', () => {
 		it('ignores backward wall-clock steps for sweep cooldown without clear()', () => {
 			let wallMs = 10_000;
 			let monoMs = 10_000;
-			let sweeps = 0;
-			setRuntimeEnv({ clock: { now: () => wallMs, monotonic: () => monoMs, wallEpoch: () => { sweeps++; return wallMs; } } });
+			setRuntimeEnv({ clock: { now: () => wallMs, monotonic: () => monoMs, wallEpoch: () => wallMs } });
 			const evicted = [];
 			const rl = createRateLimit({
 				points: 5,
@@ -112,20 +114,20 @@ describe('runtime and plugin hardening', () => {
 			monoMs = 10_800;
 			rl.consume(mockWs('k-1000'));
 			rl.consume(mockWs('k-1001'));
-			expect(sweeps).toBe(1);
+			expect(sweeps.count).toBe(1);
 			// Step the wall clock backward to 10_100 while monotonic time stays inside the
 			// cooldown: the cooldown must not reset and no sweep may run.
-			sweeps = 0;
+			sweeps.count = 0;
 			wallMs = 10_100;
 			monoMs = 10_900;
 			rl.consume(mockWs('k-0'));
-			expect(sweeps).toBe(0);
+			expect(sweeps.count).toBe(0);
 			// Advance wall clock past resetAt and monotonic clock past the 1,000ms cooldown
 			// (11_800 - 10_800 = 1,000ms): the sweep reclaims k-1..k-999 without evicting.
 			wallMs = 11_200;
 			monoMs = 11_800;
 			rl.consume(mockWs('after-backward-step'));
-			expect(sweeps).toBe(1);
+			expect(sweeps.count).toBe(1);
 			expect(evicted).toHaveLength(0);
 		});
 

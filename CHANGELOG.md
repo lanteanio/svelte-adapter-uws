@@ -539,6 +539,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `createRateLimit` no longer refuses or bans clients that stay below the limit. Short
+  windows could last up to a second too long: 10 messages per second banned a client that
+  sent 8. Outside a ban `resetMs` is never above `interval`.
 - Smoothed entities and cursors are no longer drawn later after a pause in which nobody
   moved. The pause used to count as an interval between two updates.
 - A smooth channel draws the others as late for a user who moves as for one who only
