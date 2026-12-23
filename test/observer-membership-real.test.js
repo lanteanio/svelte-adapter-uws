@@ -56,13 +56,7 @@ for (const [name, enabled, start] of surfaces) {
 				})).toBe(false);
 				await join(observer);
 				expect(await observe('presence-snapshot')).toMatchObject({ roster: ['member', 'observer'], held: true, presenceTap: true });
-				expect(await observe('cursor-snapshot')).toMatchObject({ roster: ['member', 'observer'], held: true });
-				// The second request can wait for the same-topic cooldown. Read the tap
-				// after the actual snapshot, without requesting another one.
-				expect(await observer.waitFor(f => f?.topic === '__cursor:' + topic && f.event === 'you', 4000)).toBeTruthy();
-				observer.send({ type: 'read-tap', topic });
-				const tap = await observer.waitFor(f => f?.event === 'cursor-tap', 4000);
-				expect(tap?.parsed.data.held).toBe(true);
+				expect(await observe('cursor-snapshot')).toMatchObject({ roster: ['member', 'observer'], held: true, cursorTap: true });
 			} finally {
 				member.close();
 				observer.close();

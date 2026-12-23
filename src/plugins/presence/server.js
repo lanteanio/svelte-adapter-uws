@@ -1359,6 +1359,7 @@ export function createPresence(options = {}) {
 			emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
 			return true;
 		});
+		if (!allowed && limited && (!wait || await wait)) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';

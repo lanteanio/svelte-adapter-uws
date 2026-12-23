@@ -26,6 +26,37 @@ it('refills the default burst every 25 ms without shortening the same-topic cool
 	}
 });
 
+it('lets the waiting request go when the one before it got no snapshot', async () => {
+	const clock = createScheduler({ startEpoch: 0 });
+	setRuntimeEnv(clock.buildEnv(createSeededRng(7)));
+	try {
+		const limit = createSnapshotRateLimit('cursor', { burst: 2, refillPerSec: 10 });
+		const socket = {};
+		const ready = [];
+		const ask = topic => {
+			const wait = limit.request(socket, topic);
+			if (!wait) return ready.push([topic, clock.now()]);
+			wait.then(ok => { if (ok) ready.push([topic, clock.now()]); });
+		};
+		ask('room');
+		ask('room');
+		limit.unserved(socket, 'room');
+		await clock.advanceTo(20);
+		expect(ready).toEqual([['room', 0], ['room', 0]]);
+		// Both tokens are gone, so a third refusal waits for the refill.
+		limit.unserved(socket, 'room');
+		ask('room');
+		await clock.advanceTo(99);
+		expect(ready).toHaveLength(2);
+		await clock.advanceTo(100);
+		expect(ready.at(2)).toEqual(['room', 100]);
+		limit.close(socket);
+		limit.unserved(socket, 'room');
+	} finally {
+		resetRuntimeEnv();
+	}
+});
+
 it('bounds waiting topics and releases only the closing socket until clear', async () => {
 	const limit = createSnapshotRateLimit('presence', { burst: 1, refillPerSec: 0.01 });
 	const a = {}, b = {};

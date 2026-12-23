@@ -1312,9 +1312,11 @@ export function createCursor(options = {}) {
 		const room = /** @type {string} */ (topic);
 		const prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
 		// Named after the tap, so the two kinds do not replace each other in the queue.
-		const wait = limited ? snapshots?.request(ws, prefix.slice(TOPIC_PREFIX.length) + room) : undefined;
+		const request = prefix.slice(TOPIC_PREFIX.length) + room;
+		const wait = limited ? snapshots?.request(ws, request) : undefined;
 		if (wait === false) return 'RATE_LIMITED';
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
+		if (refused !== null && limited && (!wait || await wait)) snapshots?.unserved(ws, request);
 		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
 

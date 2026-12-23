@@ -70,7 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the URL or in a redirect `Location` is refused before URL parsing drops it.
 - Presence and cursor now pace client snapshot requests per socket. A
   remounted store receives one fresh snapshot after the topic cooldown.
-  Configure `snapshotRateLimit` on either plugin to tune or disable it.
+  Configure `snapshotRateLimit` on either plugin to tune or disable it. A
+  refused request does not hold back the next one. Only frames handed to
+  `hooks.message` are paced, so replace a message handler that answers them
+  with `presence.sync()` or `cursors.snapshot()`.
 - Presence now ignores snapshot requests for topics over 256 UTF-16 code
   units before they can consume a burst token or delay a valid refresh.
   The limit matches wire subscriptions and needs no configuration.

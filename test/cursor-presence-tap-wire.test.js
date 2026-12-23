@@ -197,6 +197,63 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			}, WAIT_OPTS);
 			c.ws.close();
 		}
+	}, 20_000);
+
+	it('serves the first snapshot at once when an earlier request came before the grant', async () => {
+		// Nothing that waits for this cooldown arrives within the test.
+		await startServer({ cooldownMs: 60_000 });
+		const c = await client('viewer');
+		requestBoth(c, 'room');
+		await subscribeBase(c, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
+		for (let i = 0; i < 3; i++) {
+			requestBoth(c, 'room');
+			await c.sync();
+		}
+		expect(snapshots(c, 'state')).toHaveLength(1);
+		expect(snapshots(c, 'bulk')).toHaveLength(1);
+	});
+
+	it.each([
+		['closes', ({ c }) => c.ws.close()],
+		['is removed by the app', ({ presence, cursor, ws }) => { presence.leave(ws, server.platform); cursor.remove(ws, server.platform); }],
+		['is there when both plugins are cleared', ({ presence, cursor }) => { presence.clear(); cursor.clear(); }]
+	])('sends nothing for a waiting request when its socket %s', async (_, end) => {
+		const { presence, cursor, sockets } = await startServer({ cooldownMs: 300 });
+		const c = await client('viewer');
+		const witness = await client('witness');
+		await subscribeBase(c, 'room');
+		await subscribeBase(witness, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
+		const checked = [];
+		const platform = Object.create(server.platform, {
+			checkSubscribe: { value: (ws, ...rest) => { checked.push(ws); return server.platform.checkSubscribe(ws, ...rest); } }
+		});
+		for (const [plugin, type] of [[presence, 'presence-snapshot'], [cursor, 'cursor-snapshot']]) {
+			plugin.hooks.message(sockets[0], { msg: { type, topic: 'room' }, platform });
+		}
+		end({ c, presence, cursor, ws: sockets[0] });
+		if (c.ws.readyState === c.ws.OPEN) await c.sync();
+		else await vi.waitFor(() => expect(c.ws.readyState).toBe(c.ws.CLOSED), WAIT_OPTS);
+		// The witness asks later, so its second answer comes after the first deadline.
+		for (const count of [1, 2]) {
+			requestBoth(witness, 'room');
+			await vi.waitFor(() => {
+				expect(snapshots(witness, 'state')).toHaveLength(count);
+				expect(snapshots(witness, 'bulk')).toHaveLength(count);
+			}, WAIT_OPTS);
+		}
+		expect(checked).toEqual([]);
+		expect(snapshots(c, 'state')).toHaveLength(1);
+		expect(snapshots(c, 'bulk')).toHaveLength(1);
 	});
 
 	it('combines quick remounts into a fresh snapshot of each tap', async () => {
