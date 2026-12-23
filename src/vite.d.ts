@@ -64,7 +64,7 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
 	/**
 	 * The built-in dev dashboard: a self-contained HTML page showing live
 	 * connections, topics with subscriber counts, presence and cursor
-	 * channels, pressure and egress readings, and versions - kept current
+	 * channels, and versions - kept current
 	 * over Server-Sent Events, with a downloadable static diagnostic report
 	 * at `<path>/report`. Loopback-only: the socket, the `Host` header (over
 	 * HTTP/2, `:authority`), and the `Origin` header (when present) must all

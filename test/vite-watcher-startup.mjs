@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import uws from '../src/vite.js';
 import { snapshotHandlerFiles, watchHandlerFiles } from '../src/vite-handler-watch.js';
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+import { freePort } from './helpers/free-port.js';
 const { createServer, version } = await import(process.env.VITE_WATCHER_ENTRY || 'vite');
 if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process.env.EXPECTED_VITE_MAJOR);
 const base = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'uws-startup-watch-')));
@@ -21,13 +23,6 @@ after(async () => {
 });
 const vite5 = Number(version.split('.')[0]) === 5;
 const viteFile = file => file.replaceAll('\\', '/');
-
-// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
-// would then follow one another on it and get each other's connections.
-const freePort = () => new Promise((resolve, reject) => {
-	const probe = createTcpServer().once('error', reject);
-	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
-});
 
 async function until(check) {
 	const deadline = Date.now() + 7000;

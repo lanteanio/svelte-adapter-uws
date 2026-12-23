@@ -32,7 +32,6 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { X509Certificate } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -41,6 +40,7 @@ import { request as httpsRequest } from 'node:https';
 import path from 'node:path';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { freePort } from './helpers/free-port.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 const builtEntry = path.join(fixtureDir, 'build', 'index.js');
@@ -89,17 +89,6 @@ function gen(name) {
 	], { stdio: 'ignore' });
 	const fingerprint = new X509Certificate(readFileSync(crt, 'utf8')).fingerprint256;
 	return { key, crt, fingerprint };
-}
-
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
-			const { port } = srv.address();
-			srv.close(() => resolve(port));
-		});
-		srv.on('error', reject);
-	});
 }
 
 /**

@@ -777,6 +777,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group()` from `plugins/groups/client` joins its group and leaves it with the
   last reader. A group that server code joined stays joined. `group.join()` with
   another role changes the member's role, `trackedSubscribe()` takes a `platform`.
+- The development dashboard no longer shows zeros for publish rate, memory,
+  backpressure, dropped frames and egress, or a "no pressure" badge. Only the
+  built server measures these, as `platform.pressure`, and the page says so.
+- `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.
@@ -787,6 +791,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   options. An app that set it only there developed without the subscription
   check its build enforces, and was told to set the option it had set. A
   different value on `uws()` still wins in development and prints a warning.
+  `true` or `'strict'` on `uws()` alone prints one too, because the build does
+  not read it.
 - The one-time warning about clients that all share the address of a proxy also
   appears when `upgradeAdmission.maxConnectionsPerIp` refuses such a client.
 - A route that returns a `Response` whose body was already sent or read now

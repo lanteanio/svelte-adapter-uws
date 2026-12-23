@@ -1,6 +1,5 @@
 import { describe, it, after } from 'node:test';
 import { once } from 'node:events';
-import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +9,9 @@ import path from 'node:path';
 import WebSocket from 'ws';
 const { createServer, version } = await import(process.env.VITE_HMR_ENTRY || 'vite');
 import uws from '../src/vite.js';
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+import { freePort } from './helpers/free-port.js';
 if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process.env.EXPECTED_VITE_MAJOR);
 
 // Windows temp directories can carry 8.3 short names. Vite spells such a path
@@ -17,13 +19,6 @@ if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process
 // module ids. The fixtures model an app in a canonical project directory.
 const fixtureBase = realpathSync.native(process.env.UWS_HMR_TEST_ROOT || await mkdtemp(path.join(tmpdir(), 'uws-hmr-')));
 after(() => rm(fixtureBase, { recursive: true, force: true }));
-
-// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
-// would then follow one another on it and get each other's connections.
-const freePort = () => new Promise((resolve, reject) => {
-	const probe = createTcpServer().once('error', reject);
-	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
-});
 
 async function waitFor(check, timeout = 5000) {
 	const deadline = Date.now() + timeout;

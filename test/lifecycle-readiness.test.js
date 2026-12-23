@@ -30,7 +30,6 @@ import { spawn, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,6 +38,7 @@ import { variantOut } from './fixture/variants.js';
 import { EVAL_TIME_ENV } from './helpers/real-runtime.js';
 import { certExpiryAlert, readCertIdentity } from '../src/runtime/utils/tls-reload.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../src/runtime/error-registry.js';
+import { freePort } from './helpers/free-port.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 const builtEntry = join(fixtureDir, 'build', 'index.js');
@@ -72,17 +72,6 @@ function findOpenssl() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
-			const { port } = srv.address();
-			srv.close(() => resolve(port));
-		});
-		srv.on('error', reject);
-	});
-}
 
 /**
  * One fresh HTTP GET - `agent: false`, so every probe is its OWN connection.

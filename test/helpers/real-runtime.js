@@ -17,7 +17,7 @@
 // boot inside the same file gets the first module instance back. A file needing
 // a different build-time config or a different env is a different file.
 
-import net, { createServer } from 'node:net';
+import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -257,17 +257,7 @@ export function evalTimeEnvMismatches(config, env, prefix = '') {
  */
 export const REAL_BOOT_BUDGET_MS = 30000;
 
-/** @returns {Promise<number>} an unused loopback port */
-export function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
-			const { port } = srv.address();
-			srv.close(() => resolve(port));
-		});
-		srv.on('error', reject);
-	});
-}
+export { freePort } from './free-port.js';
 
 /**
  * Build (once per source state) and boot a fixture variant's real runtime.

@@ -23,7 +23,6 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, copyFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -33,6 +32,7 @@ import path from 'node:path';
 import { join } from 'node:path';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { variantOut } from './fixture/variants.js';
+import { freePort } from './helpers/free-port.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 // The `tls` variant, NOT the shared `build/` output. This suite configures TLS
@@ -82,17 +82,6 @@ function gen(dir, name) {
 	], { stdio: 'ignore' });
 	const fingerprint = new X509Certificate(readFileSync(crt, 'utf8')).fingerprint256;
 	return { key, crt, fingerprint };
-}
-
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
-			const { port } = srv.address();
-			srv.close(() => resolve(port));
-		});
-		srv.on('error', reject);
-	});
 }
 
 function servedFingerprint(port, sni) {

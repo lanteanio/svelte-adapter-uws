@@ -7,7 +7,7 @@ import { vi } from 'vitest';
 // sharing and displacement checks within one file remain unchanged.
 for (const key of [
 	'adapter-uws.subscription-accounting-hook',
-	'adapter-uws.settled-subscription-registries',
+	'adapter-uws.subscription-registry-states',
 	'adapter-uws.derived-topic-prefixes',
 	'adapter-uws.plugin-owned-topic-prefixes',
 	'adapter-uws.prefix-subscribe-gates',

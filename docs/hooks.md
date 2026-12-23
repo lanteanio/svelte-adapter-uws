@@ -403,7 +403,7 @@ A denial never falls back to a wire subscribe. The topic stays managed
 even after the managed holder leaves, until the last holder releases
 the topic or it is explicitly unsubscribed.
 
-The Vite dev server applies the same default to its handler and reads an explicit choice from the adapter options. To develop with another policy than the build enforces, set `uws({ authorizeWireSubscribe })` in `vite.config.js`; the dev server then says that the two differ.
+The Vite dev server applies the same default to its handler and reads an explicit choice from the adapter options. To develop with another policy than the build enforces, set `uws({ authorizeWireSubscribe })` in `vite.config.js`; the dev server then says that the two differ. It also says so when only the plugin asks for grants and the adapter does not set the option.
 
 ## Explicit handler path
 

@@ -19,23 +19,16 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { freePort } from './helpers/free-port.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 
 /** Every string key an earlier carrier rode on. */
 const TAKEN_KEYS = ['__adapter_uws_request_id__', '__uwsTraceContext', '__adapter_uws_connection_permit__'];
-
-function freePort() {
-	return new Promise((resolve) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
-	});
-}
 
 describeUWS('the upgrade carry under accessors on Object.prototype', () => {
 	let child = null;

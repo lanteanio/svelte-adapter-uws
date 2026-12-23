@@ -51,6 +51,10 @@ fixture. These installs let the full suite exercise Vite 5, 6, 7 and 8.
 
 `npm install` works too; `npm ci` is what CI runs and is reproducible.
 
+`test/transcripts/windows-quick-start.md` and
+`test/transcripts/arm64-quick-start.md` show the README quick start on Windows
+x64 and Linux arm64, with what each command prints.
+
 **There is no build step.** The package ships source: every `exports` target in
 `package.json` points at a `./src/*.js` file and there is no `build` script, so
 the file you edit is the file that gets published. Nothing to compile, nothing

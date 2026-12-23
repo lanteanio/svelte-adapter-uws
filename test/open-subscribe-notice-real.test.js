@@ -177,7 +177,8 @@ for (const surface of ['test server', 'vite dev']) {
 				const server = await bootViteDev({
 					handler,
 					pluginOptions: { allowedOrigins: '*', ...pluginOptions },
-					adapter: onAdapter === undefined ? undefined : adapter({ websocket: { authorizeWireSubscribe: onAdapter } }),
+					// null is an adapter of ours that does not set the option.
+					adapter: onAdapter === undefined ? undefined : adapter({ websocket: onAdapter === null ? true : { authorizeWireSubscribe: onAdapter } }),
 					logger: warn && { info() {}, warn, warnOnce() {}, error() {}, clearScreen() {}, hasErrorLogged: () => false, hasWarned: false }
 				});
 				close = server.close;
@@ -265,6 +266,27 @@ for (const surface of ['test server', 'vite dev']) {
 			expect(lines.filter(line => line.includes('authorizeWireSubscribe'))).toEqual([
 				expect.stringContaining("uws({ authorizeWireSubscribe: false }) replaces the adapter's websocket.authorizeWireSubscribe: true on the dev server only.")
 			]);
+		});
+
+		if (surface === 'vite dev') it('says when only the plugin asks for grants', async () => {
+			const lines = [];
+			const warn = (line) => { lines.push(line); };
+			const said = async (options) => {
+				lines.length = 0;
+				await start({}, { ...options, warn });
+				await close();
+				return lines.filter(line => line.includes('authorizeWireSubscribe'));
+			};
+			for (const policy of [true, 'strict']) {
+				expect(await said({ onAdapter: null, authorizeWireSubscribe: policy })).toEqual([
+					expect.stringMatching(new RegExp(`uws\\(\\{ authorizeWireSubscribe: ${JSON.stringify(policy)} \\}\\) applies to the dev server only\\..*Set the option on the adapter`))
+				]);
+				// Without an adapter of ours the dev server cannot tell what the build does.
+				expect(await said({ authorizeWireSubscribe: policy })).toEqual([]);
+				expect(await said({ onAdapter: policy, authorizeWireSubscribe: policy })).toEqual([]);
+			}
+			expect(await said({ onAdapter: null, authorizeWireSubscribe: false })).toEqual([]);
+			expect(await said({ onAdapter: null })).toEqual([]);
 		});
 
 		if (surface === 'test server') it('does not guess at the policy of a dynamic handler', async () => {

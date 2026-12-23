@@ -21,7 +21,6 @@
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -29,6 +28,7 @@ import path from 'node:path';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { variantOut } from './fixture/variants.js';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { freePort } from './helpers/free-port.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 const builtEntry = path.join(fixtureDir, variantOut('hookcrash'), 'index.js');
@@ -41,18 +41,6 @@ function bindingLoads() {
 	} catch {
 		return false;
 	}
-}
-
-/** An unused loopback port, released for the child to take (freePort's shape). */
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
-			const port = srv.address().port;
-			srv.close(() => resolve(port));
-		});
-		srv.on('error', reject);
-	});
 }
 
 const describeMaybe = bindingLoads() ? describe : describe.skip;
