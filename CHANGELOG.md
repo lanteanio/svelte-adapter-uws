@@ -526,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
+  `.svelte-kit` instead of clearing them. On a Windows drive without a native
+  `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.
 - The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
   no longer offer an install where it cannot help. An old glibc, musl, a Node
   version or CPU without a binary, and Bun each get the step that does.

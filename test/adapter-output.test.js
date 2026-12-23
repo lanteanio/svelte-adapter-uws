@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import adapter from '../src/index.js';
@@ -51,6 +51,38 @@ describe('build output directory', () => {
 			'bad\0path', null, false, 1, [], {}
 		]) {
 			expect(() => adapter({ out })).toThrow(/out must be a non-empty path.*project root/);
+		}
+	});
+
+	it.runIf(hasUWS)('refuses the folders the project needs, on a drive without the native realpath too', async () => {
+		const root = mkdtempSync(path.join(tmpdir(), 'uws-output-'));
+		const project = path.join(root, 'project');
+		const native = vi.spyOn(realpathSync, 'native');
+		try {
+			for (const name of ['src/routes', 'static', 'node_modules', 'build']) mkdirSync(path.join(project, name), { recursive: true });
+			symlinkSync(project, path.join(root, 'alias'), 'junction');
+			const builder = {
+				config: { paths: { base: '' }, outDir: '.svelte-kit', files: { src: 'src', assets: path.join(project, 'static'), hooks: { server: 'server/hooks' }, lib: null } },
+				getBuildDirectory: () => path.join(project, '.svelte-kit'),
+				rimraf: vi.fn(() => { throw new Error('removal reached'); })
+			};
+			const build = async out => {
+				const candidate = adapter({ out: path.join(root, out) });
+				candidate.vite.plugins[0].configResolved({ root: project });
+				return candidate.adapt(builder);
+			};
+			for (const drive of ['ordinary', 'without native realpath']) {
+				if (drive !== 'ordinary') native.mockImplementation(() => { throw Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' }); });
+				for (const out of ['', 'project', 'alias/src', ...['src', 'static', 'server', '.git', 'node_modules', '.svelte-kit'].map(name => 'project/' + name)]) {
+					await expect(build(out), out + ' ' + drive).rejects.toThrow(/out must be a non-empty path/);
+				}
+				for (const out of ['project/build', 'project/static/build', 'project/node_modules/.build']) {
+					await expect(build(out), out + ' ' + drive).rejects.toThrow('removal reached');
+				}
+			}
+		} finally {
+			native.mockRestore();
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 
