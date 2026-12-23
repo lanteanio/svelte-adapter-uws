@@ -1533,7 +1533,9 @@ export function createCursor(options = {}) {
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
-				broadcastPosition(entry, topic, state.key, platform, pos);
+				// Positions are recorded only for the jitter filter.
+				if (minMove > 0) broadcastPosition(entry, topic, state.key, platform, pos);
+				else broadcast(topic, state.key, data, platform);
 				return;
 			}
 
