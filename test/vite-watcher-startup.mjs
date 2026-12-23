@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,6 +21,13 @@ after(async () => {
 });
 const vite5 = Number(version.split('.')[0]) === 5;
 const viteFile = file => file.replaceAll('\\', '/');
+
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+const freePort = () => new Promise((resolve, reject) => {
+	const probe = createTcpServer().once('error', reject);
+	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
 
 async function until(check) {
 	const deadline = Date.now() + 7000;
@@ -323,7 +331,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	const server = await createServer({
 		root, configFile: false, logLevel: 'silent', plugins,
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: 0, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
+		server: { host: '127.0.0.1', port: await freePort(), watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
 			hotUpdateEnvironments: async (server, update) => {
 				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				finishUpdate();
@@ -574,16 +582,22 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 
 	for (const startup of ['ready-change', 'ready-unlink']) it('handles ' + startup + ' at the first timer turn after ready', async () => {
 		for (let attempt = 0; attempt < 3; attempt++) {
-			const f = await fixture({ mode, startup, dropBackend: false });
+			const f = await fixture({ mode, startup, dropBackend: false, onWatchChange: () => delay(attempt * 20) });
 			try {
 				await f.mutated;
 				if (startup === 'ready-change') {
-					await until(async () => assert.equal((await f.connect()).version, 2));
-					const current = await f.connect();
-					assert.deepEqual(current.state, await f.http());
+					// The first load can read the new file before its change event
+					// arrives, which then reloads the handler once more.
+					await until(async () => {
+						const current = await f.connect();
+						assert.equal(current.version, 2);
+						assert.deepEqual(current.state, await f.http());
+					});
 				} else {
 					await until(() => { assert.ok(f.updates > 0); assert.equal(f.life.active.size, 0); });
-					await f.connect(false);
+					// Until the deletion has been handled, the handler counts as failed
+					// and upgrades answer 500.
+					await until(() => f.connect(false));
 				}
 			} finally { await f.close(); }
 		}
@@ -752,7 +766,7 @@ export function open(ws) { ws.send(JSON.stringify({ version, id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0 },
+			server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -858,7 +872,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, hmr: false },
+			server: { host: '127.0.0.1', port: await freePort(), hmr: false },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -978,7 +992,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1272,7 +1286,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1378,7 +1392,7 @@ export function open(ws) { ws.send(JSON.stringify({ id, state: readState() })); 
 		let server;
 		server = await createServer({
 			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
-			server: { host: '127.0.0.1', port: 0, watch: null },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
 			plugins: [{
 				name: 'vite-plugin-sveltekit-setup',
 				enforce: 'pre',
@@ -1449,7 +1463,7 @@ it('matches native Vite cwd paths and deduplicates the delayed native change', a
 	const root = await mkdtemp(path.join(base, 'cwd-'));
 	const file = path.join(root, 'entry.js');
 	await writeFile(file, 'export const version = 1;\n');
-	const server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { hmr: false, watch: { cwd: root }, host: '127.0.0.1', port: 0 } });
+	const server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { hmr: false, watch: { cwd: root }, host: '127.0.0.1', port: await freePort() } });
 	ownedServers.add(server);
 	let watch;
 	try {
@@ -1557,7 +1571,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, proto })); }
 				{ find: '//proto-alias', replacement: viteFile(genDir) }
 			]
 		},
-		server: { host: '127.0.0.1', port: 0, watch: null },
+		server: { host: '127.0.0.1', port: await freePort(), watch: null },
 		plugins: [
 			{
 				name: 'vite-plugin-sveltekit-setup',

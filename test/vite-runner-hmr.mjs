@@ -1,5 +1,6 @@
 import { describe, it, after } from 'node:test';
 import { once } from 'node:events';
+import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +17,13 @@ if (process.env.EXPECTED_VITE_MAJOR) assert.equal(version.split('.')[0], process
 // module ids. The fixtures model an app in a canonical project directory.
 const fixtureBase = realpathSync.native(process.env.UWS_HMR_TEST_ROOT || await mkdtemp(path.join(tmpdir(), 'uws-hmr-')));
 after(() => rm(fixtureBase, { recursive: true, force: true }));
+
+// Vite 5 to 7 read port 0 as their default port. Test apps of several processes
+// would then follow one another on it and get each other's connections.
+const freePort = () => new Promise((resolve, reject) => {
+	const probe = createTcpServer().once('error', reject);
+	probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
 
 async function waitFor(check, timeout = 5000) {
 	const deadline = Date.now() + timeout;
@@ -126,7 +134,7 @@ async function createFixture(hmr = true, handler = handlerSource(1), options = {
 		cacheDir: path.join(root, '.cache'),
 		logLevel: 'error',
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: 0, hmr },
+		server: { host: '127.0.0.1', port: await freePort(), hmr },
 		plugins: [{
 			name: 'vite-plugin-sveltekit-setup',
 			api: { options: { paths: {}, kit: {}, adapter: { name: 'adapter-uws' } } },
@@ -942,7 +950,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		let ssrContainer;
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0, hmr: false },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort(), hmr: false },
 			plugins: [
 				{
 					name: 'capture-graph',
@@ -1073,7 +1081,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		const runUpdates = (server, update) => Promise.all(Object.values(server.environments).map(environment => update(environment)));
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [
 				{ name: 'earlier', enforce: 'pre', configureServer(vite) { vite.config.server.hotUpdateEnvironments = (s, u) => { calls.push('earlier'); return runUpdates(s, u); }; } },
 				uws({ handler: './handler.js', allowedOrigins: '*' }),
@@ -1131,7 +1139,7 @@ export function open(ws) { ws.send(JSON.stringify({ state, handler: ${version}, 
 		for (const which of ['node', 'esm', 'def', 'index']) await writeFile(path.join(root, 'ws', which + '.js'), source(which, 1));
 		const server = await createServer({
 			root, configFile: false, cacheDir: path.join(root, '.cache'), logLevel: 'error',
-			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: 0 },
+			optimizeDeps: { noDiscovery: true }, server: { host: '127.0.0.1', port: await freePort() },
 			plugins: [uws({ handler: './ws', allowedOrigins: '*' })]
 		});
 		const sockets = [];
