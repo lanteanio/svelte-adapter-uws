@@ -314,32 +314,7 @@ Consumers connect to the unix socket (or a `\\.\pipe\...` named pipe on Windows)
 
 **systemd integration** (automatic under a `Type=notify` unit, a no-op everywhere else) - the runtime detects `NOTIFY_SOCKET` and sends `READY` once the service actually accepts traffic (after the app's `init` hook resolves in single-process mode; on first listen in clustered modes), `STOPPING` when a graceful shutdown begins, and - when `WatchdogSec=` is set - a `WATCHDOG` ping at half the timeout from a main-loop timer. `Type=notify` is the startup/readiness gate: systemd does not consider the unit started before `READY=1`. A frozen event loop stops watchdog pings. The messages go through the `systemd-notify` helper, which on systemd 246 and later waits until the manager has processed each one before it exits; an older manager may fail to attribute a datagram whose sender has already exited and silently drop it, so below systemd 246 run the unit as `Type=simple` without `WatchdogSec=`.
 
-The restart policy is not optional. Fatal primary paths and the last-resort recovery for a worker whose event loop is too wedged to close its uWS App deliberately terminate the process (including with `SIGKILL`); without an external supervisor that is a permanent outage. Notifications go through the `systemd-notify` helper, so use `NotifyAccess=all` and pair the watchdog with an explicit restart and stop budget:
-
-```ini
-[Unit]
-Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=60s
-StartLimitBurst=10
-
-[Service]
-Type=notify
-NotifyAccess=all
-WorkingDirectory=/srv/app
-Environment=NODE_ENV=production
-Environment=SHUTDOWN_DELAY_MS=5000
-Environment=SHUTDOWN_TIMEOUT=30
-ExecStart=/usr/bin/node build/index.js
-TimeoutStartSec=90s
-WatchdogSec=30s
-Restart=on-failure
-RestartSec=2s
-KillSignal=SIGTERM
-TimeoutStopSec=45s
-```
-
-`TimeoutStopSec` is deliberately longer than the routing delay plus shutdown budget. The complete installable unit is [`examples/deployment/svelte-adapter-uws.service`](../examples/deployment/svelte-adapter-uws.service); adjust its user, paths, environment, and start-limit policy for the host.
+The restart policy is not optional. Fatal primary paths and the last-resort recovery for a worker whose event loop is too wedged to close its uWS App deliberately terminate the process (including with `SIGKILL`); without an external supervisor that is a permanent outage. Notifications go through the `systemd-notify` helper, so use `NotifyAccess=all` and pair the watchdog with an explicit restart and stop budget. The unit [`examples/deployment/svelte-adapter-uws.service`](../examples/deployment/svelte-adapter-uws.service) has all of it. [Put the app into production](./deployment.md#systemd) says what to change in it.
 
 **`metrics`** (default: built-in lazy registry) - an optional **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. When left unset, `platform.metrics` and `platform.metricsSnapshot()` lazily activate the adapter's own built-in Prometheus-compatible registry on first use, so a `/metrics` scrape route and custom counters in `init()` work with zero configuration while applications that never touch metrics pay nothing:
 

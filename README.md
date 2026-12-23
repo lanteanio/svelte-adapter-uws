@@ -90,10 +90,10 @@ before sending private data.
 - [Environment variables](./docs/environment.md) configure the server and graceful shutdown.
 - [Clustering](./docs/clustering.md) spreads connections across CPU cores.
 - [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.
+- [Deployment](./docs/deployment.md) runs the built app with systemd, Docker Compose, PM2 or on a hosting platform.
 - [Docker](./docs/docker.md) packages the built app with its native dependencies.
 - [Capacity planning](./docs/capacity/v1/README.md) helps you measure how many users your server can handle.
 - [Development](./docs/development.md) explains what runs in Vite, preview and production.
-- [Docker Compose example](./examples/deployment/compose.yaml) configures health checks and graceful shutdown.
 - [Testing](./docs/testing.md) covers real WebSocket connections and deterministic simulation.
 
 See the [live todo example](./docs/todo.md), browse [all imports](./docs/entry-points.md)

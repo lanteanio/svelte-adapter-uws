@@ -921,6 +921,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints nothing ([Wire-subscribe authorization](docs/hooks.md#wire-subscribe-authorization)).
 - The installed capacity command now validates profiles and writes failed
   results through package manager links. Both commands support `--help`.
+- The [Compose and systemd examples](./docs/deployment.md) set `ORIGIN`,
+  `ADDRESS_HEADER` and `TRUSTED_PROXIES`. Without them an app that has no `upgrade`
+  hook did not start, and any other refused WebSockets and forms behind a TLS proxy.
+  The unit no longer runs the app as `root`. Compose opens a port for each copy on
+  `127.0.0.1`, and its file is no longer meant for Docker Swarm: keep the file you
+  have there and add those three settings to it.
 
 ## [0.6.0] - Unreleased
 

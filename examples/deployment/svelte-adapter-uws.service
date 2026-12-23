@@ -8,8 +8,20 @@ StartLimitBurst=10
 [Service]
 Type=notify
 NotifyAccess=all
+# Create the user first: useradd --system --shell /usr/sbin/nologin my-app
+User=my-app
 WorkingDirectory=/srv/app
 Environment=NODE_ENV=production
+
+# For a proxy on the same machine, see docs/proxies.md. Replace ORIGIN with the
+# address in the visitor's browser. With a wrong one the server starts and
+# /readyz answers 200, but every WebSocket and every form gets 403.
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=ORIGIN=https://example.com
+Environment=ADDRESS_HEADER=x-forwarded-for
+Environment=TRUSTED_PROXIES=127.0.0.1
+
 Environment=SHUTDOWN_DELAY_MS=5000
 Environment=SHUTDOWN_TIMEOUT=30
 ExecStart=/usr/bin/node build/index.js
