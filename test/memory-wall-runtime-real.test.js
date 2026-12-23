@@ -8,22 +8,13 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { EVAL_TIME_ENV, hasUWS } from './helpers/real-runtime.js';
+import { freePort } from './helpers/free-port.js';
 
 const childPath = fileURLToPath(new URL('./helpers/memory-wall-runtime-child.mjs', import.meta.url));
-
-async function freePort() {
-	const reservation = createServer();
-	reservation.listen(0, '127.0.0.1');
-	await once(reservation, 'listening');
-	const { port } = reservation.address();
-	await new Promise((resolve) => reservation.close(resolve));
-	return port;
-}
 
 (hasUWS ? describe : describe.skip)('heap_used_ratio in the built runtime', () => {
 	beforeAll(() => { expect(buildFixtureOnce('metricswall')).toBe(true); }, 400000);

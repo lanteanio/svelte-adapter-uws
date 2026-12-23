@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { freePort } from './helpers/free-port.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const SIZE = 32 * 1024 * 1024;
@@ -24,14 +25,6 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const expected = new Uint8Array(SIZE);
 for (let i = 0; i < SIZE; i += 997) expected[i] = (i / 997) & 255;
 const expectedHash = createHash('sha256').update(expected).digest('hex');
-
-async function freePort() {
-	const socket = net.createServer();
-	await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve));
-	const port = socket.address().port;
-	await new Promise((resolve) => socket.close(resolve));
-	return port;
-}
 
 const lanes = {
 	credentialed: { method: 'GET', target: '/big-buffer', headers: 'Cookie: session=test\r\n' },

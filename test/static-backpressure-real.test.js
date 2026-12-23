@@ -10,18 +10,12 @@ import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { hasUWS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { freePort } from './helpers/free-port.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 const SIZE = 32 * 1024 * 1024;
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function freePort() {
-	const socket = net.createServer();
-	await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve));
-	const port = socket.address().port;
-	await new Promise((resolve) => socket.close(resolve));
-	return port;
-}
 function response(port, method = 'GET', headers = {}) {
 	return new Promise((resolve, reject) => {
 		const req = http.request({ host: '127.0.0.1', port, method, path: '/large-static/media.bin', headers }, (res) => {
