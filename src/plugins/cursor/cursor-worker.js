@@ -35,9 +35,11 @@
  * independently of main connections.
  *
  * Lifecycle: `transferControlToOffscreen()` can run exactly once per canvas
- * element, so this worker outlives any single mount. `init` starts (or
- * restarts, possibly on a different topic) the socket and loops against the
- * canvas received on the first init; `pause` stops everything and clears
+ * element, so this worker outlives any single mount. It posts `ready` once
+ * this module has run, and the main thread answers with the canvas: before
+ * that a script that fails to load would take the canvas with it. `init`
+ * starts (or restarts, possibly on a different topic) the socket and loops,
+ * also while the canvas is still on its way; `pause` stops everything and clears
  * cursor state but keeps the canvas and renderer so a later `init` resumes
  * on the same surface; `destroy` is terminal and precedes terminate().
  *
@@ -521,6 +523,11 @@ export function attachCursorWorker(scope) {
 		return renderer;
 	}
 
+	function fitRenderer() {
+		ensureRenderer()?.resize(rect.w * rect.zoom, rect.h * rect.zoom, renderOpts.devicePixelRatio);
+		markDirty();
+	}
+
 	function frame() {
 		frameHandle = scheduleFrame(frame);
 		// The dirty gate keeps an idle board near-free. Smoothing widens it:
@@ -696,10 +703,14 @@ export function attachCursorWorker(scope) {
 			// a monitor move or browser zoom changes it mid-session, and the
 			// renderer must rescale rather than paint at the stale density.
 			if (typeof msg.dpr === 'number' && msg.dpr > 0) renderOpts.devicePixelRatio = msg.dpr;
-			const rend = ensureRenderer();
-			if (rend) rend.resize(rect.w * zoom, rect.h * zoom, renderOpts.devicePixelRatio);
-			markDirty();
+			fitRenderer();
 			sendViewportWire();
+			return;
+		}
+
+		if (msg.type === 'canvas') {
+			canvas = msg.canvas;
+			fitRenderer();
 			return;
 		}
 
@@ -819,4 +830,5 @@ export function attachCursorWorker(scope) {
 // main thread, so tests and bundlers can import this module freely.
 if (typeof DedicatedWorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof DedicatedWorkerGlobalScope) {
 	attachCursorWorker(self);
+	self.postMessage({ type: 'ready' });
 }

@@ -129,6 +129,28 @@ describe('ByteWriter / ByteReader', () => {
 		expect(r.u8()).toBe(bytes[1 + pos]);
 	});
 
+	it('reads any number of floats between other values, up to the exact end of a payload in the middle of a buffer', () => {
+		const w = new ByteWriter();
+		w.u8(0xff);
+		const written = [];
+		for (let i = 0; i < 12; i++) {
+			const type = i % 3 ? 'f64' : 'f32';
+			const value = (i - 5) * 1.5;
+			w.u8(i);
+			w[type](value);
+			written.push([type, value]);
+		}
+		w.u8(0xff);
+		const r = new ByteReader(w.take().subarray(1, -1));
+		for (let i = 0; i < 12; i++) {
+			expect(r.u8()).toBe(i);
+			expect(r[written[i][0]]()).toBe(written[i][1]);
+		}
+		expect(r.done).toBe(true);
+		for (const type of ['f32', 'f64']) expect(() => r[type]()).toThrow(RangeError);
+		expect(r.done).toBe(true);
+	});
+
 	it('throws RangeError on read past end', () => {
 		const r = new ByteReader(new Uint8Array([1]));
 		r.u8();

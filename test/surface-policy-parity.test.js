@@ -1275,9 +1275,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// exact count forces every added or removed call site through this table.
 	// The held-at-landing branches settle through settleHeldSubscribe - the
 	// plain settle cannot read the membership's provenance there - and the
-	// hook-DENIAL exits settle through settleDeniedSubscribe, which answers
+	// hook-DENIAL and post-hook capacity exits settle through settleDeniedSubscribe, which answers
 	// whether a membership the denied attempt installed mid-window must be
-	// unwound. All three spellings are pinned, because a lane that reverts to
+	// unwound. A landing without membership settles through landPendingSubscribe,
+	// which runs the unsubscribe hook again for a revoked attempt. All spellings are pinned, because a lane that reverts to
 	// the plain settle at either branch loses its provenance reading silently
 	// and stays green otherwise.
 	//
@@ -1301,9 +1302,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
 		// All three platform paths also settle when the registry closes during authorization.
 		// Dev also settles a single subscription when the socket closes during a hook.
-		{ fn: 'settlePendingSubscribe', production: 12, testing: 12, dev: 10, shared: 2 },
+		{ fn: 'settlePendingSubscribe', production: 5, testing: 5, dev: 4, shared: 3 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
-		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
+		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
+		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 2 }
 	];
 	const KEY = {

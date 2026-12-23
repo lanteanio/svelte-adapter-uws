@@ -472,8 +472,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * application authorization hook or armed wire authorization, the socket
 	 * must already hold the base topic. On success it installs the
 	 * tap and sends the snapshot, and resolves to `null` then; to
-	 * `'INVALID_TOPIC'` for a name `attach` would reject; or to the denial
-	 * reason. Other topics return `undefined`. It is marked as a plugin side
+	 * `'INVALID_TOPIC'` for a name `attach` would reject; to `'RATE_LIMITED'`
+	 * when a newer request replaced one waiting under `snapshotRateLimit`; or to
+	 * the denial reason. Other topics return `undefined`. It is marked as a plugin side
 	 * effect, so exporting it does not disarm an armed `authorizeWireSubscribe`
 	 * gate. An application hook that wraps it must return its result.
 	 * Returns `true` when the message was handled (use this to skip your own

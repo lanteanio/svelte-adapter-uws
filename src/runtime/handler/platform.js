@@ -18,7 +18,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { containFilterRejection } from '../utils/callback-result.js';
 import { noticeUnheldSnapshot } from '../utils/open-subscribe-notice.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { reportsClosed, MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_SEND_BURST, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
+import { reportsClosed, MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_SEND_BURST, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions, landPendingSubscribe } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, validateSchemaVersion, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
@@ -2875,12 +2875,19 @@ export const platform = {
 				return 'FORBIDDEN';
 			}
 			if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, pendingToken); return null; }
-			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, pendingToken); return 'RATE_LIMITED'; }
+			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+				// The hook admitted the topic and may have set up state for it (a
+				// plugin join, whose tap can take the last slot), so it is told.
+				if (settleDeniedSubscribe(ud, topic, pendingToken, true) === 'deny-unwind') {
+					runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return 'RATE_LIMITED';
+			}
 			// Revocation tombstone: platform.unsubscribe ran while the hook
 			// awaited, so the grant was revoked before it materialized - discard
 			// it. No further await follows before ws.subscribe, so this single
 			// check covers the whole window.
-			if (!settlePendingSubscribe(ud, topic, pendingToken, true)) return 'FORBIDDEN';
+			if (!landPendingSubscribe(ws, ud, topic, pendingToken)) return 'FORBIDDEN';
 		} else if (isClosePending(ws)) return null;
 		// `ws.subscribe()` throws if the socket closed during the await
 		// above. Under mass-connect / backpressure churn this is the

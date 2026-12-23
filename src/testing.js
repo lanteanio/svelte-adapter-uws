@@ -42,7 +42,7 @@ import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -3482,9 +3482,16 @@ export async function createTestServer(input = {}) {
 					return 'FORBIDDEN';
 				}
 				if (isClosePending(ws)) { settlePendingSubscribe(ud, topic, token); return null; }
-				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, token); return 'RATE_LIMITED'; }
+				if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+					// The hook admitted the topic and may have set up state for it (a
+					// plugin join, whose tap can take the last slot), so it is told.
+					if (settleDeniedSubscribe(ud, topic, token, true) === 'deny-unwind') {
+						runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					}
+					return 'RATE_LIMITED';
+				}
 				// Revoked while parked: discard the grant rather than installing it.
-				if (!settlePendingSubscribe(ud, topic, token, true)) return 'FORBIDDEN';
+				if (!landPendingSubscribe(ws, ud, topic, token)) return 'FORBIDDEN';
 			} else if (isClosePending(ws)) return null;
 			try { subscribeRecorded(ws, subs, topic); }
 			catch { closedWsAbortsT++; return null; }
@@ -4768,7 +4775,11 @@ export async function createTestServer(input = {}) {
 									return;
 								}
 								if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-									settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+									// The hook admitted the topic and may have set up state for it (a
+									// plugin join, whose tap can take the last slot), so it is told.
+									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, true) === 'deny-unwind') {
+										runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
+									}
 									returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 									sendDeniedT(ws, msg.topic, ref, 'RATE_LIMITED');
 									return;
@@ -4791,7 +4802,7 @@ export async function createTestServer(input = {}) {
 								let _cap = null;
 								let _covered;
 								if (_recoverRevokedT && _wantsRecoverT) {
-									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
+									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, true) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
 										runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 									}
@@ -4844,12 +4855,8 @@ export async function createTestServer(input = {}) {
 									// the platform.subscribe helper above, which is the trusted
 									// server-side path that MINTS grants - a grant check there would
 									// refuse every server-initiated subscribe.
-									if (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic })) {
-										settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
-										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
-										return;
-									}
-									if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {
+									const allowed = !deniesWireSubscribeLanding({ armed: wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, pendingUd), hasUserHook: hasUserHook && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic), topic: msg.topic });
+									if (!landPendingSubscribe(ws, pendingUd, msg.topic, pendingToken, allowed)) {
 										sendDeniedT(ws, msg.topic, ref, 'FORBIDDEN');
 										return;
 									}
@@ -5220,7 +5227,10 @@ export async function createTestServer(input = {}) {
 												// standing: the held branch below defers to a sibling attempt still in
 												// flight, so when that sibling's hook denies too, every attempt leaves
 												// through this exit and nothing remains to judge the membership.
-												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held) === 'deny-unwind') {
+												// Refused for capacity after the hook admitted it, or unsubscribed while
+												// the hook ran: no membership, but state the hook may have set up.
+												const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
+												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped || isPendingSubscribeCancelled(batchUd, topic, batchTokens[i])) === 'deny-unwind') {
 													unwindRevokedMembership(ws, topic);
 													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 												}
@@ -5250,7 +5260,9 @@ export async function createTestServer(input = {}) {
 												continue;
 											}
 											if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-												settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], true) === 'deny-unwind') {
+													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
+												}
 												if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
 												if (!controlGone && sendDeniedT(ws, topic, ref, 'RATE_LIMITED') === CONTROL_GONE_T) controlGone = true;
 												continue;
@@ -5258,7 +5270,7 @@ export async function createTestServer(input = {}) {
 											// Revocation tombstone: a platform.unsubscribe that landed during
 											// the hook or resume awaits cancelled this topic - discard the
 											// grant and answer the client truthfully rather than acking it.
-											if (!settlePendingSubscribe(batchUd, topic, batchTokens[i], true)) {
+											if (!landPendingSubscribe(ws, batchUd, topic, batchTokens[i])) {
 												if (!controlGone && sendDeniedT(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE_T) controlGone = true;
 												continue;
 											}

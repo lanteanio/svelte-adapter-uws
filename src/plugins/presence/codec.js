@@ -37,12 +37,12 @@ const OP_DIFF_UPDATES = 4;
 
 /**
  * Write a `{ [key]: value }` roster as `[count:varint]({key}{valueJson})*`.
- * Pre-serializes every value before writing any bytes so a value that will not
- * JSON-serialize throws here - which `encodePresence`'s catch turns into a
- * `null` return (JSON fallback) with no half-written frame. A key whose value
- * serializes to `undefined` (an `undefined` / function / symbol value) is
- * omitted, exactly as `JSON.stringify` drops it from the JSON envelope - so the
- * binary roster stays a 1:1 of the value the JSON path would have sent.
+ * Pre-serializes every value. One that will not JSON-serialize, or a key with an
+ * unpaired surrogate, throws, which `encodePresence`'s catch turns into a `null`
+ * return (JSON fallback). A key whose value serializes to `undefined` (an
+ * `undefined` / function / symbol value) is omitted, exactly as
+ * `JSON.stringify` drops it from the JSON envelope - so the binary roster
+ * stays a 1:1 of the value the JSON path would have sent.
  * @param {ByteWriter} w
  * @param {Record<string, any>} map
  */
@@ -55,13 +55,17 @@ function writeRoster(w, map) {
 	for (let i = 0; i < keys.length; i++) {
 		const json = JSON.stringify(map[keys[i]]);
 		if (json === undefined) continue; // matches JSON.stringify dropping the key
-		if (!keys[i].isWellFormed()) throw new TypeError('presence: roster key requires JSON');
 		outKeys.push(keys[i]);
 		outJsons.push(json);
 	}
 	w.varint(outKeys.length);
 	for (let i = 0; i < outKeys.length; i++) {
-		w.str(outKeys[i]);
+		const key = outKeys[i];
+		const at = w.len;
+		w.str(key);
+		// A short ASCII key takes one length byte and one byte per character. Only
+		// a longer or non-ASCII one can hold an unpaired surrogate.
+		if (w.len - at !== key.length + 1 && !key.isWellFormed()) throw new TypeError('presence: roster key requires JSON');
 		w.str(outJsons[i]);
 	}
 }

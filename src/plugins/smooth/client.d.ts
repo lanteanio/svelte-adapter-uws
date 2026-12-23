@@ -280,6 +280,13 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 */
 	mode?: SmoothRenderMode;
 	/**
+	 * Calls `run` once in the next frame, in place of `requestAnimationFrame`,
+	 * so that a page with a frame callback of its own draws everything in that
+	 * one. Calling `run` again for that frame does nothing. Channels with the
+	 * same function share one `run`. Not used in `'pull'` mode.
+	 */
+	requestFrame?: (run: () => void) => unknown;
+	/**
 	 * Optional raw binary state decoder for `smooth.protocol:1` (`OP_STATE_BINARY`,
 	 * `ACK_SUB_BINARY`, `BATCH_SUB_BINARY`) and `cellsnap.protocol:1`
 	 * (`OP_CELL_BINARY`, `CELL_ENTRY_BINARY`) frames. Receives an owned `Uint8Array`

@@ -51,8 +51,11 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * return value is used as-is. Prefer an allowlist such as
 	 * `select: (ud) => ({ id: ud.id, name: ud.name })`.
 	 *
-	 * Should return JSON-serializable data (plain objects, arrays, strings,
-	 * numbers, booleans, null) since the result is sent over WebSocket.
+	 * Must return data with a JSON form (plain objects, arrays, strings,
+	 * numbers, booleans, null) since the result is sent over WebSocket. For
+	 * a BigInt, a cycle or a `toJSON` that throws, `join()` throws a TypeError
+	 * that names the field, and the bundled subscribe hook refuses that
+	 * connection's room with `'INTERNAL_ERROR'`.
 	 *
 	 * @example
 	 * ```js
@@ -145,12 +148,15 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	binary?: boolean;
 
 	/**
-	 * Dynamic field names (set via {@link PresenceTracker.update}) that are
-	 * broadcast live but NEVER included in the `state` snapshot or the heartbeat
-	 * roster. A (re)joining or swept-then-readded client therefore never inherits
-	 * a possibly-stale transient value - a disconnected typer leaves no stuck
-	 * indicator. Identity fields (from `select`) and durable `update()` fields not
-	 * listed here ride the snapshot normally.
+	 * Dynamic field names (set via {@link PresenceTracker.update}) that end with
+	 * the connection that sent them last: when it leaves the topic and the user
+	 * still has another one, everybody receives `null` for the field. A field
+	 * that is set stays set until then, so send `false` or `null` to end it.
+	 *
+	 * They are broadcast live and repeated by the heartbeat, but NEVER included
+	 * in the `state` snapshot or `list()`, so somebody who joins sees one with
+	 * the next change or heartbeat. Identity fields (from `select`) and durable
+	 * `update()` fields not listed here ride the snapshot normally.
 	 *
 	 * @example
 	 * ```js
@@ -181,7 +187,7 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * leave and no join diff, so a network blip or a reload does not flap the
 	 * roster. While held, the member still appears in snapshots, heartbeats,
 	 * `list()` and `count()`; its transient fields stay as last sent until it
-	 * returns or leaves.
+	 * returns, which ends them, or leaves.
 	 *
 	 * Grace applies only to a close that reaches `hooks.close` and that
 	 * `mayHoldAfterClose(ctx)` from `svelte-adapter-uws/connection` accepts: a
@@ -348,9 +354,9 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * the topic is a silent no-op, and an update where no field changed is a
 	 * no-op.
 	 *
-	 * Fields listed in the `transient` option are broadcast live to currently
-	 * connected subscribers but excluded from the `state` snapshot and heartbeat,
-	 * so a reconnecting client never inherits a stale value. Other `update()`
+	 * Fields listed in the `transient` option are broadcast live and in the
+	 * heartbeat, stay out of the `state` snapshot, and end with the connection
+	 * that sent them last, also when it repeated the value. Other `update()`
 	 * fields are durable and ride the snapshot.
 	 *
 	 * This method is the trusted server-side path. Server-reserved field names
@@ -363,7 +369,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 *
 	 * @example
 	 * ```js
-	 * // a typing indicator that self-heals on reconnect (with `transient: ['typing']`)
+	 * // a typing indicator that ends with the tab (with `transient: ['typing']`)
 	 * presence.update(ws, 'room', { typing: true }, platform);
 	 * ```
 	 */
@@ -424,12 +430,12 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Ready-made WebSocket hooks for zero-config presence.
 	 *
 	 * `subscribe` handles both regular topics (calls `join`) and `__presence:*`
-	 * topics (installs the same observer tap as `sync`, so the client gets the
-	 * current snapshot immediately). For a `__presence:*` topic it resolves to
+	 * topics (installs the same observer tap as `sync` and sends the current
+	 * snapshot, under `snapshotRateLimit`). For a `__presence:*` topic it resolves to
 	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot
-	 * frame a snapshot topic, or the observer authorization's denial reason
-	 * (`'FORBIDDEN'` when the check gives none), so a wire subscribe to the tap
-	 * channel is refused exactly when `sync` would install nothing.
+	 * frame a snapshot topic, `'RATE_LIMITED'` when a newer request replaced one
+	 * waiting under `snapshotRateLimit`, or the observer authorization's denial reason
+	 * (`'FORBIDDEN'` when the check gives none).
 	 * `unsubscribe` removes the user from a single topic's presence when the
 	 * client unsubscribes without disconnecting.
 	 * `message` handles the client's `{type:'presence-snapshot', topic}` reconnect

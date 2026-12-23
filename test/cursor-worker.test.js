@@ -120,6 +120,23 @@ function openWithBoard(ctrl, sock) {
 	sock.message(JSON.stringify({ topic: '__cursor:t', event: 'update', data: { key: 'a', data: { x: 5, y: 6 } } }));
 }
 
+describe('a canvas that arrives after init', () => {
+	it.each(['before', 'after'])('is drawn with what the worker collected %s it knows the viewport', (order) => {
+		const { ctrl, sock } = boot({ canvas: undefined });
+		const canvas = mockCanvas();
+		if (order === 'before') ctrl.handleMessage({ type: 'canvas', canvas });
+		openWithBoard(ctrl, sock());
+		sleepFrames(3);
+		if (order === 'after') {
+			expect(ctrl._renderer).toBe(null);
+			ctrl.handleMessage({ type: 'canvas', canvas });
+		}
+		expect([canvas.width, canvas.height]).toEqual([100, 100]);
+		sleepFrames();
+		expect(arcs(canvas).at(-1).slice(1, 3)).toEqual([5, 6]);
+	});
+});
+
 describe('handshake', () => {
 	it('dials with the cursor lane subprotocol - the exact token the admission gate reads', () => {
 		const { sock } = boot();

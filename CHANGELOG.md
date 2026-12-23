@@ -287,6 +287,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hold up other requests and WebSocket messages.
 - The workers of a cluster share one copy of the static files held in memory. Each
   used to hold its own, up to 64 MiB.
+- Transient presence fields such as `typing` stay set over a heartbeat, which used
+  to clear them on every screen, and end with the tab that sent them last. An app
+  that only ever sends `typing: true` has to [send `false` as well](./docs/plugins.md#field-level-updates-and-transient-fields).
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on
@@ -428,6 +431,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth reuses numeric field order across grouped updates, reads packed
   numbers a word at a time and sends short integer stops in the existing
   stream when that saves bytes. An incomplete group still rolls back.
+- Smooth encodes updates and groups faster again: the fields of a state are
+  listed by the engine instead of being collected one by one.
+- All Smooth channels of a page run in one `requestAnimationFrame` callback, so
+  Svelte renders the page once per frame and not once per channel. `requestFrame`
+  on `createSmoothChannel` puts them into a frame callback of your own.
+- The Smooth client takes the entries of a batch without building an event for
+  each. A cell batch of 32 entities takes 30% less time and a third less memory.
+- The Smooth client reads a group once when an entity enters, leaves, returns
+  or sends a plain position; it used to start over with a slower decoder.
+  This adds about 170 Brotli bytes to the Smooth client.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
   Without a sink the runtime keeps its existing console output.
@@ -883,6 +896,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first time no longer leaves HTTP routes and a framework that had already
   imported the module on two instances of the same modules. On Vite 6 this also
   happened when a plugin invalidated a module and imported it right away.
+- `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
+  `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
+  drops its waiting request at once instead of letting it use up the next slot.
+- Sent cursor positions are freed by the next small garbage collection. A topic
+  with few movers used to keep nearly all of them until a major one.
+- With `minMove`, a cursor that returns to the same position after a frame without
+  coordinates is sent again once it rests. Observers used to keep the old frame.
+- One user whose presence `select` returned a BigInt or a cycle no longer blocks
+  everybody else's joins, diffs and heartbeats. Only [that join is refused](./docs/plugins.md#presence),
+  with a `TypeError` that names the field.
+- A room refused with `RATE_LIMITED` on a connection's last subscription no longer
+  leaves the user in the presence roster. The `unsubscribe` hook now runs for a
+  topic that the subscribe hook admitted and the adapter refused for capacity.
+- A user who leaves a topic while an async `subscribe` hook is still checking it no
+  longer stays in the presence roster when the hook joins them afterwards. The
+  `unsubscribe` hook runs again once the `subscribe` hook has finished.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its
@@ -902,6 +931,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
+  `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
+  ignored until the canvas element was replaced. It warns when it cannot.
+- Canvas cursors are drawn on the main thread when the render worker cannot
+  start, for example with the app's files on a CDN (`kit.paths.assets`) or a
+  strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`
+  it is an error that names the reason.
+- The render worker of a canvas cursor ends once its canvas has left the page
+  and is garbage collected. Every visit to such a page used to leave one
+  paused worker behind until the tab was closed.
 - The viewport loop of a cursor store or canvas ends when its own `viewport`
   getter unmounts it, and in a browser without `cancelAnimationFrame`. It could
   go on and report a viewport for a topic nobody held.

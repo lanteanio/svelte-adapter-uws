@@ -49,7 +49,7 @@ import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { followStore } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
-import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, cancelFrame } from '../../client-runtime.js';
+import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, microtask } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { nameFields, readGlide } from './glide.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
@@ -86,7 +86,7 @@ import {
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = /* @__PURE__ */ new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'glide', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'glide', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'requestFrame', 'decodeBinary', 'resolveEntityKey'
 ]);
 const NULL_STATE_KEYS = /* @__PURE__ */ new Set(['initial']);
 const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['state', 'command']);
@@ -269,6 +269,40 @@ registerWireCodec(CELL_TOPIC_PREFIX, {
 	}
 });
 
+// Svelte renders the page after every frame callback, so the channels that ask
+// for frames the same way share one.
+/** @type {Map<(run: () => void) => unknown, Set<() => void>>} */
+const frameGroups = new Map();
+
+/** Run `loop` in every frame until the returned function is called. */
+function joinFrames(request, loop) {
+	let loops = frameGroups.get(request);
+	if (!loops) {
+		loops = new Set();
+		const ask = () => {
+			let due = true;
+			request(() => {
+				// A second call for the same frame does nothing.
+				if (!due || !loops.size) return;
+				due = false;
+				ask();
+				// A copy: a channel created in here starts with the next frame.
+				for (const each of [...loops]) {
+					try { each(); } catch (error) { microtask(() => { throw error; }); }
+				}
+			});
+		};
+		ask();
+		// After ask(): when that throws, the next onFrame() tries again.
+		frameGroups.set(request, loops);
+	}
+	loops.add(loop);
+	return () => {
+		loops.delete(loop);
+		if (!loops.size) frameGroups.delete(request);
+	};
+}
+
 function smoothError(msg) {
 	return new Error('smooth: ' + msg);
 }
@@ -336,7 +370,8 @@ function checkIntRange(v, label, min, max) {
  *     state?: { pack: (state: any) => any, unpack: (packed: any) => any },
  *     command?: { pack: (cmd: any) => any, unpack: (packed: any) => any }
  *   },
- *   mode?: 'push' | 'pull'
+ *   mode?: 'push' | 'pull',
+ *   requestFrame?: (run: () => void) => unknown
  * }} options
  *
  * `wire` declares the topic's wire views - app-owned codec pairs applied at
@@ -400,11 +435,8 @@ export function createSmoothChannel(options) {
 	if (options.mode !== undefined && options.mode !== 'push' && options.mode !== 'pull') {
 		throw smoothError("mode must be 'push' or 'pull'");
 	}
-	if (options.decodeBinary !== undefined && typeof options.decodeBinary !== 'function') {
-		throw smoothError('decodeBinary must be a function');
-	}
-	if (options.resolveEntityKey !== undefined && typeof options.resolveEntityKey !== 'function') {
-		throw smoothError('resolveEntityKey must be a function');
+	for (const name of ['requestFrame', 'decodeBinary', 'resolveEntityKey']) {
+		if (options[name] !== undefined && typeof options[name] !== 'function') throw smoothError(name + ' must be a function');
 	}
 	const decodeBinary = options.decodeBinary ?? null;
 	const resolveEntityKey = options.resolveEntityKey ?? null;
@@ -526,7 +558,8 @@ export function createSmoothChannel(options) {
 	// socket survived a background pause) takes the light resume path instead of a
 	// full clear+refetch. Null before the first status delivery.
 	let prevStatus = null;
-	let raf = null;
+	/** @type {(() => void) | null} */
+	let leaveFrames = null;
 
 	// `g` holds the drawn values of the fields that `glide` names.
 	const localPoint = { x: 0, y: 0, g: names && new Float64Array(names.length) };
@@ -615,10 +648,10 @@ export function createSmoothChannel(options) {
 	}
 
 	// One authority update (a single frame, or one entry of a batched frame).
-	// `ev` is the per-entity envelope the smoother ingests; `d` its data.
-	function ingestUpdate(ev, d, recvMono) {
-		if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-		const s = unpackState(d.data);
+	// `data` is the state as it came, packed or not; `t` is the server stamp.
+	function ingestUpdate(key, data, t, recvMono) {
+		if (typeof key !== 'string') return;
+		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
@@ -626,7 +659,7 @@ export function createSmoothChannel(options) {
 		// pending it is adopted as authoritative continuation - the
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
-		if (selfKey !== null && d.key === selfKey) {
+		if (selfKey !== null && key === selfKey) {
 			if (predictor.rebase(s)) revision++;
 			return;
 		}
@@ -634,11 +667,16 @@ export function createSmoothChannel(options) {
 		// stall detector (own-key updates above are the local-avatar path and do
 		// not count - a stall is about the REMOTE world going quiet).
 		lastFrameAt = recvMono;
-		merged.set(d.key, s);
-		// The smoother reads the envelope's data.data; hand it the unpacked
-		// state (a fresh envelope only when a codec is on - the raw path
-		// stays allocation-identical).
-		smoother.ingest(s === d.data ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
+		merged.set(key, s);
+		smoother.ingestUpdate(key, s, t, recvMono);
+		revision++;
+	}
+
+	function ingestRemove(key, recvMono) {
+		if (typeof key !== 'string') return;
+		lastFrameAt = recvMono;
+		merged.delete(key);
+		smoother.ingestRemove(key);
 		revision++;
 	}
 
@@ -671,7 +709,7 @@ export function createSmoothChannel(options) {
 			return;
 		}
 		if (ev.event === 'update') {
-			ingestUpdate(ev, ev.data, recvMono);
+			ingestUpdate(ev.data?.key, ev.data?.data, ev.t, recvMono);
 			return;
 		}
 		if (ev.event === 'update-batch') {
@@ -684,24 +722,13 @@ export function createSmoothChannel(options) {
 			for (let i = 0; i < d.updates.length; i++) {
 				const u = d.updates[i];
 				if (u === null || typeof u !== 'object') continue;
-				if (u.remove === true && typeof u.key === 'string') {
-					lastFrameAt = recvMono;
-					merged.delete(u.key);
-					smoother.ingest({ event: 'remove', data: { key: u.key } }, recvMono);
-					revision++;
-					continue;
-				}
-				ingestUpdate({ event: 'update', data: u, t: ev.t }, u, recvMono);
+				if (u.remove === true) ingestRemove(u.key, recvMono);
+				else ingestUpdate(u.key, u.data, ev.t, recvMono);
 			}
 			return;
 		}
 		if (ev.event === 'remove') {
-			const d = ev.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-			lastFrameAt = recvMono;
-			merged.delete(d.key);
-			smoother.ingest(ev, recvMono);
-			revision++;
+			ingestRemove(ev.data?.key, recvMono);
 			return;
 		}
 		if (ev.event === 'event') {
@@ -731,44 +758,33 @@ export function createSmoothChannel(options) {
 	// cell it arrived on. Both feed the SAME merged/smoother path as the base tap's
 	// `ingest`; a remove is cell-scoped so a transition's stale remove-to-old-cell
 	// cannot drop an entity already re-placed in a new cell (its update re-pointed
-	// cellOf first). A self-key update still routes through `ingest` (rebase, no
+	// cellOf first). A self-key update goes through `ingestUpdate` (rebase, no
 	// ghost twin), so the owner's own cell echo never double-renders.
 	function ingestCell(decoded, cellKey) {
 		if (destroyed) return;
-		if (decoded.event === 'event') {
-			ingest(decoded);
-			return;
-		}
-		if (decoded.event === 'cell-batch') {
-			const entries = decoded.data && Array.isArray(decoded.data.entries) ? decoded.data.entries : null;
-			if (!entries) return;
-			for (let i = 0; i < entries.length; i++) {
-				const entry = entries[i];
-				if (!entry || typeof entry.key !== 'string') continue;
-				if (entry.event === 'remove') {
-					ingestCell({ event: 'remove', data: { key: entry.key } }, cellKey);
-				} else {
-					ingestCell({ event: 'update', data: { key: entry.key, data: entry.data }, t: decoded.t }, cellKey);
-				}
+		const { event, data, t } = decoded;
+		if (event === 'event') { ingest(decoded); return; }
+		const recvMono = monotonicNow();
+		if (event !== 'cell-batch') ingestCellEntry(event, data?.key, data?.data, t, cellKey, recvMono);
+		else if (Array.isArray(data?.entries)) {
+			for (const entry of data.entries) {
+				if (entry) ingestCellEntry(entry.event === 'remove' ? 'remove' : 'update', entry.key, entry.data, t, cellKey, recvMono);
 			}
-			return;
 		}
-		if (decoded.event === 'update') {
-			const d = decoded.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-			cellOf.set(d.key, cellKey);
-			ingest(decoded);
-			return;
-		}
-		if (decoded.event === 'remove') {
-			const d = decoded.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
+	}
+
+	function ingestCellEntry(event, key, data, t, cellKey, recvMono) {
+		if (destroyed || typeof key !== 'string') return;
+		if (event === 'update') {
+			cellOf.set(key, cellKey);
+			ingestUpdate(key, data, t, recvMono);
+		} else if (event === 'remove') {
 			// A synchronized roster has no placement until its first update.
 			// Once placed, only the current cell can remove the entity.
-			const current = cellOf.get(d.key);
-			if (current === undefined ? !merged.has(d.key) : current !== cellKey) return;
-			cellOf.delete(d.key);
-			ingest(decoded);
+			const current = cellOf.get(key);
+			if (current === undefined ? !merged.has(key) : current !== cellKey) return;
+			cellOf.delete(key);
+			ingestRemove(key, recvMono);
 		}
 	}
 
@@ -998,7 +1014,7 @@ export function createSmoothChannel(options) {
 	}
 
 	function scheduleFlush() {
-		if (pullMode || raf !== null || flushTimer !== null || destroyed || prevStatus !== 'open') return;
+		if (pullMode || leaveFrames !== null || flushTimer !== null || destroyed || prevStatus !== 'open') return;
 		const wait = synced ? Math.max(minFlushMs, 16) : syncRetryAt - monotonicNow();
 		if (wait === Infinity) return;
 		flushTimer = setTimer(() => {
@@ -1070,7 +1086,6 @@ export function createSmoothChannel(options) {
 
 	function loop() {
 		if (destroyed) return;
-		raf = scheduleFrame(loop);
 		if (!stepFrame(monotonicNow()) || frameCb === null) return;
 
 		const predicted = predictor.predicted;
@@ -1234,7 +1249,7 @@ export function createSmoothChannel(options) {
 			}
 			frameCb = cb;
 			revision++;
-			if (raf === null && !destroyed) raf = scheduleFrame(loop);
+			if (!destroyed) leaveFrames ??= joinFrames(options.requestFrame ?? scheduleFrame, loop);
 		},
 
 		/**
@@ -1467,8 +1482,8 @@ export function createSmoothChannel(options) {
 			if (tapUnsub !== null) tapUnsub();
 			clockSyncUnsub();
 			statusUnsub();
-			cancelFrame(raf);
-			raf = null;
+			leaveFrames?.();
+			leaveFrames = null;
 			if (flushTimer !== null) {
 				clearTimer(flushTimer);
 				flushTimer = null;

@@ -11,10 +11,10 @@ it('refills the default burst every 25 ms without shortening the same-topic cool
 	try {
 		const limit = createSnapshotRateLimit('cursor');
 		const socket = {};
-		for (let i = 0; i < 240; i++) expect(limit.request(socket, 'room-' + i)).toBeUndefined();
+		for (let i = 0; i < 240; i++) expect(limit.request(socket, 'room-' + i)).toBeNull();
 		const ready = [];
 		for (const topic of ['room-0', 'a', 'b']) {
-			limit.request(socket, topic).then(ok => { if (ok) ready.push([topic, clock.now()]); });
+			limit.request(socket, topic).then(refused => { if (!refused) ready.push([topic, clock.now()]); });
 		}
 		await clock.advanceTo(249);
 		expect(ready).toEqual([['a', 25], ['b', 50]]);
@@ -26,21 +26,45 @@ it('refills the default burst every 25 ms without shortening the same-topic cool
 	}
 });
 
+it('drops one cancelled topic without spending a token or moving the others', async () => {
+	const clock = createScheduler({ startEpoch: 0 });
+	setRuntimeEnv(clock.buildEnv(createSeededRng(7)));
+	try {
+		const limit = createSnapshotRateLimit('cursor', { cooldownMs: 0, burst: 1, refillPerSec: 10 });
+		const socket = {};
+		expect(limit.request(socket, 'open')).toBeNull();
+		const settled = [];
+		for (const topic of ['left', 'a', 'b']) limit.request(socket, topic).then(refused => settled.push([topic, refused, clock.now()]));
+		limit.cancel(socket, 'left');
+		limit.cancel(socket, 'never asked');
+		await clock.advanceTo(200);
+		expect(settled).toEqual([['left', 'FORBIDDEN', 0], ['a', null, 100], ['b', null, 200]]);
+		// The last waiting topic takes its deadline with it.
+		const last = limit.request(socket, 'last');
+		limit.cancel(socket, 'last');
+		expect(await last).toBe('FORBIDDEN');
+		await clock.advanceTo(300);
+		expect(limit.request(socket, 'next')).toBeNull();
+	} finally {
+		resetRuntimeEnv();
+	}
+});
+
 it('bounds waiting topics and releases only the closing socket until clear', async () => {
 	const limit = createSnapshotRateLimit('presence', { burst: 1, refillPerSec: 0.01 });
 	const a = {}, b = {};
 	const queued = [];
-	for (const socket of [a, b]) expect(limit.request(socket, 'first')).toBeUndefined();
+	for (const socket of [a, b]) expect(limit.request(socket, 'first')).toBeNull();
 	for (let i = 0; i < 512; i++) queued.push(limit.request(a, 'room-' + i));
 	expect(queued.at(-1)).toBeInstanceOf(Promise);
-	expect(limit.request(a, 'extra')).toBe(false);
+	expect(limit.request(a, 'extra')).toBe('RATE_LIMITED');
 	const other = limit.request(b, 'other');
 	limit.close(a);
-	expect((await Promise.all(queued)).every(value => value === false)).toBe(true);
-	expect(limit.request(a, 'first')).toBeUndefined();
+	expect((await Promise.all(queued)).every(value => value === 'FORBIDDEN')).toBe(true);
+	expect(limit.request(a, 'first')).toBeNull();
 	expect(limit.request(b, 'first')).toBeInstanceOf(Promise);
 	limit.clear();
-	await expect(other).resolves.toBe(false);
+	await expect(other).resolves.toBe('FORBIDDEN');
 });
 
 it('checks snapshot settings when either tracker starts', () => {

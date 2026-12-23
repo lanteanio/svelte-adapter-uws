@@ -51,7 +51,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 * mounts of the same topic+canvas share one pipeline. Returns the
 	 * teardown; after the last teardown the pipeline pauses (the worker and
 	 * the canvas surface are kept, so a later mount on the same element
-	 * resumes - including on a different topic).
+	 * resumes - including on a different topic). The paused worker ends when
+	 * the browser collects the canvas element. Keeping the element, this
+	 * handle or the teardown keeps the worker as well.
 	 *
 	 * Throws if the canvas is already rendering another topic or a worker
 	 * was explicitly requested without a reusable WebSocket URL or browser
@@ -79,7 +81,7 @@ export interface CursorHandle<UserInfo = unknown> {
 		hide?: (user: UserInfo) => boolean;
 	}): void;
 	/**
-	 * Terminal teardown: stops the pipeline and disposes the worker. The
+	 * Terminal teardown: stops the pipeline and ends the worker at once. The
 	 * canvas element cannot render cursors again afterwards (its drawing
 	 * surface was transferred to the disposed worker - a once-per-element
 	 * operation), so prefer the `mount()` teardown for component lifecycles
@@ -138,7 +140,13 @@ export interface CursorSpacePosition {
 	pitch?: number;
 }
 
-/** Options accepted when a `canvas` is supplied. */
+/**
+ * Options accepted when a `canvas` is supplied. A later call for the same
+ * canvas and topic returns the same handle; the options it names apply from
+ * the next `mount()` on, `viewport` and `project` at once. While the handle is
+ * mounted the others are not taken over, and `gpu` and `rendering` stay with a
+ * canvas that was used. Both warn once.
+ */
 export interface CursorCanvasOptions extends CursorStoreOptions {
 	/** Render target. Its drawing surface is transferred to a dedicated
 	 * worker when the browser supports it. */
@@ -148,8 +156,11 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * `Worker`, `OffscreenCanvas` and `transferControlToOffscreen` exist and
 	 * the connection has a reusable WebSocket URL and the topic is not
 	 * server-managed. It renders on the main thread otherwise, including with
-	 * `resolveUrl` or WebTransport. `'worker'` requires that browser pipeline,
-	 * URL, and an unmanaged topic at `mount()`. For a wire-tracked base
+	 * `resolveUrl` or WebTransport, and, after one console warning, when the
+	 * worker's script cannot start: it must come from the page's own origin
+	 * and be allowed by the content security policy. `'worker'` requires that
+	 * browser pipeline, URL, and an unmanaged topic at `mount()`; a script that
+	 * cannot start is thrown as an error, later if it fails later. For a wire-tracked base
 	 * subscription, the worker obtains its own base grant.
 	 * `'main'` forces main-thread rendering and
 	 * additionally exposes `handle.store` for reactive reads.

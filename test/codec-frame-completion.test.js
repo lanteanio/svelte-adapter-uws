@@ -66,7 +66,7 @@ describe('cursor frame completion', () => {
 		const point = { key: 'id', data: { x: 1.25, y: 3 } };
 		const person = { key: 'other', user: { name: 'A' } };
 		for (const [event, data] of [
-			['update', point], ['bulk', [point, point]], ['bulk', []],
+			['update', point], ['bulk', [point, point]], ['bulk', Array(21).fill(point)], ['bulk', []],
 			['join', person], ['catalog', [person]], ['catalog', []], ['remove', point]
 		]) {
 			const bytes = encodeCursor(event, data, encoder);
@@ -76,6 +76,17 @@ describe('cursor frame completion', () => {
 			if (version >= 3 && (event === 'update' || event === 'bulk')) expect(result.t).toBe(stamp);
 		}
 		expect(dict.slots.size).toBe(0);
+	});
+
+	it('decodes a single streamed position without copying the streams', () => {
+		const encoder = new CursorStreamEncodeDict(() => 1);
+		const dict = new CursorDecodeDict();
+		const decode = bytes => decodeCursor(bytes, dict, 4);
+		const point = x => ({ key: 'id', data: { x, y: 1 } });
+		decode(encodeCursor('update', point(1), encoder));
+		const live = dict.slots.get('id');
+		for (const x of [2, 4.5, 4.5]) expect(checkFrame(dict, decode, encodeCursor('update', point(x), encoder)).data).toEqual(point(x));
+		expect(dict.slots.get('id')).toBe(live);
 	});
 
 	it('preserves signed zero and permits only zero padding in streamed positions', () => {

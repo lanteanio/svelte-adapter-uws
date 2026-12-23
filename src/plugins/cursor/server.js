@@ -330,7 +330,7 @@ export function createCursor(options = {}) {
 		nested: CURSOR_NESTED_OPTION_KEYS
 	});
 	const throttleMs = options.throttle ?? 16;
-	const snapshots = createSnapshotRateLimit('cursor', options.snapshotRateLimit);
+	const snapshots = createSnapshotRateLimit('cursor', options.snapshotRateLimit, MOVE_PREFIX.slice(TOPIC_PREFIX.length));
 	const topicThrottleMs = options.topicThrottle ?? 16;
 	const select = options.select || defaultCursorSelect;
 	const maxConnections = options.maxConnections ?? 1_000_000;
@@ -554,14 +554,16 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
 
 	/**
 	 * Broadcast an entry and record `pos` for the jitter filter. Recorded first,
 	 * because a publish can run a nested update that records a newer position,
-	 * and taken back when the send throws.
+	 * and taken back when the send throws. A frame without a position leaves the
+	 * record alone but marks the entry, so the settle timer sends the position
+	 * again even when it has not changed.
 	 * @param {any} entry
 	 * @param {string} topic
 	 * @param {string} key
@@ -569,6 +571,8 @@ export function createCursor(options = {}) {
 	 * @param {{ x: number, y: number } | null} pos - null leaves the record alone
 	 */
 	function broadcastPosition(entry, topic, key, platform, pos) {
+		const unplaced = entry.unplaced;
+		entry.unplaced = pos === null;
 		if (pos === null) { broadcast(topic, key, entry.data, platform); return; }
 		const before = entry.lastSentPos;
 		// Copied, a custom position() may reuse its object.
@@ -576,7 +580,10 @@ export function createCursor(options = {}) {
 		entry.lastSentPos = sent;
 		try { broadcast(topic, key, entry.data, platform); }
 		catch (error) {
-			if (entry.lastSentPos === sent) entry.lastSentPos = before;
+			if (entry.lastSentPos === sent) {
+				entry.lastSentPos = before;
+				entry.unplaced = unplaced;
+			}
 			throw error;
 		}
 	}
@@ -588,7 +595,7 @@ export function createCursor(options = {}) {
 			e.settleTimer = null;
 			try {
 				const p = finitePosition(e.data);
-				if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+				if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
 					e.lastBroadcast = monotonicNow();
 					broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 				}
@@ -730,17 +737,6 @@ export function createCursor(options = {}) {
 	// Lifetime count of cursor positions a tick held back for a later tick
 	// because the topic had more than maxMovers pending.
 	let moversDeferred = 0;
-	/**
-	 * Scratch view of the movers one over-limit tick delivers, reused across
-	 * ticks; only the over-limit path fills it.
-	 * @type {Map<string, { data: any, platform: any }>}
-	 */
-	const moverBatch = new Map();
-	/**
-	 * The empty map a flushed topic collects into while its pending one is sent.
-	 * @type {Map<string, { data: any, platform: any }>}
-	 */
-	let spareDirty = new Map();
 
 	/**
 	 * Per-flush scratch and spatial culler, reused every flush so the
@@ -758,8 +754,6 @@ export function createCursor(options = {}) {
 		cullIndexed,
 		clearScratch
 	} = createViewportCuller(viewportCell, viewportPadding);
-	/** @type {Map<string, { data: any, platform: any }>} */
-	const immediateOne = new Map();
 	let inDeliver = false;
 
 	/**
@@ -1075,23 +1069,29 @@ export function createCursor(options = {}) {
 				state.lastFlush = drift < topicThrottleMs ? deadline : now;
 				if (state.dirty.size <= maxMovers) {
 					const batch = state.dirty;
-					state.dirty = spareDirty;
+					// Never cleared and used again: V8 links the dropped table of a Map
+					// to the next one, which would keep every payload until a major
+					// garbage collection.
+					state.dirty = new Map();
 					dirtyTopics.delete(topic);
 					flushMovers(topic, batch);
-					batch.clear();
-					spareDirty = batch;
 				} else {
 					// Deliver the movers that have waited longest. A pending
 					// mover keeps its place when it moves again (Map set on an
 					// existing key), so every mover reaches the front.
+					const batch = new Map();
+					// The others move to a new Map as well, but only in a short queue:
+					// copying a long one in every flush costs more than it frees.
+					const rest = state.dirty.size <= 2 * maxMovers ? new Map() : null;
 					for (const [k, v] of state.dirty) {
-						moverBatch.set(k, v);
-						if (moverBatch.size === maxMovers) break;
+						if (batch.size < maxMovers) batch.set(k, v);
+						else if (rest === null) break;
+						else rest.set(k, v);
 					}
-					for (const k of moverBatch.keys()) state.dirty.delete(k);
+					if (rest === null) for (const k of batch.keys()) state.dirty.delete(k);
+					else state.dirty = rest;
 					moversDeferred += state.dirty.size;
-					flushMovers(topic, moverBatch);
-					moverBatch.clear();
+					flushMovers(topic, batch);
 					const next = state.lastFlush + topicThrottleMs;
 					if (next < nextDeadline) nextDeadline = next;
 				}
@@ -1146,9 +1146,7 @@ export function createCursor(options = {}) {
 			// silently no-op for `topicThrottle: 0` apps. Route a single mover
 			// through the same walk via a one-entry view.
 			if (perSubscriberWalk && topicNeedsWalk(topic) && typeof platform.forEachSubscriber === 'function') {
-				immediateOne.clear();
-				immediateOne.set(key, { data, platform });
-				deliverFlush(topic, immediateOne, platform);
+				deliverFlush(topic, new Map([[key, { data, platform }]]), platform);
 			} else {
 				doBroadcast(topic, key, data, platform);
 			}
@@ -1207,11 +1205,11 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
-	 * @param {Promise<boolean>} [wait]
+	 * @param {boolean} [limited] - a client asked: wait for the snapshot limit
 	 * @param {string} [prefix] - what the socket is subscribed to, the tap by default
 	 * @returns {Promise<string | null>}
 	 */
-	async function admitTap(ws, topic, platform, check, wait, prefix = TOPIC_PREFIX) {
+	async function admitTap(ws, topic, platform, check, limited = false, prefix = TOPIC_PREFIX) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		const tap = prefix + topic;
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
@@ -1223,7 +1221,8 @@ export function createCursor(options = {}) {
 		// releases a tap it already installed.
 		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
-				if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';
+				// Named after the tap, so the two kinds do not replace each other in the queue.
+				if (limited && snapshots && (reason = await snapshots.request(ws, tap.slice(TOPIC_PREFIX.length))) !== null) return reason;
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
 			});
@@ -1310,11 +1309,7 @@ export function createCursor(options = {}) {
 	async function observe(ws, topic, platform, limited = false, feed = true) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
-		// Named after the tap, so the two kinds do not replace each other in the queue.
-		const wait = limited ? snapshots?.request(ws, prefix.slice(TOPIC_PREFIX.length) + room) : undefined;
-		if (wait === false) return 'RATE_LIMITED';
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);
 		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
 
@@ -1519,7 +1514,7 @@ export function createCursor(options = {}) {
 				emitJoin(topic, state.key, state.user, platform);
 
 
-				entry = { topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
+				entry = { topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false };
 				topicMap.set(state.key, entry);
 			}
 			// The timers below must not keep the message this name was cut from.
@@ -1547,7 +1542,8 @@ export function createCursor(options = {}) {
 					// each drop refreshes the shared queue entry in place). Skipped
 					// while a trailing throttle broadcast is pending - that already
 					// sends the latest entry.data at the window end. On fire, send
-					// only if the rest position differs from the last broadcast, so
+					// only if the rest position differs from the last broadcast or
+					// that one had no position, so
 					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {
 						entry.settleTimer = true;
@@ -1573,7 +1569,9 @@ export function createCursor(options = {}) {
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
-				broadcastPosition(entry, topic, state.key, platform, pos);
+				// Positions are recorded only for the jitter filter.
+				if (minMove > 0) broadcastPosition(entry, topic, state.key, platform, pos);
+				else broadcast(topic, state.key, data, platform);
 				return;
 			}
 
@@ -1722,7 +1720,6 @@ export function createCursor(options = {}) {
 			// references (the lifetime stats counters are intentionally left
 			// alone, matching `flushCount`).
 			clearScratch();
-			immediateOne.clear();
 			inDeliver = false;
 		},
 
@@ -1770,7 +1767,7 @@ export function createCursor(options = {}) {
 				// where the app opted into system-topic subscribes. The observer
 				// decision is the answer, so a refused check cannot leave the
 				// native subscription standing after this hook returns.
-				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
+				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform, true);
 			},
 			message(ws, ctx) {
 				// The runtime decoded and parsed this frame already and handed the

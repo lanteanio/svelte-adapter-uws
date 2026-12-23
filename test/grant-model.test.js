@@ -266,7 +266,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('platform.subscribe tracks the in-flight subscribe and discards a revoked grant', () => {
 		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held, true);', 'platform.subscribe opens the in-flight record');
-		expect(/!settlePendingSubscribe\(ud, topic, pendingToken, true\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
+		expect(/!landPendingSubscribe\(ws, ud, topic, pendingToken\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
 		// The held-at-landing branch reads the membership's provenance: a revoked
 		// attempt whose own hook installed it must not ack it.
 		expectStatement(platformSrc, 'const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);', 'platform.subscribe reads the membership provenance at landing');
@@ -279,7 +279,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {
 		expectStatement(handlerSrc, 'const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));', 'the wire subscribe opens the in-flight record');
-		expect(handlerSrc).toContain('if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {');
+		expect(handlerSrc).toContain('if (!landPendingSubscribe(ws, pendingUd, msg.topic, pendingToken, allowed)) {');
 		// Both landings: the subscribe lane and the recover lane each read the
 		// provenance, and neutralizing either one alone has to fail this.
 		expectStatement(handlerSrc, 'const heldVerdict = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);', 'the wire subscribe landing reads the membership provenance');
@@ -300,7 +300,7 @@ describe('grant-model wiring - source guards', () => {
 		// which answer a wire subscribe to the tap channel with it.
 		const presenceTap = [
 			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (wait && !await wait) return 'RATE_LIMITED';",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;",
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
 			'}, presenceTopic, () => {'
@@ -313,7 +313,7 @@ describe('grant-model wiring - source guards', () => {
 		const cursorTap = [
 			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, tap.slice(TOPIC_PREFIX.length))) !== null) return reason;",
 			'reason = await platform.checkSubscribe(ws, topic, check);',
 			'return reason;',
 			'});',
@@ -325,7 +325,7 @@ describe('grant-model wiring - source guards', () => {
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);', 'the observer lane passes it');
+		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});

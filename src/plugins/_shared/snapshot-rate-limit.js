@@ -1,5 +1,6 @@
 import { monotonicNow } from '../../runtime/runtime.js';
 import { createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
+import { onPendingSubscribeRevoked } from '../../runtime/utils/ws-symbols.js';
 import { assertTimerCeiling } from './options.js';
 
 export const SNAPSHOT_RATE_LIMIT_KEYS = new Set(['cooldownMs', 'burst', 'refillPerSec']);
@@ -7,11 +8,14 @@ export const SNAPSHOT_RATE_LIMIT_KEYS = new Set(['cooldownMs', 'burst', 'refillP
 /**
  * A remounted store needs a new snapshot even when its socket is still open.
  * Serve the first request immediately and keep one trailing request per topic.
- * The caller waits inside the normal subscription check so a leave cancels it.
- * @param {string} label
+ * The caller waits inside the normal subscription check, so revoking the room or
+ * its tap cancels the wait.
+ * @param {'cursor' | 'presence'} label - also names the tap, `__{label}:{topic}`
  * @param {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [option]
+ * @param {string} [second] - the prefix that tells a second kind of request for a
+ * room from the first. Revoking the room cancels both.
  */
-export function createSnapshotRateLimit(label, option) {
+export function createSnapshotRateLimit(label, option, second) {
 	if (option === false) return null;
 	if (option !== undefined && option !== true && (!option || typeof option !== 'object' || Array.isArray(option))) {
 		throw new Error(`${label}: snapshotRateLimit must be a boolean or an object`);
@@ -28,6 +32,7 @@ export function createSnapshotRateLimit(label, option) {
 	let sockets = new WeakMap();
 	const scheduled = new Map();
 	const queue = createDeadlineQueue(drain, { unref: true });
+	const tapPrefix = `__${label}:`;
 
 	function delay(bucket, topic, now) {
 		const elapsed = now - bucket.at;
@@ -62,7 +67,7 @@ export function createSnapshotRateLimit(label, option) {
 			if (wait > 0) schedule(bucket, now, wait);
 			else {
 				bucket.waiting.delete(topic);
-				resolve(true);
+				resolve(null);
 			}
 			// No other topic can run before the next token.
 			if (bucket.tokens < 1 && bucket.waiting.size) {
@@ -76,34 +81,56 @@ export function createSnapshotRateLimit(label, option) {
 	function cancel(bucket) {
 		if (!scheduled.delete(bucket)) return;
 		queue.cancel(bucket);
-		for (const resolve of bucket.waiting.values()) resolve(false);
+		for (const resolve of bucket.waiting.values()) resolve('FORBIDDEN');
 		bucket.waiting.clear();
 	}
 
+	function cancelTopic(bucket, topic) {
+		const resolve = bucket?.waiting?.get(topic);
+		if (!resolve) return;
+		if (bucket.waiting.size === 1) return cancel(bucket);
+		bucket.waiting.delete(topic);
+		resolve('FORBIDDEN');
+	}
+
 	return {
-		/** @returns {false | Promise<boolean> | undefined} */
+		/**
+		 * Null when the snapshot may be served, otherwise why not: RATE_LIMITED
+		 * when a newer request took over or the queue is full, FORBIDDEN when the
+		 * wait was cancelled.
+		 * @returns {string | null | Promise<string | null>}
+		 */
 		request(ws, topic) {
 			const now = monotonicNow();
 			let bucket = sockets.get(ws);
 			if (!bucket) {
-				bucket = { tokens: burst, at: now, topics: new Map(), waiting: null };
+				const created = bucket = { tokens: burst, at: now, topics: new Map(), waiting: null };
 				sockets.set(ws, bucket);
+				onPendingSubscribeRevoked(ws, queue, name => {
+					if (name.startsWith(tapPrefix)) return cancelTopic(created, name.slice(tapPrefix.length));
+					cancelTopic(created, name);
+					if (second !== undefined) cancelTopic(created, second + name);
+				});
 			}
 			// A store can unsubscribe and subscribe again while waiting.
 			// Keep the newest subscription check at the original deadline.
 			const previous = bucket.waiting?.get(topic);
 			if (previous) {
-				previous(false);
+				previous('RATE_LIMITED');
 				return new Promise(resolve => bucket.waiting.set(topic, resolve));
 			}
 			const wait = delay(bucket, topic, now);
-			if (!wait) return;
+			if (!wait) return null;
 			const waiting = bucket.waiting ??= new Map();
-			if (waiting.size === capacity) return false;
+			if (waiting.size === capacity) return 'RATE_LIMITED';
 			return new Promise(resolve => {
 				waiting.set(topic, resolve);
 				schedule(bucket, now, wait);
 			});
+		},
+		/** Drop the waiting request for one topic; the others keep their turn. */
+		cancel(ws, topic) {
+			cancelTopic(sockets.get(ws), topic);
 		},
 		close(ws) {
 			cancel(sockets.get(ws));

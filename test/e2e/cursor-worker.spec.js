@@ -12,6 +12,9 @@
 //   - the page's main thread stays free of cursor-attributable long tasks
 //     while the stream is live.
 
+import { createServer, request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
+import { buffer } from 'node:stream/consumers';
 import { test, expect } from '@playwright/test';
 import { mover } from './cursor-mover.js';
 
@@ -147,17 +150,165 @@ test('a mover at known coordinates paints in the mapped canvas region across the
 			await page.waitForTimeout(50);
 		}
 		await expect(page.locator('#feed-size')).toHaveText('1', { timeout: 5000 });
-		await page.waitForTimeout(200);
-
-		const nearPainted = await page.screenshot({ clip: near, fullPage: true });
+		// The feed can show the mover before the frame that draws it is on the page.
+		await expect.poll(async () => (await page.screenshot({ clip: near, fullPage: true })).equals(nearBlank), {
+			message: `rung ${rung.width}x${rung.height}: the mapped region must paint`,
+			timeout: 5000
+		}).toBe(false);
 		const farPainted = await page.screenshot({ clip: far, fullPage: true });
-		expect(nearPainted.equals(nearBlank), `rung ${rung.width}x${rung.height}: the mapped region must paint`).toBe(false);
 		expect(farPainted.equals(farBlank), `rung ${rung.width}x${rung.height}: a region away from the mover must stay blank`).toBe(true);
 
 		m.ws.close();
 		// Let the roster drop the mover before the next rung remounts.
 		await page.waitForTimeout(300);
 	}
+});
+
+/**
+ * Serve the app on another port. `change` gets each complete answer before the browser does.
+ * @param {(answer: { url: string, status: number, headers: Record<string, any>, body: Buffer }) => void} change
+ */
+async function serveChanged(baseURL, change) {
+	const { hostname, port } = new URL(baseURL);
+	const sockets = new Set();
+	const server = createServer((request, response) => {
+		const headers = { ...request.headers };
+		delete headers['accept-encoding'];
+		request.pipe(httpRequest({ hostname, port, path: request.url, method: request.method, headers }, async (upstream) => {
+			const answer = { url: request.url, status: upstream.statusCode, headers: { ...upstream.headers }, body: await buffer(upstream) };
+			change(answer);
+			delete answer.headers['transfer-encoding'];
+			answer.headers['content-length'] = answer.body.length;
+			response.writeHead(answer.status, answer.headers).end(answer.body);
+		}));
+	});
+	server.on('upgrade', (request, socket, head) => {
+		const upstream = connect(Number(port), hostname, () => {
+			const lines = [`${request.method} ${request.url} HTTP/1.1`];
+			for (let i = 0; i < request.rawHeaders.length; i += 2) lines.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
+			upstream.write(lines.join('\r\n') + '\r\n\r\n');
+			upstream.write(head);
+			upstream.pipe(socket).pipe(upstream);
+		});
+		upstream.on('error', () => socket.destroy());
+		socket.on('error', () => upstream.destroy());
+		sockets.add(socket);
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return {
+		url: `http://127.0.0.1:${server.address().port}`,
+		close() { server.closeAllConnections(); server.close(); for (const socket of sockets) socket.destroy(); }
+	};
+}
+
+/** Each keeps the worker script from starting in another way. */
+const blocked = {
+	'the app files come from another origin': async (baseURL) => {
+		const files = await serveChanged(baseURL, ({ headers }) => { headers['access-control-allow-origin'] = '*'; });
+		const app = await serveChanged(baseURL, (answer) => {
+			if (answer.url === '/cursors') answer.body = Buffer.from(answer.body.toString().replace(/(["'])\.?\/_app\//g, `$1${files.url}/_app/`));
+		});
+		return [app, files];
+	},
+	'the content security policy forbids workers': async (baseURL) => [await serveChanged(baseURL, ({ headers }) => {
+		headers['content-security-policy'] = "worker-src 'none'";
+	})],
+	'the worker script is gone': async (baseURL) => [await serveChanged(baseURL, (answer) => {
+		if (answer.url.includes('cursor-worker')) answer.status = 404;
+	})]
+};
+
+for (const [reason, serve] of Object.entries(blocked)) {
+	test(`draws on the main thread and warns once when ${reason}`, async ({ page, baseURL }, testInfo) => {
+		test.skip(testInfo.project.name !== 'prod', 'the development server has no built files to move');
+		const servers = await serve(baseURL);
+		const warnings = [];
+		page.on('console', (message) => {
+			if (message.type() === 'warning' && message.text().includes('cursor worker')) warnings.push(message.text());
+		});
+		try {
+			await page.goto(servers[0].url + '/cursors');
+			await expect(page.locator('#mounted')).toHaveText('true');
+			await expect.poll(() => warnings.length).toBe(1);
+			const canvas = page.locator('#cursor-canvas');
+			const blank = await canvas.screenshot();
+			const m = await mover(baseURL, 'e2e-board');
+			try {
+				await expect.poll(async () => {
+					m.move(80, 60);
+					return (await canvas.screenshot()).equals(blank);
+				}).toBe(false);
+				await expect(page.locator('#feed-size')).toHaveText('1');
+			} finally {
+				m.ws.close();
+			}
+			expect(page.workers()).toHaveLength(0);
+			expect(warnings).toHaveLength(1);
+		} finally {
+			for (const server of servers) server.close();
+		}
+	});
+}
+
+/** Follow a link inside the app, without loading a new document. */
+async function follow(page, href) {
+	await page.evaluate((to) => {
+		const link = document.createElement('a');
+		link.href = to;
+		document.body.append(link);
+		link.click();
+		link.remove();
+	}, href);
+	await expect(page).toHaveURL(href);
+}
+
+test('the render workers of left pages end without a new document', async ({ page }) => {
+	test.setTimeout(90000);
+	await page.goto('/');
+	await expect(page.locator('#status')).toHaveText('open');
+	await page.evaluate(() => { window.__sameDocument = true; });
+	let started = 0;
+	page.on('worker', () => started++);
+	for (let i = 0; i < 10; i++) {
+		await follow(page, '/cursors');
+		await expect(page.locator('#mounted')).toHaveText('true');
+		await expect.poll(() => started).toBe(i + 1);
+		await follow(page, '/');
+		await expect(page.locator('#cursor-canvas')).toHaveCount(0);
+	}
+	await expect.poll(async () => {
+		await page.requestGC();
+		return page.workers().length;
+	}, { timeout: 30000 }).toBe(0);
+	expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+});
+
+test('a canvas that is taken out of the document and put back draws on the same worker', async ({ page, baseURL }) => {
+	test.setTimeout(60000);
+	let started = 0;
+	page.on('worker', () => started++);
+	await page.goto('/cursors?keep');
+	await expect(page.locator('#mounted')).toHaveText('true');
+	const canvas = page.locator('#kept-canvas');
+	const blank = await canvas.screenshot();
+	for (const topic of ['e2e-kept', 'e2e-kept', 'e2e-kept-other']) {
+		await page.evaluate(() => window.__kept.remove());
+		await expect(canvas).toHaveCount(0);
+		await page.requestGC();
+		await page.evaluate((name) => window.__kept.putBack(name), topic);
+		const m = await mover(baseURL, topic);
+		try {
+			await expect.poll(async () => {
+				m.move(80, 60);
+				return (await canvas.screenshot()).equals(blank);
+			}).toBe(false);
+		} finally {
+			m.ws.close();
+		}
+		await expect.poll(async () => (await canvas.screenshot()).equals(blank)).toBe(true);
+	}
+	expect(started).toBe(1);
+	expect(page.workers()).toHaveLength(1);
 });
 
 test('the cursor worker receives fresh positions after navigating away and back', async ({ page, baseURL }) => {
