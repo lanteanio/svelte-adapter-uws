@@ -213,8 +213,9 @@ describe('compact game fan-out (game.fanout:1)', () => {
 			B.waitFor(() => dataEvents(B).length >= 2, 'B move-no-id'),
 			C.waitFor(() => fanoutFrames(C).length >= 2, 'C move-no-id')
 		]);
-		await Promise.all([sync(A), sync(B)]);
+		await Promise.all([sync(A), sync(B), sync(C)]);
 		expect(dataEvents(A)).toEqual([]);
+		expect(dataEvents(C)).toEqual([]);                  // compact subscriber: no JSON copy
 		expect(A.binary.length).toBe(0);
 		expect(B.binary.length).toBe(0);
 		expect(dataEvents(B)[1]).toEqual({ topic: TOPIC, event: 'move', data: { dx: 0, dy: 1 }, seq: 2, epoch: server.platform.topicEpoch(TOPIC) });
