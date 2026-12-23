@@ -5,12 +5,12 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 it('skips reserved static environment bindings with a warning that omits their values', () => {
 	const warn = vi.fn();
 	const env = { class: 'private-value', arguments: 'private-value', Value: 'kept', PUBLIC_value: 'public' };
-	expect(renderStaticEnv(env, 'PUBLIC_', false, warn)).toBe('export const Value = "kept";');
+	expect(renderStaticEnv(env, '', 'PUBLIC_', false, warn)).toBe('export const Value = "kept";');
 	expect(warn.mock.calls.map(([message]) => message)).toEqual([
 		'[adapter-uws] Skipping reserved environment key "class" in $env/static/private.',
 		'[adapter-uws] Skipping reserved environment key "arguments" in $env/static/private.'
 	]);
-	expect(renderStaticEnv(env, 'PUBLIC_', true, warn)).toBe('export const PUBLIC_value = "public";');
+	expect(renderStaticEnv(env, 'PUBLIC_', '', true, warn)).toBe('export const PUBLIC_value = "public";');
 });
 
 (hasUWS ? describe : describe.skip)('the generated native runtime', () => {

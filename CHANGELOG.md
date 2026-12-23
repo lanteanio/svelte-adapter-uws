@@ -569,6 +569,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- A `hooks.ws` file bundled without the Vite plugin gets the names from `$env/*`
+  that a route gets when `kit.env.privatePrefix` is set. It got every other name
+  as well.
 - The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
   no longer offer an install where it cannot help. An old glibc, musl, a Node
   version or CPU without a binary, and Bun each get the step that does.

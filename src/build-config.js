@@ -23,11 +23,14 @@ const RESERVED_BINDINGS = new Set([
 	'typeof', 'var', 'void', 'while', 'with', 'yield'
 ]);
 
-/** Render the esbuild fallback for a static environment module. */
-export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
+/**
+ * Render the esbuild fallback for a static environment module. SvelteKit puts a
+ * name into it that starts with `allowed`, unless it starts with `disallowed`.
+ */
+export function renderStaticEnv(env, allowed, disallowed, isPublic, warn) {
 	const declarations = [];
 	for (const [name, value] of Object.entries(env)) {
-		if (name.startsWith(publicPrefix) !== isPublic || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) continue;
+		if (!name.startsWith(allowed) || (disallowed && name.startsWith(disallowed)) || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) continue;
 		if (RESERVED_BINDINGS.has(name)) {
 			warn(`[adapter-uws] Skipping reserved environment key "${name}" in $env/static/${isPublic ? 'public' : 'private'}.`);
 			continue;
@@ -35,6 +38,18 @@ export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
 		declarations.push(`export const ${name} = ${JSON.stringify(value)};`);
 	}
 	return declarations.join('\n') || 'export {};';
+}
+
+/** Render the esbuild fallback for a dynamic environment module, a live view of process.env. */
+export function renderDynamicEnv(allowed, disallowed) {
+	const own = `k => typeof k === 'string' && k.startsWith(${JSON.stringify(allowed)})` + (disallowed ? ` && !k.startsWith(${JSON.stringify(disallowed)})` : '');
+	return `const own = ${own};
+export const env = new Proxy(process.env, {
+	get: (t, k) => own(k) ? t[k] : undefined,
+	has: (t, k) => own(k) && k in t,
+	ownKeys: t => Object.keys(t).filter(own),
+	getOwnPropertyDescriptor: (t, k) => own(k) && k in t ? { value: t[k], enumerable: true, configurable: true } : undefined
+});`;
 }
 
 /**

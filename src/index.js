@@ -6,7 +6,7 @@ import { randomUuid } from './runtime/runtime.js';
 import { rollup } from 'rollup';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
-import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral, viteCliMode } from './build-config.js';
+import { normalizeStaticCacheControl, normalizeStaticHeaders, renderDynamicEnv, renderStaticEnv, serializeRuntimeLiteral, viteCliMode } from './build-config.js';
 import { listExcludedDotPaths } from './static-scan.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import {
@@ -951,7 +951,7 @@ export default function (opts = {}) {
 			// aliases ($lib, kit.alias) and the $env / $app virtual modules the same
 			// way the Vite plugin would, so a user module that imports them bundles
 			// correctly. The shared config is built once on first use.
-			/** @type {{ esbuild: any, aliasMap: Record<string,string>, publicPrefix: string, allEnv: Record<string,string>, version: string } | null} */
+			/** @type {{ esbuild: any, aliasMap: Record<string,string>, publicPrefix: string, privatePrefix: string, allEnv: Record<string,string>, version: string } | null} */
 			let esbuildCtx = null;
 			/**
 			 * @param {string} entry - path to the user module to bundle
@@ -968,6 +968,7 @@ export default function (opts = {}) {
 					const viteMod = await resolveHostModule('vite', hostRoot);
 					const libDir = path.resolve(kitConfig.files?.lib || 'src/lib');
 					const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
+					const privatePrefix = kitConfig.env?.privatePrefix ?? '';
 					// Like SvelteKit, resolve env.dir from the working directory.
 					const envDir = path.resolve(kitConfig.env?.dir ?? '');
 					const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
@@ -984,9 +985,9 @@ export default function (opts = {}) {
 						const target = value.replaceAll('\\', '/');
 						aliasMap[name] = path.resolve(aliases.base, target.endsWith('/*') ? target.slice(0, -2) : target);
 					}
-					esbuildCtx = { esbuild, aliasMap, publicPrefix, allEnv, version };
+					esbuildCtx = { esbuild, aliasMap, publicPrefix, privatePrefix, allEnv, version };
 				}
-				const { esbuild, aliasMap, publicPrefix, allEnv, version } = esbuildCtx;
+				const { esbuild, aliasMap, publicPrefix, privatePrefix, allEnv, version } = esbuildCtx;
 				await esbuild.build({
 					entryPoints: [path.resolve(entry)],
 					bundle: true,
@@ -1012,13 +1013,11 @@ export default function (opts = {}) {
 								}
 								const isPublic = args.path.includes('/public');
 								const isStatic = args.path.includes('/static');
+								const [allowed, disallowed] = isPublic ? [publicPrefix, privatePrefix] : [privatePrefix, publicPrefix];
 								if (!isStatic) {
-									if (isPublic) {
-										return { contents: `export const env = new Proxy(process.env, { get(t, k) { return typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) ? t[k] : undefined; }, ownKeys(t) { return Object.keys(t).filter(k => k.startsWith(${JSON.stringify(publicPrefix)})); }, has(t, k) { return typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) && k in t; }, getOwnPropertyDescriptor(t, k) { if (typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) && k in t) return { value: t[k], enumerable: true, configurable: true }; return undefined; } });` };
-									}
-									return { contents: 'export const env = process.env;' };
+									return { contents: isPublic || privatePrefix ? renderDynamicEnv(allowed, disallowed) : 'export const env = process.env;' };
 								}
-								return { contents: renderStaticEnv(allEnv, publicPrefix, isPublic, message => builder.log.warn(message)) };
+								return { contents: renderStaticEnv(allEnv, allowed, disallowed, isPublic, message => builder.log.warn(message)) };
 							});
 						}
 					}]

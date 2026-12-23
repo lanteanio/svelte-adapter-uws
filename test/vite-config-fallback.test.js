@@ -221,26 +221,55 @@ describe.runIf(hasUWS)('$env/static in server modules bundled without the Vite p
 describe.runIf(hasUWS)('the build mode without the Vite plugin', () => {
 	// SvelteKit 2 with Vite's own command line, inside the fixture so that its
 	// packages resolve.
+	async function buildApp({ env: files, kit = '', route, hooks }, args = []) {
+		const root = mkdtempSync(resolve('test/fixture/build-mode-'));
+		try {
+			mkdirSync(join(root, 'src/routes'), { recursive: true });
+			for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+			writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+			writeFileSync(join(root, 'vite.config.js'), "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { plugins: [sveltekit()] };\n");
+			writeFileSync(join(root, 'svelte.config.js'), `import adapter from 'svelte-adapter-uws';\nexport default { kit: { adapter: adapter({ precompress: false, websocket: true })${kit} } };\n`);
+			writeFileSync(join(root, 'src/app.html'), '%sveltekit.head%%sveltekit.body%');
+			writeFileSync(join(root, 'src/routes/+server.js'), route);
+			writeFileSync(join(root, 'src/hooks.ws.js'), hooks);
+			const { NODE_ENV: _test, ...env } = process.env;
+			execFileSync(process.execPath, [resolve('test/fixture/node_modules/vite/bin/vite.js'), 'build', ...args], { cwd: root, env, stdio: 'pipe' });
+			const load = file => import(pathToFileURL(join(root, file)).href);
+			return { hooks: await load('build/server/ws-handler.js'), route: await load('.svelte-kit/output/server/entries/endpoints/_server.js') };
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		}
+	}
+
 	it.each([[['--mode', 'staging'], 'staging'], [['--mode=staging'], 'staging'], [[], 'production']])(
 		'reads the env files of vite build %j', async (args, source) => {
-			const root = mkdtempSync(resolve('test/fixture/build-mode-'));
-			try {
-				mkdirSync(join(root, 'src/routes'), { recursive: true });
-				for (const mode of ['staging', 'production']) writeFileSync(join(root, '.env.' + mode), `BUILD_MODE_SOURCE=${mode}\n`);
-				writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-				writeFileSync(join(root, 'vite.config.js'), "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { plugins: [sveltekit()] };\n");
-				writeFileSync(join(root, 'svelte.config.js'), "import adapter from 'svelte-adapter-uws';\nexport default { kit: { adapter: adapter({ precompress: false, websocket: true }) } };\n");
-				writeFileSync(join(root, 'src/app.html'), '%sveltekit.head%%sveltekit.body%');
-				writeFileSync(join(root, 'src/routes/+server.js'), "import { BUILD_MODE_SOURCE } from '$env/static/private';\nexport const GET = () => new Response(BUILD_MODE_SOURCE);\n");
-				writeFileSync(join(root, 'src/hooks.ws.js'), "export { BUILD_MODE_SOURCE as source } from '$env/static/private';\n");
-				const { NODE_ENV: _test, ...env } = process.env;
-				execFileSync(process.execPath, [resolve('test/fixture/node_modules/vite/bin/vite.js'), 'build', ...args], { cwd: root, env, stdio: 'pipe' });
-				const built = await import(pathToFileURL(join(root, 'build/server/ws-handler.js')).href);
-				expect(built.source).toBe(source);
-			} finally {
-				rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-			}
+			const { hooks } = await buildApp({
+				env: Object.fromEntries(['staging', 'production'].map(mode => ['.env.' + mode, `BUILD_MODE_SOURCE=${mode}\n`])),
+				route: "import { BUILD_MODE_SOURCE } from '$env/static/private';\nexport const GET = () => new Response(BUILD_MODE_SOURCE);\n",
+				hooks: "export { BUILD_MODE_SOURCE as source } from '$env/static/private';\n"
+			}, args);
+			expect(hooks.source).toBe(source);
 		}, 120000);
+
+	it('puts the names into the env modules that a route gets with kit.env.privatePrefix', async () => {
+		const names = `import * as staticPrivate from '$env/static/private';
+import * as staticPublic from '$env/static/public';
+import { env as dynamicPrivate } from '$env/dynamic/private';
+import { env as dynamicPublic } from '$env/dynamic/public';
+const names = module => Object.keys(module).filter(name => name.startsWith('PREFIXED_')).sort();
+`;
+		const file = 'PREFIXED_SECRET_A=1\nPREFIXED_OTHER=2\nPREFIXED_PUBLIC_A=3\n';
+		const { hooks, route } = await buildApp({
+			env: { '.env': file },
+			kit: ", env: { publicPrefix: 'PREFIXED_PUBLIC_', privatePrefix: 'PREFIXED_SECRET_' }",
+			route: names + 'export const GET = () => Response.json([names(staticPrivate), names(staticPublic)]);\n',
+			hooks: names + 'export const statics = [names(staticPrivate), names(staticPublic)];\nexport const dynamics = () => [names(dynamicPrivate), names(dynamicPublic)];\n'
+		});
+		expect(await (await route.GET()).json()).toEqual([['PREFIXED_SECRET_A'], ['PREFIXED_PUBLIC_A']]);
+		expect(hooks.statics).toEqual([['PREFIXED_SECRET_A'], ['PREFIXED_PUBLIC_A']]);
+		for (const line of file.trim().split('\n')) vi.stubEnv(...line.split('='));
+		try { expect(hooks.dynamics()).toEqual([['PREFIXED_SECRET_A'], ['PREFIXED_PUBLIC_A']]); } finally { vi.unstubAllEnvs(); }
+	}, 120000);
 });
 
 const kit3Dir = resolve('test/fixtures/kit3');
