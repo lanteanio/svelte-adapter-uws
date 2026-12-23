@@ -150,7 +150,7 @@ describe.each(serverSurfaces)('platform.observeDelivery on %s', (surface, boot) 
 		const resumed = Promise.withResolvers();
 		resuming = () => { entered.resolve(); return resumed.promise; };
 		// The built server has a handler of its own, so the frames it holds are read directly.
-		const held = { frames: [] };
+		const held = { ws: {}, frames: [] };
 		let client;
 		if (state) state.resumeBuffers.set(topic, new Set([held]));
 		else {

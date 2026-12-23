@@ -708,7 +708,7 @@ describe('the declared support floor is executed, not just declared', () => {
 		expect(pkg.scripts['test:floor']).toBe('node scripts/test-floor.js');
 		// A static import, a dynamic one, a plugin client, a cache-busting suffix,
 		// and a client loaded without an import.
-		for (const name of ['codec-version', 'client', 'cursor-roster-real', 'lease-regrant-real', 'client-bundles']) {
+		for (const name of ['presence-grace-real', 'client', 'cursor-roster-real', 'lease-regrant-real', 'client-bundles']) {
 			expect(suites).toContain('test/' + name + '.test.js');
 		}
 		expect(suites).not.toContain('test/ci-workflows.test.js');
