@@ -104,6 +104,7 @@ const auth = createCrdtAuthority({
 	maxDocumentBytes: 4096,
 	maxClusterUpdateBytes: 2048,
 	maxRootTypes: 1024,
+	maxSubdocuments: 1024,
 	maxSamePositionInserts: 256,
 	maxUpdateStructs: 4096,
 	maxUpdateCopies: 2 ** 27

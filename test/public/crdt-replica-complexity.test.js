@@ -81,7 +81,8 @@ describe('CRDT authority root lookups and document size checks', () => {
 			expect(admit(direct)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked, 'DUPLICATE')).toEqual({ roots: 0, encodes: 0 });
-			expect(admit(fill)).toEqual({ roots: 0, encodes: 2 });
+			// The authority walks the roots before and after an encode.
+			expect(admit(fill)).toEqual({ roots: 2 * 2 * count, encodes: 2 });
 		} finally {
 			auth.destroy();
 			seed.destroy();
@@ -151,7 +152,7 @@ describe('CRDT authority root lookups and document size checks', () => {
 							expect(res).toMatchObject({ ok: false, code: 'DOCUMENT_TOO_LARGE', limit: ceiling });
 							expect(res.actual).toBeGreaterThan(ceiling);
 						});
-						expect(cost).toEqual({ roots: 0, encodes: bytes === direct && i === 0 ? 1 : 0 });
+						expect(cost).toEqual(bytes === direct && i === 0 ? { roots: 2 * 400, encodes: 1 } : { roots: 0, encodes: 0 });
 					}
 				} finally {
 					peer.destroy();

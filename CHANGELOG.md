@@ -88,13 +88,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placing the items of an update now grows with the update, not with the
   document. An update that takes more than 16,384 comparisons gets the
   neighbours at each item's place as anchors. `maxSamePositionInserts` (256)
-  times 64 sets that number.
+  times 64 sets that number. What somebody adds offline, one entry after the
+  other at one place, still gets the same order for everybody.
 - CRDT updates that make Yjs copy long runs of array values over and over could
-  block a worker for minutes or take its process out of memory. A client update
-  that would copy more than `maxUpdateCopies` (134,217,728) values is refused
+  block a worker for minutes or take its process out of memory, also in two
+  halves sent to two instances. The authority now cuts such a run in halves
+  first. It also no longer moves all later items of a client for each of
+  thousands of changes. Browsers still do both, so a client update that
+  makes them copy more than `maxUpdateCopies` (268,435,456) values is refused
   with `UPDATE_TOO_COMPLEX`. The
   [CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence) say
   which edits get there.
+- CRDT items of many made-up clients that wait for each other in a row could
+  block a server for seconds with every keystroke of the editor at its end,
+  also after a restart. The authority keeps what waits away from Yjs now, and
+  at most 1,024 items may wait in a document. A client update with more is
+  refused with `UPDATE_TOO_COMPLEX`, or applied without them if the rest fits.
+  Array values that waited are no longer dropped once they fit, which could
+  leave two instances with different documents.
+- A 158 KB CRDT update with thousands of formats and embedded types in a nested
+  text could block a server for 5 seconds. The authority no longer cleans up
+  formatting itself, which could also leave nested text bold on one instance
+  and plain on another. Editors clean it up and send that, as for root texts.
 - A 32 KB CRDT update for thousands of nested containers could take a server
   process out of memory. The authority builds no change events for its own
   copy of a document any more and recognizes typing without a second scan of
@@ -105,10 +120,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the rest of the update or stored document stays.
 - Updates and parked updates past `maxDocumentBytes` are refused without
   rebuilding the document each time.
-- A CRDT document holds at most 1,024 root types by default. Encoding one costs
-  their number squared. Larger updates and stored documents are refused with
+- A CRDT document holds at most 1,024 root types by default. Encoding one took
+  a step for every root and item, 0.6 s for 1,023 small texts and a map of
+  60,000 keys. Now it is one step for each item, and that document takes
+  13 ms. Larger updates and stored documents are refused with
   `ROOT_TYPES_LIMIT_EXCEEDED`. Set `maxRootTypes` on `createCrdtAuthority` if
   your app keeps one root type per record.
+- A CRDT document takes at most 1,024 subdocuments from clients by default. Yjs
+  holds about 3 KB for each and more while it applies an update, so a document
+  of 0.9 MB could take a process to 1 GB. Updates that add more are refused
+  with `UPDATE_TOO_COMPLEX`; stored documents with more still open. Set
+  `maxSubdocuments` on `createCrdtAuthority` if your app keeps one subdocument
+  per record.
+- A CRDT document that refers to an edit the server never got made every open
+  tab sync four times a second for good. A tab now asks once, then at
+  `reconcileIntervalMs`, and writes one `client.crdt.gap` warning.
+- A CRDT channel could upload edits that the server had rejected when write
+  access came back during the correction, and sent edits of nested types while
+  read-only. It discards both now.
+- A read-only CRDT channel stopped showing remote edits for up to 30 seconds
+  after Yjs had cleaned up formatting in its replica.
+- CRDT containers nested thousands of levels deep could be added but not
+  deleted again. A client's update with more than 512 levels is refused with
+  `UPDATE_TOO_COMPLEX`.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only

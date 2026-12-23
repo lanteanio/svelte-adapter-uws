@@ -670,7 +670,37 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			['01010d0004010361727202636400', '01020c00410b0101c40c000c00016600', '02030b00c70d020d00000a0301010361727201010d02c40d000d01036e6f7000', '01010d06c80b020d04017dab0200', '01010b01480d04017dae0200'],
 			['01020c00c40d010b0103797a61c80c000c02017d950900', '01010b00440c01016300', '01020d00040103617272016c880d00027da2097d8a1900', '01010c00c80d010d01017da30900', '01010c01c70c000d020000']
 		];
-		for (const frames of sequences) expect(await verifyEquivalenceSequence(frames)).toEqual(frames.map(() => 'applied'));
+		expect(await verifyEquivalenceSequence(sequences[0])).toEqual(['applied', 'applied', 'applied', 'applied', 'applied']);
+		// 12:0 to 12:2 and 11:0 wait for each other. The second 12:0 ends that, so 12:1 is taken.
+		expect(await verifyEquivalenceSequence(sequences[1])).toEqual(['applied', 'applied', 'applied', 'applied', 'DUPLICATE']);
+	});
+
+	it('deletes no formatting marks of its own, and does not walk the formats of each item', async () => {
+		const [first, second] = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		const textOf = (doc) => doc.getMap('m').get('text');
+		const auth = createCrdtAuthority();
+		const { forEach } = Map.prototype;
+		let copied = 0;
+		try {
+			await auth.acquire('t');
+			first.getMap('m').set('text', new Y.Text('ab'));
+			Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+			auth.admitUpdate('t', Y.encodeStateAsUpdate(first));
+			// Both make the text bold, so one pair of marks has no effect. Nobody has deleted anything.
+			for (const doc of [first, second]) doc.once('update', (update) => expect(auth.admitUpdate('t', update).applied).toBe(true));
+			for (const doc of [first, second]) textOf(doc).format(0, 2, { bold: true });
+			expect(Y.decodeUpdate(auth.diff('t')).ds.clients.size).toBe(0);
+			const many = first.getMap('m').set('many', new Y.Text());
+			first.transact(() => {
+				for (let i = 0; i < 300; i++) many.insertEmbed(i, new Y.Map(), { ['f' + i]: 1 });
+			});
+			Map.prototype.forEach = function (...args) { copied += this.size; return forEach.apply(this, args); };
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(first)).applied).toBe(true);
+			expect(copied).toBeLessThan(10_000);
+		} finally {
+			Map.prototype.forEach = forEach;
+			auth.destroy();
+		}
 	});
 
 	it('admits an undo that restores two values of one map key as one item', async () => {
@@ -808,21 +838,22 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 		}
 	});
 
-	it('drops the mark in front of bold text that another editor deleted, as every viewer does', async () => {
+	it('drops the mark in front of bold text that another editor deleted once a viewer sends that', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');
 		const editors = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
 		const viewer = new Y.Doc();
+		viewer.on('update', (update, origin) => { if (origin !== 'server') expect(auth.admitUpdate('t', update).applied).toBe(true); });
 		const text = (doc) => doc.getMap('m').get('text');
 		editors[0].getMap('m').set('text', new Y.Text('some bold words'));
 		const start = Y.encodeStateAsUpdate(editors[0]);
 		Y.applyUpdate(editors[1], start);
-		Y.applyUpdate(viewer, auth.admitUpdate('t', start).bytes);
+		Y.applyUpdate(viewer, auth.admitUpdate('t', start).bytes, 'server');
 		for (const editor of editors) {
 			const before = Y.encodeStateVector(editor);
 			if (editor === editors[0]) text(editor).format(5, 4, { bold: true });
 			else text(editor).delete(5, 4);
-			Y.applyUpdate(viewer, auth.admitUpdate('t', Y.encodeStateAsUpdate(editor, before)).bytes);
+			Y.applyUpdate(viewer, auth.admitUpdate('t', Y.encodeStateAsUpdate(editor, before)).bytes, 'server');
 		}
 		const stored = new Y.Doc();
 		Y.applyUpdate(stored, auth.diff('t'));

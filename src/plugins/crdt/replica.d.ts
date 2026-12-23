@@ -212,12 +212,19 @@ export interface CrdtAuthorityOptions {
 	maxClusterUpdateBytes?: number;
 	/**
 	 * Maximum distinct root types (`doc.share` keys, including pending updates)
-	 * allowed per document. Bounds Yjs's O(R^2) root-type lookup during full
-	 * document encodes. An update past it is refused with
+	 * allowed per document. Yjs in a browser walks all of them for every item
+	 * without neighbours, such as a map key. An update past it is refused with
 	 * `ROOT_TYPES_LIMIT_EXCEEDED`, and so is a stored document. Positive safe
 	 * integer, or `Infinity` to opt out. Default 1024.
 	 */
 	maxRootTypes?: number;
+	/**
+	 * Maximum subdocuments in a document. Yjs keeps about 3 KB in memory for
+	 * each. A client update that would add more is refused with
+	 * `UPDATE_TOO_COMPLEX`. Positive safe integer, or `Infinity` for no limit.
+	 * Default 1024. Does not apply to `source: 'cluster'` or `persist.load`.
+	 */
+	maxSubdocuments?: number;
 	/**
 	 * Yjs compares an item with the concurrent inserts at its place. A client
 	 * update gets 64 times this many comparisons. Past that, its items get the
@@ -236,12 +243,11 @@ export interface CrdtAuthorityOptions {
 	 */
 	maxUpdateStructs?: number;
 	/**
-	 * How many array values Yjs may copy for a single client update. Yjs copies
-	 * long runs of plain array values at every place where an update changes
-	 * them. An update past it is refused with `UPDATE_TOO_COMPLEX`; values that
-	 * waited for an earlier update are dropped. Positive safe integer, or
-	 * `Infinity` for no limit. Default 134217728, which takes a server up to
-	 * about a second. Does not apply to `source: 'cluster'` or `persist.load`.
+	 * How many array values a browser may copy for a single client update. Yjs
+	 * copies long runs of plain array values at every place where an update
+	 * changes them. An update past it is refused with `UPDATE_TOO_COMPLEX`.
+	 * Positive safe integer, or `Infinity` for no limit. Default 268435456,
+	 * which takes a browser about a second. Does not apply to `source: 'cluster'` or `persist.load`.
 	 */
 	maxUpdateCopies?: number;
 	/**
@@ -351,7 +357,9 @@ export interface CrdtAuthority {
 	 * Admit one inbound update with a typed result distinguishing applied edits,
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
-	 * `maxUpdateStructs` or `maxUpdateCopies` (`UPDATE_TOO_COMPLEX`), payloads that are
+	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies`, with
+	 * containers nested more than 512 levels deep or with structs that wait for
+	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.
@@ -373,7 +381,8 @@ export interface CrdtAuthority {
 	 * The missing-structs diff against a joiner's state vector (full state for
 	 * a missing/empty/oversized/malformed vector, or when a differential diff
 	 * expands past the canonical full state or `maxDocumentBytes`), or null when
-	 * the topic is unloaded.
+	 * the topic is unloaded. When more than 4,096 structs wait for others, a
+	 * joiner gets the document without them. Leave the vector out to store it.
 	 */
 	diff(topic: string, stateVector?: Uint8Array | number[] | null): Uint8Array | null;
 	/**

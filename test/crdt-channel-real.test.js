@@ -32,6 +32,10 @@ const DOC = 'shared-doc';
 	let nextRpcId = 0;
 	let syncReceived = 0;
 	let closeReceived = 0;
+	/** @type {Map<string, number>} */
+	const updateCountsByDoc = new Map();
+	/** @type {Map<string, (frame: any) => { write?: boolean, omitDiff?: boolean } | void>} */
+	const syncHooksByDoc = new Map();
 	/** @type {{ id: number, mountId: number, stage: 'before-claim' | 'after-claim', release: () => void } | null} */
 	let activeGate = null;
 
@@ -159,15 +163,20 @@ const DOC = 'shared-doc';
 			}
 			const diff = authority.diff(docName, Array.isArray(frame.sv) ? frame.sv : null);
 			const sv = authority.stateVector(docName);
+			const hook = syncHooksByDoc.get(docName)?.(frame);
+			const canWrite = hook?.write !== undefined ? hook.write : frame.mode !== 'read-only';
+			const result = {
+				topic: docName,
+				access: { read: true, write: canWrite, comment: false },
+				sv: sv === null ? [] : Array.from(sv)
+			};
+			if (!hook?.omitDiff) {
+				result.diff = diff === null ? [] : Array.from(diff);
+			}
 			platform.send(ws, 'crdt-rpc', 'reply', {
 				id: frame.id,
 				ok: true,
-				result: {
-					topic: docName,
-					access: { read: true, write: frame.mode !== 'read-only', comment: false },
-					diff: diff === null ? [] : Array.from(diff),
-					sv: sv === null ? [] : Array.from(sv)
-				}
+				result
 			});
 		} catch (error) {
 			platform.send(ws, 'crdt-rpc', 'reply', {
@@ -212,6 +221,7 @@ const DOC = 'shared-doc';
 	function handleUpdate(ws, docName, bytes, platform) {
 		if (!Array.isArray(bytes) || bytes.length === 0) return;
 		if (!wsDocs.get(ws)?.has(docName)) return;
+		updateCountsByDoc.set(docName, (updateCountsByDoc.get(docName) || 0) + 1);
 		const out = authority.applyUpdate(docName, bytes);
 		if (out !== null) {
 			platform.publishWire(CRDT_TOPIC_PREFIX + docName, 'crdt', { op: 'update', bytes: Array.from(out) }, codec, { excludeWs: ws, seq: false });
@@ -444,4 +454,229 @@ const DOC = 'shared-doc';
 		expect(authority.refs(DOC)).toBe(0);
 		expect(test.platform.subscribers(CRDT_TOPIC_PREFIX + DOC)).toBe(0);
 	}, 15000);
+
+	function readAuthorityRoot(docName) {
+		const full = authority.diff(docName);
+		const probe = new Y.Doc();
+		if (full) Y.applyUpdate(probe, full);
+		const json = probe.getMap('root').toJSON();
+		probe.destroy();
+		return json;
+	}
+
+	async function barrier() {
+		const id = ++nextRpcId;
+		await new Promise((resolve, reject) => {
+			pendingRpcs.set(id, { resolve, reject });
+			connection.send({ type: 'crdt-barrier', id });
+		});
+	}
+
+	it.each([true, false])('discards rejected draft when write access returns on the [0] recovery reply over a live socket (gc=%s, with and without diff)', async (gc) => {
+		for (const omitFirstSnapshotDiff of [false, true]) {
+			const name = `rw-recovery-${gc}-${omitFirstSnapshotDiff}`;
+			const topic = CRDT_TOPIC_PREFIX + name;
+			client.setTopicManaged(topic);
+			await authority.acquire(name);
+			const seed = new Y.Doc();
+			const sFolder = new Y.Map();
+			sFolder.set('origin', 'server');
+			seed.getMap('root').set('folder', sFolder);
+			seed.getMap('root').set('confirmed', 1);
+			authority.applyUpdate(name, Y.encodeStateAsUpdate(seed));
+			seed.destroy();
+
+			let downgraded = false;
+			let omittedOnce = false;
+			let fullReplies = 0;
+			syncHooksByDoc.set(name, (frame) => {
+				if (!downgraded) return { write: true };
+				const isFull = Array.isArray(frame.sv) && frame.sv.length === 1 && frame.sv[0] === 0;
+				if (!isFull) return { write: false };
+				if (omitFirstSnapshotDiff && !omittedOnce) {
+					omittedOnce = true;
+					return { write: true, omitDiff: true };
+				}
+				fullReplies++;
+				return { write: true };
+			});
+
+			// Gate sendUpdate while staging local draft mutations on the live socket
+			// so they stay unuploaded until the read-only delta triggers [0] recovery.
+			let pauseUploads = false;
+			const baseTransport = makeTransport('normal', name);
+			const ch = createCrdtChannel({
+				transport: {
+					...baseTransport,
+					sendUpdate(bytes) {
+						if (!pauseUploads) baseTransport.sendUpdate(bytes);
+					}
+				},
+				gc,
+				reconcileIntervalMs: 0
+			});
+			const map = ch.map();
+			ch.onState(notify);
+			try {
+				await waitUntil(() => ch.synced, 'initial writable sync');
+				map.set('accepted', 'yes');
+				await waitUntil(() => readAuthorityRoot(name).accepted === 'yes', 'accepted write landed');
+				const uploadsBeforeDraft = updateCountsByDoc.get(name) || 0;
+
+				pauseUploads = true;
+				map.set('rejectedDraft', 'must-not-upload');
+				map.delete('confirmed');
+				map.get('folder').set('nestedDraft', 'must-not-upload');
+				pauseUploads = false;
+
+				// Delta sync announces read-only -> [0] snapshot grants write (with or without diff).
+				downgraded = true;
+				const fullBefore = fullReplies;
+				ch.resync();
+				if (omitFirstSnapshotDiff) {
+					await waitUntil(() => ch.degraded && !ch.synced, 'degraded on omitted diff');
+					expect(ch.readOnly).toBe(true);
+					await barrier();
+					expect(updateCountsByDoc.get(name) || 0).toBe(uploadsBeforeDraft);
+					expect(readAuthorityRoot(name)).toEqual({
+						confirmed: 1,
+						accepted: 'yes',
+						folder: { origin: 'server' }
+					});
+					ch.resync();
+				}
+				await waitUntil(() => fullReplies > fullBefore && ch.synced && !ch.degraded && !ch.readOnly, 'recovered writable');
+				await barrier();
+
+				expect(updateCountsByDoc.get(name) || 0).toBe(uploadsBeforeDraft);
+				expect(readAuthorityRoot(name)).toEqual({
+					confirmed: 1,
+					accepted: 'yes',
+					folder: { origin: 'server' }
+				});
+				expect(map.toJSON()).toEqual({
+					confirmed: 1,
+					accepted: 'yes',
+					folder: { origin: 'server' }
+				});
+
+				// New legitimate edits after grant upload cleanly to the live authority.
+				map.set('postGrant', 'ok');
+				map.get('folder').set('nestedOk', true);
+				await waitUntil(() => readAuthorityRoot(name).postGrant === 'ok' && readAuthorityRoot(name).folder.nestedOk === true, 'post-grant edits landed');
+				expect(updateCountsByDoc.get(name) || 0).toBe(uploadsBeforeDraft + 2);
+			} finally {
+				syncHooksByDoc.delete(name);
+				ch.destroy();
+				await waitUntil(() => authority.refs(name) === 1, 'recovery close');
+				authority.release(name);
+			}
+		}
+	});
+
+	it.each([true, false])('blocks nested Y.Map edits during and after read-only correction and preserves malformed initial drafts over a live socket (gc=%s)', async (gc) => {
+		const name = `nested-ro-${gc}`;
+		const topic = CRDT_TOPIC_PREFIX + name;
+		client.setTopicManaged(topic);
+		await authority.acquire(name);
+		const seed = new Y.Doc();
+		const sFolder = new Y.Map();
+		sFolder.set('k', 'server');
+		seed.getMap('root').set('folder', sFolder);
+		authority.applyUpdate(name, Y.encodeStateAsUpdate(seed));
+		seed.destroy();
+
+		let canWrite = false;
+		syncHooksByDoc.set(name, () => ({ write: canWrite }));
+
+		const ch = createCrdtChannel({ transport: makeTransport('normal', name), gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		map.set('draft', 1);
+		let observerRan = 0;
+		map.onChange(() => {
+			observerRan++;
+			const folder = map.get('folder');
+			if (folder) folder.set('fromObserver', observerRan);
+		});
+		ch.onState(notify);
+		try {
+			await waitUntil(() => ch.synced && ch.readOnly, 'read-only correction complete');
+			await barrier();
+			expect(observerRan).toBe(1);
+			expect(updateCountsByDoc.get(name) || 0).toBe(0);
+			expect(map.toJSON()).toEqual({ folder: { k: 'server' } });
+
+			// Direct nested Y.Map edit after correction while still read-only.
+			const folder = map.get('folder');
+			folder.set('directIllegal', 1);
+			folder.delete('k');
+			await waitUntil(() => ch.synced && ch.readOnly && map.get('folder')?.get('k') === 'server', 'self-healed read-only nested edit');
+			await barrier();
+			expect(updateCountsByDoc.get(name) || 0).toBe(0);
+			expect(readAuthorityRoot(name)).toEqual({ folder: { k: 'server' } });
+
+			// Another illegal nested edit immediately followed by write grant.
+			const folder2 = map.get('folder');
+			folder2.set('beforeGrantIllegal', 1);
+			canWrite = true;
+			ch.resync();
+			await waitUntil(() => ch.synced && !ch.readOnly, 'write grant synced');
+			await barrier();
+			expect(updateCountsByDoc.get(name) || 0).toBe(0);
+			expect(readAuthorityRoot(name)).toEqual({ folder: { k: 'server' } });
+			expect(map.toJSON()).toEqual({ folder: { k: 'server' } });
+
+			// Stale handles stay detached; fresh nested handle uploads cleanly.
+			folder.set('stale1', 1);
+			folder2.set('stale2', 2);
+			await barrier();
+			expect(updateCountsByDoc.get(name) || 0).toBe(0);
+
+			map.get('folder').set('afterGrant', 'saved');
+			await waitUntil(() => readAuthorityRoot(name).folder?.afterGrant === 'saved', 'legitimate nested write landed');
+			expect(updateCountsByDoc.get(name) || 0).toBe(1);
+		} finally {
+			syncHooksByDoc.delete(name);
+			ch.destroy();
+			await waitUntil(() => authority.refs(name) === 1, 'nested-ro close');
+			authority.release(name);
+		}
+
+		// Negative regression check: malformed initial snapshot preserves offline draft over live socket.
+		const malName = `malformed-init-${gc}`;
+		const malTopic = CRDT_TOPIC_PREFIX + malName;
+		client.setTopicManaged(malTopic);
+		await authority.acquire(malName);
+		const malSeed = new Y.Doc();
+		malSeed.getMap('root').set('server', 1);
+		authority.applyUpdate(malName, Y.encodeStateAsUpdate(malSeed));
+		malSeed.destroy();
+
+		let firstMalformed = true;
+		syncHooksByDoc.set(malName, () => {
+			if (firstMalformed) {
+				firstMalformed = false;
+				return { write: false, omitDiff: true };
+			}
+			return { write: true };
+		});
+
+		const malCh = createCrdtChannel({ transport: makeTransport('normal', malName), gc, reconcileIntervalMs: 0 });
+		const malMap = malCh.map();
+		malMap.set('offlineDraft', 'keep-me');
+		malCh.onState(notify);
+		try {
+			await waitUntil(() => malCh.degraded && !malCh.synced, 'malformed initial snapshot degraded');
+			expect(malMap.toJSON()).toEqual({ offlineDraft: 'keep-me' });
+			malCh.resync();
+			await waitUntil(() => malCh.synced && !malCh.degraded && !malCh.readOnly, 'recovered writable after malformed initial');
+			await waitUntil(() => readAuthorityRoot(malName).offlineDraft === 'keep-me', 'offline draft uploaded');
+			expect(readAuthorityRoot(malName)).toEqual({ server: 1, offlineDraft: 'keep-me' });
+		} finally {
+			syncHooksByDoc.delete(malName);
+			malCh.destroy();
+			await waitUntil(() => authority.refs(malName) === 1, 'malformed-init close');
+			authority.release(malName);
+		}
+	});
 });

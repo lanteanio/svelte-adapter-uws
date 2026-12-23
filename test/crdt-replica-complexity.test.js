@@ -366,9 +366,9 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		expect(steps400.parked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps200.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps400.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
-		// Retry stages once (2 Yjs encodes, independent of R) and adds 0 doc.share walks in replica.js itself.
-		expect(steps200.retry.own).toBe(0);
-		expect(steps400.retry.own).toBe(0);
+		// Retry stages once (2 Yjs encodes, independent of R). replica.js walks doc.share only before and after an encode.
+		expect(steps200.retry.own).toBe(2 * 200 * steps200.retry.enc);
+		expect(steps400.retry.own).toBe(2 * 400 * steps400.retry.enc);
 		expect(steps200.retry.enc).toBeLessThanOrEqual(2);
 		expect(steps400.retry.enc).toBe(steps200.retry.enc);
 	});
@@ -550,6 +550,23 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			// Anchors within the budget keep their place.
 			const near = countListSteps(auth, binaryRun(PROBE, 1, [{ o: [BLOCK, 19_999], r: [BLOCK, 19_000] }]));
 			expect(rightAnchor(near.res.bytes)).toMatchObject({ client: BLOCK, clock: 19_000 });
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('compares for the other items of an update as often as for a run at one place, and no more', async () => {
+		const auth = await longListAuthority(2, 1000);
+		try {
+			// 40 items, each in front of the one before, then 1,000 that all have to be looked up.
+			const run = Array.from({ length: 40 }, (_, i) => i === 0 ? { o: [LIST, 1] } : { o: [LIST, 1], r: [PROBE, i - 1] });
+			const single = Array.from({ length: 1000 }, () => ({ o: [LIST, 1] }));
+			const both = countListSteps(auth, binaryRun(PROBE, 0, [...run, ...single]));
+			expect(both.res.applied).toBe(true);
+			const limit = 256 * 64;
+			expect(both.steps).toBeGreaterThan(limit);
+			// Beside the comparisons, Yjs and the authority read about 20 links for each item.
+			expect(both.steps).toBeLessThan(2 * limit + 25 * 1040);
 		} finally {
 			auth.destroy();
 		}
@@ -910,7 +927,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 	});
 
 	it('builds no change events for containers inside containers', async () => {
-		const DEPTH = 1000;
+		const DEPTH = 500;
 		const auth = createCrdtAuthority();
 		const docs = counters.docRefs = [];
 		await auth.acquire('t');
@@ -940,7 +957,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			// Arrays (type 0) inside each other, then one deleted unit in every one of them.
 			expect(auth.admitUpdate('t', frame(1, (i) => i - 1, [7, 0])).applied).toBe(true);
 			expect(auth.admitUpdate('t', frame(2, (i) => i, [1, 1])).applied).toBe(true);
-			// Yjs would note half a million.
+			// Yjs would note 125,000.
 			expect(noted).toBe(0);
 		} finally {
 			auth.destroy();

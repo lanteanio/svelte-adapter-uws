@@ -67,7 +67,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			samePositionInsertLimit: true
 		});
 
-		for (const opt of ['maxRootTypes', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
+		for (const opt of ['maxRootTypes', 'maxSubdocuments', 'maxSamePositionInserts', 'maxUpdateStructs', 'maxUpdateCopies']) {
 			expect(() => createCrdtAuthority({ [opt]: 0 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: -5 })).toThrow(/positive safe integer or Infinity/);
 			expect(() => createCrdtAuthority({ [opt]: 1.5 })).toThrow(/positive safe integer or Infinity/);
@@ -334,9 +334,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(bytes === typed || Buffer.compare(bytes, typed) === 0).toBe(others === 1);
 			for (const update of [theirs, bytes]) Y.applyUpdate(seed, update);
 			Y.applyUpdate(editor, theirs);
-			// Past the comparison limit the editor can show the two groups in another order than everybody else.
-			const shown = [seed, editor].map((d) => d.getText('t').toString()).map((t) => (others === 1 ? t : [...t].sort().join('')));
-			expect(shown[0]).toBe(shown[1]);
+			expect(editor.getText('t').toString()).toBe(seed.getText('t').toString());
 			expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(seed));
 		} finally {
 			auth.destroy();
@@ -344,6 +342,73 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			other.destroy();
 			seed.destroy();
 		}
+	});
+
+	describe.each([
+		['a list', (doc) => doc.getArray('l'), (list, at, value) => list.insert(at, [value])],
+		['a text', (doc) => doc.getText('t'), (text, at, value) => text.insert(at, String(value % 10))]
+	])('entries that an editor added offline to %s past the comparison limit', (_, listOf, insert) => {
+		/** @param {number[]} counts entries by others, by the editor, and by the editor under another client id */
+		const setUp = async (at, [others, offline, second = 0], more = () => {}) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const plain = new Y.Doc();
+			const [other, editor, third] = [500, 900, 700].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+			const all = [other, editor, third];
+			for (let i = 0; i < 20; i++) insert(listOf(other), i, i);
+			for (const doc of [plain, editor, third]) Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+			auth.admitUpdate('t', Y.encodeStateAsUpdate(other));
+			const before = Y.encodeStateVector(editor);
+			for (let i = 0; i < others; i++) insert(listOf(other), at, i);
+			more(listOf(other));
+			for (let i = 0; i < offline; i++) insert(listOf(editor), at, i);
+			editor.clientID = 300;
+			for (let i = 0; i < second; i++) insert(listOf(editor), at, i);
+			more(listOf(editor));
+			editor.clientID = 900;
+			/** What a client uploads goes to everybody as the authority changed it. */
+			const upload = (doc, vector) => {
+				const update = Y.encodeStateAsUpdate(doc, vector);
+				Y.applyUpdate(plain, update);
+				const { bytes } = auth.admitUpdate('t', update);
+				for (const each of all) Y.applyUpdate(each, bytes);
+			};
+			upload(other, before);
+			upload(editor, before);
+			const expectSame = () => {
+				const fresh = new Y.Doc();
+				Y.applyUpdate(fresh, auth.diff('t'));
+				const want = JSON.stringify(listOf(plain).toJSON());
+				for (const doc of [fresh, ...all]) expect(JSON.stringify(listOf(doc).toJSON()) === want).toBe(true);
+			};
+			return { auth, all, upload, expectSame };
+		};
+
+		it.each([
+			['17 at index 2', 2, [1000, 17]],
+			['40 at index 1', 1, [1000, 40]],
+			['1,000 at index 2', 2, [1000, 1000]],
+			['16 and 10 under a lower client id', 2, [1000, 16, 10]],
+			['130 at index 2, three in the middle and one at the end', 2, [130, 130], (list) => {
+				for (const at of [135, 135, 135, list.length]) insert(list, at, 5);
+			}]
+		])('ends with the order of plain Yjs for everybody: %s', async (_name, at, counts, more) => {
+			const { auth, expectSame } = await setUp(at, counts, more);
+			expectSame();
+			auth.destroy();
+		});
+
+		it('keeps it when all of them add more there at the same time', async () => {
+			const { auth, all, upload, expectSame } = await setUp(2, [1000, 17]);
+			for (let round = 0; round < 100; round++) {
+				const vectors = all.map((doc) => Y.encodeStateVector(doc));
+				for (const doc of all) insert(listOf(doc), 2, round);
+				// The others apply it only after they wrote their own.
+				all.forEach((doc, i) => upload(doc, vectors[i]));
+			}
+			expectSame();
+			auth.destroy();
+		});
 	});
 
 	it('accepts typing in front of a character written before the first sync', async () => {
@@ -735,12 +800,61 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('bounds the root lookups of a sync and a save at the default root limit', async () => {
+	it('takes at most 1,024 subdocuments from clients, and opens a stored document with more', async () => {
+		const editor = Object.assign(new Y.Doc(), { clientID: 7 });
+		/** @type {Uint8Array[]} */
+		const updates = [];
+		editor.on('update', (u) => updates.push(u));
+		const add = (count) => editor.transact(() => { for (let i = 0; i < count; i++) editor.getArray('a').push([new Y.Doc({ guid: 'd' })]); });
+		add(1023);
+		const almost = Y.encodeStateAsUpdate(editor);
+		add(1);
+		add(1);
+		const [, last, above] = updates.splice(0);
+		const refused = { ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 1024, actual: 1025 };
+		const auth = createCrdtAuthority({ persist: { load: (topic) => topic === 'stored' ? Y.encodeStateAsUpdate(editor) : almost, store: () => {} } });
+		try {
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', last)).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('t', above)).toMatchObject(refused);
+			// An editor that uploads all it has is only charged for what is new.
+			expect(auth.admitUpdate('t', Y.mergeUpdates([almost, last]))).toMatchObject({ code: 'DUPLICATE' });
+			// Deleting one makes room, and another instance is not limited.
+			const other = Object.assign(new Y.Doc(), { clientID: 8 });
+			Y.applyUpdate(other, auth.diff('t'));
+			other.getArray('a').delete(0, 1);
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(other))).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('t', above)).toMatchObject({ applied: true });
+			other.getArray('a').push([new Y.Doc({ guid: 'd' })]);
+			const relayed = Y.encodeStateAsUpdate(other);
+			expect(auth.admitUpdate('t', relayed)).toMatchObject(refused);
+			expect(auth.admitUpdate('t', relayed, { source: 'cluster' })).toMatchObject({ applied: true });
+
+			await auth.acquire('stored');
+			editor.getText('t').insert(0, 'typed');
+			add(1);
+			const [typed, more] = updates;
+			expect(auth.admitUpdate('stored', typed)).toMatchObject({ applied: true });
+			expect(auth.admitUpdate('stored', more)).toMatchObject({ ...refused, actual: 1026 });
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('looks up the root of each item in one step for a sync, a save and an update that is tried on a copy', async () => {
 		const roots = 1024;
-		const update = buildRootTypesUpdate(roots);
+		const keys = 60_000;
+		const editor = Object.assign(new Y.Doc(), { clientID: 7 });
+		// The editor has the large map first, so its own Yjs finds it at once. The authority gets it last.
+		const large = editor.getMap('large');
+		const updates = [];
+		editor.on('update', (u) => updates.push(u));
+		editor.transact(() => { for (let i = 1; i < roots; i++) editor.getText('small' + i).insert(0, '.'); });
+		for (let i = 0; i < keys; i += 4000) editor.transact(() => { for (let k = i; k < i + 4000; k++) large.set(k.toString(36), 1); });
+		const built = updates.splice(0);
 		const saved = [];
 		const auth = createCrdtAuthority({
-			persist: { load: async () => null, store: async (_topic, bytes) => { saved.push(bytes.byteLength); } }
+			persist: { load: async () => null, store: async (_topic, bytes) => { saved.push(bytes); } }
 		});
 		// Yjs finds the name of a root by walking the root types with Map.entries().
 		let lookups = 0;
@@ -756,25 +870,28 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			try { await work(); } finally { Map.prototype.entries = entries; }
 			return lookups;
 		};
-		const encode = roots * (roots + 1) / 2;
+		const encode = keys + 4 * roots;
+		const sameAsEditor = (bytes) => Buffer.compare(bytes, Y.encodeStateAsUpdate(editor)) === 0;
 		await auth.acquire('bounded');
 		try {
-			expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThan(roots);
-			expect(await count(() => expect(auth.admitUpdate('bounded', update.slice()).code).toBe('DUPLICATE'))).toBe(0);
+			for (const update of built) expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			expect(await count(() => expect(auth.admitUpdate('bounded', built[1].slice()).code).toBe('DUPLICATE'))).toBe(0);
 			let full;
-			const sync = await count(() => { auth.stateVector('bounded'); full = auth.diff('bounded', new Uint8Array([0])); });
-			expect(sync).toBeGreaterThanOrEqual(encode);
-			expect(sync).toBeLessThanOrEqual(2 * encode + roots);
-			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode + roots);
-			expect(saved).toEqual([update.byteLength]);
-			const replica = new Y.Doc();
-			Y.applyUpdate(replica, full);
-			expect(replica.share.size).toBe(roots);
-			replica.destroy();
+			const sync = await count(() => { full = auth.diff('bounded', new Uint8Array([0])); });
+			expect(sameAsEditor(full)).toBe(true);
+			// The first sync also measures the whole document, and an update near the size limit can do that twice.
+			expect(sync).toBeGreaterThanOrEqual(keys);
+			expect(sync).toBeLessThanOrEqual(2 * encode);
+			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode);
+			expect(saved.map(sameAsEditor)).toEqual([true]);
+			large.set('sub', new Y.Doc({ guid: 'sub' }));
+			expect(await count(() => expect(auth.admitUpdate('bounded', updates[0]).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			expect(sameAsEditor(auth.diff('bounded'))).toBe(true);
 		} finally {
 			auth.destroy();
+			editor.destroy();
 		}
-	});
+	}, 20_000);
 
 	it('blocks covered-struct root-type injection combined with an uncovered struct', async () => {
 		const auth = createCrdtAuthority({ maxRootTypes: 4 });
@@ -843,7 +960,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 	});
 
 	describe('what Yjs copies for an update', () => {
-		const limit = 2 ** 27;
+		const limit = 2 ** 28;
 		const numbers = (length) => Array.from({ length }, (_, i) => i % 100);
 		/** A run of values in one item. @param {number} length */
 		const runOf = (length) => {
@@ -868,7 +985,6 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			for (let i = 0; i < count; i++) doc.getArray('a').push([i % 100]);
 			return updates;
 		};
-		const everyOther = (length) => (a) => { for (let i = (length >> 1) - 1; i >= 0; i--) a.delete(i * 2); };
 		/** An update that only deletes single units of client 5. @param {number[]} clocks */
 		const deletesAt = (clocks) => {
 			const bytes = [0, 1, 5];
@@ -893,13 +1009,8 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 			return Uint8Array.from([...bytes, 0]);
 		};
-		/**
-		 * How many values and characters Yjs really copies to apply an update.
-		 * @param {Uint8Array[]} before @param {Uint8Array} update
-		 */
-		const copiedBy = (before, update) => {
-			const doc = new Y.Doc();
-			for (const u of before) Y.applyUpdate(doc, u);
+		/** How many values and characters Yjs really copies meanwhile. @param {() => void} fn */
+		const copiesIn = (fn) => {
 			const anyProto = Y.ContentAny.prototype;
 			const textProto = Y.ContentString.prototype;
 			const { splice, mergeWith } = anyProto;
@@ -913,12 +1024,18 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				return right;
 			};
 			try {
-				Y.applyUpdate(doc, update);
+				fn();
 			} finally {
 				Object.assign(anyProto, { splice, mergeWith });
 				textProto.splice = cutText;
 			}
 			return copied;
+		};
+		/** The same for an update a browser applies. @param {Uint8Array[]} before @param {Uint8Array} update */
+		const copiedBy = (before, update) => {
+			const doc = new Y.Doc();
+			for (const u of before) Y.applyUpdate(doc, u);
+			return copiesIn(() => Y.applyUpdate(doc, update));
 		};
 
 		const run = runOf(2000);
@@ -958,8 +1075,6 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			['inserts beside a run that name a deleted neighbour', [run, gone], itemsBetween(places.map((at) => [[5, at], [6, 1]]))],
 			['inserts at the start of a run that name neighbours all over it', [run], itemsBetween(places.slice(0, 90).map((at) => [[5, 0], [5, at + 1]]))],
 			['inserts all over the values of a map key', [], Y.mergeUpdates([keyed, itemsBetween(places.map((at) => [[5, at], null]))])],
-			['single values that make up a run', [], Y.mergeUpdates(pushes(400))],
-			['single values before a long run', [], singlesBeforeRun],
 			['deletes that cut characters of a text in two', [emoji], deletesAt(places)]
 		])('counts and limits %s', async (_, before, update) => {
 			const copied = copiedBy(before, update);
@@ -996,6 +1111,118 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			exact.destroy();
 		});
 
+		it.each([
+			['deletes relayed for a run', [run], deletesAt(places)],
+			['a run relayed for the deletes before it', [deletesAt(places)], run],
+			['inserts relayed for a run', [run], itemsBetween(places.map((at) => [[5, at], [5, at + 1]]))]
+		])('cuts a run in halves for %s', async (_, before, update) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				const plain = new Y.Doc();
+				for (const u of [...before, update]) Y.applyUpdate(plain, u);
+				for (const u of before) expect(auth.admitUpdate('t', u)).toMatchObject({ applied: true });
+				expect(copiedBy(before, update)).toBeGreaterThan(400_000);
+				// 800 places need ten rounds of halves, 2,000 values each.
+				expect(copiesIn(() => expect(auth.admitUpdate('t', update, { source: 'cluster' })).toMatchObject({ applied: true }))).toBeLessThan(25_000);
+				expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(plain));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		/** 400 values of client 7 behind each other. All but the first name the unit before the run as their right neighbour, or none. */
+		const outOfOrder = (() => {
+			const bytes = [1, 144, 3, 7, 0, 8 | 192, 5, 0, 5, 1, 1, 126];
+			const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+			for (let i = 1; i < 400; i++) {
+				bytes.push(8 | (i % 2 ? 192 : 128), 7);
+				varUint(i - 1);
+				bytes.push(...(i % 2 ? [5, 0] : []), 1, 126);
+			}
+			return Uint8Array.from([...bytes, 0]);
+		})();
+
+		it('joins values that only make up a run with the anchors they get', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				auth.admitUpdate('t', run);
+				const { applied, bytes } = auth.admitUpdate('t', outOfOrder);
+				expect(applied).toBe(true);
+				expect(Y.decodeUpdate(bytes).structs).toHaveLength(1);
+				const viewer = new Y.Doc();
+				for (const u of [run, bytes]) Y.applyUpdate(viewer, u);
+				expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(viewer));
+				expect(viewer.getArray('a').length).toBe(2400);
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it.each([
+			['values added one by one', Y.mergeUpdates(pushes(400))],
+			['single values before a long run', singlesBeforeRun],
+			['a run others insert into', Y.mergeUpdates([run, itemsBetween(places.map((at) => [[5, at], [5, at + 1]]))])]
+		])('sends %s in the parts they end up in', async (_, update) => {
+			expect(copiedBy([], update)).toBeGreaterThan(50_000);
+			const auth = createCrdtAuthority({ maxUpdateCopies: 1 });
+			await auth.acquire('t');
+			try {
+				let sent;
+				expect(copiesIn(() => { sent = auth.admitUpdate('t', update); })).toBe(0);
+				expect(sent).toMatchObject({ applied: true });
+				expect(copiedBy([], sent.bytes)).toBe(0);
+				const plain = new Y.Doc();
+				Y.applyUpdate(plain, update);
+				expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(plain));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('ends with the document of plain Yjs whatever parts the runs of an update are sent in', async () => {
+			for (let seed = 1; seed <= 40; seed++) {
+				let state = seed;
+				const random = (n) => (state = (state * 48271) % 2147483647) % n;
+				const auth = createCrdtAuthority();
+				await auth.acquire('t');
+				try {
+					const plain = new Y.Doc();
+					const viewer = new Y.Doc();
+					const editors = [11, 5, 900].map((id) => Object.assign(new Y.Doc(), { clientID: id }));
+					for (let round = 0; round < 3; round++) {
+						const sent = editors.flatMap((doc) => {
+							const updates = [];
+							const collect = (u) => updates.push(u);
+							doc.on('update', collect);
+							const list = doc.getArray('a');
+							for (let i = 0; i < 40; i++) {
+								const kind = random(10);
+								if (kind < 2) list.insert(random(list.length + 1), numbers(1 + random(50)));
+								else if (kind < 6) list.push([i]);
+								else if (kind < 8) list.insert(random(list.length + 1), [new Y.Map()]);
+								else if (list.length > 0) list.delete(random(list.length), 1);
+							}
+							doc.off('update', collect);
+							return updates;
+						});
+						const upload = Y.mergeUpdates(sent);
+						const { applied, bytes } = auth.admitUpdate('t', upload);
+						expect(applied).toBe(true);
+						Y.applyUpdate(plain, upload);
+						Y.applyUpdate(viewer, bytes);
+						const all = Y.encodeStateAsUpdate(plain);
+						expect(Buffer.compare(auth.diff('t'), all), `seed ${seed}`).toBe(0);
+						expect(Buffer.compare(Y.encodeStateAsUpdate(viewer), all), `seed ${seed}`).toBe(0);
+						for (const doc of editors) Y.applyUpdate(doc, all);
+					}
+				} finally {
+					auth.destroy();
+				}
+			}
+		});
+
 		it('limits updates that move thousands of structs over and over', async () => {
 			const auth = createCrdtAuthority({ maxUpdateCopies: 100_000 });
 			await auth.acquire('t');
@@ -1014,25 +1241,71 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
+		it.each([
+			['deletes in a text', (text) => { for (let i = 0; i < 3000; i++) text.delete(1 + 2 * i, 1); }],
+			['inserts in a text', (text) => { for (let i = 0; i < 3000; i++) text.insert(1 + 4 * i, '-'); }],
+			['deletes in a run of values', (_, run) => { for (let i = 0; i < 3000; i++) run.delete(1 + 2 * i, 1); }],
+			['deletes beside deleted items', (_, __, mixed) => { for (let i = 0; i < 3000; i++) mixed.delete(i, 1); }]
+		])('does not move the later items of a client for each of its places: %s', async (_, edit) => {
+			const parts = (doc) => [doc.getText('t'), doc.getArray('a'), doc.getArray('mixed')];
+			const editor = Object.assign(new Y.Doc(), { clientID: 5 });
+			const [text, run, mixed] = parts(editor);
+			editor.transact(() => {
+				text.insert(0, 'x'.repeat(15_000));
+				run.push(numbers(15_000));
+				for (let i = 0; i < 3000; i++) mixed.push([new Y.Map(), i, new Y.Map()]);
+			});
+			editor.transact(() => { for (let i = 0; i < 3000; i++) mixed.delete(2 * i, 1); });
+			const base = Y.encodeStateAsUpdate(editor);
+			const [plain, other] = [6, 7].map((clientID) => { const doc = Object.assign(new Y.Doc(), { clientID }); Y.applyUpdate(doc, base); return doc; });
+			/** @type {Uint8Array | null} */
+			let update = null;
+			other.once('update', (u) => { update = u; });
+			other.transact(() => edit(...parts(other)));
+			const { splice } = Array.prototype;
+			let moved = 0;
+			const countMoves = (fn) => {
+				moved = 0;
+				Array.prototype.splice = function (...args) { moved += this.length - args[0]; return splice.apply(this, args); };
+				try { fn(); } finally { Array.prototype.splice = splice; }
+				return moved;
+			};
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				auth.admitUpdate('t', base);
+				expect(countMoves(() => Y.applyUpdate(plain, update))).toBeGreaterThan(5_000_000);
+				expect(countMoves(() => expect(auth.admitUpdate('t', update, { source: 'cluster' })).toMatchObject({ applied: true }))).toBeLessThan(500_000);
+				expect(Buffer.compare(auth.diff('t'), Y.encodeStateAsUpdate(plain))).toBe(0);
+			} finally {
+				auth.destroy();
+			}
+		});
+
 		it('takes edits at thousands of places by default', async () => {
 			const auth = createCrdtAuthority();
 			try {
 				for (const [topic, length, answer] of [
-					['fits', 16_000, { applied: true }],
-					['above', 17_000, { ok: false, code: 'UPDATE_TOO_COMPLEX', limit }]
+					['fits', 23_000, { applied: true }],
+					['above', 24_000, { ok: false, code: 'UPDATE_TOO_COMPLEX', limit }]
 				]) {
 					await auth.acquire(topic);
-					const base = runOf(length);
-					expect(auth.admitUpdate(topic, base)).toMatchObject({ applied: true });
-					expect(auth.admitUpdate(topic, editOf(base, 7, everyOther(length)))).toMatchObject(answer);
+					expect(auth.admitUpdate(topic, runOf(length))).toMatchObject({ applied: true });
+					expect(auth.admitUpdate(topic, deletesAt(Array.from({ length: length >> 1 }, (_, i) => i * 2)))).toMatchObject(answer);
 				}
 				await auth.acquire('replaced');
 				expect(auth.admitUpdate('replaced', runOf(20_000))).toMatchObject({ applied: true });
-				const half = Array.from({ length: 9_999 }, (_, i) => 1 + 2 * i);
-				const replaced = Y.mergeUpdates([itemsBetween(half.map((at) => [[5, at], [5, at + 1]])), deletesAt(half.map((at) => at + 1))]);
-				expect(auth.admitUpdate('replaced', replaced)).toMatchObject({ applied: true });
-				await auth.acquire('one place');
+				/** @param {number} count @param {number} step */
+				const replacedAt = (count, step) => {
+					const all = Array.from({ length: count }, (_, i) => 1 + step * i);
+					return Y.mergeUpdates([itemsBetween(all.map((at) => [[5, at], [5, at + 1]])), deletesAt(all.map((at) => at + 1))]);
+				};
+				expect(auth.admitUpdate('replaced', replacedAt(9_999, 2))).toMatchObject({ applied: true });
+				await auth.acquire('scattered');
 				const long = runOf(100_000);
+				expect(auth.admitUpdate('scattered', long)).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('scattered', replacedAt(5000, 19))).toMatchObject({ applied: true });
+				await auth.acquire('one place');
 				expect(auth.admitUpdate('one place', long)).toMatchObject({ applied: true });
 				const atOnePlace = editOf(long, 7, (a) => { for (let i = 0; i < 4000; i++) a.insert(50_000 + i, [new Y.Map()]); });
 				expect(auth.admitUpdate('one place', atOnePlace)).toMatchObject({ applied: true });
@@ -1054,11 +1327,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
-		it('drops waiting values that would cost too much, not the update that releases them or what others typed', async () => {
-			const [first, ...rest] = pushes(2000);
+		it('keeps every value that waited, however many arrived one by one', async () => {
+			const [first, ...rest] = pushes(1000);
 			// Somebody else added a text behind the first value and wrote in it.
 			const added = editOf(first, 4, (a) => { a.push([new Y.Text('typed by another editor')]); });
-			const auth = createCrdtAuthority({ maxUpdateCopies: 2 ** 20 });
+			const auth = createCrdtAuthority({ maxUpdateCopies: 1 });
 			await auth.acquire('doc');
 			const viewer = new Y.Doc();
 			const send = (update) => {
@@ -1075,16 +1348,14 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				const all = loaded.getArray('a').toArray();
 				const kept = all.filter((value) => typeof value === 'number');
 				expect(all.filter((value) => typeof value !== 'number').map(String)).toEqual(['typed by another editor']);
-				expect(kept.length).toBeGreaterThan(700);
-				expect(kept.length).toBeLessThan(750);
-				expect(kept).toEqual(Array.from(kept, (_, i) => i % 100));
+				expect(kept).toEqual(numbers(1000));
 				expect(viewer.getArray('a').toJSON()).toEqual(loaded.getArray('a').toJSON());
 			} finally {
 				auth.destroy();
 			}
 		});
 
-		it.each([['before', 0], ['after', 1]])('drops a waiting run when deletes all over it arrived %s it', async (_, at) => {
+		it.each([['before', 0], ['after', 1]])('refuses a run and deletes all over it that wait for the same update, the deletes %s the run', async (_, at) => {
 			const [first] = pushes(1);
 			const [, second] = (() => {
 				const doc = new Y.Doc();
@@ -1102,16 +1373,175 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			const auth = createCrdtAuthority({ maxUpdateCopies: 2 ** 17 });
 			await auth.acquire('doc');
 			try {
-				const sent = parked.map((update) => auth.admitUpdate('doc', update));
-				for (const result of sent) expect(result).toMatchObject({ applied: true });
-				const released = auth.admitUpdate('doc', first);
-				expect(released).toMatchObject({ applied: true });
-				expect(copiedBy(sent.map((result) => result.bytes), released.bytes)).toBeLessThan(2 ** 17);
+				const [taken, refused] = parked.map((update) => auth.admitUpdate('doc', update));
+				expect(taken).toMatchObject({ applied: true });
+				expect(refused).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', limit: 2 ** 17 });
+				expect(refused.actual).toBeGreaterThan(2 ** 17);
+				expect(auth.admitUpdate('doc', first)).toMatchObject({ applied: true });
 				const loaded = new Y.Doc();
 				Y.applyUpdate(loaded, auth.diff('doc'));
-				expect(loaded.getArray('a').toJSON()).toEqual([0]);
+				expect(loaded.getArray('a').toJSON()).toEqual(at === 0 ? [0] : [0, ...numbers(2000)]);
 			} finally {
 				auth.destroy();
+			}
+		});
+	});
+
+	describe('structs that wait for others', () => {
+		/** One text item for each `[client, clock, text, origin]`, highest client first. A null origin starts the root "t". */
+		const items = (...all) => {
+			const bytes = [];
+			const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+			const clients = Map.groupBy(all, ([client]) => client);
+			varUint(clients.size);
+			for (const [client, own] of [...clients].sort(([a], [b]) => b - a)) {
+				[own.length, client, own[0][1]].forEach(varUint);
+				for (const [, , text, origin] of own) {
+					bytes.push(origin ? 0x84 : 4);
+					if (origin) origin.forEach(varUint);
+					else bytes.push(1, 1, 116);
+					varUint(text.length);
+					bytes.push(...new TextEncoder().encode(text));
+				}
+			}
+			return Uint8Array.from([...bytes, 0]);
+		};
+		const WRITER = 900_000;
+		/** Clients 1 to `count`, each behind the one before and the first behind a unit of WRITER. */
+		const row = (count, clock) => items(...Array.from({ length: count }, (_, i) => [i + 1, 0, '.', i === 0 ? [WRITER, clock] : [i, 0]]));
+		/** How many array elements a call filters. Yjs filters all clients once for every struct in a row that waits. */
+		const filteredBy = async (fn) => {
+			const { filter } = Array.prototype;
+			let elements = 0;
+			Array.prototype.filter = function (...args) { elements += this.length; return filter.apply(this, args); };
+			try {
+				await fn();
+			} finally {
+				Array.prototype.filter = filter;
+			}
+			return elements;
+		};
+		const textOf = (update) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, update);
+			return doc.getText('t').toString();
+		};
+
+		it('does not try a row of them again with every character of the client it waits for', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				const elements = await filteredBy(() => {
+					expect(auth.admitUpdate('t', row(1000, 50))).toMatchObject({ applied: true });
+					for (let i = 0; i < 40; i++) expect(auth.admitUpdate('t', items([WRITER, i, 'x', i === 0 ? null : [WRITER, i - 1]]))).toMatchObject({ applied: true });
+				});
+				expect(elements).toBeLessThan(20_000);
+				const viewer = new Y.Doc();
+				Y.applyUpdate(viewer, auth.diff('t'));
+				const released = auth.admitUpdate('t', items([WRITER, 40, 'y'.repeat(11), [WRITER, 39]]));
+				Y.applyUpdate(viewer, released.bytes);
+				expect(viewer.getText('t').toString()).toBe('x'.repeat(40) + 'y'.repeat(11) + '.'.repeat(1000));
+				expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(viewer));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('refuses what waits past 1,024 of them, but takes what fits in the same update', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			try {
+				// Two clients that wait for each other in turns, which Yjs loses count of.
+				const turns = items(...Array.from({ length: 1200 }, (_, i) => [1 + i % 2, i >> 1, '.', i === 0 ? [WRITER, 5] : [2 - i % 2, i - 1 >> 1]]));
+				expect(auth.admitUpdate('t', turns)).toEqual({ ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX', limit: 1024, actual: 1200, documentBytes: 2 });
+				expect(auth.admitUpdate('t', row(1024, 5))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', row(1024, 5))).toMatchObject({ code: 'DUPLICATE' });
+				const more = [2000, 0, '!', [WRITER, 6]];
+				expect(auth.admitUpdate('t', items(more))).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: 1024, actual: 1025 });
+				const mixed = auth.admitUpdate('t', items(more, [3000, 0, 'typed', null]));
+				expect(mixed).toMatchObject({ applied: true });
+				expect(textOf(mixed.bytes)).toBe('typed');
+				expect(Y.decodeUpdate(mixed.bytes).structs).toHaveLength(1);
+				// Another instance took it, and what others type goes on.
+				expect(auth.admitUpdate('t', items(more), { source: 'cluster' })).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', items([3000, 5, '.', [3000, 4]]))).toMatchObject({ applied: true });
+				expect(auth.admitUpdate('t', items([WRITER, 0, '1234567', null]))).toMatchObject({ applied: true });
+				expect(textOf(auth.diff('t'))).toHaveLength(6 + 7 + 1024 + 1);
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('opens a stored document with a longer row, and joiners get the row once it fits', async () => {
+			const stored = Y.mergeUpdates([row(6000, 5), items([950_000, 0, 'typed', null])]);
+			/** @type {Uint8Array | null} */
+			let written = null;
+			const auth = createCrdtAuthority({ persist: { load: () => stored, store: (_topic, bytes) => { written = bytes; } } });
+			try {
+				expect(await filteredBy(() => auth.acquire('t'))).toBeLessThan(100_000);
+				const viewer = new Y.Doc();
+				for (const vector of [[0], Y.encodeStateVector(viewer), [1]]) {
+					Y.applyUpdate(viewer, auth.diff('t', vector));
+					expect(viewer.store.pendingStructs).toBeNull();
+					expect(viewer.getText('t').toString()).toBe('typed');
+				}
+				// Without a state vector it is for a store and complete.
+				expect(Y.decodeUpdate(auth.diff('t')).structs.length).toBe(6001);
+				const typed = auth.admitUpdate('t', items([WRITER, 0, 'abc', null]));
+				Y.applyUpdate(viewer, typed.bytes);
+				await auth.persistNow('t');
+				expect(Y.decodeUpdate(written).structs.length).toBe(6002);
+				Y.applyUpdate(viewer, auth.admitUpdate('t', items([WRITER, 3, 'def', [WRITER, 2]])).bytes);
+				expect(viewer.getText('t').length).toBe(5 + 6 + 6000);
+				expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(viewer));
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('counts the deletes that wait for a run together with it', async () => {
+			const auth = createCrdtAuthority({ maxUpdateCopies: 2 ** 22 });
+			await auth.acquire('t');
+			try {
+				const writer = Object.assign(new Y.Doc(), { clientID: 6 });
+				const updates = [];
+				writer.on('update', (u) => updates.push(u));
+				writer.getText('t').insert(0, 'first');
+				writer.getArray('a').push(Array.from({ length: 20_000 }, (_, i) => i));
+				const [first, run] = updates.splice(0);
+				expect(auth.admitUpdate('t', run)).toMatchObject({ applied: true });
+				const codes = [];
+				for (let k = 0; k < 10; k++) {
+					const deletes = updates.length;
+					writer.transact(() => { for (let i = 0; i < 50; i++) writer.getArray('a').delete(k * 1500 + 3 * i, 1); });
+					codes.push(auth.admitUpdate('t', updates[deletes]).code);
+				}
+				// Each of them stays below the limit, three do not.
+				expect(codes).toEqual([null, null, ...Array(8).fill('UPDATE_TOO_COMPLEX')]);
+				expect(auth.admitUpdate('t', first)).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('ends with the same values on two instances that both get the update they wait for', async () => {
+			const writer = Object.assign(new Y.Doc(), { clientID: 6 });
+			const updates = [];
+			writer.on('update', (u) => updates.push(u));
+			for (let i = 0; i < 1000; i++) writer.getArray('a').push([i]);
+			const [first, ...rest] = updates;
+			const [a, b] = [createCrdtAuthority({ maxUpdateCopies: 1 }), createCrdtAuthority({ maxUpdateCopies: 1 })];
+			try {
+				for (const auth of [a, b]) await auth.acquire('t');
+				const waiting = a.admitUpdate('t', Y.mergeUpdates(rest));
+				const relayed = [a.admitUpdate('t', first), b.admitUpdate('t', first)];
+				b.admitUpdate('t', waiting.bytes, { source: 'cluster' });
+				b.admitUpdate('t', relayed[0].bytes, { source: 'cluster' });
+				a.admitUpdate('t', relayed[1].bytes, { source: 'cluster' });
+				for (const auth of [a, b]) expect(auth.diff('t')).toEqual(Y.encodeStateAsUpdate(writer));
+			} finally {
+				a.destroy();
+				b.destroy();
 			}
 		});
 	});
@@ -1227,6 +1657,103 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				auth.destroy();
 			}
 		});
+	});
+
+	describe('containers nested too deep to be deleted again', () => {
+		/** Put maps into each other, the outermost one into the last of `within` or into the root. @param {Y.Doc} doc @param {number} levels @param {Y.Map<any>} [within] */
+		const nest = (doc, levels, within = doc.getMap('m')) => doc.transact(() => {
+			for (; levels > 0; levels--) within = within.set('k', new Y.Map());
+			return within;
+		});
+		const refused = { ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 512 };
+
+		it('takes 512 levels from a client, which everybody can delete again, and refuses the next one', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			const editor = new Y.Doc();
+			try {
+				let innermost = nest(editor, 300);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor))).toMatchObject({ applied: true });
+				const early = Y.encodeStateVector(editor);
+				innermost = nest(editor, 212, innermost);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor, early))).toMatchObject({ applied: true });
+				const before = Y.encodeStateVector(editor);
+				innermost.set('typed', 'x');
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(editor, before))).toMatchObject({ applied: true });
+
+				const other = new Y.Doc();
+				Y.applyUpdate(other, Y.encodeStateAsUpdate(editor));
+				const deeper = captureUpdate(other, () => nest(other, 3, innermostOf(other)));
+				expect(auth.admitUpdate('doc', deeper)).toMatchObject({ ...refused, actual: 515 });
+				expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(editor));
+
+				const viewer = new Y.Doc();
+				Y.applyUpdate(viewer, auth.diff('doc'));
+				const deletion = captureUpdate(viewer, () => viewer.getMap('m').delete('k'));
+				expect(auth.admitUpdate('doc', deletion)).toMatchObject({ applied: true });
+				Y.applyUpdate(editor, deletion);
+				expect(auth.diff('doc')).toEqual(Y.encodeStateAsUpdate(editor));
+				expect(editor.getMap('m').size).toBe(0);
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('counts the levels of one update, also when its containers name no parent of their own', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('doc');
+			try {
+				const deep = new Y.Doc();
+				nest(deep, 513);
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(deep))).toMatchObject({ ...refused, actual: 513 });
+				// The second map in each array takes its parent from the item before it.
+				const lists = new Y.Doc();
+				lists.transact(() => {
+					let list = lists.getArray('l');
+					for (let i = 0; i < 513; i++) {
+						const next = new Y.Array();
+						list.insert(0, [1]);
+						list.insert(1, [next]);
+						list = next;
+					}
+				});
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(lists))).toMatchObject({ ...refused, actual: 513 });
+				expect(auth.diff('doc')).toEqual(new Uint8Array([0, 0]));
+				// Side by side they are not nested.
+				const flat = new Y.Doc();
+				flat.transact(() => { for (let i = 0; i < 1000; i++) flat.getArray('l').push([new Y.Map()]); });
+				expect(auth.admitUpdate('doc', Y.encodeStateAsUpdate(flat))).toMatchObject({ applied: true });
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('opens a stored document with more, takes them from another instance, and adds none to them', async () => {
+			const stored = new Y.Doc();
+			nest(stored, 600);
+			const auth = createCrdtAuthority({ persist: { load: (topic) => topic === 'stored' ? Y.encodeStateAsUpdate(stored) : null, store: () => {} } });
+			try {
+				await auth.acquire('stored');
+				await auth.acquire('relayed');
+				expect(auth.diff('stored')).toEqual(Y.encodeStateAsUpdate(stored));
+				expect(auth.admitUpdate('relayed', Y.encodeStateAsUpdate(stored), { source: 'cluster' })).toMatchObject({ applied: true });
+				const value = captureUpdate(stored, () => innermostOf(stored).set('typed', 'x'));
+				const container = captureUpdate(stored, () => innermostOf(stored).set('k', new Y.Map()));
+				for (const topic of ['stored', 'relayed']) {
+					expect(auth.admitUpdate(topic, value)).toMatchObject({ applied: true });
+					expect(auth.admitUpdate(topic, container)).toMatchObject({ ...refused, actual: 601 });
+				}
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		/** @param {Y.Doc} doc */
+		function innermostOf(doc) {
+			let map = doc.getMap('m');
+			while (map.get('k') instanceof Y.Map) map = map.get('k');
+			return map;
+		}
 	});
 
 	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
