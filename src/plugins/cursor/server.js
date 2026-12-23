@@ -720,17 +720,6 @@ export function createCursor(options = {}) {
 	// Lifetime count of cursor positions a tick held back for a later tick
 	// because the topic had more than maxMovers pending.
 	let moversDeferred = 0;
-	/**
-	 * Scratch view of the movers one over-limit tick delivers, reused across
-	 * ticks; only the over-limit path fills it.
-	 * @type {Map<string, { data: any, platform: any }>}
-	 */
-	const moverBatch = new Map();
-	/**
-	 * The empty map a flushed topic collects into while its pending one is sent.
-	 * @type {Map<string, { data: any, platform: any }>}
-	 */
-	let spareDirty = new Map();
 
 	/**
 	 * Per-flush scratch and spatial culler, reused every flush so the
@@ -748,8 +737,6 @@ export function createCursor(options = {}) {
 		cullIndexed,
 		clearScratch
 	} = createViewportCuller(viewportCell, viewportPadding);
-	/** @type {Map<string, { data: any, platform: any }>} */
-	const immediateOne = new Map();
 	let inDeliver = false;
 
 	/**
@@ -1054,23 +1041,29 @@ export function createCursor(options = {}) {
 				state.lastFlush = drift < topicThrottleMs ? deadline : now;
 				if (state.dirty.size <= maxMovers) {
 					const batch = state.dirty;
-					state.dirty = spareDirty;
+					// Never cleared and used again: V8 links the dropped table of a Map
+					// to the next one, which would keep every payload until a major
+					// garbage collection.
+					state.dirty = new Map();
 					dirtyTopics.delete(topic);
 					flushMovers(topic, batch);
-					batch.clear();
-					spareDirty = batch;
 				} else {
 					// Deliver the movers that have waited longest. A pending
 					// mover keeps its place when it moves again (Map set on an
 					// existing key), so every mover reaches the front.
+					const batch = new Map();
+					// The others move to a new Map as well, but only in a short queue:
+					// copying a long one in every flush costs more than it frees.
+					const rest = state.dirty.size <= 2 * maxMovers ? new Map() : null;
 					for (const [k, v] of state.dirty) {
-						moverBatch.set(k, v);
-						if (moverBatch.size === maxMovers) break;
+						if (batch.size < maxMovers) batch.set(k, v);
+						else if (rest === null) break;
+						else rest.set(k, v);
 					}
-					for (const k of moverBatch.keys()) state.dirty.delete(k);
+					if (rest === null) for (const k of batch.keys()) state.dirty.delete(k);
+					else state.dirty = rest;
 					moversDeferred += state.dirty.size;
-					flushMovers(topic, moverBatch);
-					moverBatch.clear();
+					flushMovers(topic, batch);
 					const next = state.lastFlush + topicThrottleMs;
 					if (next < nextDeadline) nextDeadline = next;
 				}
@@ -1125,9 +1118,7 @@ export function createCursor(options = {}) {
 			// silently no-op for `topicThrottle: 0` apps. Route a single mover
 			// through the same walk via a one-entry view.
 			if (perSubscriberWalk && topicNeedsWalk(topic) && typeof platform.forEachSubscriber === 'function') {
-				immediateOne.clear();
-				immediateOne.set(key, { data, platform });
-				deliverFlush(topic, immediateOne, platform);
+				deliverFlush(topic, new Map([[key, { data, platform }]]), platform);
 			} else {
 				doBroadcast(topic, key, data, platform);
 			}
@@ -1684,7 +1675,6 @@ export function createCursor(options = {}) {
 			// references (the lifetime stats counters are intentionally left
 			// alone, matching `flushCount`).
 			clearScratch();
-			immediateOne.clear();
 			inDeliver = false;
 		},
 
