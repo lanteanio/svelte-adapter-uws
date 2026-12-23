@@ -29,6 +29,12 @@ EXPOSE 3000
 CMD ["node", "build"]
 ```
 
+Set a restart policy. With `CLUSTER_WORKERS` start the container with
+`docker run --init` as well (`init: true` in Compose), so the server is not
+process 1 and can [end itself](./clustering.md#diagnose-worker-startup) with
+`SIGKILL` when a worker hangs. Without it the server aborts in that case, with
+exit code 139 and a native stack trace.
+
 With TLS:
 
 ```dockerfile

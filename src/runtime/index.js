@@ -4,6 +4,7 @@
 /* global EXTRA_ENTRIES */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
+import { writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { env, readBootSettings } from 'ENV';
 import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
@@ -646,6 +647,16 @@ if (is_primary) {
 				() => console.log('[svelte-adapter-uws] All workers down, acceptor paused until a replacement is ready'));
 		}
 	}
+	/** End the whole process at once, with threads that cannot be asked any more. */
+	function killProcess() {
+		process.kill(process.pid, 'SIGKILL');
+		// Process 1 of a container is still here: Linux drops a SIGKILL that comes
+		// from inside. An abort ends in a processor fault, which it does not drop.
+		// Without the filter its core file would hold the memory of the server.
+		if (process.pid !== 1) return;
+		try { writeFileSync('/proc/self/coredump_filter', '0'); } catch { /* aborting still ends it */ }
+		process.abort();
+	}
 	/** @param {import('node:worker_threads').Worker} worker @param {number} code */
 	function requestWorkerExit(worker, code) {
 		if (exit_requested.has(worker)) return;
@@ -660,7 +671,7 @@ if (is_primary) {
 					'SIGKILL-ing the process for a clean respawn (a wedged worker cannot self-close, ' +
 					'and worker.terminate() would abort the process).'
 				));
-				process.kill(process.pid, 'SIGKILL');
+				killProcess();
 			}
 		}, WORKER_EXIT_GRACE_MS);
 		if (t && t.unref) t.unref();
@@ -675,7 +686,7 @@ if (is_primary) {
 	function primaryHardExit(code) {
 		if (workers.size > 0) {
 			console.error(`[primary] hard exit with ${workers.size} live worker(s); SIGKILL for a clean teardown (orchestrator respawns).`);
-			process.kill(process.pid, 'SIGKILL');
+			killProcess();
 		} else {
 			process.exit(code);
 		}

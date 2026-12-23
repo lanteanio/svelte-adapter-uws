@@ -538,6 +538,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
+  restarted when a worker hangs or has used up its restarts. The server could not
+  kill itself there and went on with connections that hang. See
+  [Deploying with Docker](./docs/docker.md).
 - Six alerts of the shipped Prometheus rules fire at the first event of their
   counter, not only at the second: state divergence, relay quarantine, refused
   relay frames, both assertion alerts and resource growth. In a cluster the counts

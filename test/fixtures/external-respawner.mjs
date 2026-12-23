@@ -20,7 +20,11 @@ function start() {
 	if (stopping) return;
 	generation += 1;
 	const ownGeneration = generation;
-	const proc = spawn(process.execPath, [entry], {
+	// As process 1 of a namespace of its own, like the server of a container.
+	const [command, ...args] = process.env.RESPAWNER_PID1 === '1'
+		? ['unshare', '--pid', '--fork', '--kill-child', '--mount-proc', process.execPath, entry]
+		: [process.execPath, entry];
+	const proc = spawn(command, args, {
 		cwd,
 		env: process.env,
 		stdio: ['ignore', 'pipe', 'pipe']

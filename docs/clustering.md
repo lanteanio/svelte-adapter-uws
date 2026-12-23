@@ -23,7 +23,7 @@ A worker leaves through the adapter's own exit path - an uncaught exception, a f
 
 Code running in a worker should throw, or let shutdown run, rather than call `process.exit()` or `process.abort()`: those end the thread at once around sockets uWS still holds, and Node then aborts the whole process instead of losing one worker. The adapter does not reroute them, because a replacement could not keep their promise that nothing after the call runs.
 
-The primary thread monitors worker health with a 10-second heartbeat interval. If a worker fails to acknowledge a heartbeat within 30 seconds (stuck event loop, deadlock), the primary terminates it and the restart policy kicks in.
+The primary thread monitors worker health with a 10-second heartbeat interval. If a worker fails to acknowledge a heartbeat within 30 seconds (stuck event loop, deadlock), the primary asks it to exit and starts another. A worker that stays blocked for five more seconds cannot be replaced alone: the primary then kills the whole process, with all connections of all workers, and whatever supervises it has to start it again.
 
 ### Diagnose worker startup
 
@@ -43,7 +43,11 @@ and acknowledge it between samples.
 On timeout, the primary asks the worker to close and exit. It cannot safely
 terminate a blocked worker thread holding a uWS App. If the worker cannot
 close itself, the process exits via `SIGKILL`. Configure systemd, Kubernetes
-or Docker to restart it.
+or Docker to restart it. As process 1 of a container, for example with
+`CMD ["node", "build"]`, the server cannot send itself that signal and aborts
+instead: exit code 139 on x86-64 instead of 137, with a native stack trace in the
+log. `init: true` in Compose or `docker run --init` puts a small init process in
+front, and the exit is a plain `SIGKILL` again.
 
 ## Clustering modes
 
@@ -315,7 +319,7 @@ services:
         monitor: 45s
 ```
 
-Each replica is a plain single-process `node build`. No coordinator thread, no built-in relay. The explicit supervisor policy restores a process after a fatal exit or `SIGKILL`; Redis or Postgres handles cross-process messaging. A health-aware ingress must route only to replicas whose `/readyz` check passes. The complete copyable file is [`examples/deployment/compose.yaml`](../examples/deployment/compose.yaml).
+Each replica is a plain single-process `node build`. No coordinator thread, no built-in relay. The explicit supervisor policy restores a process after a fatal exit or `SIGKILL`; Redis or Postgres handles cross-process messaging. A health-aware ingress must route only to replicas whose `/readyz` check passes. `init: true` puts an init process in front of node, which can then [end itself](#diagnose-worker-startup) with `SIGKILL`. The complete copyable file is [`examples/deployment/compose.yaml`](../examples/deployment/compose.yaml).
 
 If you instead use `network_mode: host`, containers share the host network stack directly - no port mapping needed, and services like Postgres and Redis are reachable via `127.0.0.1`. This avoids Docker bridge DNS and gives the best network performance.
 
