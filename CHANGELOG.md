@@ -526,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client no longer misses events after a reconnect when two replay buffers of one
+  topic publish at the same time and one of them could not move the platform to a
+  new epoch, or when they come from two copies of the package in one process.
 - `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
 - The answer to a request with `Connection: close` now carries that header too.
   Clients that pool connections used to put the closed one back and lose the

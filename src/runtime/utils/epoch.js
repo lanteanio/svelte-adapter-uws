@@ -195,10 +195,11 @@ export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platf
  * One record for every copy of this package in the process. `forward` belongs
  * to the first publish that is on its way through a publish-only wrapper: only
  * the server that receives the frame knows that it is the one. `live` lists the
- * authorities of the running servers, the newest last.
- * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[] }}
+ * authorities of the running servers, the newest last. The other three belong
+ * to the replay plugin.
+ * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[], inFlight: any, fallback: ReturnType<typeof createReplayAuthority> | null, standalone: ReturnType<typeof createReplayAuthority> | null }}
  */
-export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [] })();
+export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [], inFlight: null, fallback: null, standalone: null })();
 
 // Records without a live ring, kept when a custom platform still answers the epoch.
 const MAX_ENDED_DELIVERIES = 4096;
