@@ -35,8 +35,9 @@ import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js'
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
+import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
@@ -1758,6 +1759,8 @@ export default function uws(options = {}) {
 		if (set === undefined) return;
 		for (const b of set) {
 			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
+			// A connection that holds the topic gets the live frame itself.
+			if (b.ws.__userData?.[WS_SUBSCRIPTIONS]?.has(topic)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
 			b.frames.push({ env, seq, epoch });
 		}
@@ -1765,28 +1768,19 @@ export default function uws(options = {}) {
 	function beginResumeCaptureV(topics, ws) {
 		const entries = [];
 		for (const topic of topics) {
-			const buffer = { ws, frames: [], overflow: false };
-			let set = resumeBuffersV.get(topic);
-			if (set === undefined) { set = new Set(); resumeBuffersV.set(topic, set); }
-			set.add(buffer);
+			const buffer = openResumeBuffer(resumeBuffersV, topic, ws);
 			entries.push({ topic, buffer });
 		}
 		return { ws, entries, failed: false };
 	}
-	function unregisterResumeV(entry) {
-		const set = resumeBuffersV.get(entry.topic);
-		if (set === undefined) return;
-		set.delete(entry.buffer);
-		if (set.size === 0) resumeBuffersV.delete(entry.topic);
-	}
 	function discardResumeCaptureV(handle) {
-		for (const entry of handle.entries) unregisterResumeV(entry);
+		for (const entry of handle.entries) closeResumeBuffer(resumeBuffersV, entry);
 	}
 	function flushResumeTopicV(handle, topic) {
 		const entry = handle.entries.find((e) => e.topic === topic);
 		if (entry === undefined) return;
 		const ws = handle.ws;
-		if (ws.readyState !== 1) { unregisterResumeV(entry); return; }
+		if (ws.readyState !== 1) { closeResumeBuffer(resumeBuffersV, entry); return; }
 		// One scope for the whole flush, as production.
 		const fanout = deliveryAuthorization.begin();
 		try {
@@ -1802,11 +1796,7 @@ export default function uws(options = {}) {
 		} finally {
 			deliveryAuthorization.finish(fanout);
 		}
-		unregisterResumeV(entry);
-		// Drop the entry from the handle too, so a repeat flush for this topic is a
-		// no-op and the batch final-sweep discard only touches un-flushed topics.
-		const ei = handle.entries.indexOf(entry);
-		if (ei !== -1) handle.entries.splice(ei, 1);
+		settleResumeBuffer(resumeBuffersV, handle, entry);
 	}
 
 	/** @type {string | null} */
@@ -2914,6 +2904,7 @@ export default function uws(options = {}) {
 	 */
 	function sendDenied(ws, topic, ref, reason) {
 		if (ref === null) return CONTROL_DELIVERED_V;
+		if (joinedByServer(/** @type {any} */ (ws).__userData, topic)) return sendSubscribedV(ws, topic, ref);
 		const wireTopic = typeof topic === 'string' ? topic : '';
 		return sendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 	}
@@ -6263,7 +6254,7 @@ export default function uws(options = {}) {
 											if (subs.has(msg.topic)) {
 												const heldVerdictVR = settleHeldSubscribe(pendingUdV, msg.topic, pendingTokenV);
 												if (heldVerdictVR === 'ack') {
-													if (_cap.failed) sendControlV(ws, replayTruncatedFrame(msg.topic));
+													flushResumeTopicV(_cap, msg.topic);
 													sendSubscribedV(ws, msg.topic, ref);
 													return;
 												}
@@ -6319,6 +6310,9 @@ export default function uws(options = {}) {
 										if (isBatch && ws.readyState !== 1) break;
 										const topic = topics[i];
 										if (typeof topic !== 'string') continue;
+										// A reader leaving the page does not take the connection out of a group
+										// that server code joined.
+										if (joinedByServer(uudV, topic)) continue;
 										if (uudV) tombstonePendingSubscribe(uudV, topic);
 										wsSubs?.delete(topic);
 										if (wireSubs) removeLogicalSubscription(wireSubs, topic);
@@ -6634,7 +6628,7 @@ export default function uws(options = {}) {
 													// not ack it.
 													const heldVerdictV = settleHeldV();
 													if (heldVerdictV === 'ack') {
-														if (_batchCap?.failed && Object.hasOwn(_recoverSeqs, topic) && !controlGone) sendControlV(ws, replayTruncatedFrame(topic));
+														if (_batchCap && !controlGone) flushResumeTopicV(_batchCap, topic);
 														if (!controlGone && sendSubscribedV(ws, topic, ref) === CONTROL_GONE_V) controlGone = true;
 														continue;
 													}

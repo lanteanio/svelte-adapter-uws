@@ -342,7 +342,7 @@ localized UI without parsing either diagnostic string:
 - `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts`. A successful connection resets the count. Waking a page or going online preserves the retry budget. With `maxReconnectAttempts: 0` the client never opens a second socket, not even for a page restored from the back/forward cache; it reports `EXHAUSTED` instead. Offer a manual retry when it runs out. Throttling increases the delay without spending extra attempts. Each auth preflight and WebSocket opening has a 15-second timeout; there is no overall reconnection deadline, and the default infinite retry budget can keep retrying.
 - `'THROTTLE'` - server signalled rate-limiting (close code 4429). Reconnect is still scheduled, jumped ahead in the backoff curve.
 - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip, server restart). Reconnect is in progress; usually paired with the `'disconnected'` status.
-- `'AUTH'` - the auth preflight (`{ auth: true }`) failed before the WebSocket was opened. The HTTP status is in `status`. A `429` reports `'THROTTLE'` and backs off according to `Retry-After`. Other 4xx responses stop retries. Network failures and 5xx responses retry.
+- `'AUTH'` - the auth preflight (`{ auth: true }`) failed before the WebSocket was opened. The HTTP status is in `status`. A `429` reports `'THROTTLE'` and backs off. Network failures, `407`, `408`, `425` and 5xx responses retry. The next retry waits at least as long as `Retry-After` says, up to 5 minutes, plus a random part of up to a quarter of it. A page that wakes up or comes back online does not wait: it asks once, at once. Other 4xx responses stop retries.
 - `'DRAIN'` - the server asked this client to reconnect during a drain or restart. Reconnect uses the server's dispersed schedule.
 
 `failure === null` while `status === 'failed'` is the deliberately-ended state - the user called `close()`, not a transport-level failure.
@@ -408,7 +408,13 @@ if the replacement reuses the same request reference.
 
 After `welcome`, read `maxPayloadLength` and `serverCaps` for the server's
 inbound limit and capabilities. Both are `null` before `welcome` and after
-a disconnect. The server limit leaves the client's 1 MiB inbound guard intact.
+a disconnect. That is the limit for what the page sends.
+
+The other way, the client reads messages up to 1 MiB (1,048,576 bytes), and no
+option changes that. It drops a larger one, names its size and topic in the
+console and reports `{ topic, event, bytes, limit }` in the `oversized` store.
+The stores of that topic keep the value they have. Load long lists in pages
+instead of sending them in one message.
 
 ### Send a message
 

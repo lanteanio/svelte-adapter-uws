@@ -208,6 +208,92 @@ describe.runIf(hasUWS)('onReplay() after a lost connection', () => {
 		expect(requests.map(request => request.since)).toEqual([0, 1, 1]);
 	});
 
+	// platform.publish() numbers its messages apart from the buffer: the last of
+	// three takes the number of a missed message, twenty end ahead of all of them.
+	it.each([3, 20])('reports the gap when %i messages came from platform.publish() last', async count => {
+		next = 0;
+		await start();
+		publish(2);
+		const reader = read(collect(onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') })));
+		await back(reader, [1, 2]);
+		for (let i = 0; i < count; i++) server.platform.publish('chat', 'typing', {});
+		await expect.poll(() => reader.value.length).toBe(2 + count);
+		outage(() => publish(3));
+		await expect.poll(() => requests.length).toBe(2);
+		await expect.poll(() => reader.value).toContain('truncated');
+	});
+
+	/** Answers like a database: it reads first and sends when `release` is called. */
+	function readsFirst() {
+		const store = { waiting: 0, release: () => {} };
+		store.message = (ws, { msg, platform }) => {
+			if (msg?.type !== 'replay') return false;
+			const rows = replay.since('chat', msg.since);
+			store.waiting++;
+			store.release = () => {
+				for (const { seq, event, data } of rows) platform.send(ws, '__replay:chat', 'msg', { reqId: msg.reqId, seq, event, data });
+				platform.send(ws, '__replay:chat', 'end', { reqId: msg.reqId });
+			};
+			return true;
+		};
+		return store;
+	}
+
+	it.each([true, false])('delivers what is published while the replay runs once and in order (epoch given: %s)', async given => {
+		next = 0;
+		const store = readsFirst();
+		await start({ message: store.message });
+		publish(2);
+		const { epoch } = cursor();
+		const reader = read(collect(onReplay('chat', given ? { since: 0, epoch } : { since: 0 })));
+		await expect.poll(() => store.waiting).toBe(1);
+		publish(2);
+		store.release();
+		publish();
+		await expect.poll(() => reader.value).toEqual(upTo(5));
+		outage(() => publish(2));
+		await expect.poll(() => store.waiting).toBe(2);
+		await expect.poll(() => server.platform.subscribers('chat')).toBe(1);
+		publish(2);
+		store.release();
+		await expect.poll(() => reader.value).toEqual(upTo(9));
+		expect(requests.map(request => request.since)).toEqual([0, 5]);
+	});
+
+	it('reports a topic that starts over while the replay runs', async () => {
+		next = 0;
+		const store = readsFirst();
+		await start({ message: store.message });
+		publish(2);
+		const plain = read(client.on('chat'));
+		const reader = read(collect(onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') })));
+		await expect.poll(() => store.waiting).toBe(1);
+		publish();
+		replay.clearTopic('chat');
+		publish();
+		await expect.poll(() => plain.value?.data).toBe(4);
+		store.release();
+		await expect.poll(() => reader.value).toEqual([1, 2, 3, 'truncated']);
+		publish();
+		await expect.poll(() => reader.value).toEqual([1, 2, 3, 'truncated', 5]);
+	});
+
+	it.each([[1000, false], [1001, true]])('keeps 1000 messages while the replay runs (%i published, reported: %s)', async (count, reported) => {
+		next = 0;
+		const store = readsFirst();
+		await start({ size: 2000, message: store.message });
+		const plain = read(client.on('chat'));
+		const reader = read(collect(onReplay('chat', { since: 0, epoch: replay.currentEpoch('chat') })));
+		await expect.poll(() => store.waiting).toBe(1);
+		publish(count);
+		await expect.poll(() => plain.value?.data).toBe(count);
+		store.release();
+		await expect.poll(() => reader.value.length).toBe(1000 + Number(reported));
+		expect(reader.value.at(-1)).toBe(reported ? 'truncated' : 1000);
+		publish();
+		await expect.poll(() => reader.value.at(-1)).toBe(count + 1);
+	});
+
 	it('reports a subscription the server refuses after the outage', async () => {
 		next = 0;
 		let allowed = true;

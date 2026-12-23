@@ -51,7 +51,13 @@ export interface Group {
 	 * Add a member to the group.
 	 *
 	 * Returns `true` on success, `false` if the group is full or closed.
-	 * Idempotent - joining twice with the same ws is a no-op.
+	 * Joining again without a role, or with the one the member has, changes
+	 * nothing. With another role `onJoin` decides, and the member changes role
+	 * without losing its place; when `onJoin` refuses, it keeps the old one.
+	 *
+	 * A join with the `platform` of the hook that decides this group's own topic
+	 * belongs to the page and ends with its subscription. Any other join belongs
+	 * to your code and lasts until `leave()` or the connection closes.
 	 *
 	 * @example
 	 * ```js

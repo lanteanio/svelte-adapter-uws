@@ -323,12 +323,13 @@ export interface CursorTracker<UserInfo = unknown> {
 	update(ws: WebSocket<any>, topic: string, data: unknown, platform: Platform): void;
 
 	/**
-	 * Remove a connection's cursor state from all topics.
-	 * Broadcasts a `remove` event for each topic.
+	 * Remove a connection's cursor from one topic, or its cursor state from all
+	 * topics when `topic` is omitted. Broadcasts a `remove` event for each topic.
 	 *
-	 * Call this from your `close` hook.
+	 * Call this from your `close` hook. With a topic it hides the cursor and
+	 * keeps the connection in the room: its next move shows the cursor again.
 	 */
-	remove(ws: WebSocket<any>, platform?: Platform): void;
+	remove(ws: WebSocket<any>, platform?: Platform, topic?: string): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -387,7 +388,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * membership, so its `cursor` frames for the topic are dropped. Also
 	 * cancels an `attach` or snapshot still waiting on authorization. Safe on
 	 * a closed connection; the socket's close releases taps by itself. The
-	 * connection's own cursor stays in the roster until `remove` or close.
+	 * connection's own cursor leaves the topic with a `remove` event.
+	 *
+	 * A page whose cursors are drawn by a canvas worker holds
+	 * `__cursor:__move:{topic}` instead, which lets it move without receiving
+	 * the frames. `detach` ends that as well.
 	 */
 	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
 
@@ -474,10 +479,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Returns `true` when the message was handled (use this to skip your own
 	 * message handler). `close` calls `remove()`.
 	 *
-	 * The hooks verify that the sender is subscribed to `__cursor:{topic}`
-	 * before processing. For private topics, gate access in your `subscribe`
-	 * hook by blocking `__cursor:{topic}` subscriptions from unauthorized
-	 * clients - the message hook will then reject their cursor messages.
+	 * The hooks take `cursor` messages only from a connection that was let into
+	 * the topic: it holds `__cursor:{topic}`, or `__cursor:__move:{topic}` when
+	 * it asked to move without the frames. `cursor-viewport` needs the first.
+	 * Both are given after the same check of the base topic, so decide access to
+	 * a private topic there, in your `subscribe` hook.
 	 *
 	 * @example
 	 * ```js
@@ -490,7 +496,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 */
 	hooks: {
 		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
+		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; isBinary?: boolean; platform: Platform }): boolean | void;
 		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }

@@ -12,6 +12,7 @@ import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic } from '../utils/pressure.js';
+import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
 export const statePool = [];
@@ -831,7 +832,9 @@ const MAX_RESUME_BUFFERED_FRAMES = 4096;
 /**
  * Append a live frame to every open resume buffer for `topic`. Called from each
  * fan-out site (local publish, cross-worker relay receive) AFTER its guard has
- * confirmed `resumeBuffers.size > 0`, so the common path never reaches here.
+ * confirmed `resumeBuffers.size > 0`, so the common path never reaches here. A
+ * connection that holds the topic at this moment gets the live frame itself, so
+ * its buffer has only what the flush still owes it.
  * @param {string} topic
  * @param {number | null} seq
  * @param {string} envelope
@@ -845,6 +848,7 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null,
 	if (set === undefined) return;
 	for (const b of set) {
 		if (excludeWs !== null && b.ws === excludeWs) continue;
+		if (b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS]?.has(topic)) continue;
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
 		b.frames.push({ seq, epoch, envelope, compress });
 	}

@@ -522,7 +522,7 @@ describe('cursor.move:1 end-to-end through createTestServer dispatch', () => {
 		await allowed.waitFor((f) => f.parsed?.topic === 'rpc' && f.parsed.event === 'detached');
 		allowed.sendBinary(buildBinaryFrame(1, 1, 3, encodeCursorMove({ x: 777, y: 888 })));
 		await waitUntil(() => observedViaData.some((e) => e.parsed.type === 'cursor' && e.parsed.data.x === 777));
-		expect(cursors.list(room)[0].data).toEqual(exact);
+		expect(cursors.list(room)).toEqual([]);
 	});
 
 	it('keeps multiple cursor trackers on one server unambiguous and multiple servers isolated', async () => {

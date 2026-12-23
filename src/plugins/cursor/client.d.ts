@@ -88,8 +88,7 @@ export interface CursorHandle<UserInfo = unknown> {
 	destroy(): void;
 	/**
 	 * This connection's own roster key on the handle's topic, or `null` until
-	 * the server has assigned one (the first `move()` on the topic triggers
-	 * it; a plain store's snapshot also carries it). Tracked while mounted;
+	 * the server has assigned one, right after the mount. Tracked while mounted;
 	 * the last known key is retained across unmounts.
 	 */
 	readonly self: string | null;

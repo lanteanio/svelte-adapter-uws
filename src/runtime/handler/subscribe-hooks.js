@@ -3,6 +3,7 @@ import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
+import { joinedByServer } from '../utils/ws-symbols.js';
 import { hasAuthorizingSubscribeHook, readSubscribeHooks } from '../utils/subscribe-policy.js';
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
@@ -146,6 +147,8 @@ export function sendSubscribedBatch(ws, topics, ref) {
  * `sendSubscribed` - silent when the client did not supply a `ref`.
  * Non-string topics normalize to the empty string so untrusted nested
  * values never reach JSON serialization.
+ * A group the server put the connection into is acked instead: it delivers
+ * whatever the client asked.
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {unknown} topic
@@ -155,6 +158,7 @@ export function sendSubscribedBatch(ws, topics, ref) {
  */
 export function sendSubscribeDenied(ws, topic, ref, reason) {
 	if (ref === null) return CONTROL_DELIVERED;
+	if (joinedByServer(ws.getUserData(), topic)) return sendSubscribed(ws, /** @type {string} */ (topic), ref);
 	const wireTopic = typeof topic === 'string' ? topic : '';
 	return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));
 }

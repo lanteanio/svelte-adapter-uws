@@ -386,17 +386,18 @@ describe('per-attempt resolveUrl connection provider', () => {
 				status: 'unavailable'
 			});
 
-			// retryAfterMs (4000) exceeds initial backoff (1000) -> waits 4000ms.
+			// retryAfterMs (4000) exceeds initial backoff (1000) -> waits 4000ms, and an
+			// eighth more at rng 0.5.
 			await vi.advanceTimersByTimeAsync(3999);
 			expect(resolveUrl).toHaveBeenCalledTimes(1);
-			await vi.advanceTimersByTimeAsync(1);
+			await vi.advanceTimersByTimeAsync(501);
 			await flush();
 			expect(resolveUrl).toHaveBeenCalledTimes(2);
 
 			// Oversized retryAfterMs clamped to 300_000ms.
 			await vi.advanceTimersByTimeAsync(299_999);
 			expect(resolveUrl).toHaveBeenCalledTimes(2);
-			await vi.advanceTimersByTimeAsync(1);
+			await vi.advanceTimersByTimeAsync(37_501);
 			await flush();
 			expect(resolveUrl).toHaveBeenCalledTimes(3);
 			expect(latest().url).toBe('wss://app.test/ws?ticket=up');

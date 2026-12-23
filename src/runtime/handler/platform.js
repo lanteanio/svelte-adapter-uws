@@ -3888,6 +3888,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 					catch { counters.closedWsAborts++; }
 				}
 			} else if (sharedPayload === null && indexedMembers && !deliveryAuthorization.armed) {
+				deliveryAuthorization.checkSize(envelope, topic);
 				for (let i = 0, len = members.length; i < len; i++) {
 					const ws = members[i];
 					if (ws === senderWs) continue;

@@ -28,16 +28,27 @@ describe('throttling preserves the reconnect attempt budget', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(value(connection._permaClosed)).toBe(false);
 		expect(value(connection.failure).class).toBe('THROTTLE');
-		await vi.advanceTimersByTimeAsync(999);
-		expect(fetch).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(1);
-		expect(fetch).toHaveBeenCalledTimes(2);
-		if (budget > 1) await vi.advanceTimersByTimeAsync((budget - 1) * 1000);
-		expect(fetch).toHaveBeenCalledTimes(budget + 1);
+		for (let retry = 1; retry <= budget; retry++) {
+			await vi.advanceTimersByTimeAsync(999);
+			expect(fetch).toHaveBeenCalledTimes(retry);
+			// The draw of 0.5 puts it an eighth behind the second it was told.
+			await vi.advanceTimersByTimeAsync(126);
+			expect(fetch).toHaveBeenCalledTimes(retry + 1);
+		}
 		expect(value(connection._permaClosed)).toBe(true);
 		expect(value(connection.failure).class).toBe('EXHAUSTED');
 		await vi.advanceTimersByTimeAsync(10000);
 		expect(fetch).toHaveBeenCalledTimes(budget + 1);
+	});
+	it.each([[0, 30_000], [0.5, 33_750], [0.96, 37_200]])('spreads clients out behind the same Retry-After (draw %d: %d ms)', async (draw, wait) => {
+		runtime.setRuntimeEnv({ rng: { float: () => draw } });
+		const fetch = vi.fn(async () => ({ ok: false, status: 503, statusText: '', headers: { get: () => '30' } }));
+		vi.stubGlobal('fetch', fetch);
+		connection = client.connect({ auth: true, reconnectInterval: 1000, maxReconnectInterval: 5000 });
+		await vi.advanceTimersByTimeAsync(wait - 1);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 	it('backs off after 4429 but spends only the real retry, and resets on success', async () => {
 		connection = client.connect({ maxReconnectAttempts: 1, reconnectInterval: 10, maxReconnectInterval: 1000 });

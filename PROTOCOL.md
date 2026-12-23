@@ -158,7 +158,8 @@ and does not act on the oversized frame. This turns what would otherwise be a
 silent loss into a signal. A `reply` frame (section 3.3) is a control frame and
 so is subject to this ceiling: a large reply payload MUST NOT be sent as a
 `reply` control frame - use the application-layer binary RPC that `svelte-realtime`
-provides for large request/reply payloads. A large text frame that is NOT
+provides for large request/reply payloads. The reference client answers such a
+request with an `error` that names the size. A large text frame that is NOT
 control-shaped (a data-event `{"topic":`, `{"sync":`, or any other application
 text) is not rejected by this ceiling; it is bounded only by the transport limit
 (section 1.3).
@@ -170,8 +171,9 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
   protocol-level connection close. A server MUST NOT assume application frames
   larger than its configured limit ever arrive intact.
 - **Outbound frame size (the client's own inbound cap).** The reference client
-  SILENTLY DROPS any server-to-client text or binary WebSocket message larger
-  than 1 MiB, in either encoding, with no wire signal. A server therefore
+  drops any server-to-client text or binary WebSocket message larger than 1 MiB,
+  in either encoding, and tells only the page, in the console and its `oversized`
+  store. The server gets no wire signal. It therefore
   SHOULD NOT publish a single envelope larger than 1 MiB to a browser client;
   oversized state SHOULD be chunked or moved to a binary codec.
 - **Liveness.** The server relies on the WebSocket transport's own keepalive: it
@@ -392,6 +394,11 @@ framework channels (appendix C.2, e.g. `__replay:`, `__presence:`, `__signal:`)
 that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
+
+A plugin that decides its own subscribes is the exception: `subscribe` to
+`__group:{name}` reaches the group's hook, joins the group when it admits the
+connection, and is denied `FORBIDDEN` otherwise. When server code already joined
+the connection, the server answers `subscribed` and ignores `unsubscribe`.
 
 Server-named topics may use well-formed Unicode. `platform.subscribe` and
 `checkSubscribe` apply the 256-code-unit limit to the whole topic name. A server
@@ -983,8 +990,8 @@ declares what it can decode; the server honours it or falls back to JSON).
 The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
 "wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
 "hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
-token each registered wire codec can decode. On the WebTransport reliable
-stream (section 15) it sends the same list without `liveness:1`.
+token each registered wire codec can decode, also on the WebTransport reliable
+stream (section 15).
 
 ### 5.1 Capability registry
 
@@ -1747,11 +1754,28 @@ topics sees them whether or not it uses a plugin.
 | Frame | Dir | Shape |
 |---|---|---|
 | `cursor` | c->s | `{"type":"cursor","topic":"<string>","data":<any>}` |
-| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>"}` |
+| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>","feed"?:false}` |
 | `cursor-viewport` | c->s | `{"type":"cursor-viewport","topic":"<string>","rect":{"x":<num>,"y":<num>,"w":<num>,"h":<num>,"zoom":<num>}}` |
 | `presence-update` | c->s | `{"type":"presence-update","topic":"<string>","fields":{ ... }}` |
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
-| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>}` |
+| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>,"event"?:"<string>"}` |
+
+A client that asked for a topic with one of the two snapshot frames ends it with
+`unsubscribe` for `__cursor:{topic}` or `__presence:{topic}`. The server then also
+removes the connection's cursor from that topic.
+
+With `feed:false` a connection asks to move its own cursor without the frames of
+the topic, as the page does whose canvas worker reads them on a second
+connection. It gets only its own key, the `you` event, and ends this with
+`unsubscribe` for `__cursor:__move:{topic}`. A connection that holds both keeps
+its cursor until the second one ends. The data of that `you` event carries
+`"feed":false`. A server that does not know the field answers as it does without
+it, and the client then has the frames and ends them with `__cursor:{topic}`.
+
+`event` in `replay` is the event name of the message the client saw at `since`. A
+topic can carry messages that were numbered apart from its replay buffer. A server
+whose buffer holds no message of that name at `since`, or whose newest sequence is
+below `since`, MUST NOT report the recovery as whole: it answers `truncated`.
 
 A client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)
 for the same topic without waiting a round trip for `subscribed`. An authorized
@@ -1781,7 +1805,7 @@ described below.
 | Event | Payload | Meaning |
 |---|---|---|
 | `msg` | `{reqId?, seq, event, data}` | One recovered message. |
-| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
+| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), the requested point is not one of the buffer's, or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
 | `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{reqId?, epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
@@ -1886,6 +1910,10 @@ What the protocol PROMISES (a client MAY rely on these):
   either unsequenced, or its positive seq and ordered fan-out come from one
   external authority. Independent worker counters and numeric seqs sent through
   the built-in multi-origin relay are refused rather than weakening this promise.
+  One case is excepted: when the connection gets a topic in another way while it
+  recovers that topic, from server code or by a `subscribe` without `recover`,
+  the frames from before that come right before the `subscribed` ack of the
+  recovery, behind the live ones that followed it. `seq` gives their order.
 - A `wire-id` for an id arrives at or before the first binary topic frame that uses
   that id (section 6.2).
 - On resume, a topic's gap-fill frames precede its `subscribed` ack (or the
@@ -2629,8 +2657,14 @@ Opening the stream creates one logical protocol connection:
    unless the server closes the lane before admitting it: then its first and
    only record is a close record (15.4). A close record is carriage, not one
    of the frames whose order section 11 promises.
-2. The client MAY send the unchanged `hello` frame. Inner capabilities are
-   negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+2. The client MUST send its first record as soon as the stream is open and
+   MUST NOT wait for `welcome` with it. WebTransport does not promise that the
+   peer learns of a stream before data is sent on it, and a server cannot send
+   `welcome` on a stream it has not heard of. The record is normally the
+   unchanged `hello` frame, which the bundled client sends. Inner capabilities
+   are negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+   A server MUST accept records that arrive before it has sent `welcome`, and
+   handles them after it.
 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records
    then behave as sections 2-11 specify, except where this section says
    otherwise - 15.1's rules on a message larger than its sender may emit
@@ -2653,17 +2687,17 @@ datagram lane. They are independent:
 
 There is no cross-carriage ordering. Stream record order is total within the
 reliable lane; datagram order and loss remain section 14's. CONNECT acceptance
-and datagram membership may precede the first `welcome`, but no reliable
-protocol action exists before `welcome`.
+and datagram membership may precede the first `welcome`, but the server takes no
+reliable protocol action before it has sent `welcome`.
 
 ### 15.4 Liveness and closure
 
 Liveness uses QUIC/WebTransport idle timeout, keepalive, path validation, and
 connection health. The WebSocket ping behavior in section 1.3 does not become an
-inner record, and a peer MUST NOT invent a JSON heartbeat. The negotiated
-`liveness` frame of section 3.12 keeps its meaning on this carriage, but QUIC
-liveness already covers what it detects, so a stream client has no need to
-advertise it.
+inner record, and a peer MUST NOT invent a JSON heartbeat. A browser shows a page
+none of that: a quiet lane and a dead one look the same to the script. A stream
+client SHOULD therefore negotiate `liveness:1` as on WebSocket; probes and clock
+sync (section 3.12) work unchanged on this carriage.
 
 A close record (`kind` `0x02`, 15.1) is the WebSocket close frame. Its
 `messageBytes` are that frame's payload: empty, or a 2-byte big-endian status
@@ -2748,9 +2782,9 @@ does not trigger resume; the open stream and both lane memberships continue.
 
 Recovery applies only after a different WebTransport CONNECT session is
 created. The client declares `lantean.reliable:1`, opens its new reliable
-stream, receives the new `welcome`, re-sends `hello`, and uses the unchanged
-resume-on-subscribe `recover` fields (or compatibility `resume` frame) from
-section 7. Offset and epoch comparison is identical to WebSocket; only the
+stream, sends `hello` on it at once (15.3), receives the new `welcome`, and uses
+the unchanged resume-on-subscribe `recover` fields (or compatibility `resume`
+frame) from section 7. Offset and epoch comparison is identical to WebSocket; only the
 gap-fill, and what the server writes for a topic while a recovery window for
 it is open, differ, by 15.1's rule for a message larger than its sender may
 emit. Datagram `game` membership is re-authorized independently at CONNECT

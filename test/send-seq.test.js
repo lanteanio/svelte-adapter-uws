@@ -118,7 +118,7 @@ describe('the send lanes stamp an explicit seq, side-effect-free', () => {
 		// actually fire: captureResumeFrame appends only to buffers that
 		// already exist, so asserting on an empty map can never catch the
 		// mutant. Seed one, prove the seq'd send leaves it untouched.
-		const capture = { frames: [], overflow: false };
+		const capture = { ws: {}, frames: [], overflow: false };
 		state.resumeBuffers.set(topic, new Set([capture]));
 		try {
 			platform.send(ws, topic, 'update', { v: 1 }, { seq: 900 });

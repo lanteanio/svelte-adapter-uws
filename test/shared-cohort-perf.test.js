@@ -200,7 +200,7 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		// 2. Active resume buffer forces envelope materialization: resume buffer gets
 		//    the JSON envelope, binary cohort publishes, JSON app.publish is still skipped,
 		//    and publishOutcomeHook(false) is still reported.
-		const resumeBuf = { frames: [], overflow: false };
+		const resumeBuf = { ws: {}, frames: [], overflow: false };
 		const bufSet = new Set([resumeBuf]);
 		state.resumeBuffers.set(topic, bufSet);
 		publishSpy.mockClear();
@@ -241,7 +241,7 @@ describeUWS('shared cohort entry cache, empty JSON cohort skip, and hot-path FFI
 		secondBinClient.send({ type: 'subscribe', topic, ref: 2 });
 		expect(await secondBinClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 2000)).not.toBeNull();
 
-		const resumeBuf2 = { frames: [], overflow: false };
+		const resumeBuf2 = { ws: {}, frames: [], overflow: false };
 		state.resumeBuffers.set(topic, new Set([resumeBuf2]));
 		publishSpy.mockClear();
 		outcomes.length = 0;

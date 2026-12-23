@@ -780,6 +780,15 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(binding).toContain('6.7');
 	});
 
+	// A client that waits for welcome first never gets one from a server that
+	// hears of a stream only with its first record.
+	it('sends hello before welcome on a reconnect too', () => {
+		const reconnect = flatProtocol.slice(flatProtocol.indexOf('### 15.5'), flatProtocol.indexOf('### 15.6'));
+		const hello = reconnect.indexOf('sends `hello`');
+		expect(hello).toBeGreaterThan(-1);
+		expect(hello).toBeLessThan(reconnect.indexOf('receives the new `welcome`'));
+	});
+
 	it('decodes the repeated CONNECT capability carrier exactly once', () => {
 		const params = new URLSearchParams(streamVector.connectQuery);
 		expect(params.getAll(root['x-webtransport'].connectCapabilityQueryKey))

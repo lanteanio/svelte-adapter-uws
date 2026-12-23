@@ -53,9 +53,10 @@
  * @module svelte-adapter-uws/plugins/cursor/cursor-worker
  */
 
-import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';
+import { monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
+import { LEAVE_CLOSE_CODE } from '../../runtime/utils/close-contract.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
@@ -439,7 +440,7 @@ export function attachCursorWorker(scope) {
 		if (!rect || !negotiated || !ws || ws.readyState !== 1) return;
 		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
 		if (sig === viewportWireSig) return;
-		const wait = viewportWireAt + VIEWPORT_WIRE_MIN_INTERVAL_MS - now();
+		const wait = viewportWireAt + VIEWPORT_WIRE_MIN_INTERVAL_MS - monotonicNow();
 		if (wait > 0) {
 			// Trailing edge: one timer carries the latest rect once the gate opens.
 			if (viewportWireTimer === null) {
@@ -448,7 +449,7 @@ export function attachCursorWorker(scope) {
 			return;
 		}
 		viewportWireSig = sig;
-		viewportWireAt = now();
+		viewportWireAt = monotonicNow();
 		try { ws.send(JSON.stringify({ type: 'cursor-viewport', topic, rect })); } catch { /* socket raced shut; reconnect resends */ }
 	}
 
@@ -753,7 +754,7 @@ export function attachCursorWorker(scope) {
 		}
 
 		if (msg.type === 'pause') {
-			if (phase === 'running') stopRuntime();
+			if (phase === 'running') stopRuntime(msg.leave ? LEAVE_CLOSE_CODE : undefined);
 			phase = 'paused';
 			return;
 		}

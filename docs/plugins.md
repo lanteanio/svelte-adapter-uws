@@ -6,13 +6,13 @@ Application imports use the [SvelteKit 3 `#lib` mapping](./installation.md#start
 
 Opt-in modules that build on top of the adapter's public API. They don't change any core behavior - if you don't import them, they don't exist. Each plugin ships in its own subdirectory under `plugins/` with separate server and client entry points. A plugin of your own that joins or leaves a connection's topics outside the wire protocol should do it through `trackedSubscribe(ws, topic)` / `trackedUnsubscribe(ws, topic)` from `svelte-adapter-uws/subscriptions`, the helpers the bundled plugins use: calling `ws.subscribe` directly changes native membership without updating the adapter registry, subscription caps or binary cohorts; editing the registry by hand can instead create `subs.total-mismatch` and, when close releases an uncounted entry, `subs.total-negative`. These helpers record membership without minting an authorization grant: when a server grant must survive a denied wire attempt already awaiting its hook, `await platform.subscribe(ws, topic)` instead; once the application hook allows it, the grant it records survives that denial. For rollback after an admitted loader or setup fails, see [subscription rollback](./subscription-lifecycle.md).
 
-When a join needs the refusal reason rather than a boolean, use `attemptTrackedSubscribe(ws, topic)` from the same entry. It performs the actual native, registry, accounting and shared-cohort attempt once and returns `{ ok: true }` for a successful or already-held join, or `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`. This is not a separate cap or close precheck, so callers do not need private registry symbols or cap constants. `trackedSubscribe(ws, topic)` is unchanged and answers the attempt's `ok` value.
+When a join needs the refusal reason rather than a boolean, use `attemptTrackedSubscribe(ws, topic)` from the same entry. It performs the actual native, registry, accounting and shared-cohort attempt once and returns `{ ok: true }` for a successful or already-held join, or `{ ok: false, reason }` with `invalid-topic`, `closed`, `subscription-cap`, or `native-error`. This is not a separate cap or close precheck, so callers do not need private registry symbols or cap constants. `trackedSubscribe(ws, topic)` answers the attempt's `ok` value.
 
 For a plugin subscription that waits for authorization or shared-store setup, use `pendingSubscribe(ws, topic, land)` from the subscriptions entry. Check authorization inside `land` and call its `install()` as the final step. Detaching during the wait cancels installation. Check the returned `live` flag before retaining your plugin state.
 
 To release per-connection plugin state when a topic is removed or a socket closes, call `observeSubscriptionRemovals(ws, listener)` from the same entry: `listener` receives the removed `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`, `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and `null` once on close after accounting has settled. It returns an idempotent stop function (or `null` when closed, settled, or without a registry), and `isSubscriptionSettled(ws)` reports whether a socket is already closed or settled.
 
-A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe`; a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
+A plugin whose own subscribe hook decides a `__name:` namespace calls `registerPluginOwnedPrefix('__name:')` from the same entry once at import time. With `authorizeWireSubscribe` armed, the grant gate then lets that hook run for topics under the prefix, and the hook admits a topic by subscribing the socket with `trackedSubscribe(ws, topic, platform)`, where `platform` is the one the join was given and says whether the page or server code joined (without it, a join counts as the page's only while a subscribe for the topic is waiting for the hook); a topic under the prefix that the connection does not hold when the hook lands is refused in every posture. The prefix must match `__<namespace>:` with a `[A-Za-z][A-Za-z0-9_-]*` namespace and at most 64 characters, and anything else throws. A hook that never admits a topic the gate should decide - a roster join, or one that only denies or answers for its own plugin channels, as the bundled presence and cursor hooks do - is exported through `markSideEffectHooks(hooks, ['subscribe', 'subscribeBatch'])`: it still runs, but exporting it does not count as the application taking over authorization, so the gate keeps refusing ungranted topics. Both helpers write process-wide registered slots, so a plugin package carrying its own copy of the adapter reaches the runtime that owns the connection.
 
 ### Option rules
 
@@ -213,7 +213,7 @@ import { replay } from "#lib/server/replay.js";
 export const { message } = replay.hooks;
 ```
 
-`replay.hooks.message` (and `await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch)` inside a custom `message` hook) waits for any in-flight subscribe on `(ws, topic)` to settle, requires confirmed topic membership before and after authorization, and verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+`replay.hooks.message` (and `await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event)` inside a custom `message` hook) waits for any in-flight subscribe on `(ws, topic)` to settle, requires confirmed topic membership before and after authorization, and verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
 On refusal it replies with a terminal `__replay:{topic}` `denied` event (`{ code, reqId? }`) and zero history frames rather than dropping the request silently.
 Do not guard `replay.replay()` with a synchronous `if (!ws.isSubscribed(msg.topic)) return;`: `onReplay()` sends `replay` right behind `subscribe`, so an async subscribe hook has not yet installed membership when `replay` arrives and a silent drop leaves the client waiting for `end`.
 If you already export a `message` hook, delegate via `if (replay.hooks.message(ws, ctx)) return;` and reserve direct `replay.replay()` calls for trusted server code (such as a `resume` hook) that already established access.
@@ -264,11 +264,11 @@ Replay options follow the [option rules](#option-rules).
 
 #### Reconnects
 
-After every reconnect, `onReplay()` asks for what followed the last message it delivered and leaves live messages out until that replay ends. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
+After every reconnect, `onReplay()` asks for what followed the last message it delivered. Live messages that arrive while that replay runs follow it, up to 1000 of them. It needs only `replay.hooks.message`. A [`resume` hook](./hooks.md#session-resume) can stay for other readers, `onReplay()` still delivers each message once. When the buffer no longer covers the gap, or the sequence started again, the store emits `truncated`.
 
 A `.scan()` store that is released and read again, for example in an `{#if}`, keeps what it has and continues after the last message it delivered. Every `.scan()` call makes a list of its own, which starts at `since`, and so do other readers of the store when nobody else reads it.
 
-The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`.
+The position comes from the `seq` of the messages, so publish everything numbered on such a topic through the buffer. Give other events on it, such as a typing indicator, `{ seq: false }`. Without that, `platform.publish()` numbers them apart from the buffer, and when the last message a client saw is one of them, the next outage ends in `truncated`. The buffer recognizes them by their event name, so do not use the names of its own messages. A handler of your own passes the client's `msg.event` on for this check: `replay.handleReplay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch, msg.event)`.
 
 #### Server API
 
@@ -288,8 +288,8 @@ replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
 replay.since(topic, seq, epoch); // the same, or null when epoch is stale
 replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
-replay.replay(ws, topic, sinceSeq, platform, reqId, epoch); // trusted send of missed messages to one client
-await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch); // authorize (waiting for in-flight subscribe) + replay or send denied
+replay.replay(ws, topic, sinceSeq, platform, reqId, epoch, event); // trusted send of missed messages to one client
+await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event); // authorize (waiting for in-flight subscribe) + replay or send denied
 await authorizeReplay(ws, topic, platform, reqId, replayFromExternalStore); // the same admission check for another store
 replay.hooks; // { message } hook delegating `{ type: 'replay' }` frames to handleReplay()
 replay.clear(); // reset everything
@@ -724,6 +724,8 @@ const users = presence("room");
 ```
 
 The client store defaults to a 90 s `maxAge` sweep: entries that haven't been refreshed by a heartbeat or `diff` / `state` inside the window are removed from the local map. With the server's 30 s default heartbeat, still-present users are refreshed three times per window and never flicker; ghost entries left over by silent server-side cleanup (cluster mass-disconnect, ungraceful client close) clear within one sweep window.
+
+One second after the last `presence(topic)` store of the page is gone, the client unsubscribes from `__presence:{topic}` and gets no more changes of the list. This does not make the user leave: that follows the subscription to `topic` itself.
 
 For admin / audit views that want unbounded retention ("show every user who ever touched this topic"), opt out with `maxAge: 0`:
 
@@ -1222,7 +1224,7 @@ On the client, `parseTopic(topic)` runs once per announced wire id and again on 
 
 #### Server usage
 
-Use the `hooks` helper for zero-config cursor handling. The `message` hook handles `cursor` and `cursor-snapshot` messages automatically, and `close` calls `remove()`. A snapshot first runs `platform.checkSubscribe` for the client-named base topic and, only when allowed, establishes the `__cursor:{topic}` tap. Later `cursor` and `cursor-viewport` frames require that tap and fail closed if membership cannot be queried. When wire authorization is armed or an application authorization hook is exported, establish base-topic membership by wire subscribe or server-side `platform.subscribe` before requesting the snapshot. An unheld snapshot in a public deployment with neither authority skips plugin join hooks.
+Use the `hooks` helper for zero-config cursor handling. The `message` hook handles `cursor` and `cursor-snapshot` messages automatically, and `close` calls `remove()`. A snapshot first runs `platform.checkSubscribe` for the client-named base topic and, only when allowed, establishes the `__cursor:{topic}` tap. Later `cursor-viewport` frames require that tap. `cursor` frames require it or `__cursor:__move:{topic}`, which a page gets after the same check when it asks with `feed: false` to move without receiving the frames, as it does for a canvas worker. Both fail closed if membership cannot be queried. When wire authorization is armed or an application authorization hook is exported, establish base-topic membership by wire subscribe or server-side `platform.subscribe` before requesting the snapshot. An unheld snapshot in a public deployment with neither authority skips plugin join hooks.
 
 ```js
 // src/hooks.ws.js
@@ -1235,6 +1237,8 @@ export function message(ws, ctx) {
 
 export const close = cursors.hooks.close;
 ```
+
+A router that parsed the frame already can pass it on as `cursors.hooks.message(ws, { data: msg, platform })`, as with the presence hook. Hand it every frame your app does not handle itself: the client sends `cursor`, `cursor-snapshot` and `cursor-viewport`.
 
 For custom topic filtering, keep snapshot requests on the [same limits as presence](#presence).
 
@@ -1254,7 +1258,7 @@ export function close(ws, { platform }) {
 }
 ```
 
-To put a connection in a room from trusted server code, such as a "join room" RPC, call `await cursors.attach(ws, topic, platform)`. It validates the name, runs the ordinary `platform.checkSubscribe` a server-side `platform.subscribe` would run, subscribes the connection to `__cursor:{topic}` and sends the snapshot; nothing is subscribed when it throws. It throws `TypeError` for a name that is not a string, is empty or longer than `maxTopicLength`, starts with `__`, or contains a quote, backslash, control character or unpaired surrogate; `SubscribeDeniedError` (`code: 'SUBSCRIBE_DENIED'`, `reason` set to the denial, `'RATE_LIMITED'` at the subscription cap) when refused; and `WsClosedError` (`code: 'WS_CLOSED'`) when the socket closed first. Both classes are exported from `svelte-adapter-uws/plugins/cursor` and branded with registered symbols, so `instanceof` also recognizes the same errors from another copy of the module; `code` is stable either way. `cursors.detach(ws, topic)` ends that membership: the connection stops receiving the room and its `cursor` frames for it are dropped, while its own cursor stays in the roster until `remove` or close. A detach, or `platform.unsubscribe` of either the room or its tap, that lands while an attach is still waiting on authorization cancels it: the attach throws `SubscribeDeniedError` with `'FORBIDDEN'` and subscribes nothing.
+To put a connection in a room from trusted server code, such as a "join room" RPC, call `await cursors.attach(ws, topic, platform)`. It validates the name, runs the ordinary `platform.checkSubscribe` a server-side `platform.subscribe` would run, subscribes the connection to `__cursor:{topic}` and sends the snapshot; nothing is subscribed when it throws. It throws `TypeError` for a name that is not a string, is empty or longer than `maxTopicLength`, starts with `__`, or contains a quote, backslash, control character or unpaired surrogate; `SubscribeDeniedError` (`code: 'SUBSCRIBE_DENIED'`, `reason` set to the denial, `'RATE_LIMITED'` at the subscription cap) when refused; and `WsClosedError` (`code: 'WS_CLOSED'`) when the socket closed first. Both classes are exported from `svelte-adapter-uws/plugins/cursor` and branded with registered symbols, so `instanceof` also recognizes the same errors from another copy of the module; `code` is stable either way. `cursors.detach(ws, topic)` ends that membership: the connection stops receiving the room and its `cursor` frames for it are dropped, and its own cursor leaves the room with a `remove` event. The same happens when the connection loses the room in another way: an unsubscribe by the client, `platform.unsubscribe`, or a revocation. A page that draws its cursors in a canvas worker holds `__cursor:__move:{topic}` for its moves. Take a user out with `detach` or through the room itself. A detach, or `platform.unsubscribe` of either the room or its tap, that lands while an attach is still waiting on authorization cancels it: the attach throws `SubscribeDeniedError` with `'FORBIDDEN'` and subscribes nothing.
 
 Where the app enables `allowSystemTopicSubscribe`, a client can also wire-subscribe `__cursor:{topic}`. Export or return `cursors.hooks.subscribe` for that: it runs the same observer check as `cursor-snapshot`, installs the tap and sends the snapshot, and resolves to the denial reason (`'INVALID_TOPIC'` for a name `attach` would reject) so a refused subscribe does not stand. It is marked as a side effect, so exporting it does not disarm an armed `authorizeWireSubscribe` gate; a wrapper must return its result.
 
@@ -1304,6 +1308,8 @@ Use `svelte-adapter-uws/plugins/cursor/store` when you draw cursors with DOM ele
 ```
 
 `move(topic, data)` is the recommended path for sending cursor updates. Calls are coalesced via `requestAnimationFrame` so even a 1000 Hz high-DPI mouse collapses to at most one send per repaint, matching the server-side `topicThrottle` default. Multi-topic callers do not clobber each other. No-op in non-browser environments.
+
+**Leaving a page while the WebSocket stays open.** One second after the last `cursor(topic)` store of the page is gone, the client unsubscribes from `__cursor:{topic}`: the server takes the user's cursor off the topic and sends the page no more of it. A page that mounts a store of the topic within that second keeps everything. Your `unsubscribe` hook sees the `__cursor:` topic. `move()` alone does not subscribe: a page that only moves, on a topic your server attached, has no store that could go, so its cursor stays until `cursors.detach()`, `cursors.remove()` or close. A `move()` after the page is gone keeps the cursor there, so stop a throttle of your own with the page. If your server called `cursors.attach()` or `presence.join()` without subscribing the connection to `topic`, call it again when the page comes back.
 
 **Reporting a viewport (for cursor culling).** Pass a `viewport` source to `cursor(topic, { viewport })` and the store reports the visible region automatically - on scroll, resize, zoom, and even a late-bound element - while subscribed, sending a frame only when the rect actually changes. No manual `onscroll` / `ResizeObserver` wiring.
 
@@ -1423,14 +1429,14 @@ At high cursor density the DOM `{#each}` above stops being the bottleneck you ca
 </div>
 ```
 
-That is the whole zero-config path. `mount()` returns its teardown, so the `$effect` one-liner is the complete lifecycle; unmounting pauses the pipeline (socket closed, state cleared) and a remount on the same canvas resumes it, same or different topic. `move()` is unchanged - sending stays on the main thread (pointer events only exist there); only receiving and rendering move off it. Browsers without the worker pipeline and connections using `resolveUrl` or WebTransport render from the main connection through the same renderer backends in `auto` mode. Explicit `worker` mode requires a reusable WebSocket URL. Use a fresh canvas when switching from a transferred worker surface to main-thread rendering.
+That is the whole zero-config path. `mount()` returns its teardown, so the `$effect` one-liner is the complete lifecycle; unmounting pauses the pipeline (socket closed, state cleared) and a remount on the same canvas resumes it, same or different topic. `move()` is unchanged - sending stays on the main thread (pointer events only exist there); only receiving and rendering move off it. The page's connection asks the server to take its moves without sending it the room's frames, so `cursors.hooks.message` has to get the `cursor-snapshot` frames of both connections. Others see the user from the first `move()` until a second after the unmount. Browsers without the worker pipeline and connections using `resolveUrl` or WebTransport render from the main connection through the same renderer backends in `auto` mode. Explicit `worker` mode requires a reusable WebSocket URL. Use a fresh canvas when switching from a transferred worker surface to main-thread rendering.
 
 What the worker does for you:
 
 - **Decodes off the main thread.** The worker uses the same measured binary codec path documented above, and moves that decode cost off the app's main thread.
 - **Renders through a density-aware backend.** Canvas2D below 500 in-view cursors (zero GPU setup for quiet boards), automatic promotion to an instanced WebGL2 renderer at the threshold - one draw call per frame at any count. Crossing back down never thrashes backends.
 - **Culls and reports the viewport.** The worker tracks your `viewport` source (or the canvas element itself), paints only the in-view subset, and reports the rect on its own socket so [server-side culling](#cutting-cursor-volume-opt-in-reducers) also shrinks the wire.
-- **Reconnects independently.** The cursor socket has its own backoff and liveness check; a cursor-stream hiccup never disturbs your main connection, and vice versa.
+- **Reconnects independently.** The cursor socket has its own backoff and liveness check; a cursor-stream hiccup never disturbs your main connection, and vice versa. It does follow the app: `connect().close()` ends the cursor socket too, with `leave` if you passed it, and empties the feed; the next `connect()` starts it again on the same canvas.
 
 Options, all opt-in:
 
@@ -1508,10 +1514,10 @@ cursor("board:42", {
 | Method                                      | Description                                                                                                                                                                                  |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cursors.update(ws, topic, data, platform)` | Broadcast position (per-cursor + per-topic throttled). The first call per (ws, topic) sends the mover its own roster key (single-target `you`), then broadcasts `join`.                      |
-| `cursors.remove(ws, platform?)`             | Remove from all topics, broadcast `remove` per topic                                                                                                                                         |
+| `cursors.remove(ws, platform?, topic?)`     | Remove from all topics, or from `topic` only, and broadcast `remove` per topic. With a topic the connection stays in the room, and its next move shows the cursor again                      |
 | `cursors.snapshot(ws, topic, platform)`     | Authorize and send current positions to one connection as `time` + `you` + `catalog` + `bulk` (`Promise<void>`; `time` seeds the smoothing clock, `you` is the requester's own roster key)   |
 | `cursors.attach(ws, topic, platform)`       | Authorize `topic`, subscribe the connection to `__cursor:{topic}`, and send the initial snapshot (`Promise<void>`)                                                                           |
-| `cursors.detach(ws, topic, platform?)`      | Unsubscribe from `__cursor:{topic}`, end frame membership, cancel any pending `attach`/`snapshot`, and release that topic's viewport rect                                                    |
+| `cursors.detach(ws, topic, platform?)`      | Unsubscribe from `__cursor:{topic}`, end frame membership, remove its cursor there, cancel any pending `attach`/`snapshot`, and release that topic's viewport rect                            |
 | `cursors.list(topic)`                       | Current positions (for SSR)                                                                                                                                                                  |
 | `cursors.viewport(ws, topic, rect)`         | Record a subscriber's viewport rect (called for you by `hooks.message` on a `cursor-viewport` frame)                                                                                         |
 | `cursors.viewportFor(ws, topic)`            | The subscriber's last reported rect, or `null` when never reported or after rectangle release (unsubscribe of tap or base topic, `detach()`, eviction, `remove()`, `clear()`, or close)      |
@@ -2225,7 +2231,7 @@ export const lobby = createGroup("lobby", {
 
 #### Server usage
 
-Use the `hooks` helper for ready-made admission and membership wiring. The `subscribe` hook intercepts the internal `__group:lobby` topic, calls `join()`, and blocks the subscription when `onJoin` rejects or the group is full or closed. The registered `__group:` namespace is allowed through the default system-topic guard only to reach this hook; the wire request is not accepted unless `join()` establishes tracked membership. The `close` hook calls `leave()`.
+Use the `hooks` helper for ready-made admission and membership wiring. The `subscribe` hook intercepts the internal `__group:lobby` topic, calls `join()`, and blocks the subscription when `onJoin` rejects or the group is full or closed. The registered `__group:` namespace is allowed through the default system-topic guard only to reach this hook; the wire request is not accepted unless `join()` establishes tracked membership. The `unsubscribe` and `close` hooks call `leave()`.
 
 ```js
 // src/hooks.ws.js
@@ -2253,6 +2259,8 @@ export function subscribe(ws, topic, ctx) {
 export const { unsubscribe, close } = lobby.hooks;
 ```
 
+Pass `ctx.platform` to a join in the hook for the group's own topic, as above. It tells the group that the join belongs to the page: a refusal and the page's unsubscribe end it. A join with any other `platform` belongs to your code.
+
 Publish to group members:
 
 ```js
@@ -2278,11 +2286,15 @@ lobby.publish(platform, "admin-alert", { msg: "new report" }, "admin");
 
 The client store exposes two reactive values: the main store for events (`$lobby` - latest message) and `.members` for the live member list. The member list updates automatically on join, leave, and close events - no polling needed.
 
+The first reader of `group('lobby')` subscribes to `__group:lobby`, which joins the group through the `subscribe` hook, and a reconnect joins again. When the last reader goes away, the client unsubscribes and the `unsubscribe` hook leaves the group. A refused join appears in the `denials` store.
+
+A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later.
+
 #### Server API
 
 | Method                                        | Description                                                                   |
 | --------------------------------------------- | ----------------------------------------------------------------------------- |
-| `group.join(ws, platform, role?)`             | Add member. Returns `true` or `false` if full/closed                          |
+| `group.join(ws, platform, role?)`             | Add member, or change its role. Returns `true` or `false` if refused          |
 | `group.leave(ws, platform)`                   | Remove member                                                                 |
 | `group.publish(platform, event, data, role?)` | Broadcast (optionally filtered by role)                                       |
 | `group.send(platform, ws, event, data)`       | Send to one member (throws if not a member)                                   |

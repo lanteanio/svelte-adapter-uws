@@ -254,6 +254,8 @@ export function createDashboardSnapshots(readers) {
 			// leaking the `__`-prefixed transport spelling into the tables.
 			if (topic.startsWith('__presence:')) {
 				presence.push({ topic: topic.slice('__presence:'.length), watchers: subscribers });
+			} else if (topic.startsWith('__cursor:__move:')) {
+				// Connections that move a cursor there without watching.
 			} else if (topic.startsWith('__cursor:')) {
 				cursors.push({ topic: topic.slice('__cursor:'.length), watchers: subscribers });
 			} else {

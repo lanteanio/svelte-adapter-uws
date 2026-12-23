@@ -15,13 +15,15 @@
  *                                      reply event. Seeds the client-side
  *                                      clock estimator; JSON-only (the
  *                                      binary codec declines it).
- *   - `you`      {key}               - the receiving connection's own
+ *   - `you`      {key, feed?}        - the receiving connection's own
  *                                      roster key. Sent to that connection
  *                                      alone: once before its first `join`
  *                                      broadcast on the topic, and in every
  *                                      snapshot() reply between `time` and
- *                                      `catalog`. JSON-only (the binary
- *                                      codec declines it).
+ *                                      `catalog`. `feed: false` answers a
+ *                                      request to move without the frames.
+ *                                      JSON-only (the binary codec declines
+ *                                      it).
  *   - `catalog`  [{key, user}, ...]  - sent on snapshot() to a single
  *                                      newly-attaching subscriber.
  *   - `join`     {key, user}         - emitted once per (ws, topic) the
@@ -86,6 +88,10 @@ const CURSOR_NESTED_OPTION_KEYS = {
 };
 
 const TOPIC_PREFIX = '__cursor:';
+// Held instead of the tap by a connection that moves its own cursor and gets no
+// frames. Nothing is published here. As a name under the tap prefix it cannot be
+// subscribed over the wire past the cursor's subscribe hook.
+const MOVE_PREFIX = TOPIC_PREFIX + '__move:';
 // One decoder for the process, like every other decode site in the runtime
 // (handler/config.js, wire.js, relay-ring.js). Only the fallback path below
 // uses it; the pre-parsed envelope needs no decode at all.
@@ -99,6 +105,13 @@ const FALLBACK_DECODER = new TextDecoder();
 // the socket still holds the tap - so leaving it in place let a revoked client
 // keep broadcasting as well as keep receiving.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
+registerDerivedTopicPrefix(MOVE_PREFIX);
+
+/** Whether the connection passed the observer check for the topic and still holds what it got for it. */
+function holds(ws, prefix, topic) {
+	try { return !topic.startsWith('__') && ws.isSubscribed(prefix + topic); }
+	catch { return false; /* closed or not a socket */ }
+}
 
 // Registered brands, so `instanceof` holds across module copies and across
 // another package's classes that carry the same brand. `code` stays the
@@ -228,7 +241,8 @@ const EVENTS = Object.freeze({
  *   tap and send the snapshot. Throws TypeError for an invalid name,
  *   SubscribeDeniedError on refusal, WsClosedError on a closed socket.
  * @property {(ws: any, topic: string, platform?: import('../../index.js').Platform) => void} detach -
- *   Stop receiving the topic's tap and end the connection's frame membership.
+ *   Stop receiving the topic's tap, end the connection's frame membership and
+ *   take its cursor off the topic.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
  * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number, viewportsReported: number, perSubscriberFlushes: number, bpSkips: number, culledEntriesDropped: number, jitterDropped: number, moversDeferred: number }} stats -
@@ -662,8 +676,6 @@ export function createCursor(options = {}) {
 			if (byTopic.size) return;
 		}
 		subViewport.delete(state.key);
-		state.stopViewportWatch?.();
-		state.stopViewportWatch = undefined;
 	}
 
 	/**
@@ -773,6 +785,15 @@ export function createCursor(options = {}) {
 				topics: new Set()
 			};
 			wsState.set(ws, state);
+			// A connection that may no longer move its cursor on a topic loses it
+			// there, by whatever path the membership went.
+			state.stopWatch = observeSubscriptionRemovals(ws, removed => {
+				if (removed === null) return releaseViewport(state, null);
+				const prefix = [MOVE_PREFIX, TOPIC_PREFIX].find(each => removed.startsWith(each)) ?? '';
+				const topic = removed.slice(prefix.length);
+				if (prefix !== MOVE_PREFIX) releaseViewport(state, topic);
+				if (prefix && !holds(ws, prefix === MOVE_PREFIX ? TOPIC_PREFIX : MOVE_PREFIX, topic)) removeCursor(state, topic);
+			});
 		}
 		return state;
 	}
@@ -1179,11 +1200,12 @@ export function createCursor(options = {}) {
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
 	 * @param {Promise<boolean>} [wait]
+	 * @param {string} [prefix] - what the socket is subscribed to, the tap by default
 	 * @returns {Promise<string | null>}
 	 */
-	async function admitTap(ws, topic, platform, check, wait) {
+	async function admitTap(ws, topic, platform, check, wait, prefix = TOPIC_PREFIX) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
-		const tap = TOPIC_PREFIX + topic;
+		const tap = prefix + topic;
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
 		let reason = null;
 		let refusedInstall = false;
@@ -1220,6 +1242,20 @@ export function createCursor(options = {}) {
 	}
 
 	/**
+	 * Send a socket its own roster key, ahead of the roster it appears in
+	 * (or will appear in on its first move). getWsState only allocates
+	 * the connection key - the join broadcast still keys off
+	 * `state.topics` on the first move - so a pure viewer is never
+	 * announced to others by snapshotting. Snapshot-then-move keeps one
+	 * identity: the key handed out here is the key the later join
+	 * broadcasts. A connection that asked without the frames learns here that
+	 * the server understood.
+	 */
+	function sendSelf(ws, topic, platform, feed = false) {
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key, ...(!feed && { feed }) }, platform);
+	}
+
+	/**
 	 * Send the `time` + `you` + `catalog` + `bulk` snapshot to one socket
 	 * that holds the tap.
 	 * @param {any} ws
@@ -1233,14 +1269,7 @@ export function createCursor(options = {}) {
 		// codec declines the event), so it is an additive envelope an
 		// older client's merge ignores as an unknown event.
 		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
-		// The requester's own roster key, ahead of the roster it appears in
-		// (or will appear in on its first move). getWsState only allocates
-		// the connection key - the join broadcast still keys off
-		// `state.topics` on the first move - so a pure viewer is never
-		// announced to others by snapshotting. Snapshot-then-move keeps one
-		// identity: the key handed out here is the key the later join
-		// broadcasts.
-		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
+		sendSelf(ws, topic, platform, true);
 		const topicMap = topics.get(topic);
 		const catalog = [];
 		const positions = [];
@@ -1262,16 +1291,19 @@ export function createCursor(options = {}) {
 	 * @param {unknown} topic
 	 * @param {any} platform
 	 * @param {boolean} [limited]
+	 * @param {boolean} [feed] - false for a connection that only moves its own cursor
 	 * @returns {Promise<string | null>}
 	 */
-	async function observe(ws, topic, platform, limited = false) {
+	async function observe(ws, topic, platform, limited = false, feed = true) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const wait = limited ? snapshots?.request(ws, room) : undefined;
+		const prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
+		// Named after the tap, so the two kinds do not replace each other in the queue.
+		const wait = limited ? snapshots?.request(ws, prefix.slice(TOPIC_PREFIX.length) + room) : undefined;
 		if (wait === false) return 'RATE_LIMITED';
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
-		sendSnapshot(ws, room, platform);
+		(feed ? sendSnapshot : sendSelf)(ws, room, platform);
 		return null;
 	}
 
@@ -1384,32 +1416,28 @@ export function createCursor(options = {}) {
 		if (topics.size) scheduleRoster(delay);
 	}
 
+	/** Take one connection's cursor off one topic and tell the others. */
+	function removeCursor(state, topic, platform) {
+		if (!state?.topics.delete(topic)) return;
+		const topicMap = topics.get(topic);
+		const entry = topicMap?.get(state.key);
+		if (!entry) return;
+		const publisher = platform ?? roomPlatforms.get(topic);
+		if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
+		if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
+		topicMap.delete(state.key);
+		if (topicMap.size === 0) forgetRoom(topic);
+		else topicFlush.get(topic)?.dirty.delete(state.key);
+		publishRemoval(topic, state.key, publisher);
+	}
+
 	function removeConnection(ws, platform = undefined) {
 		snapshots?.close(ws);
 		const state = wsState.get(ws);
 		if (!state) return;
-
-		for (const topic of state.topics) {
-			const topicMap = topics.get(topic);
-			if (!topicMap) continue;
-			const publisher = platform ?? roomPlatforms.get(topic);
-
-			const entry = topicMap.get(state.key);
-			if (entry) {
-				if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
-				if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
-				topicMap.delete(state.key);
-				if (topicMap.size === 0) {
-					forgetRoom(topic);
-				} else {
-					const flushState = topicFlush.get(topic);
-					if (flushState) flushState.dirty.delete(state.key);
-				}
-				publishRemoval(topic, state.key, publisher);
-			}
-		}
-
+		for (const topic of state.topics) removeCursor(state, topic, platform);
 		releaseViewport(state, null);
+		state.stopWatch?.();
 		wsState.delete(ws);
 	}
 
@@ -1547,7 +1575,10 @@ export function createCursor(options = {}) {
 			}
 		},
 
-		remove: removeConnection,
+		remove(ws, platform, topic) {
+			if (topic === undefined) removeConnection(ws, platform);
+			else removeCursor(wsState.get(ws), topic, platform);
+		},
 
 		list(topic) {
 			const topicMap = topics.get(topic);
@@ -1586,13 +1617,18 @@ export function createCursor(options = {}) {
 			sendSnapshot(ws, topic, platform);
 		},
 
-		detach(ws, topic) {
+		detach(ws, topic, platform) {
 			if (typeof topic !== 'string' || topic.length === 0) return;
 			// Tombstones the tap's in-flight record too, so an attach or snapshot
 			// still parked in authorization lands refused (see admitTap). Ends
 			// the frame gate's membership.
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
-			releaseViewport(wsState.get(ws), topic);
+			trackedUnsubscribe(ws, MOVE_PREFIX + topic);
+			// Without a tap there was nothing to observe: a cursor that only
+			// `update()` calls placed goes here.
+			const state = wsState.get(ws);
+			releaseViewport(state, topic);
+			removeCursor(state, topic, platform);
 		},
 
 		/**
@@ -1624,10 +1660,6 @@ export function createCursor(options = {}) {
 			if (!byTopic) {
 				byTopic = new Map();
 				subViewport.set(state.key, byTopic);
-				state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {
-					if (removed === null) releaseViewport(state, null);
-					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
-				});
 			}
 			if (!byTopic.has(topic)) {
 				// Direct server-side reports can precede a subscription. Bound
@@ -1668,7 +1700,7 @@ export function createCursor(options = {}) {
 			dirtyTopics.clear();
 			topics.clear();
 			topicFlush.clear();
-			for (const state of wsState.values()) state.stopViewportWatch?.();
+			for (const state of wsState.values()) state.stopWatch?.();
 			subViewport.clear();
 			topicReporters.clear();
 			wsState.clear();
@@ -1734,34 +1766,30 @@ export function createCursor(options = {}) {
 				// lazy so this hot path performs zero JSON serialization or parse.
 				// `msg` is absent exactly where it cannot help - a binary frame, one
 				// over 8 KiB, one not starting `{"type":`, a parse failure, or a value
-				// that is not a plain object - so the fallback still handles those.
+				// that is not a plain object - so the fallback still handles those. An
+				// app that routes its own parsed frames may pass one as `data`.
 				const { msg, platform } = ctx;
 				let parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
 				if (parsed === null) {
-					try { parsed = JSON.parse(FALLBACK_DECODER.decode(ctx.data)); } catch { return; }
+					const { data } = ctx;
+					try { parsed = typeof data?.type === 'string' ? data : JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
 					// `null` parses successfully, and the type reads below are outside
 					// the catch: without this the frame `null` throws TypeError here.
 					if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
 				}
 				if (parsed.type === 'cursor' && typeof parsed.topic === 'string') {
-					let subscribed = false;
-					try { subscribed = typeof ws.isSubscribed === 'function' && ws.isSubscribed(TOPIC_PREFIX + parsed.topic); }
-					catch { /* closed / invalid socket: fail closed */ }
-					if (!subscribed) return true;
+					if (!holds(ws, TOPIC_PREFIX, parsed.topic) && !holds(ws, MOVE_PREFIX, parsed.topic)) return true;
 					tracker.update(ws, parsed.topic, parsed.data ?? parsed.position, platform);
 					return true;
 				}
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					observe(ws, parsed.topic, platform, true).catch(() => {});
+					observe(ws, parsed.topic, platform, true, parsed.feed !== false).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {
-					let subscribed = false;
-					try { subscribed = typeof ws.isSubscribed === 'function' && ws.isSubscribed(TOPIC_PREFIX + parsed.topic); }
-					catch { /* closed / invalid socket: fail closed */ }
-					if (!subscribed) return true;
+					if (!holds(ws, TOPIC_PREFIX, parsed.topic)) return true;
 					tracker.viewport(ws, parsed.topic, parsed.rect);
 					return true;
 				}

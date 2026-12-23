@@ -19,8 +19,9 @@ export interface OnReplayOptions {
 }
 
 /**
- * Emitted by `onReplay()` when the ring buffer was overwritten while the client
- * was not connected and some messages are permanently lost. Handle it to reload data from
+ * Emitted by `onReplay()` when messages were lost: the ring buffer was overwritten
+ * while the client was not connected, the server cannot tell what the client
+ * missed, or more than 1000 live messages arrived during one replay. Handle it to reload data from
  * the server or show a warning.
  */
 export interface TruncatedEvent {
@@ -56,9 +57,9 @@ export interface DeniedEvent {
  * connect, and again after every reconnect for what it missed since the last
  * message it delivered. A `.scan()` that is released and read again continues
  * from there too, every other new reader starts at `since`. Until the server
- * signals the replay is done, live messages are dropped, since the replay
- * carries them; an external-source gap notice (`sourceGap: true`) is held
- * instead, the latest one, and delivered right after the replayed messages.
+ * signals the replay is done, live messages wait, up to 1000 of them; those the
+ * replay did not bring follow it. An external-source gap notice
+ * (`sourceGap: true`) is held too, the latest one, and comes last.
  * Then the store switches to live mode with no gaps.
  *
  * **Buffer overflow:** If the ring buffer was overwritten while the client was

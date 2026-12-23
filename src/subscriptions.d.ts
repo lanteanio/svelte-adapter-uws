@@ -1,3 +1,5 @@
+import type { Platform } from './index.js';
+
 /**
  * Accounted topic membership for code that joins or leaves a connection's
  * topics outside the wire protocol (presence, cursor, group lanes, plugins in
@@ -23,12 +25,18 @@ export interface SubscribableConnection {
  * server grant must survive that denial, `await platform.subscribe(ws, topic)`:
  * once the application hook allows it, the grant it records survives.
  *
+ * Under a prefix from {@link registerPluginOwnedPrefix}, pass the `platform` your
+ * join was given. A join with the platform of the hook that decides the topic is
+ * the page's: a refusal or the page's unsubscribe ends it. With any other
+ * platform it is server code's, and the page's frames leave it alone. Without one
+ * it is the page's only if the page's subscribe is waiting for its hook just then.
+ *
  * @returns false when the socket is pending-close, already closed, or settled,
  *   when the connection is at the per-connection subscription cap for a new
  *   topic, when the topic name is refused by the server topic validator, or
  *   when the native subscribe returns false or throws; true otherwise.
  */
-export function trackedSubscribe(ws: SubscribableConnection, topic: string): boolean;
+export function trackedSubscribe(ws: SubscribableConnection, topic: string, platform?: Platform): boolean;
 
 /** Why an {@link attemptTrackedSubscribe} call was refused. */
 export type SubscriptionAttemptRefusalReason =
@@ -49,8 +57,8 @@ export type SubscriptionAttemptResult =
  * Attempt the same atomic native, registry, accounting and shared-cohort join as
  * {@link trackedSubscribe}, returning why it was refused instead of only false.
  * This is not a precheck: the returned outcome comes from the attempt itself.
- * `trackedSubscribe(ws, topic)` remains exactly `attemptTrackedSubscribe(ws,
- * topic).ok`.
+ * `trackedSubscribe(ws, topic, platform)` is exactly `attemptTrackedSubscribe(ws,
+ * topic, platform).ok`.
  *
  * Refusal reasons:
  * - `invalid-topic`: the server topic validator refused the name;
@@ -68,7 +76,8 @@ export type SubscriptionAttemptResult =
  */
 export function attemptTrackedSubscribe(
 	ws: SubscribableConnection & { getBufferedAmount?(): number },
-	topic: string
+	topic: string,
+	platform?: Platform
 ): SubscriptionAttemptResult;
 
 /**

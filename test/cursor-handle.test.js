@@ -184,6 +184,31 @@ describe('handle shape and caching', () => {
 		}
 	});
 
+	it('starts a page that is restored after close() only with the next connect()', async () => {
+		clientModule.connect().close();
+		const doc = new EventTarget();
+		vi.stubGlobal('document', doc);
+		let conn = clientModule.connect();
+		const handle = cursorClient.cursor(freshTopic(), { canvas: makeCanvas(), rendering: 'worker' });
+		const stop = handle.mount();
+		try {
+			await flush();
+			const worker = MockWorker.instances[0];
+			doc.dispatchEvent(new Event('freeze'));
+			conn.close();
+			doc.dispatchEvent(new Event('resume'));
+			await flush();
+			expect([initsOf(worker).length, ofType(worker, 'pageshow').length]).toEqual([1, 0]);
+			conn = clientModule.connect();
+			await flush();
+			expect([initsOf(worker).length, ofType(worker, 'pageshow').length]).toEqual([2, 0]);
+		} finally {
+			stop();
+			conn.close();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('returns a handle for a canvas call, a store otherwise, and caches by topic+canvas', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();

@@ -176,8 +176,9 @@ export type ConnectOptions = ({
 	 * The preflight is a `fetch(authPath, { method: 'POST', credentials: 'include' })`
 	 * that runs before every connect (including reconnects) so rotated session
 	 * cookies are picked up. Concurrent connect attempts share a single in-flight
-	 * request. A 429 retries with Retry-After respected; network and server errors
-	 * retry through the reconnect policy. Other 4xx responses stop retries and
+	 * request. A 407, 408, 425, 429 or 5xx answer and a network error retry through
+	 * the reconnect policy, which waits at least as long as Retry-After says; a page
+	 * that wakes up asks once without waiting. Other 4xx responses stop retries and
 	 * transition the status store to `'failed'` without opening a socket.
 	 *
 	 * This exists because `Set-Cookie` on a 101 Switching Protocols response is
@@ -277,6 +278,8 @@ export const features: Readonly<{
 	sourceGap: true;
 	/** `connect()` accepts `resolveUrl` and `refreshOnUnauthorized` for single-use URL credentials. */
 	resolveUrl: true;
+	/** The {@link oversized} store reports a message dropped for its size. */
+	oversized: true;
 }>;
 
 // - Scannable store ----------------------------------------------------------
@@ -442,6 +445,24 @@ export interface MessageOverload {
 /** Latest established-message overload response. The socket remains open. */
 export const overloads: Readable<MessageOverload | null>;
 
+/** A message from the server that was dropped because it is too large. */
+export interface OversizedMessage {
+	/** `null` when the start of the message does not name it. */
+	topic: string | null;
+	/** `null` for a binary message, or when the start of the message does not name it. */
+	event: string | null;
+	/** Size of the message in bytes. */
+	bytes: number;
+	/** The largest size the client reads: 1048576 bytes. */
+	limit: number;
+}
+
+/**
+ * Latest message that was dropped because it is above the client's fixed limit
+ * of 1 MiB. The stores of its topic keep the value they have.
+ */
+export const oversized: Readable<OversizedMessage | null>;
+
 /**
  * Registered reasons a server gives when it revokes a connection: the same
  * union as `RevocationReason` from `svelte-adapter-uws/connection`. The
@@ -485,8 +506,8 @@ export const revoked: Readable<ConnectionRevocation | null>;
  *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
  *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
- *   was opened. HTTP 429 reports `'THROTTLE'`. Other 4xx responses stop
- *   retries. Network errors and 5xx responses retry.
+ *   was opened. HTTP 429 reports `'THROTTLE'`. Network errors, 407, 408, 425
+ *   and 5xx responses retry. Other 4xx responses stop retries.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
  *   draining or restarting). Reconnect is scheduled on a dispersed delay so a
  *   whole fleet does not stampede the replacement node all at once; distinct
@@ -559,6 +580,7 @@ export const failure: Readable<Failure | null>;
  * reply; this handler is where that lands. Return a value (sync or
  * async) and the framework sends it back. Throw or reject to send an
  * error reply, which surfaces on the server as a Promise rejection.
+ * A reply frame above 8191 bytes becomes an error reply that names its size.
  *
  * Only one handler may be installed at a time. Calling `onRequest`
  * again replaces the previous handler; the returned function clears
@@ -808,6 +830,9 @@ export interface WSConnection {
 	/** Latest established-message overload response. */
 	overloads: Readable<MessageOverload | null>;
 
+	/** Latest message that was dropped because it is too large. See the top-level `oversized`. */
+	oversized: Readable<OversizedMessage | null>;
+
 	/** The latest revocation of this connection, or `null`. See the top-level `revoked`. */
 	revoked: Readable<ConnectionRevocation | null>;
 
@@ -975,7 +1000,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 
 /** The shared connection surface for applications that only send or answer requests. */
 export type WSCoreConnection = Pick<WSConnection,
-	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
+	| 'status' | 'failure' | 'overloads' | 'oversized' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
 	| 'maxPayloadLength' | 'serverCaps' | 'baseEpochMs'
 	| 'simulateOffline' | 'resumeOnline' | 'close'

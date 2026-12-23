@@ -886,10 +886,24 @@ describe('replay.publish with a caller seq', () => {
 			expect(platform.sent.at(-1)).toMatchObject({ event: 'rehydrate', data: { epoch: replay.currentEpoch('feed') } });
 		});
 
-		it('leaves a buffer-numbered topic answering a cursor past its seq as before', () => {
+		it('reports truncation for a cursor past the seq of a buffer-numbered topic too', () => {
 			replay.publish(platform, 'chat', 'e', 1);
+			replay.replay({}, 'chat', 1, platform);
 			replay.replay({}, 'chat', 5, platform);
-			expect(ends()).toEqual([null]);
+			expect(ends()).toEqual([null, { truncated: true }]);
+		});
+
+		it.each([['its own numbers', undefined], ['the caller\'s numbers', 10]])('checks the name of the last seen message on a topic with %s', (_, step) => {
+			for (const n of [1, 2, 3, 4]) replay.publish(platform, 'feed', n === 2 ? 'moved' : 'said', n, step && { seq: n * step });
+			const at = n => n * (step ?? 1);
+			const epoch = replay.currentEpoch('feed');
+			replay.replay({}, 'feed', at(2), platform, null, epoch, 'moved');
+			replay.replay({}, 'feed', at(4), platform, null, epoch, 'said');
+			replay.replay({}, 'feed', at(2), platform, null, epoch, 'typing');
+			expect(ends()).toEqual([null, null, { truncated: true }]);
+			if (!step) return;
+			replay.replay({}, 'feed', 25, platform, null, epoch, 'said');
+			expect(ends().at(-1)).toEqual({ truncated: true });
 		});
 
 		it('sends a plain end for a topic that holds nothing, unless the epoch says it restarted', () => {

@@ -127,7 +127,69 @@ describe.each([
 		expect(markers(peers[1])).toEqual([1, 3, 5, 13, 15, 20]);
 	}, 60000);
 
-	it.runIf(enabled).each(['single', 'batch'])('discards each %s capture when the backend throws after a concurrent subscribe', async (kind) => {
+	it.runIf(enabled).each([
+		['single', 'joins it during the recovery'], ['batch', 'joins them during the recovery'],
+		['single', 'held it before'], ['batch', 'held them before']
+	])('delivers each event of the window once on a %s subscribe when the connection %s', async (kind, how) => {
+		const url = await boot();
+		const topics = kind === 'single' ? ['capture:one'] : ['capture:one', 'capture:two'];
+		const held = how.includes('held');
+		const app = await client(url), peer = await client(url);
+		const acks = (ref) => peer.frames.filter((f) => f.type === 'subscribed' && f.ref === ref).length;
+		if (held) {
+			peer.send({ type: 'subscribe-batch', topics, ref: 1 });
+			await until(() => acks(1) === topics.length, 'first subscribe');
+		}
+		await app.ask('hold-resume', 'held');
+		peer.send(kind === 'single'
+			? { type: 'subscribe', topic: topics[0], ref: 2, recover: { offset: 0 } }
+			: { type: 'subscribe-batch', topics, ref: 2, recover: Object.fromEntries(topics.map(topic => [topic, { offset: 0 }])) });
+		await until(() => peer.frames.some((f) => f.event === 'resume-entered'), 'recover hook entered');
+		await app.ask('publish', 'published', { topics, marker: 1 });
+		if (!held) await app.ask('server-subscribe', 'server-subscribed', { topics });
+		await app.ask('publish', 'published', { topics, marker: 2 });
+		await app.ask('release-resume', 'released');
+		await until(() => acks(2) === topics.length, 'subscribed');
+		await app.ask('publish', 'published', { topics, marker: 3 });
+		for (const topic of topics) {
+			const at = (marker) => peer.frames.findIndex((f) => f.topic === topic && f.data?.marker === marker);
+			await until(() => at(3) !== -1, 'last event');
+			expect(peer.frames.filter((f) => f.topic === topic && f.event === 'update').map((f) => f.data.marker).sort()).toEqual([1, 2, 3]);
+			expect(at(1)).toBeLessThan(peer.frames.findIndex((f) => f.type === 'subscribed' && f.topic === topic && f.ref === 2));
+		}
+	}, 60000);
+
+	it.runIf(enabled).each(['single', 'batch'].flatMap(kind => [
+		[kind, 'first', ['recover 1', 'recover 2', 'publish 1', 'end 1', 'publish 2', 'end 2', 'publish 3'], [1, 2, 3]],
+		// Event 1 is older than the second recovery, so its history covers that.
+		[kind, 'second', ['recover 1', 'publish 1', 'recover 2', 'publish 2', 'end 2', 'publish 3', 'end 1'], [2, 3]]
+	]))('delivers each event once when two %s recoveries of a topic overlap and the %s one ends first', async (kind, _which, steps, expected) => {
+		const url = await boot();
+		const topic = 'capture:twice';
+		const app = await client(url), peer = await client(url);
+		const run = {
+			async recover(ref) {
+				await app.ask('hold-resume', 'held');
+				peer.send(kind === 'single'
+					? { type: 'subscribe', topic, ref, recover: { offset: 0 } }
+					: { type: 'subscribe-batch', topics: [topic], ref, recover: { [topic]: { offset: 0 } } });
+				await until(() => peer.frames.filter((f) => f.event === 'resume-entered').length === ref, 'recover hook entered');
+			},
+			publish: (marker) => app.ask('publish', 'published', { topics: [topic], marker }),
+			async end(ref) {
+				await app.ask('release-resume', 'released', { oldest: ref === 1 });
+				await until(() => peer.frames.some((f) => f.type === 'subscribed' && f.ref === ref), 'subscribed');
+			}
+		};
+		for (const step of steps) {
+			const [name, n] = step.split(' ');
+			await run[name](Number(n));
+		}
+		await until(() => peer.frames.some((f) => f.data?.marker === 3), 'last event');
+		expect(peer.frames.filter((f) => f.topic === topic && f.event === 'update').map((f) => f.data.marker)).toEqual(expected);
+	}, 60000);
+
+	it.runIf(enabled).each(['single', 'batch'])('closes each %s capture when the backend throws after a concurrent subscribe', async (kind) => {
 		const url = await boot();
 		const resuming = await client(url);
 		const topics = kind === 'single' ? ['capture:lobby'] : ['capture:lobby', 'capture:garden'];
@@ -160,8 +222,7 @@ describe.each([
 			expect(registries.get(topic)?.get(topic)?.size).toBe(1);
 		}
 
-		// Live membership now exists independently. Replay settlement skips the
-		// ordinary flush path, leaving the capture for finally to discard.
+		// Live membership exists on its own by now. Nothing may stay registered.
 		await resuming.ask('release-resume', 'released', { fail: true });
 		for (const topic of topics) {
 			await ack(topic, 1);

@@ -31,6 +31,16 @@ import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame,
 export const managedTopics = new Set();
 
 /**
+ * Prefixes of the `__` topics the client does subscribe on the wire: a plugin
+ * client whose server hook runs on that frame adds its own.
+ * @type {Set<string>}
+ */
+export const wirePrefixes = new Set();
+
+const isReserved = topic => +topic.startsWith('__');
+const isServerTap = topic => isReserved(topic) && ![...wirePrefixes].some(prefix => topic.startsWith(prefix));
+
+/**
  * Create a .scan() method bound to a source store. A store that is read again
  * after its last reader left gets the topic's kept event once more; an event it
  * has already applied is passed over.
@@ -315,7 +325,9 @@ function createTopicPlane(connection, link) {
 		/** @type {Record<string, { offset: number, epoch?: number }> | null} */
 		let recover = null;
 		let chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
-		for (const t of topics) {
+		// Plugin topics go last, in frames of their own: a hook that is asked about
+		// one and joins it is then never asked about an ordinary topic as well.
+		for (const t of topics.sort((a, b) => isReserved(a) - isReserved(b))) {
 			if (recovering && managedTopics.has(t)) continue;
 			const topicBytes = utf8ByteLength(JSON.stringify(t));
 			let entryBytes = topicBytes + 1;
@@ -327,7 +339,7 @@ function createTopicPlane(connection, link) {
 				// The recover map's contribution to the frame: `"topic":{...},`.
 				entryBytes += topicBytes + utf8ByteLength(JSON.stringify(entry)) + 2;
 			}
-			if (chunk.length > 0 && (chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
+			if (chunk.length > 0 && (isReserved(t) !== isReserved(chunk[0]) || chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
 				out.push({ topics: chunk, recover });
 				chunk = [];
 				recover = null;
@@ -592,10 +604,8 @@ function createTopicPlane(connection, link) {
 		// the plugin or extension that owns the topic manages server-side subscriber
 		// membership directly (via ws.subscribe / platform.subscribe), and the client
 		// only needs the local topicStores entry that onTopic already registered for
-		// inbound dispatch. Skip the wire frame entirely - it would be rejected by
-		// the default INVALID_TOPIC gate anyway, and the round-trip adds nothing.
-		// Excluded from subscribedTopics for the same reason: the reconnect-resubscribe
-		// path must not re-emit a frame the server will deny.
+		// inbound dispatch. Skip the wire frame and the reconnect resubscribe. A
+		// prefix in wirePrefixes is the exception: its plugin joins on the frame.
 		//
 		// Server-MANAGED topics take the identical path: the server already
 		// subscribed the socket (its stream RPC ran platform.subscribe), so the
@@ -603,7 +613,7 @@ function createTopicPlane(connection, link) {
 		// authorization a reconnect resubscribe would race ahead of the server's
 		// re-subscribe and be denied. Same skip: dispatch via the topic store,
 		// never a wire frame, never the resubscribe-batch.
-		if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || managedTopics.has(topic)) return;
+		if (isServerTap(topic) || managedTopics.has(topic)) return;
 		subscribedTopics.add(topic);
 		if (!openSocket()) return;
 		if (!pendingSubscribes) {
@@ -655,11 +665,9 @@ function createTopicPlane(connection, link) {
 			if (key.startsWith(topic + '\0')) eventStores.delete(key);
 		}
 		if (debug) console.log('[ws] unsubscribe ->', topic);
-		// __-prefixed topics are framework broadcast taps: the client never sent a
-		// wire subscribe (the server's INVALID_TOPIC gate would reject one) and holds
-		// no wire-level subscription state, so there is nothing for the server to
-		// release - skip the frame, exactly as subscribe() did.
-		if (topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) return;
+		// The client never sent a wire subscribe for a framework tap, so there is
+		// nothing for the server to release.
+		if (isServerTap(topic)) return;
 		// Server-managed topics are the opposite of __-prefixed here. subscribe() skips
 		// their wire frame because the server established the subscription itself (its
 		// stream RPC ran platform.subscribe: real ws.subscribe membership plus the
@@ -788,8 +796,7 @@ function createTopicPlane(connection, link) {
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 			msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
-			typeof msg.topic === 'string' && msg.topic.charCodeAt(0) === 95 &&
-			msg.topic.charCodeAt(1) === 95 && msg.topic.startsWith('__replay:')) {
+			typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
 			// A lost window invalidates the offset, not its sequence-space
 			// identity. Truncation keeps that identity; a gap keeps the old
 			// epoch so the server's new one forces a cold rehydrate. Only an

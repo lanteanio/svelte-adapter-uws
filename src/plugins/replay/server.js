@@ -617,13 +617,15 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @property {(topic: string, sinceSeq: number, epoch?: number) => ReplayRead} read -
  *   Read the run after a cursor together with the topic's current seq and
  *   generation, and whether that run is the complete recovery of the cursor.
- * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number, event?: string) => void} replay -
  *   Send buffered messages to a single connection. Call this from trusted
  *   server code (such as a `resume` hook) once access has already been
  *   established. Sends each missed message to `__replay:{topic}` with the
  *   sequence number embedded, then an end marker. An `epoch` that is not the
  *   topic's current generation sends a terminal rehydrate with the current epoch.
- * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => Promise<string | null>} handleReplay -
+ *   With `event`, the end marker is truncated unless the buffer still holds a
+ *   message of that name at `sinceSeq`.
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number, event?: string) => Promise<string | null>} handleReplay -
  *   Authorize a client-initiated replay request fail-closed and serve the
  *   buffered history. Waits for any in-flight subscribe on `(ws, topic)` to
  *   settle, requires confirmed membership on `(ws, topic)` before and after
@@ -1498,7 +1500,7 @@ export function createReplay(options = {}) {
 			return { events, seq, epoch: current, complete };
 		},
 
-		replay(ws, topic, sinceSeq, platform, reqId, epoch) {
+		replay(ws, topic, sinceSeq, platform, reqId, epoch, event) {
 			// Same input gate as `since`: a malformed sinceSeq would dump
 			// the entire ring buffer to the caller. Send an empty `end`
 			// marker so the protocol response shape is preserved.
@@ -1530,6 +1532,12 @@ export function createReplay(options = {}) {
 				return;
 			}
 			const missed = readSince(state, sinceSeq);
+			// platform.publish() on this topic numbers its messages on its own, and
+			// a client that saw one can hold a number that is not this buffer's. The
+			// message before the missed ones has to be the one the client names.
+			const last = state.len - missed.length - 1;
+			const seen = last < 0 ? undefined : state.buf[(state.start + last) % maxSize];
+			const foreign = typeof event === 'string' && (seen?.seq !== sinceSeq || seen.event !== event);
 			const replayTopic = TOPIC_PREFIX + topic;
 			for (let i = 0; i < missed.length; i++) {
 				const msg = missed[i];
@@ -1544,12 +1552,12 @@ export function createReplay(options = {}) {
 			// Signal this via the end payload so callers can show a "missed events"
 			// warning or trigger a full data reload instead of silently continuing.
 			// On a caller-numbered topic seqs may skip, so the test is the floor
-			// rather than the oldest seq being the next one, and a cursor past
-			// the topic's seq is one this buffer cannot continue, as read() says.
+			// rather than the oldest seq being the next one. A cursor past the
+			// topic's seq is one this buffer cannot continue, as read() says.
 			const oldestSeq = state.len > 0 ? state.buf[state.start].seq : null;
-			const truncated = state[CALLER_FLOOR] !== undefined
-				? sinceSeq < state[CALLER_FLOOR] || sinceSeq > state.seq
-				: oldestSeq !== null && oldestSeq > sinceSeq + 1;
+			const truncated = foreign || sinceSeq > state.seq || (state[CALLER_FLOOR] !== undefined
+				? sinceSeq < state[CALLER_FLOOR]
+				: oldestSeq !== null && oldestSeq > sinceSeq + 1);
 			if (reqId != null) {
 				platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
 			} else {
@@ -1557,9 +1565,9 @@ export function createReplay(options = {}) {
 			}
 		},
 
-		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
+		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event) {
 			return authorizeReplay(ws, topic, platform, reqId, (safeReqId) => {
-				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch);
+				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch, event);
 			});
 		},
 
@@ -1577,7 +1585,7 @@ export function createReplay(options = {}) {
 					}
 				}
 				if (env.type === 'replay' && typeof env.topic === 'string') {
-					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch).catch(() => {});
+					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch, env.event).catch(() => {});
 					return true;
 				}
 			}

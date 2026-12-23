@@ -12,30 +12,30 @@ const codec = {
 	}
 };
 
-let hold = null;
+/** Open holds, the newest last. */
+const holds = [];
 
 export async function resume(ws, { platform }) {
-	if (hold === null) return;
-	const latch = hold;
+	const latch = holds.at(-1);
+	if (latch === undefined) return;
 	latch.peers.push(ws);
 	platform.send(ws, 'probe', 'resume-entered', {});
 	if (await latch.promise) throw new Error('fixture resume backend unavailable');
 }
 
-export function message(ws, { data, platform }) {
+export async function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
 	if (msg.type === 'hold-resume') {
 		let release;
 		const promise = new Promise((resolve) => { release = resolve; });
-		hold = { promise, release, peers: [] };
+		holds.push({ promise, release, peers: [] });
 		platform.send(ws, 'probe', 'held', { nonce: msg.nonce });
 	} else if (msg.type === 'release-resume') {
-		const latch = hold;
-		hold = null;
+		const latch = msg.oldest ? holds.shift() : holds.pop();
 		latch?.release(msg.fail === true);
 		platform.send(ws, 'probe', 'released', { nonce: msg.nonce });
 	} else if (msg.type === 'publish-excluded') {
-		const [first, second] = hold.peers;
+		const [first, second] = holds.at(-1).peers;
 		platform.publishWire(msg.topic, 'update', { marker: 1 }, codec, { excludeWs: first });
 		platform.publishWire(msg.topic, 'update', { marker: 2 }, codec, { seq: false, excludeWs: second });
 		for (const [i, wire] of [codec, { ...codec, state: { onAttach: () => ({}) } }].entries()) {
@@ -47,6 +47,12 @@ export function message(ws, { data, platform }) {
 			], wire, { excludeWs: first });
 		}
 		platform.publishWire(msg.topic, 'update', { marker: 20 }, codec);
+		platform.send(ws, 'probe', 'published', { nonce: msg.nonce });
+	} else if (msg.type === 'server-subscribe') {
+		for (const topic of msg.topics) await platform.subscribe(holds.at(-1).peers[0], topic);
+		platform.send(ws, 'probe', 'server-subscribed', { nonce: msg.nonce });
+	} else if (msg.type === 'publish') {
+		for (const topic of msg.topics) platform.publish(topic, 'update', { marker: msg.marker });
 		platform.send(ws, 'probe', 'published', { nonce: msg.nonce });
 	} else if (msg.type === 'wire-publish') {
 		let threw = false;

@@ -99,6 +99,12 @@ export function setWireCodec(prefix, codec) {
 	wireCodecsVersion++;
 }
 
+// The largest message the client reads (PROTOCOL.md section 1.3). A larger one
+// would block the main thread while it is parsed.
+const MESSAGE_LIMIT = 1048576;
+// The server writes both names first, so a message that is too large still names them.
+const ENVELOPE_HEAD = /^\{"topic":"([^"\\]|\\.)*","event":"([^"\\]|\\.)*"/;
+
 /**
  * UTF-8 byte length of a string, allocation-free (no TextEncoder buffer).
  * Shared by the inbound size guard and outbound subscribe chunking.
@@ -567,6 +573,10 @@ function createFrameState(debug) {
 			}
 			frames.latest = wsEvent;
 		},
+		/** @param {ArrayBuffer} data @returns {string | undefined} */
+		topicOf(data) {
+			return frames.wireIds.get(parseBinaryFrame(new Uint8Array(data))?.topicId)?.topic;
+		},
 		/** @param {ArrayBuffer} data */
 		binary(data) {
 			// No codec is registered before a plane attaches: registering one
@@ -776,8 +786,18 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// advisory whose close never actually arrives).
 	/** @type {{ afterMs: number, windowMs: number, deadline: number } | null} */
 	let reconnectAdvisory = null;
-	// Timestamp of the last message received from the server. Used to detect
+	// Wall and monotonic time together. Elapsed is what the clock that ran further
+	// says: the monotonic one stands still while the computer sleeps, and the wall
+	// clock can be set back.
+	const stamp = (at = [0, 0], ahead = 0) => {
+		at[0] = now() + ahead;
+		at[1] = monotonicNow() + ahead;
+		return at;
+	};
+	const since = (at) => Math.max(now() - at[0], monotonicNow() - at[1]);
+	// When the last message came from the server. Used to detect
 	// zombie connections  - cases where onclose was suppressed by browser throttling.
+	// Every message sets it, so it is the wall clock alone, read through silence().
 	let lastServerMessage = now();
 	// 2.5x the server's 120s idle timeout. If the server has been completely
 	// silent for this long while the socket appears open, it is likely a zombie.
@@ -800,8 +820,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const SUSPEND_GAP_MS = 60000;
 	let gapRefWall = now();
 	let gapRefMono = monotonicNow();
-	// Wall stamp of the last activity tick, to detect a throttled (late) timer.
-	let lastActivityTickWall = now();
+	// The last activity tick, to detect a throttled (late) timer.
+	const lastActivityTick = stamp();
 
 	// Application-level liveness, active once the server echoed `liveness:1`.
 	// The transport's own ping/pong never reaches script, so a half-open
@@ -835,7 +855,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let throttledSilenceAtMono = 0;
 	/** @type {ReturnType<typeof setTimer> | null} */
 	let livenessTimer = null;
-	let livenessDueWall = 0;
+	const livenessDue = stamp();
 	let probeOutstanding = false;
 	// lastServerMessage when the outstanding probe went out: any frame after it
 	// moves the stamp. Compared for equality, so a clock step cannot fake an answer.
@@ -847,9 +867,22 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let pageSuspendedRetry = false;
 	// Re-entrancy guard while doConnect() is synchronously emitting 'connecting'.
 	let connectStartingGen = -1;
-	// Wall deadline of the pending reconnect timer, so a wake can run an
+	// Deadline of the pending reconnect timer, so a wake can run an
 	// overdue retry that a throttled timer would have deferred.
-	let reconnectDueWall = 0;
+	const reconnectDue = stamp();
+
+	// How long the server has said nothing. A stamp ahead of the clock means the
+	// clock was set back since: the silence counts from here on then, instead of
+	// hiding a dead socket until the clock has caught up.
+	function silence() {
+		const wall = now();
+		if (lastServerMessage > wall) {
+			if (messageStampAtProbe === lastServerMessage) messageStampAtProbe = wall;
+			if (throttledSilenceStamp === lastServerMessage) throttledSilenceStamp = wall;
+			lastServerMessage = wall;
+		}
+		return wall - lastServerMessage;
+	}
 
 	// Sleep-gap excess accumulated since the last reference stamp; re-stamps.
 	function readSuspendGap() {
@@ -914,6 +947,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const denialsStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').MessageOverload | null>} */
 	const overloadsStore = writable(null);
+	/** @type {import('svelte/store').Writable<import('./client.js').OversizedMessage | null>} */
+	const oversizedStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').ConnectionRevocation | null>} */
 	const revokedStore = writable(null);
 
@@ -1228,6 +1263,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 		}
 
+		// Only the WebTransport socket sees a large message arrive piece by piece.
+		sock.onprogress = () => { if (ws === sock) lastServerMessage = now(); };
 		sock.onmessage = (rawEvent) => {
 			if (ws !== sock) return;
 			lastServerMessage = now();
@@ -1241,8 +1278,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// 0x01/0x02, or a malformed frame) is dropped. Binary frames
 				// never fall through to JSON.parse.
 				if (rawEvent.data instanceof ArrayBuffer) {
-					if (rawEvent.data.byteLength > 1048576) {
-						warn('binary too large:', rawEvent.data.byteLength);
+					if (rawEvent.data.byteLength > MESSAGE_LIMIT) {
+						dropOversized(rawEvent.data.byteLength, frames?.topicOf(rawEvent.data));
 						return;
 					}
 					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
@@ -1264,8 +1301,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				if (typeof rawEvent.data === 'string') {
 					const units = rawEvent.data.length;
 					let bytes;
-					if (units > 1048576 || (units * 3 > 1048576 && (bytes = utf8ByteLength(rawEvent.data)) > 1048576)) {
-						if (debug) warn('message too large:', bytes ?? utf8ByteLength(rawEvent.data));
+					if (units > MESSAGE_LIMIT || (units * 3 > MESSAGE_LIMIT && (bytes = utf8ByteLength(rawEvent.data)) > MESSAGE_LIMIT)) {
+						const { topic, event } = JSON.parse((ENVELOPE_HEAD.exec(rawEvent.data.slice(0, 4096))?.[0] ?? '{') + '}');
+						dropOversized(bytes ?? utf8ByteLength(rawEvent.data), topic, event);
 						return;
 					}
 				}
@@ -1374,7 +1412,13 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					const current = () => isCurrentSocket(sock) && generation === connectionGeneration;
 					const reply = (payload) => {
 						if (!current()) return;
-						const frame = JSON.stringify({ type: 'reply', ref, ...payload });
+						let frame = JSON.stringify({ type: 'reply', ref, ...payload });
+						// The server refuses a larger control frame unread, and the request
+						// would wait for its timeout. A character takes up to six bytes.
+						const bytes = utf8ByteLength(frame);
+						if (bytes > 8191) {
+							frame = JSON.stringify({ type: 'reply', ref, error: payload.error?.slice(0, 1300) ?? `The reply has ${bytes} bytes, the limit is 8191` });
+						}
 						if (current()) plane?.flush();
 						if (current()) sock.send(frame);
 					};
@@ -1558,6 +1602,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// the reservation belonging to this wake.
 			ws = null;
 			resetSocketState();
+			statusStore.set('disconnected');
 			if (paused()) return;
 		}
 		if (maxReconnectAttempts <= 0 || (charge && attempt >= maxReconnectAttempts)) {
@@ -1595,7 +1640,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		} else {
 			delay = typeof refetchDelayMs === 'number'
 				? refetchDelayMs
-				: Math.max(nextReconnectDelay(reconnectInterval, maxReconnectInterval, backoffAttempt), floorMs || 0);
+				: Math.max(
+					nextReconnectDelay(reconnectInterval, maxReconnectInterval, backoffAttempt),
+					// Everybody is told the same time, so spread them out behind it.
+					floorMs ? floorMs * (1 + randomFloat() * 0.25) : 0
+				);
 			attempt++;
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
@@ -1605,7 +1654,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	/** @param {number} delay */
 	function armReconnectTimer(delay) {
-		reconnectDueWall = now() + delay;
+		stamp(reconnectDue, delay);
 		const generation = connectionGeneration;
 		reconnectTimer = setTimer(() => {
 			if (generation !== connectionGeneration) return;
@@ -1761,6 +1810,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function log(m, ...a) { if (debug) console.log('[ws] ' + m, ...a); }
 	function warn(m, ...a) { if (debug) console.warn('[ws] ' + m, ...a); }
 
+	/** When the console may name a topic again. */
+	const oversizedNamed = new Map();
+	function dropOversized(bytes, topic = null, event = null) {
+		const at = monotonicNow();
+		if (!(at < oversizedNamed.get(topic))) {
+			oversizedNamed.set(topic, at + 60000);
+			console.warn(`[ws] dropped a message of ${bytes} bytes (limit ${MESSAGE_LIMIT}), topic:`, topic);
+		}
+		oversizedStore.set({ topic, event, bytes, limit: MESSAGE_LIMIT });
+	}
+
 	function paused() {
 		return intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended;
 	}
@@ -1850,7 +1910,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function resumeOnline() {
 		if (intentionallyClosed || terminalClosed || !offlineSimulated) return;
 		offlineSimulated = false;
-		lastActivityTickWall = now();
+		stamp(lastActivityTick);
 		resetThrottledSilence();
 		doConnect();
 	}
@@ -1891,7 +1951,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function armLiveness(delay) {
 		if (livenessTimer !== null) clearTimer(livenessTimer);
 		const ms = delay > 0 ? delay : 0;
-		livenessDueWall = now() + ms;
+		stamp(livenessDue, ms);
 		livenessTimer = setTimer(livenessTick, ms);
 	}
 
@@ -1910,7 +1970,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	function livenessTick() {
 		livenessTimer = null;
-		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
+		const late = since(livenessDue) > LIVENESS_LATE_MS;
 		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN || paused()) {
 			probeOutstanding = false;
 			probeLateGraceUsed = false;
@@ -1947,9 +2007,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				return;
 			}
 		}
-		const silence = now() - lastServerMessage;
-		if (silence >= livenessIdleMs) sendProbe();
-		else armLiveness(silence > 0 ? livenessIdleMs - silence : livenessIdleMs);
+		const quiet = silence();
+		if (quiet >= livenessIdleMs) sendProbe();
+		else armLiveness(livenessIdleMs - quiet);
 	}
 
 	// The page is running again after time in the background (made visible,
@@ -1960,22 +2020,23 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// instead of on whatever schedule the throttled timer kept.
 	function rearmAfterWake() {
 		if (paused()) return;
-		lastActivityTickWall = now();
+		stamp(lastActivityTick);
 		resetThrottledSilence();
 		if (activityTimer !== null) {
 			clearIntervalTimer(activityTimer);
 			activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
 		}
 		if (reconnectTimer !== null) {
-			const remaining = reconnectDueWall - now();
+			const remaining = -since(reconnectDue);
 			clearTimer(reconnectTimer);
 			reconnectTimer = null;
 			if (remaining <= 0) doConnect();
 			else armReconnectTimer(remaining);
 		}
 		if (livenessSupported && ws?.readyState === SOCKET_OPEN) {
-			if (probeOutstanding || now() - lastServerMessage >= WAKE_PROBE_SILENCE_MS) sendProbe();
-			else armLiveness(livenessIdleMs - (now() - lastServerMessage));
+			const quiet = silence();
+			if (probeOutstanding || quiet >= WAKE_PROBE_SILENCE_MS) sendProbe();
+			else armLiveness(livenessIdleMs - quiet);
 		}
 	}
 
@@ -1992,6 +2053,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			closedSessions++;
 		}
 		intentionallyClosed = true;
+		connection._leaving = leave;
 		cancelAttempt();
 		clearReconnect();
 		permaClosedStore.set(true);
@@ -2030,7 +2092,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				if (!hidden) wakeReconnect();
 				return;
 			}
-			if (gap > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
+			if (gap > SUSPEND_GAP_MS && silence() > 5000) {
 				attempt = backoffAttempt = 0;
 				abandonSocket('suspend gap');
 				return;
@@ -2110,31 +2172,30 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// where the silence check alone would ignore sleeps shorter than
 		// the timeout. Read unconditionally so the reference stamps stay
 		// fresh even while disconnected.
-		const nowMs = now();
 		const monoMs = monotonicNow();
 		const suspendGap = readSuspendGap();
-		const silence = nowMs - lastServerMessage;
+		const quiet = silence();
 		// If THIS tick fired much later than its interval, the browser
 		// throttled our timer (backgrounded tab). Grant one grace window so a
 		// healthy socket waking from sleep is not falsely dropped; if a
 		// subsequent throttled tick still sees no inbound frame after
 		// LIVENESS_TIMEOUT_MS of awake monotonic time, abandon the zombie socket.
-		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
-		lastActivityTickWall = nowMs;
+		const timerThrottled = since(lastActivityTick) > ACTIVITY_INTERVAL_MS * 1.5;
+		stamp(lastActivityTick);
 		if (ws?.readyState !== SOCKET_OPEN) {
 			resetThrottledSilence();
 			return;
 		}
-		if (suspendGap > SUSPEND_GAP_MS && silence > 5000) {
+		if (suspendGap > SUSPEND_GAP_MS && quiet > 5000) {
 			resetThrottledSilence();
-			log('silent', silence, suspendGap);
+			log('silent', quiet, suspendGap);
 			abandonSocket('server silent');
 			return;
 		}
-		if (silence > SERVER_TIMEOUT_MS) {
+		if (quiet > SERVER_TIMEOUT_MS) {
 			if (!timerThrottled) {
 				resetThrottledSilence();
-				log('silent', silence, suspendGap);
+				log('silent', quiet, suspendGap);
 				abandonSocket('server silent');
 				return;
 			}
@@ -2143,7 +2204,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				throttledSilenceAtMono = monoMs;
 			} else if (monoMs - throttledSilenceAtMono >= LIVENESS_TIMEOUT_MS) {
 				resetThrottledSilence();
-				log('silent', silence, suspendGap);
+				log('silent', quiet, suspendGap);
 				abandonSocket('server silent');
 			}
 		} else {
@@ -2183,12 +2244,15 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		status: { subscribe: statusStore.subscribe },
 		denials: { subscribe: denialsStore.subscribe },
 		overloads: { subscribe: overloadsStore.subscribe },
+		oversized: { subscribe: oversizedStore.subscribe },
 		revoked: { subscribe: revokedStore.subscribe },
 		failure: { subscribe: failureStore.subscribe },
 		_permaClosed: { subscribe: permaClosedStore.subscribe },
 		_hasUrl: hasExplicitTarget,
 		_plane: attachPlane,
 		_start: doConnect,
+		// Whether close({ leave: true }) ended this connection.
+		_leaving: false,
 		send,
 		sendSerialized,
 		sendQueued,

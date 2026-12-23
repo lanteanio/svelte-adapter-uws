@@ -290,7 +290,7 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 		const topic = 'smooth-decline-exclude-' + ++serial;
 		const peerA = await connect([topic], [SMOOTH_CAPABILITY]);
 		const peerB = await connect([topic], [SMOOTH_CAPABILITY]);
-		const resumeBuf = { frames: [], overflow: false };
+		const resumeBuf = { ws: {}, frames: [], overflow: false };
 		const bufSet = new Set([resumeBuf]);
 		state.resumeBuffers.set(topic, bufSet);
 		try {
@@ -338,7 +338,7 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 	it('origin canEncode throw leaves seq, watermark, stats, resume buffer, and onCommit untouched; relay throw is contained', async () => {
 		const topic = 'smooth-decline-throw-' + ++serial;
 		const peer = await connect([topic], [SMOOTH_CAPABILITY]);
-		const resumeBuf = { frames: [], overflow: false };
+		const resumeBuf = { ws: {}, frames: [], overflow: false };
 		state.resumeBuffers.set(topic, new Set([resumeBuf]));
 		try {
 			const goodCodec = createSmoothWireCodec({ timeSource: () => 2000 });

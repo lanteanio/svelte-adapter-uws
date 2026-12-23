@@ -39,7 +39,9 @@ test's own models of section 15's rules instead.
 - **`webtransport-stream.json`** - the section-15 reliable-stream CONNECT
   declarations and a byte-exact eight-record transcript: welcome, hello,
   binary `0x04`, an ambiguous pair, an empty text message, and a draining
-  server's `reconnect` advisory followed by its close record. Each record
+  server's `reconnect` advisory followed by its close record. The order holds
+  within a direction only: a client sends `hello` without waiting for
+  `welcome` (section 15.3). Each record
   carries the one-byte text, binary, or close `kind` between the length prefix
   and the message bytes (section 15.1). Records four and five are the SAME
   valid-UTF-8 JSON bytes carried once as a text data-event and once as an

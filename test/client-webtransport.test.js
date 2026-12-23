@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { connect } from 'svelte-adapter-uws/client';
+import { connect, registerWireCodec } from 'svelte-adapter-uws/client';
 import { connectWebTransport } from 'svelte-adapter-uws/client/webtransport';
 import { createStreamRecordReader, encodeStreamClose, encodeStreamMessage, MAX_PENDING_STREAM_RECORDS, MAX_STREAM_MESSAGE_BYTES, STREAM_ERROR, StreamRecordError } from '../src/client-stream-records.js';
 import { openReliableStream } from '../src/client-webtransport-socket.js';
@@ -113,6 +113,8 @@ class TestTransport {
 	static opened = [];
 	static heldConnect = false;
 	static heldWrites = false;
+	/** The server hears of a stream only with its first data, as in Safari. */
+	static announcedByData = false;
 
 	constructor(url) {
 		this.url = url;
@@ -136,6 +138,10 @@ class TestTransport {
 		const writable = new WritableStream({
 			write: (bytes) => {
 				read.read(bytes);
+				if (TestTransport.announcedByData && !this.announced) {
+					this.announced = true;
+					this.welcome();
+				}
 				if (TestTransport.heldWrites) return new Promise((resolve) => { this.releaseWrite = resolve; });
 			},
 			abort: (error) => { this.resets.push(error.streamErrorCode); }
@@ -179,7 +185,7 @@ describe('opt-in reliable connection', () => {
 		for (const peer of TestTransport.opened) {
 			try { peer.input.close(); } catch { /* already closed or reset */ }
 		}
-		TestTransport.heldConnect = TestTransport.heldWrites = false;
+		TestTransport.heldConnect = TestTransport.heldWrites = TestTransport.announcedByData = false;
 		TestTransport.opened.length = 0;
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
@@ -192,7 +198,7 @@ describe('opt-in reliable connection', () => {
 	}
 
 	function observeStream() {
-		const socket = openReliableStream(HTTPS);
+		const socket = openReliableStream(HTTPS, () => '{"type":"hello"}');
 		socket.onopen = vi.fn();
 		socket.onmessage = vi.fn();
 		socket.onclose = vi.fn();
@@ -326,7 +332,16 @@ describe('opt-in reliable connection', () => {
 		expect(socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
 	});
 
-	it('waits for CONNECT and welcome, then shares the bundled client and preserves binary messages', async () => {
+	it('opens when the server hears of the stream only with its first data', async () => {
+		setup();
+		TestTransport.announcedByData = true;
+		connection = connectWebTransport({ url: HTTPS });
+		const off = connection.on('board').subscribe(() => {});
+		await expect.poll(() => TestTransport.opened[0].sent.map((frame) => frame.type)).toEqual(['hello', 'subscribe-batch']);
+		off();
+	});
+
+	it('waits for CONNECT, says hello and waits for welcome, then shares the bundled client and preserves binary messages', async () => {
 		setup();
 		TestTransport.heldConnect = true;
 		connection = connectWebTransport({ url: HTTPS + '?ticket=a%20b' });
@@ -338,10 +353,10 @@ describe('opt-in reliable connection', () => {
 		const off = connection.on('board').subscribe((event) => { if (event) seen.push(event); });
 		try {
 			peer.accept();
-			await expect.poll(() => peer.openedStreams).toBe(1);
-			expect(peer.sent).toEqual([]);
+			await expect.poll(() => peer.sent.map((frame) => frame.type)).toEqual(['hello']);
+			expect(peer.openedStreams).toBe(1);
 			peer.welcome();
-			await expect.poll(() => peer.sent.some((frame) => frame.type?.startsWith('subscribe'))).toBe(true);
+			await expect.poll(() => peer.sent.map((frame) => frame.type)).toEqual(['hello', 'subscribe-batch']);
 			const refused = [];
 			peer.incomingBidi.enqueue({
 				readable: new ReadableStream({ cancel: (error) => { refused.push(error.streamErrorCode); } }),
@@ -350,8 +365,8 @@ describe('opt-in reliable connection', () => {
 			peer.incomingUni.enqueue(new ReadableStream({ cancel: (error) => { refused.push(error.streamErrorCode); } }));
 			await expect.poll(() => refused).toEqual(Array(3).fill(STREAM_ERROR.STREAM_LIMIT));
 			expect(peer.sent[0]).toMatchObject({ type: 'hello' });
-			// The WebSocket hello minus liveness:1, which QUIC liveness replaces.
-			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
+			// The WebSocket hello.
+			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
 			peer.push({ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 });
 			await expect.poll(() => seen).toEqual([{ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 }]);
 			connection.send(new Uint8Array([9, 0, 7]).subarray(1));
@@ -361,6 +376,35 @@ describe('opt-in reliable connection', () => {
 			await expect.poll(() => peer.closes).toEqual([[4403, 'session_revoked']]);
 			expect(TestTransport.opened).toHaveLength(1);
 		} finally { off(); }
+	});
+
+	it('keeps a quiet lane whose server answers probes, and one where a large message arrives slowly', async () => {
+		setup();
+		vi.useFakeTimers();
+		connection = connectWebTransport({ url: HTTPS, reconnectInterval: 5 });
+		const events = [];
+		const off = connection.on('board').subscribe((event) => { if (event) events.push(event); });
+		const [peer] = TestTransport.opened;
+		const pass = (ms) => vi.advanceTimersByTimeAsync(ms);
+		peer.welcome();
+		await pass(0);
+		peer.push({ type: 'liveness' });
+		let answered = 0;
+		for (let second = 0; second < 400; second++) {
+			await pass(1000);
+			const probes = peer.sent.filter((frame) => frame.type === 'liveness').length;
+			if (probes > answered) { answered = probes; peer.push({ type: 'liveness' }); }
+		}
+		expect(answered).toBeGreaterThan(5);
+		const { record } = encodeStreamMessage(JSON.stringify({ topic: 'board', event: 'moved', data: 'x'.repeat(1200) }));
+		for (let at = 0; at < record.length; at += 10) {
+			peer.input.enqueue(record.slice(at, at + 10));
+			await pass(1000);
+		}
+		expect(events).toHaveLength(1);
+		await pass(50_000);
+		expect(TestTransport.opened.length).toBeGreaterThan(1);
+		off();
 	});
 
 	it('reports unanswered recoveries after a size reset and dials a fresh session', async () => {
@@ -396,7 +440,7 @@ describe('opt-in reliable connection', () => {
 	it('resets deterministically when queued writes exceed the pending-byte budget', async () => {
 		setup();
 		vi.stubGlobal('WebTransportError', DictionaryStreamError);
-		const socket = openReliableStream(HTTPS);
+		const socket = openReliableStream(HTTPS, () => '{"type":"hello"}');
 		const closed = vi.fn();
 		socket.onclose = closed;
 		const peer = TestTransport.opened[0];
@@ -490,5 +534,23 @@ describe('opt-in reliable connection', () => {
 		expect(connection.send(new Uint8Array(MAX_STREAM_MESSAGE_BYTES + 1))).toBe(false);
 		await expect.poll(() => peer.resets).toEqual([STREAM_ERROR.RECORD_TOO_LARGE]);
 		expect(connection.sendSerialized('{"type":"application-note"}')).toBe(false);
+	});
+
+	// Last, because the codecs stay registered.
+	it('sends hello again when a codec was added before welcome', async () => {
+		setup();
+		connection = connectWebTransport({ url: HTTPS });
+		const peer = TestTransport.opened[0];
+		await expect.poll(() => peer.sent).toHaveLength(1);
+		registerWireCodec('__late:', { capability: 'late.protocol:1', decode: () => null });
+		peer.welcome();
+		await expect.poll(() => peer.sent).toHaveLength(2);
+		expect(peer.sent.map((frame) => frame.caps.includes('late.protocol:1'))).toEqual([false, true]);
+		connection.close();
+		connection = connectWebTransport({ url: HTTPS });
+		await expect.poll(() => TestTransport.opened[1]?.sent.length).toBe(1);
+		TestTransport.opened[1].welcome();
+		registerWireCodec('__later:', { capability: 'later.protocol:1', decode: () => null });
+		await expect.poll(() => TestTransport.opened[1].sent.length).toBe(2);
 	});
 });

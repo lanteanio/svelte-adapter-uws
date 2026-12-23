@@ -272,7 +272,7 @@ connect({ auth: true });
 connect({ auth: "/api/ws-auth" });
 ```
 
-With `auth: true` the client runs `fetch('/__ws/auth', { method: 'POST', credentials: 'include' })` before every `new WebSocket(...)` call, including after automatic reconnects. Concurrent connect attempts share a single in-flight preflight. A `429` backs off and honors `Retry-After`; other `4xx` responses are terminal (the user is not authenticated). `5xx` and network errors use the normal reconnect backoff.
+With `auth: true` the client runs `fetch('/__ws/auth', { method: 'POST', credentials: 'include' })` before every `new WebSocket(...)` call, including after automatic reconnects. Concurrent connect attempts share a single in-flight preflight. A `429` backs off. `407`, `408`, `425`, `5xx` and network errors use the normal reconnect backoff. All of them honor `Retry-After`. Other `4xx` responses are terminal (the user is not authenticated).
 
 **Configuration**
 

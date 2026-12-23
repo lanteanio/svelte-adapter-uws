@@ -718,6 +718,8 @@ onRequest(async (event, data) => {
 
 Throw or reject from the handler to send an error reply; the server's awaiting Promise rejects with the same message. With no handler installed, request frames are dropped silently and the server times out.
 
+A reply, with the few bytes of its frame, takes at most 8191 bytes. For a larger one the server's Promise rejects with an error such as `The reply has 20011 bytes, the limit is 8191`, and a longer error message is cut. To get more from the page, let its handler send the data to the server, for example through an endpoint, and reply when that is done.
+
 ## `platform.publishBatched(messages, options?)`
 
 Publish a list of events in `{type:'batch', events:[...]}` WebSocket

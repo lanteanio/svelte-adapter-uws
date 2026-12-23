@@ -547,6 +547,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `status` reports `disconnected` again when a page wakes while its socket is still
+  closing. It went straight from `open` to `connecting`.
+- The WebTransport client announces `liveness:1` like the WebSocket client. A page
+  on which nothing happens no longer reconnects every three minutes, and clock sync
+  works there. PROTOCOL.md 15.4 now recommends it.
+- The auth preflight retries after 407, 408 and 425, which stopped the client for
+  good, and waits for `Retry-After` on every status it retries. Up to a quarter of
+  that time is added at random, so that clients do not return all at once.
+- A dead connection is noticed in time after the computer's clock was set back, and
+  the `maxAge` of `crud()`, `lookup()` and `presence()` no longer depends on it.
+- On a page that shows cursors only with `cursor(topic, { canvas })`, other users see
+  the user's own `move()`. In worker mode the server used to drop every one.
+- An event published while an async `resume` hook runs reaches the client also when
+  server code subscribes the connection to the topic in the meantime.
+- `onReplay()` delivers a message that is published while the server's replay runs,
+  and emits `truncated` when its last message came from `platform.publish()`, which
+  numbers apart from the buffer. Custom handlers pass `msg.event` as the last argument.
+- The WebTransport client sends `hello` as soon as its stream is open. It used to
+  wait for `welcome`, which never came where the browser announces a stream only
+  with its first data, as Safari does. PROTOCOL.md 15.3 now requires it.
+- `cursors.hooks.message()` takes a parsed frame in `data`, as the presence hook does.
+  It used to drop it without a word.
+- A user who leaves a page while the WebSocket stays open takes their cursor along,
+  and the page's cursor and presence traffic ends. `cursors.detach()` removes the
+  cursor too, and `cursors.remove()` takes a topic.
+- A canvas cursor follows `connect().close()` and the next `connect()`. Its worker
+  used to keep a socket open as the user who had signed out.
+- A client reply above 8191 bytes rejects `platform.request()` at once with its size
+  and the limit. The request used to wait for its timeout.
+- The browser client no longer drops a message above 1 MiB in silence. The console
+  names size and topic and the new `oversized` store reports it. The server logs
+  `wire.message.oversized`.
+- `group()` from `plugins/groups/client` joins its group and leaves it with the
+  last reader. A group that server code joined stays joined. `group.join()` with
+  another role changes the member's role, `trackedSubscribe()` takes a `platform`.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.

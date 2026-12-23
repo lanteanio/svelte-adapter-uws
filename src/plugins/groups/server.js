@@ -23,7 +23,7 @@
  * @module svelte-adapter-uws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
@@ -201,15 +201,22 @@ export function createGroup(name, options = {}) {
 		get meta() { return metadata; },
 		set meta(val) { metadata = val; },
 
-		join(ws, platform, role = 'member') {
+		join(ws, platform, role) {
 			if (closed) return false;
-			if (members.has(ws)) return true; // idempotent
-
+			// A repeated join changes nothing for the page. For server code it makes
+			// the membership the server's, and another role replaces the old one.
+			const held = members.get(ws);
+			if (held && joinsForPage(ws, platform, internalTopic)) return true;
+			if (held && (role === undefined || role === held.role)) {
+				trackedSubscribe(ws, internalTopic, platform);
+				return true;
+			}
+			if (role === undefined) role = 'member';
 			if (!VALID_ROLES.has(role)) {
 				throw new Error(`group: invalid role (${describeKind(role)})`);
 			}
 
-			if (members.size >= maxMembers) {
+			if (!held && members.size >= maxMembers) {
 				if (onFull) onFull(ws, role);
 				return false;
 			}
@@ -264,7 +271,18 @@ export function createGroup(name, options = {}) {
 			// Re-check after onJoin in case the hook closed the group, filled it,
 			// or mutated membership re-entrantly.
 			if (closed) return false;
-			if (members.has(ws)) return true;
+			if (members.get(ws) !== held) return members.has(ws);
+			if (held) {
+				trackedSubscribe(ws, internalTopic, platform);
+				if (held.role === role) return true;
+				// The place in the group stays taken, so only the other members'
+				// lists learn of the change, as a leave and a join.
+				const count = members.size, was = held.role;
+				held.role = role;
+				platform.publish(internalTopic, 'leave', { role: was, count }, { seq: false });
+				platform.publish(internalTopic, 'join', { role, count }, { seq: false });
+				return true;
+			}
 			if (members.size >= maxMembers) {
 				if (onFull) onFull(ws, role);
 				return false;
@@ -290,7 +308,7 @@ export function createGroup(name, options = {}) {
 			// member entry instead of letting uWS's "Invalid access"
 			// crash the worker. Tracked: membership joins the subscription
 			// registry so a future binary wire path delivers to members.
-			if (!trackedSubscribe(ws, internalTopic)) {
+			if (!trackedSubscribe(ws, internalTopic, platform)) {
 				if (members.get(ws) === memberEntry) members.delete(ws);
 				return false;
 			}
@@ -412,7 +430,9 @@ export function createGroup(name, options = {}) {
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
 				if (topic === internalTopic) {
-					return grp.join(ws, platform) ? undefined : false;
+					// A store mounted again starts with an empty list.
+					if (members.has(ws)) platform.send(ws, internalTopic, 'members', membersList());
+					return grp.join(ws, subscribeHookPlatform(ws, platform, internalTopic)) ? undefined : false;
 				}
 			},
 			unsubscribe(ws, topic, { platform }) {

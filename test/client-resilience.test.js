@@ -382,6 +382,35 @@ describe('client resilience', () => {
 		});
 	});
 
+	describe('a wall clock set back by an hour', () => {
+		it.each([[true, 80_000], [false, 211_000]])('does not hide a dead socket (probes: %s)', async (liveness, ms) => {
+			const { ws } = await open({ liveness });
+			slept = -3_600_000;
+			await vi.advanceTimersByTimeAsync(ms);
+			expect(ws._closeCalls).toHaveLength(1);
+		});
+
+		it('does not hold back an overdue reconnect', async () => {
+			const { ws } = await open();
+			ws.close(1006);
+			slept = -3_600_000;
+			skew += 60_000;
+			fireDocument('resume');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(MockWebSocket._last).not.toBe(ws);
+		});
+
+		it('still removes what is older than maxAge', async () => {
+			await open();
+			let list;
+			const stop = clientModule.crud('rows', [{ id: 1 }], { maxAge: 10_000 }).subscribe((value) => { list = value; });
+			slept = -3_600_000;
+			await vi.advanceTimersByTimeAsync(16_000);
+			expect(list).toEqual([]);
+			stop();
+		});
+	});
+
 	describe('waking from throttled timers', () => {
 		it('runs an overdue reconnect at once when a frozen page resumes', async () => {
 			const { ws } = await open();
@@ -394,6 +423,22 @@ describe('client resilience', () => {
 			expect(MockWebSocket._last).not.toBe(ws);
 		});
 
+		it('asks once without waiting for Retry-After when the page becomes visible', async () => {
+			const fetch = vi.fn(async () => ({ ok: false, status: 503, statusText: '', headers: { get: () => '30' } }));
+			vi.stubGlobal('fetch', fetch);
+			clientModule.connect({ auth: true });
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			fireDocument('visibilitychange');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(29_999);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(fetch).toHaveBeenCalledTimes(3);
+			vi.unstubAllGlobals();
+		});
+
 		it('probes a socket that has been quiet for a few seconds as soon as the page wakes', async () => {
 			const { ws } = await open();
 			await vi.advanceTimersByTimeAsync(10000);
@@ -402,6 +447,20 @@ describe('client resilience', () => {
 			// The wake probe carries the normal budget.
 			await vi.advanceTimersByTimeAsync(15010);
 			expect(ws._closeCalls).toHaveLength(1);
+		});
+
+		it.each(['online', 'visible'])('reports the drop before it replaces a socket that is still closing (%s)', async (wake) => {
+			const seen = [];
+			const unsub = clientModule.status.subscribe((s) => { seen.push(s); });
+			const { ws } = await open();
+			seen.length = 0;
+			ws.readyState = MockWebSocket.CLOSING;
+			if (wake === 'online') fireWindow('online');
+			else fireDocument('visibilitychange');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(seen).toEqual(['disconnected', 'connecting', 'open']);
+			expect(MockWebSocket._last).not.toBe(ws);
+			unsub();
 		});
 
 		it('trusts a socket that delivered a frame moments before the wake', async () => {
