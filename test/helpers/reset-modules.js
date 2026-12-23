@@ -7,10 +7,13 @@ import { vi } from 'vitest';
 // sharing and displacement checks within one file remain unchanged.
 for (const key of [
 	'adapter-uws.subscription-accounting-hook',
-	'adapter-uws.settled-subscription-registries',
+	'adapter-uws.subscription-registry-states',
 	'adapter-uws.derived-topic-prefixes',
 	'adapter-uws.plugin-owned-topic-prefixes',
 	'adapter-uws.prefix-subscribe-gates',
+	'adapter-uws.platform.replay-authority',
+	'adapter-uws.platform.replay-servers',
+	'adapter-uws.platform.startup-replay-epochs',
 	'svelte-adapter-uws.ingress-registry',
 	'svelte-adapter-uws.dashboard-contributors',
 	'svelte-adapter-uws.dev-lifecycle-context',
