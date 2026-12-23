@@ -6,7 +6,15 @@ import { connectRealClient } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import * as hooks from './fixture/src/hooks.ws.surface-parity.js';
 
-describe.each(serverSurfaces)('%s', (_surface, boot) => {
+/** Send several frames in one write. */
+function burst(client, ...frames) {
+	const socket = client.ws._socket;
+	socket.cork();
+	for (const frame of frames) client.send(frame);
+	socket.uncork();
+}
+
+describe.each(serverSurfaces)('%s', (surface, boot) => {
 	let server, connections = 0;
 	beforeAll(async () => { server = await boot({ ...hooks }, 'surfaceparity'); }, 400_000);
 	afterAll(async () => { await server?.stop(); });
@@ -32,9 +40,9 @@ describe.each(serverSurfaces)('%s', (_surface, boot) => {
 		const observer = await connect();
 		const first = await connect('room'), second = await connect('room');
 		first.client.ws.close();
-		await closedAs(observer, first.name).toEqual({ code: 1005, count: 1, visited: [first.name, second.name], topics: ['room'] });
+		await closedAs(observer, first.name).toMatchObject({ code: 1005, count: 1, visited: [first.name, second.name], topics: ['room'] });
 		second.client.ws.close();
-		await closedAs(observer, second.name).toEqual({ code: 1005, count: 0, visited: [second.name], topics: ['room'] });
+		await closedAs(observer, second.name).toMatchObject({ code: 1005, count: 0, visited: [second.name], topics: ['room'] });
 		observer.client.ws.close();
 	});
 
@@ -62,6 +70,39 @@ describe.each(serverSurfaces)('%s', (_surface, boot) => {
 		await batch.client.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === 'y', 4000);
 		expect(await batch.ask('publish', { topic: 'room' })).toBe(true);
 		for (const { client } of [receiver, sender, batch]) client.ws.close();
+	});
+
+	it('handles frames of one write in order', async () => {
+		const observer = await connect();
+		const answered = await connect();
+		burst(answered.client, { type: 'subscribe', topic: 'burst', ref: 1 }, { cmd: 'answer', topic: 'burst' });
+		expect((await answered.reply('answer'))?.parsed.result).toEqual([true, 1]);
+		expect(await answered.client.waitFor((frame) => frame?.event === 'answer', 4000)).not.toBeNull();
+		answered.client.ws.close();
+
+		const left = await connect();
+		burst(left.client, { type: 'subscribe', topic: 'burst', ref: 1 }, { type: 'unsubscribe', topic: 'burst' }, { cmd: 'cork' });
+		expect(await left.reply('cork')).not.toBeNull();
+		expect(left.client.frames.join('')).toContain('"subscribed"');
+		expect(left.client.frames.join('')).not.toContain('subscribe-denied');
+		left.client.ws.close();
+		await closedAs(observer, left.name).toMatchObject({ log: ['subscribe burst', 'unsubscribe burst', 'cork'], topics: [] });
+
+		const failed = await connect();
+		burst(failed.client, { type: 'subscribe', topic: 'burst', ref: 1 }, { cmd: 'fail' }, { cmd: 'cork' });
+		await closedAs(observer, failed.name).toMatchObject({ log: ['subscribe burst', 'fail'], topics: ['burst'] });
+
+		// The ws library reads a close frame together with the message before it.
+		if (surface !== 'Vite dev') {
+			const gone = await connect();
+			const socket = gone.client.ws._socket;
+			socket.cork();
+			gone.client.send({ type: 'subscribe', topic: 'burst', ref: 1 });
+			gone.client.ws.close();
+			socket.uncork();
+			await closedAs(observer, gone.name).toMatchObject({ topics: ['burst'] });
+		}
+		observer.client.ws.close();
 	});
 
 	it('returns the socket from cork and reports a bare end as code 0', async () => {

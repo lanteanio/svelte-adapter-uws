@@ -4958,6 +4958,9 @@ export default function uws(options = {}) {
 			wss = new WebSocketServer({
 				noServer: true,
 				maxPayload: MAX_PAYLOAD_LENGTH_V,
+				// One frame per turn. A message that arrives in one read with the
+				// subscribe before it must not overtake it, as on uWebSockets.js.
+				allowSynchronousEvents: false,
 				// Echo the client's offered subprotocol. The production upgrade
 				// passes Sec-WebSocket-Protocol straight through, and a client
 				// that offered one (the cursor render worker dials with the

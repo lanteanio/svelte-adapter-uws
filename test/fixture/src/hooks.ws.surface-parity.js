@@ -11,6 +11,11 @@ const commands = {
 	join: (ws, { topic }) => ws.subscribe(topic),
 	publish: (ws, { topic }) => ws.publish(topic, JSON.stringify({ cmd: 'published', result: topic })),
 	leave: (ws, { topic }) => [ws.unsubscribe(topic), ws.unsubscribe(topic)],
+	answer: (ws, { topic }, platform) => {
+		platform.publish(topic, 'answer', 1);
+		return [ws.isSubscribed(topic), platform.subscribers(topic)];
+	},
+	fail: async () => { await null; throw new Error('failed on purpose'); },
 	cork: (ws) => ws.cork(() => {}) === ws,
 	end: (ws) => { ws.end(); },
 	closed: (_ws, { name }) => closed.get(name)?.seen ?? null,
@@ -34,11 +39,22 @@ export function upgrade({ url }) {
 	return { name: new URLSearchParams(url.split('?')[1]).get('name') };
 }
 
-export function subscribe() {}
+/** The subscription hooks that ran, by connection name. */
+const log = new Map();
+const note = (ws, line) => {
+	const { name } = ws.getUserData();
+	log.set(name, [...(log.get(name) ?? []), line]);
+};
+
+export function subscribe(ws, topic) { note(ws, 'subscribe ' + topic); }
+
+export function unsubscribe(ws, topic) { note(ws, 'unsubscribe ' + topic); }
 
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
+	note(ws, msg.cmd);
 	const result = commands[msg.cmd](ws, msg, platform);
+	if (msg.cmd === 'fail') return result;
 	if (msg.cmd !== 'end') ws.send(JSON.stringify({ cmd: msg.cmd, result }));
 }
 
@@ -46,6 +62,6 @@ export function close(ws, { code, platform, subscriptions }) {
 	const visited = [];
 	platform.forEachSubscriber('room', (_ws, userData) => visited.push(userData.name));
 	closed.set(ws.getUserData().name, {
-		ws, seen: { code, count: platform.subscribers('room'), visited: visited.sort(), topics: [...subscriptions] }
+		ws, seen: { code, count: platform.subscribers('room'), visited: visited.sort(), topics: [...subscriptions], log: log.get(ws.getUserData().name) ?? [] }
 	});
 }
