@@ -318,7 +318,7 @@ it.each([0, 1100])('redials over a real socket when online fires %i ms into a pe
 		const number = peers.push(socket);
 		socket.on('message', data => sent.push([number, JSON.parse(data.toString()).type]));
 		// The first peer reads nothing more, so it never answers the close.
-		if (number === 1) socket.once('pong', () => { socket.pause(); fire('offline'); }).ping();
+		if (number === 1) socket.once('pong', () => { socket._socket.pause(); fire('offline'); }).ping();
 		else socket.send(JSON.stringify({ type: 'welcome', sessionId: 'live', wireRevision: WIRE_REVISION }));
 	});
 	try {
