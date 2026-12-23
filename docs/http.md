@@ -253,7 +253,9 @@ cannot strip it at runtime.
 Before compiling native C++ yourself, check whether one of these options fits:
 
 - **Behind nginx**: add `proxy_hide_header uWebSockets;` in the `location` block.
-- **Behind Caddy**: add `header_down -uWebSockets` inside `reverse_proxy`.
+- **Behind Caddy**: add `header_down -uWebSockets` inside `reverse_proxy`. This
+  covers HTTP responses. Caddy does not apply `header_down` to a `101` response,
+  so the WebSocket handshake keeps the header.
 - **No native build or npm-only environments**: use
   [svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws) (Node
   `http`/`https`) or
@@ -267,43 +269,108 @@ Upstream guards the banner behind `#ifndef UWS_HTTPRESPONSE_NO_WRITEMARK` in
 the build compiles against the pinned `boringssl` and `lsquic` submodules
 (`-DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL`), not system OpenSSL alone.
 
+`0.6.0-next.98` and `0.6.0-next.99` do not load a self-built addon. They bundle
+the prebuilt one, ignore the override and refuse changed files with
+`ERR_UWS_INTEGRITY`. Use a later release.
+
 Release tags on `uNetworking/uWebSockets.js` (such as `v20.72.0`) live on the
 `binaries` branch and contain a `source_commit` pointer to the matching C++
-source revision. Build inside a container matching your deployment OS and glibc
-baseline (for example `node:22-trixie` or `node:24-trixie` for Debian 13,
-matching the target Node major ABI):
+source revision. Run this script in a fresh container that matches your
+deployment OS, glibc and Node major. It was tested on Debian 13 x64
+(`node:22-trixie`). Set `UWS_TAG` to the release your adapter pins:
 
 ```bash
-# Prerequisites on Debian 13 (node:22-trixie / node:24-trixie):
+set -euo pipefail
+
+# Build prerequisites (Debian 13 / node:22-trixie)
 apt-get update && apt-get install -y --no-install-recommends \
-  git build-essential cmake ninja-build golang-go perl ca-certificates
+  build-essential cmake zlib1g-dev perl curl ca-certificates git
 
 UWS_TAG=v20.72.0
-git clone --depth 1 --branch "$UWS_TAG" https://github.com/uNetworking/uWebSockets.js.git uws-bin
-SRC_COMMIT=$(tr -d '\r\n' < uws-bin/source_commit)
+NODE_VER=$(node -v)
+NODE_ABI=$(node -p 'process.versions.modules')
+ARCH=$(node -p 'process.arch')
+JOBS=$(nproc)
 
-git clone --recurse-submodules https://github.com/uNetworking/uWebSockets.js.git uws-src
-cd uws-src
-git checkout "$SRC_COMMIT"
-git submodule update --init --recursive
+# 1. Fetch release package metadata and resolve source_commit
+git clone --depth 1 --branch "$UWS_TAG" https://github.com/uNetworking/uWebSockets.js.git /tmp/uws-pkg
+SRC_SHA=$(tr -d '\r\n' < /tmp/uws-pkg/source_commit)
 
-# Build static BoringSSL, lsquic, uSockets, and the Node addon with NO_WRITEMARK.
-# Pass -DUWS_HTTPRESPONSE_NO_WRITEMARK alongside -DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL
-# and link statically against libssl.a, libcrypto.a, liblsquic.a (-static-libstdc++ -static-libgcc -s).
-# Replace the matching uws_<platform>_<arch>_<abi>.node inside ../uws-bin/ and pack a tarball:
-cd ../uws-bin
+# 2. Check out the matching source commit and submodules
+git clone --filter=blob:none https://github.com/uNetworking/uWebSockets.js.git /tmp/uws-src
+cd /tmp/uws-src
+git checkout "$SRC_SHA"
+git submodule update --init --depth 1 uWebSockets
+git -C uWebSockets submodule update --init --depth 1 uSockets
+git -C uWebSockets/uSockets submodule update --init --recursive --depth 1 boringssl lsquic
+
+# 3. Build BoringSSL (crypto + ssl) and lsquic
+mkdir -p "uWebSockets/uSockets/boringssl/${ARCH}"
+cmake -S uWebSockets/uSockets/boringssl -B "uWebSockets/uSockets/boringssl/${ARCH}" \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "uWebSockets/uSockets/boringssl/${ARCH}" --target crypto ssl -j "$JOBS"
+
+mkdir -p "uWebSockets/uSockets/lsquic/${ARCH}"
+cmake -S uWebSockets/uSockets/lsquic -B "uWebSockets/uSockets/lsquic/${ARCH}" \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DBORINGSSL_DIR=../boringssl \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLSQUIC_BIN=Off
+cmake --build "uWebSockets/uSockets/lsquic/${ARCH}" --target lsquic -j "$JOBS"
+
+# 4. Download Node headers and v8-fast-api-calls.h for the exact Node version
+mkdir -p /tmp/node-headers
+curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-headers.tar.gz" | tar -xz -C /tmp/node-headers
+curl -fsSL "https://raw.githubusercontent.com/nodejs/node/${NODE_VER}/deps/v8/include/v8-fast-api-calls.h" \
+  -o "/tmp/node-headers/node-${NODE_VER}/include/node/v8-fast-api-calls.h"
+INC_NODE="/tmp/node-headers/node-${NODE_VER}/include/node"
+
+# 5. Compile uSockets and the addon with -DUWS_HTTPRESPONSE_NO_WRITEMARK
+mkdir -p /tmp/uws-obj
+cd /tmp/uws-obj
+
+gcc -DLIBUS_USE_LIBUV -DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL -flto=auto -O3 -fPIC -pthread -c \
+  -I "/tmp/uws-src/uWebSockets/uSockets/lsquic/include" \
+  -I "/tmp/uws-src/uWebSockets/uSockets/boringssl/include" \
+  -I "/tmp/uws-src/uWebSockets/uSockets/src" \
+  -I "$INC_NODE" \
+  /tmp/uws-src/uWebSockets/uSockets/src/*.c \
+  /tmp/uws-src/uWebSockets/uSockets/src/eventing/*.c \
+  /tmp/uws-src/uWebSockets/uSockets/src/crypto/*.c
+
+g++ -DUWS_HTTPRESPONSE_NO_WRITEMARK -DUWS_WITH_PROXY -DUWS_REMOTE_ADDRESS_USERSPACE \
+  -DLIBUS_USE_LIBUV -DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL -flto=auto -O3 -fPIC -pthread -std=c++20 -c \
+  -I "/tmp/uws-src/uWebSockets/uSockets/boringssl/include" \
+  -I "/tmp/uws-src/uWebSockets/uSockets/src" \
+  -I "/tmp/uws-src/uWebSockets/src" \
+  -I "$INC_NODE" \
+  /tmp/uws-src/src/addon.cpp \
+  /tmp/uws-src/uWebSockets/uSockets/src/crypto/sni_tree.cpp
+
+OUT_NODE="uws_linux_${ARCH}_${NODE_ABI}.node"
+g++ -pthread -flto=auto -O3 *.o \
+  "/tmp/uws-src/uWebSockets/uSockets/boringssl/${ARCH}/libssl.a" \
+  "/tmp/uws-src/uWebSockets/uSockets/boringssl/${ARCH}/libcrypto.a" \
+  "/tmp/uws-src/uWebSockets/uSockets/lsquic/${ARCH}/src/liblsquic/liblsquic.a" \
+  -std=c++20 -shared -static-libstdc++ -static-libgcc -s \
+  -o "/tmp/${OUT_NODE}"
+
+# 6. Pack a standalone npm tarball with everything but the prebuilt binaries
+mkdir -p /tmp/uws-pack
+find /tmp/uws-pkg -maxdepth 1 -type f ! -name '*.node' -exec cp -t /tmp/uws-pack {} +
+cp "/tmp/${OUT_NODE}" "/tmp/uws-pack/${OUT_NODE}"
+cd /tmp/uws-pack
 npm pack
 ```
 
-This produces a standalone `uWebSockets.js-20.72.0.tgz` containing the
-stripped `.node` binary (linking only standard `libc`/`libm`) that runs in
-`node:22-trixie-slim` or `node:24-trixie-slim` with no extra OS packages.
+This writes `/tmp/uws-pack/uWebSockets.js-20.72.0.tgz`. Its Linux x64 binary
+needs only `libc` and `libm` at runtime.
 
 ### Wiring the local tarball into your app
 
-Place the packed tarball in your project (for example `./vendor/uWebSockets.js-20.72.0.tgz`,
-copied into your Docker build context before install) and override the
-transitive dependency:
+Copy the tarball to `vendor/` in your project, and into the Docker build context
+before the install step. Remove any other root `uWebSockets.js` dependency, then
+override the adapter's default:
 
 - **npm** (`package.json`):
 
@@ -315,15 +382,16 @@ transitive dependency:
 }
 ```
 
-- **pnpm 11/12** (`pnpm-workspace.yaml` plus a matching direct dependency in
-  `package.json`, as described in [package managers](./native-security.md#package-managers)):
+- **pnpm 12** (`pnpm-workspace.yaml`). This replaces the
+  `"svelte-adapter-uws>uWebSockets.js": "-"` override from
+  [package managers](./native-security.md#package-managers):
 
 ```yaml
 overrides:
-  "svelte-adapter-uws>uWebSockets.js": "-"
+  "uWebSockets.js": "file:./vendor/uWebSockets.js-20.72.0.tgz"
 ```
 
-- **Yarn** (`package.json`):
+- **Yarn 1 and 4** (`package.json`):
 
 ```json
 {
@@ -333,20 +401,80 @@ overrides:
 }
 ```
 
-Keep the other platform `.node` files inside the packed tarball if developers
-install the same repository on macOS or Windows, or pass
-`SVELTE_ADAPTER_UWS_SKIP_NATIVE_CHECK=1` when building on another platform.
+To build or run the app on macOS, Windows or Linux arm64 too, copy the other
+`uws_*.node` files from `/tmp/uws-pkg/` into `/tmp/uws-pack/` before `npm pack`.
+Those platforms still send the header.
 
 ### Verify the override
 
 ```bash
-npm ls uWebSockets.js
+npm explain uWebSockets.js
 npm exec -- svelte-adapter-uws-preflight
-curl -i http://127.0.0.1:3000/healthz
+curl -sS -D - http://127.0.0.1:3000/healthz
 ```
 
-Confirm `preflight OK` and that `curl -i` shows no `uWebSockets:` response
-header (neither on HTTP responses nor on WebSocket `101` upgrade responses).
-Because the self-built addon statically links BoringSSL and `lsquic` against
-the build container's glibc baseline, rebuild the tarball whenever you upgrade
-the pinned `uWebSockets.js` release, target Node major ABI, or base OS image.
+With npm, `npm explain` must show your `file:` path. Preflight checks that an
+addon loads, not which one. The `curl` output must not contain a `uWebSockets`
+header.
+
+For the WebSocket, save this as `check-upgrade.mjs`. It prints the header of the
+`101` response, then sends a ping and waits for the same payload in the pong:
+
+<!-- doc-code: no-run reason="external-service: the running app" -->
+```js
+import { request } from 'node:http';
+import { randomBytes } from 'node:crypto';
+
+const url = new URL(process.argv[2] ?? 'http://127.0.0.1:3000/ws');
+const key = randomBytes(16).toString('base64');
+const upgrade = request(url, {
+	headers: {
+		Connection: 'Upgrade',
+		Upgrade: 'websocket',
+		Origin: process.argv[3] ?? url.origin,
+		'Sec-WebSocket-Key': key,
+		'Sec-WebSocket-Version': '13'
+	}
+});
+
+function finish(ok, message) {
+	console.log(message);
+	process.exit(ok ? 0 : 1);
+}
+
+setTimeout(() => finish(false, 'no answer within 5 seconds'), 5000);
+upgrade.on('error', (error) => finish(false, error.message));
+upgrade.on('response', (res) => finish(false, `upgrade refused with ${res.statusCode}`));
+upgrade.on('upgrade', (res, socket, head) => {
+	const header = res.headers.uwebsockets;
+	console.log(`101, uWebSockets header: ${header ?? 'absent'}`);
+
+	// A masked ping frame. The server must send the same payload back in a pong.
+	const payload = Buffer.from('header-check');
+	const mask = randomBytes(4);
+	const masked = payload.map((byte, i) => byte ^ mask[i % 4]);
+	socket.write(Buffer.concat([Buffer.from([0x89, 0x80 | payload.length]), mask, masked]));
+
+	const pong = Buffer.concat([Buffer.from([0x8a, payload.length]), payload]);
+	let received = head;
+	socket.on('close', () => finish(false, 'closed before the pong'));
+	const read = (chunk) => {
+		received = Buffer.concat([received, chunk]);
+		if (received.includes(pong)) finish(header === undefined, 'ping payload echoed');
+	};
+	socket.on('data', read);
+	read(Buffer.alloc(0));
+});
+upgrade.end();
+```
+
+```bash
+node check-upgrade.mjs http://127.0.0.1:3000/ws
+```
+
+It prints `101, uWebSockets header: absent` and `ping payload echoed` and exits
+with 0. With the prebuilt addon it prints `20` and exits with 1.
+
+The addon links BoringSSL and `lsquic` statically. Rebuild the tarball whenever
+the adapter pins a newer `uWebSockets.js` release, or you change the Node major
+or base OS image.

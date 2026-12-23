@@ -524,6 +524,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The guide to [omit the uWebSockets response header](./docs/http.md#omitting-the-uwebsockets-response-header)
+  has a build script that works and a check for the WebSocket handshake.
 - With `SSL_CERT`, an endpoint that answers while a large upload still arrives, such
   as `new Response(request.body)`, no longer breaks nearly every connection. See
   [HTTPS](./docs/http.md#quick-start-https) for when to use a proxy.
