@@ -56,6 +56,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	RELAY_GAP: 'ADAPTER-ERR-RELAY-GAP',
 	SSR: 'ADAPTER-ERR-SSR',
 	SSR_LENGTH: 'ADAPTER-ERR-SSR-LENGTH',
+	STATIC_FILE_CHANGED: 'ADAPTER-ERR-STATIC-FILE-CHANGED',
 	UPGRADE_HOOK: 'ADAPTER-ERR-UPGRADE-HOOK',
 	CONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',
 	ATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',
@@ -717,6 +718,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/ssr.js']),
 		anchor: 'adapter-err-ssr-length',
 		help: 'docs/errors.md#adapter-err-ssr-length'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.STATIC_FILE_CHANGED,
+		code: null,
+		event: 'runtime.static.file-changed',
+		component: 'runtime.static',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'A static file changed on disk since the start; restart the server to serve it.',
+		messagePrefix: direct('runtime.static', 'runtime.static.file-changed', 'error', 'A static file changed on disk since the start; restart the server to serve it.'),
+		cause: 'A static file that is read from disk on each request (above 4 MiB, or beyond 64 MiB in total) was replaced or touched while the server runs, usually by a deploy into the build directory in use.',
+		consequence: "Every request for that file's content answers 500, because the new bytes do not fit the ETag, type and length of the file indexed at startup. Other files are not affected. Reported once per file in each worker, with its path below the build directory.",
+		automaticRecovery: 'None, unless the indexed file comes back with its time.',
+		nextAction: 'Restart the server. Deploy into a new directory and switch over, instead of writing into the one a server reads from.',
+		sources: Object.freeze(['src/runtime/handler/static-assets.js']),
+		anchor: 'adapter-err-static-file-changed',
+		help: 'docs/errors.md#adapter-err-static-file-changed'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.UPGRADE_HOOK,

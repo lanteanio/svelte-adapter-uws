@@ -13,6 +13,7 @@ import { negotiateEncoding } from '../utils/content-coding.js';
 import { locationTarget } from '../utils/location-target.js';
 import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
+import { emitOperationalEvent } from '../diagnostic.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
 import { onHttpAborted, send400 } from './http-helpers.js';
 import { onWritable } from '../utils/writable-wait.js';
@@ -79,6 +80,7 @@ function hashFileSync(filePath) {
  * @typedef {StaticEntry & {
  *   byteLength: number,
  *   filePath?: string,
+ *   fileStat?: import('node:fs').Stats,
  *   hasPercentInName?: boolean,
  *   lastModifiedMs?: number,
  *   lastModified?: string,
@@ -93,11 +95,14 @@ function hashFileSync(filePath) {
  *   gzRevalidationHeaders?: [string, string][],
  *   zstRevalidationHeaders?: [string, string][],
  *   brFilePath?: string,
+ *   brFileStat?: import('node:fs').Stats,
  *   brByteLength?: number,
  *   gzFilePath?: string,
+ *   gzFileStat?: import('node:fs').Stats,
  *   gzByteLength?: number,
  *   zstBuffer?: Buffer,
  *   zstFilePath?: string,
+ *   zstFileStat?: import('node:fs').Stats,
  *   zstByteLength?: number
  * }} NegotiatedStaticEntry
  */
@@ -307,6 +312,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			buffer,
 			byteLength,
 			filePath: buffer === null ? resolvedPath : undefined,
+			fileStat: buffer === null ? stat : undefined,
 			contentType,
 			etag,
 			hasPercentInName: urlPath.includes('%'),
@@ -332,6 +338,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 						}
 					} else {
 						entry.brFilePath = brPath;
+						entry.brFileStat = brStat;
 						entry.brByteLength = brSize;
 					}
 				}
@@ -348,6 +355,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 						}
 					} else {
 						entry.gzFilePath = gzPath;
+						entry.gzFileStat = gzStat;
 						entry.gzByteLength = gzSize;
 					}
 				}
@@ -364,6 +372,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 						}
 					} else {
 						entry.zstFilePath = zstPath;
+						entry.zstFileStat = zstStat;
 						entry.zstByteLength = zstSize;
 					}
 				}
@@ -615,6 +624,27 @@ function endStaticBody(res, body) {
 	});
 }
 
+/** The indexed files already reported as changed. @type {WeakSet<import('node:fs').Stats>} */
+const reportedChanges = new WeakSet();
+
+/**
+ * @param {string} filePath - an indexed path, never a part of the request
+ * @param {import('node:fs').Stats} indexed
+ */
+function reportChangedFile(filePath, indexed) {
+	if (reportedChanges.has(indexed)) return;
+	reportedChanges.add(indexed);
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.static',
+		event: 'runtime.static.file-changed',
+		severity: 'error',
+		dataClass: 'operational',
+		message: 'A static file changed on disk since the start; restart the server to serve it.',
+		attributes: { file: path.relative(__dirname, filePath) }
+	});
+}
+
 /**
  * Stream a disk-backed static asset (or byte range) in 64 KiB chunks with uWS
  * backpressure and abort-safe file descriptor cleanup.
@@ -625,10 +655,11 @@ function endStaticBody(res, body) {
  * @param {[string, string][]} headers
  * @param {string | null} contentRange
  * @param {string} filePath
+ * @param {import('node:fs').Stats} indexed - the status of the file the headers describe
  * @param {number} start
  * @param {number} end
  */
-function streamDiskStatic(res, status, contentType, headers, contentRange, filePath, start, end) {
+function streamDiskStatic(res, status, contentType, headers, contentRange, filePath, indexed, start, end) {
 	const total = end >= start ? end - start + 1 : 0;
 	if (total === 0) {
 		res.cork(() => {
@@ -648,7 +679,10 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 	let firstRead = 0;
 	try {
 		fd = fs.openSync(filePath, 'r');
-		firstRead = fs.readSync(fd, firstBuf, 0, firstLen, start);
+		// Never send a replaced file under the headers of the old one.
+		const { ino, size, mtimeMs } = fs.fstatSync(fd);
+		if (ino === indexed.ino && size === indexed.size && mtimeMs === indexed.mtimeMs) firstRead = fs.readSync(fd, firstBuf, 0, firstLen, start);
+		else reportChangedFile(filePath, indexed);
 	} catch {
 		if (fd !== null) {
 			try { fs.closeSync(fd); } catch {}
@@ -868,6 +902,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	let body = entry.buffer;
 	/** @type {string | undefined} */
 	let repFilePath = entry.filePath;
+	let repFileStat = entry.fileStat;
 	let repSize = body !== null ? body.byteLength : entry.byteLength;
 	let repEtag = entry.etag;
 	const encoding = negotiateEncoding(
@@ -881,6 +916,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		revalidation = /** @type {[string, string][]} */ (entry.zstRevalidationHeaders);
 		body = entry.zstBuffer ?? null;
 		repFilePath = entry.zstFilePath;
+		repFileStat = entry.zstFileStat;
 		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.zstByteLength);
 		repEtag = /** @type {string} */ (entry.zstEtag);
 	} else if (encoding === 'br') {
@@ -888,6 +924,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		revalidation = /** @type {[string, string][]} */ (entry.brRevalidationHeaders);
 		body = entry.brBuffer ?? null;
 		repFilePath = entry.brFilePath;
+		repFileStat = entry.brFileStat;
 		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.brByteLength);
 		repEtag = /** @type {string} */ (entry.brEtag);
 	} else if (encoding === 'gzip') {
@@ -895,6 +932,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		revalidation = /** @type {[string, string][]} */ (entry.gzRevalidationHeaders);
 		body = entry.gzBuffer ?? null;
 		repFilePath = entry.gzFilePath;
+		repFileStat = entry.gzFileStat;
 		repSize = body !== null ? body.byteLength : /** @type {number} */ (entry.gzByteLength);
 		repEtag = /** @type {string} */ (entry.gzEtag);
 	}
@@ -987,7 +1025,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 				});
 				return;
 			}
-			streamDiskStatic(res, '206 Partial Content', entry.contentType, headers, contentRange, /** @type {string} */ (repFilePath), start, end);
+			streamDiskStatic(res, '206 Partial Content', entry.contentType, headers, contentRange, /** @type {string} */ (repFilePath), /** @type {import('node:fs').Stats} */ (repFileStat), start, end);
 			return;
 		}
 		const slice = body.subarray(start, end + 1);
@@ -1014,7 +1052,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 			});
 			return;
 		}
-		streamDiskStatic(res, '200 OK', entry.contentType, headers, null, /** @type {string} */ (repFilePath), 0, repSize - 1);
+		streamDiskStatic(res, '200 OK', entry.contentType, headers, null, /** @type {string} */ (repFilePath), /** @type {import('node:fs').Stats} */ (repFileStat), 0, repSize - 1);
 		return;
 	}
 

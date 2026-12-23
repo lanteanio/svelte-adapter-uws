@@ -48,6 +48,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap) | `runtime.relay-gap.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay-gap event=runtime.relay-gap.detected severity=error] This worker is missing relayed state that sibling workers received.` |
 | [ADAPTER-ERR-SSR](#adapter-err-ssr) | `runtime.ssr.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.failed severity=error] SvelteKit request handling failed.` |
 | [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length) | `runtime.ssr.length-mismatch` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.` |
+| [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed) | `runtime.static.file-changed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.` |
 | [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook) | `runtime.websocket-upgrade.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.` |
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
@@ -158,6 +159,7 @@ Indexed events:
 - `runtime.relay-gap.detected` - [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap)
 - `runtime.ssr.failed` - [ADAPTER-ERR-SSR](#adapter-err-ssr)
 - `runtime.ssr.length-mismatch` - [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length)
+- `runtime.static.file-changed` - [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed)
 - `runtime.websocket-upgrade.failed` - [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook)
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
@@ -661,6 +663,18 @@ searchable log prefix is:
 - **Next action:** Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response (see docs/proxy-responses.md), or set it to the body length.
 - **Runtime help:** `docs/errors.md#adapter-err-ssr-length`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
+
+<a id="adapter-err-static-file-changed"></a>
+## `ADAPTER-ERR-STATIC-FILE-CHANGED`
+
+- **Code/event:** `runtime.static.file-changed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.`
+- **Cause:** A static file that is read from disk on each request (above 4 MiB, or beyond 64 MiB in total) was replaced or touched while the server runs, usually by a deploy into the build directory in use.
+- **Consequence:** Every request for that file's content answers 500, because the new bytes do not fit the ETag, type and length of the file indexed at startup. Other files are not affected. Reported once per file in each worker, with its path below the build directory.
+- **Automatic recovery:** None, unless the indexed file comes back with its time.
+- **Next action:** Restart the server. Deploy into a new directory and switch over, instead of writing into the one a server reads from.
+- **Runtime help:** `docs/errors.md#adapter-err-static-file-changed`
+- **Runtime sources:** [src/runtime/handler/static-assets.js](../src/runtime/handler/static-assets.js)
 
 <a id="adapter-err-upgrade-hook"></a>
 ## `ADAPTER-ERR-UPGRADE-HOOK`

@@ -2,7 +2,7 @@
 // runtime. They answer as the copy held in memory does: same bytes, validator,
 // ranges and negotiated variant.
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -87,6 +87,37 @@ function send(port, target, headers = {}, method = 'GET') {
 			expect(disk.headers['content-encoding'], accept).toBe(coding);
 			expect(disk, accept).toEqual(await send(server.port, '/mem/doc.txt', headers));
 		}
+	});
+
+	it('answers 500 for a file that was replaced after it was indexed', async () => {
+		const { cacheDir } = await import('./fixture/build/handler/static-assets.js');
+		const files = path.join(dir, 'replaced');
+		mkdirSync(files);
+		for (const name of ['longer.txt', 'touched.txt', 'renamed.txt', 'coded.txt', 'coded.txt.br', 'kept.txt']) writeFileSync(path.join(files, name), 'before '.repeat(name.endsWith('.br') ? 5 : 50));
+		const at = new Date(1700000000000);
+		utimesSync(path.join(files, 'renamed.txt'), at, at);
+		cacheDir(files, '/replaced', false, null, null, { maxFileBytes: 1, maxTotalBytes: 1 });
+		writeFileSync(path.join(files, 'longer.txt'), 'after '.repeat(100));
+		writeFileSync(path.join(files, 'coded.txt.br'), 'after '.repeat(6));
+		utimesSync(path.join(files, 'touched.txt'), at, at);
+		// The same size and time, but another file.
+		writeFileSync(path.join(files, 'next'), 'after! '.repeat(50));
+		utimesSync(path.join(files, 'next'), at, at);
+		renameSync(path.join(files, 'next'), path.join(files, 'renamed.txt'));
+
+		const { setOperationalEventSink } = await import('./fixture/build/diagnostic.js');
+		const reported = [];
+		setOperationalEventSink((event) => { if (event.event === 'runtime.static.file-changed') reported.push(path.basename(event.attributes.file)); });
+		for (const name of ['longer.txt', 'touched.txt', 'renamed.txt']) {
+			expect((await send(server.port, `/replaced/${name}`)).status, name).toBe(500);
+			expect((await send(server.port, `/replaced/${name}`, { range: 'bytes=0-9' })).status, name).toBe(500);
+		}
+		expect((await send(server.port, '/replaced/coded.txt', { 'accept-encoding': 'br' })).status).toBe(500);
+		expect((await send(server.port, '/replaced/coded.txt')).status).toBe(200);
+		expect((await send(server.port, '/replaced/kept.txt')).body.toString()).toBe('before '.repeat(50));
+		setOperationalEventSink(null);
+		// Once for each file, however often it was asked for.
+		expect(reported).toEqual(['longer.txt', 'touched.txt', 'renamed.txt', 'coded.txt.br']);
 	});
 
 	it('closes the file and keeps serving when clients leave in the middle of a download', async () => {

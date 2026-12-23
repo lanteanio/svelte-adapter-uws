@@ -283,7 +283,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This needs Node 22.15 or 24; older versions keep Brotli and gzip.
 - Static files over 4 MiB, and files beyond 64 MiB in total per worker, are
   read from disk on each request instead of being held in memory. Keep the
-  build directory in place while the server runs.
+  build directory in place while the server runs: a file that was replaced
+  meanwhile answers `500` until the server restarts, and is named in the log.
 - With WebSocket compression on, text frames under 256 bytes and binary
   frames under 512 bytes are sent uncompressed, also with `compress: true`.
 - Cursor and Smooth write short sequences of packed numbers without
