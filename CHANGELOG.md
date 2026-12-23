@@ -513,6 +513,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
   to print the session id, also the one a client sent in its `resume` frame.

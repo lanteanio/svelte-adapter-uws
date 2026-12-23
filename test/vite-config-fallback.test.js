@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -576,6 +576,48 @@ describe.skipIf(!existsSync(kit2ViteCli))('real SvelteKit 2 prerender, preview a
 		} finally {
 			if (previewServer) await previewServer.close();
 			if (devServer) await devServer.close();
+			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}, 180_000);
+});
+
+describe.skipIf(!existsSync(kit2ViteCli) || !hasUWS)('real SvelteKit 2 build --watch', () => {
+	it('rebuilds after each change', async () => {
+		const appDir = mkdtempSync(join(kit2Dir, '.tmp-watch-'));
+		let proc = null;
+		try {
+			writePlatformProbeRoutes(appDir);
+			const page = join(appDir, 'src', 'routes', 'dynamic', '+page.svelte');
+			writeFileSync(page, '<p>revision-0</p>');
+			writeFileSync(join(appDir, 'svelte.config.js'),
+				`import adapter from ${JSON.stringify(adapterEntryUrl)};\n` +
+				`export default { kit: { adapter: adapter({ out: 'build', websocket: true }) } };\n`);
+			writeFileSync(join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`import uws from ${JSON.stringify(vitePluginEntryUrl)};\n` +
+				`export default { plugins: [sveltekit(), uws()] };\n`);
+			proc = spawn(process.execPath, [kit2ViteCli, 'build', '--watch'], { cwd: appDir, stdio: ['ignore', 'pipe', 'pipe'] });
+			let output = '';
+			for (const stream of [proc.stdout, proc.stderr]) stream.on('data', (chunk) => { output += chunk; });
+			const adapted = () => output.split('✔ done').length - 1;
+			const built = (text) => {
+				const root = join(appDir, 'build', 'server');
+				try {
+					return readdirSync(root, { recursive: true }).some((file) => file.endsWith('.js') && readFileSync(join(root, file), 'utf8').includes(text));
+				} catch { return false; }
+			};
+			for (let revision = 0; revision < 3; revision++) {
+				const before = adapted();
+				if (revision > 0) writeFileSync(page, `<p>revision-${revision}</p>`);
+				const deadline = Date.now() + 50_000;
+				while (!(adapted() > before && built(`revision-${revision}`))) {
+					if (proc.exitCode !== null) throw new Error(`vite build --watch exited ${proc.exitCode} at revision ${revision}:\n${output.slice(-3000)}`);
+					if (Date.now() > deadline) throw new Error(`revision ${revision} was not built:\n${output.slice(-3000)}`);
+					await new Promise((done) => setTimeout(done, 100));
+				}
+			}
+		} finally {
+			if (proc) await stopProc(proc);
 			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		}
 	}, 180_000);
