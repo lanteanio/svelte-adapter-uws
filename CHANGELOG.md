@@ -569,6 +569,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
+  no longer offer an install where it cannot help. An old glibc, musl, a Node
+  version or CPU without a binary, and Bun each get the step that does.
 - Saving a file while the Vite dev server loads the WebSocket handler for the
   first time no longer leaves HTTP routes and a framework that had already
   imported the module on two instances of the same modules. On Vite 6 this also

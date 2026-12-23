@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const scriptUrl = pathToFileURL(realpathSync(fileURLToPath(import.meta.url)));
 const { isScriptEntry } = await import(new URL('./script-entry.js', scriptUrl));
 const { compareVersions, platformVerdict } = await import(new URL('./doctor.js', scriptUrl));
-const { readAdapterPackageJson, uwsRecovery } = await import(new URL('../src/uws-load-hint.js', scriptUrl));
+const { nativeLoadAction, readAdapterPackageJson, uwsRecovery } = await import(new URL('../src/uws-load-hint.js', scriptUrl));
 const { probeNativeVersion } = await import(new URL('../src/internal/native-require.js', scriptUrl));
 
 export function detectLibc(report = process.report) {
@@ -30,12 +30,15 @@ export function evaluatePreflight({
 	arch,
 	libc,
 	nativeVersion,
-	nativeError
+	nativeError,
+	nativeCause = nativeError,
+	bun = process.versions.bun
 }) {
 	const results = [];
 	const floor = String(pkg.engines?.node || '>=0').match(/\d+(?:\.\d+){0,2}/)?.[0] || '0';
-	results.push(compareVersions(nodeVersion, floor) < 0
-		? {
+	results.push(bun
+		? { name: 'node', status: 'fail', detail: 'Bun ' + bun, fix: nativeLoadAction(null, bun) }
+		: compareVersions(nodeVersion, floor) < 0 ? {
 			name: 'node', status: 'fail',
 			detail: nodeVersion + ' (requires ' + pkg.engines.node + ')',
 			fix: 'install a supported Node release before installing or building the app'
@@ -55,7 +58,8 @@ export function evaluatePreflight({
 		results.push({
 			name: 'uWebSockets.js', status: 'fail',
 			detail: 'not loadable' + (nativeError ? ' (' + nativeError + ')' : ''),
-			fix: uwsRecovery(pkg)
+			// An install cannot help on a runtime or platform that failed above.
+			...(results.every((result) => result.status === 'ok') && { fix: nativeLoadAction(nativeCause, bun) ?? uwsRecovery(pkg) })
 		});
 	} else {
 		results.push({ name: 'uWebSockets.js', status: 'ok', detail: nativeVersion });
@@ -69,7 +73,8 @@ function probeNative() {
 	} catch (error) {
 		return {
 			nativeVersion: null,
-			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0]
+			nativeError: String(error instanceof Error ? error.message : error).split('\n')[0],
+			nativeCause: error
 		};
 	}
 }
@@ -86,8 +91,7 @@ export async function runPreflight({
 } = {}) {
 	const results = evaluatePreflight({
 		pkg, nodeVersion, platform, arch, libc,
-		nativeVersion: native.nativeVersion,
-		nativeError: native.nativeError
+		...native
 	});
 	log('preflight: ' + pkg.name + '@' + pkg.version + ' | Node ' + nodeVersion +
 		' | ABI ' + process.versions.modules + ' | ' + platform + '/' + arch);
