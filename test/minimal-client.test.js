@@ -31,7 +31,8 @@ describe('examples/minimal-client.mjs teardown', () => {
 			send(text) { request = JSON.parse(text); }
 			close() { this.onclose?.(); }
 		}
-		const local = createLanteanClient('ws://localhost/', { WebSocket: Socket });
+		const seen = [];
+		const local = createLanteanClient('ws://localhost/', { WebSocket: Socket, onEvent: (_topic, event) => seen.push(event) });
 		const receive = frame => peer.onmessage({ data: JSON.stringify(frame) });
 		const reconnect = () => {
 			peer.close();
@@ -51,6 +52,11 @@ describe('examples/minimal-client.mjs teardown', () => {
 		receive({ topic: 'room', event: 'put', seq: 1, epoch: 0 });
 		receive({ topic: 'room', event: 'put', seq: 18, epoch: 5 });
 		receive({ topic: 'room', event: 'put', seq: 19 });
+		expect(reconnect()).toEqual({ offset: 1, epoch: 0 });
+		seen.length = 0;
+		receive({ topic: '__replay:room', event: 'msg', data: null });
+		receive({ topic: '__replay:room', event: 'msg' });
+		expect(seen).toEqual(['msg', 'msg']);
 		expect(reconnect()).toEqual({ offset: 1, epoch: 0 });
 		local.close();
 	});

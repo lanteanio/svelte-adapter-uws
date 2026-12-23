@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import * as client from '../src/client.js';
+import { createLanteanClient } from '../examples/minimal-client.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, label, ms = 5000) {
@@ -91,6 +92,39 @@ async function waitFor(predicate, label, ms = 5000) {
 		await ask('cache-publish', { data: 'after' });
 		await waitFor(() => live.includes('after'), 'live after');
 		expect(live).toEqual(['before', 'after']);
+	}, 30000);
+
+	// The buffer of the fixture holds 100 messages.
+	it.each([[5, 2], [9, 20]])('delivers each message once over %i interruptions without a live message, %i missed each time', async (rounds, missed) => {
+		const topic = 'quiet-' + rounds;
+		const seen = { bundled: [], minimal: [] };
+		connection = client.connect({ url: server.wsUrl, reconnectInterval: 5, maxReconnectInterval: 5 });
+		connection.on(topic).subscribe((e) => { if (e) seen.bundled.push(e.data); });
+		connection.on('__replay:' + topic).subscribe((e) => { if (e) seen.bundled.push(e.event === 'msg' ? e.data.data : e.event); });
+		const minimal = createLanteanClient(server.wsUrl, {
+			WebSocket,
+			onEvent: (name, event, data) => {
+				if (name === topic) seen.minimal.push(data);
+				else if (name === '__replay:' + topic) seen.minimal.push(event === 'msg' ? data.data : event);
+			}
+		});
+		try {
+			minimal.subscribe(topic);
+			await waitForSubscribers(topic, 2);
+			await ask('cache-publish', { topic, data: 0 });
+			const expected = [0];
+			await waitFor(() => seen.bundled.length === 1 && seen.minimal.length === 1, 'live message');
+			for (let round = 0; round < rounds; round++) {
+				const batch = Array.from({ length: missed }, (_, i) => expected.length + i);
+				await ask('cache-drop', { topic, missed: batch });
+				expected.push(...batch);
+				await waitForSubscribers(topic, 2);
+				await waitFor(() => seen.bundled.filter((e) => e === 'end').length > round && seen.minimal.filter((e) => e === 'end').length > round, 'replay');
+			}
+			for (const events of Object.values(seen)) expect(events.filter((e) => e !== 'end')).toEqual(expected);
+		} finally {
+			minimal.close();
+		}
 	}, 30000);
 
 	it('recovers topics read while empty on either side of subscribe and rehydrates a reset', async () => {

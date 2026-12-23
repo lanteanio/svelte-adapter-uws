@@ -308,7 +308,7 @@ set.
 | `subscribe-batch` | c->s | `{"type":"subscribe-batch","topics":["<string>", ...],"ref":<int\|string>,"recover"?:{"<topic>":{"offset":<int>,"epoch"?:<int>}}}` |
 | `unsubscribe` | c->s | `{"type":"unsubscribe","topic":"<string>"}` |
 | `unsubscribe-batch` | c->s | `{"type":"unsubscribe-batch","topics":["<string>", ...]}` |
-| `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch":<int>}` |
+| `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch"?:<int>}` |
 | `subscribe-denied` | s->c | `{"type":"subscribe-denied","topic":"<string>","ref":<int\|string>,"reason":"<string>"}` |
 
 - `ref` is a client-allocated correlation id (a per-connection incrementing
@@ -352,7 +352,9 @@ set.
   with the same `subscribed` shape (no double-count). Any authorization gate
   (below) re-runs on the duplicate, so a topic whose authorization has since been
   revoked MAY answer `subscribe-denied` instead.
-- `epoch` on `subscribed` is the topic's sequence-space generation (section 7).
+- `epoch` on `subscribed` is the topic's sequence-space generation (section 7). A
+  server that does not know the generation leaves it out. The client then keeps
+  the epoch it has, or takes the one of the first numbered live frame.
 - `reason` on `subscribe-denied` is a string. See section 3.2.2 for the
   framework-minted reasons and the application namespace.
 - `recover` is resume-on-subscribe (section 7). On `subscribe` it is a single
@@ -1719,6 +1721,14 @@ offset beyond the offset that request presented, even if newer live frames
 arrive. It MAY keep their highest sequence separately and commit it once the
 matching topic `subscribed` or whole-session `resumed` acknowledges completion;
 `subscribe-denied` ends that attempt without committing speculative progress.
+The same holds for the `seq` of a `__replay:{topic}` `msg` event (section 8.1)
+without a `reqId`: it carries no epoch and belongs to the one the client asked
+with. A client SHOULD count these, or it asks for the same messages again at the
+next interruption. It MUST NOT count one with a `reqId`, which answers a request
+of its own, nor any from a recovery that brought one of the markers below, nor
+commit progress when the acknowledgement names another epoch. A server that
+could not deliver a gap whole therefore MUST send `truncated` before the
+acknowledgement.
 A truncation, denial, rehydrate or gap marker still invalidates the saved
 offset as described in section 8.1. If the connection ends before the answer,
 the next recovery uses the saved offset, so live traffic cannot skip an
@@ -1727,8 +1737,8 @@ reference and topic when the request carries a reference.
 
 Every numbered live frame carries its replay generation token (`epoch` on
 JSON data-event envelopes and on `0x04` binary frames). A client compares
-epochs by equality only. A frame missing its epoch MUST NOT seed or advance a
-cursor. Once a `subscribed` ack, `rehydrate` or live frame has established
+epochs by equality only. A live frame missing its epoch MUST NOT seed or advance
+a cursor. Once a `subscribed` ack, `rehydrate` or live frame has established
 the active generation, a frame carrying a different epoch MUST NOT advance
 or overwrite the saved cursor until a `subscribed` ack or `rehydrate` announces a
 replacement generation. Frames whose `epoch` matches the active generation
@@ -2923,9 +2933,11 @@ which counts like any other request. The reset names no topic, so every
 unanswered recovery
 counts as truncated; the cost is a re-snapshot of each. A stream client MUST
 take a topic's resume offset only from frames for that topic, as 15.1 defines
-them, that a reliable lane or a WebSocket carries, never from `__replay:{topic}`
-events, which can keep flowing while the topic is withheld, and never from the
-datagram lane. A datagram-only implementation claims section 14, not section 15.
+them, that a reliable lane or a WebSocket carries, and from `__replay:{topic}`
+messages under section 7's rule, never from the datagram lane. Such messages can
+keep flowing while the topic is withheld, but they count only once the recovery
+is answered, and the `truncated` that comes before that answer discards them. A
+datagram-only implementation claims section 14, not section 15.
 
 A session may therefore be:
 

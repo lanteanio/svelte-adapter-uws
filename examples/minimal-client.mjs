@@ -24,7 +24,7 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 		t.pending = null;
 		if (t.lastSeq >= 0) {
 			frame.recover = { offset: t.lastSeq, epoch: t.epoch };
-			t.pending = { ref, highest: -1 }; // keep the saved offset until the ack
+			t.pending = { ref, highest: -1, lost: false }; // keep the saved offset until the ack
 		}
 		ws.send(JSON.stringify(frame));
 	}
@@ -47,8 +47,10 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 					if (base && (['rehydrate', 'gap', 'denied', 'truncated'].includes(msg.event) ||
 						(msg.event === 'end' && msg.data?.truncated))) {
 						base.lastSeq = -1;
-						if (base.pending) base.pending.highest = -1;
+						if (base.pending) Object.assign(base.pending, { highest: -1, lost: true });
 						if (msg.event === 'rehydrate') base.epoch = msg.data.epoch;
+					} else if (base?.pending && !base.pending.lost && msg.event === 'msg' && Number.isSafeInteger(msg.data?.seq) && msg.data.reqId === undefined) {
+						base.pending.highest = Math.max(base.pending.highest, msg.data.seq); // counts once the ack is here
 					}
 				}
 				onEvent(msg.topic, msg.event, msg.data);
@@ -59,12 +61,13 @@ export function createLanteanClient(url, { WebSocket = globalThis.WebSocket, onE
 				for (const topic of topics.keys()) sendSubscribe(topic);
 				return;
 			}
-			if (msg.type === 'subscribed' && typeof msg.epoch === 'number') {
+			if (msg.type === 'subscribed') {
 				const t = topics.get(msg.topic);
 				if (!t || (t.pending && msg.ref !== t.pending.ref)) return;
-				if (t.epoch !== msg.epoch) t.lastSeq = -1;
+				const epoch = msg.epoch ?? t.epoch;             // an ack may leave the epoch out
+				if (t.epoch !== epoch) t.lastSeq = -1;
 				else if (t.pending) t.lastSeq = Math.max(t.lastSeq, t.pending.highest);
-				t.epoch = msg.epoch;
+				t.epoch = epoch;
 				t.pending = null;
 			}
 			// Every other control frame (subscribe-denied, error, lease, ...) is

@@ -365,7 +365,7 @@ function createTopicPlane(connection, link) {
 		const pending = pendingRecoveries.get(ack.topic);
 		if (!pending || ack.ref !== pending.ref) return;
 		pendingRecoveries.delete(ack.topic);
-		if (accepted && pending.highest !== undefined && pending.highestEpoch === ack.epoch) {
+		if (accepted && pending.highest !== undefined && (ack.epoch === undefined || pending.highestEpoch === ack.epoch)) {
 			const previous = lastSeenSeqs.get(ack.topic);
 			if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
 		}
@@ -797,9 +797,19 @@ function createTopicPlane(connection, link) {
 			const baseTopic = msg.topic.slice('__replay:'.length);
 			lastSeenSeqs.delete(baseTopic);
 			const pending = pendingRecoveries.get(baseTopic);
-			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
+			if (pending) { pending.highest = undefined; pending.lost = true; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
 				frames.recordEpoch(baseTopic, msg.data.epoch);
+			}
+		} else if (pendingRecoveries.size > 0 && msg.event === 'msg' && msg.data && msg.data.reqId === undefined && msg.topic?.startsWith?.('__replay:')) {
+			// A replayed message belongs to the epoch this recovery asked with. One
+			// with a reqId answers a request that may start above the offset.
+			const baseTopic = msg.topic.slice('__replay:'.length);
+			const pending = pendingRecoveries.get(baseTopic);
+			const { seq } = msg.data;
+			if (pending && !pending.lost && Number.isSafeInteger(seq) && !(seq <= pending.highest)) {
+				pending.highest = seq;
+				pending.highestEpoch = lastSeenEpochs.get(baseTopic);
 			}
 		}
 		latestEvent = wsEvent;

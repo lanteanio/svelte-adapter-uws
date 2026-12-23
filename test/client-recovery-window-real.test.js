@@ -88,6 +88,53 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 		expect((await reconnect()).frame.recover?.room).toBeUndefined();
 	});
 
+	const replayed = (seq, reqId) => ({ topic: '__replay:room', event: 'msg', data: { reqId, seq, event: 'put', data: seq } });
+	for (const [name, frames, epoch, expected] of [
+		['counts replayed messages once it is answered', [replayed(2), replayed(3)], 7, 3],
+		['counts them after an answer without an epoch', [replayed(2), replayed(3)], undefined, 3],
+		['counts the highest of replayed and live messages', [replayed(2), { topic: 'room', event: 'put', data: 'live', seq: 9, epoch: 7 }, replayed(3)], 7, 9],
+		['does not count messages of a request with a reqId', [replayed(2), replayed(30, 'mine')], 7, 2],
+		['drops them when the answer names another epoch', [replayed(2)], 8, undefined],
+		['drops them after truncated, also the ones that follow it', [replayed(2), { topic: '__replay:room', event: 'truncated', data: null }, replayed(5), { topic: '__replay:room', event: 'end', data: null }], 7, undefined],
+		['drops them when the end says truncated', [replayed(2), { topic: '__replay:room', event: 'end', data: { truncated: true } }], 7, undefined],
+		['drops them after denied', [replayed(2), { topic: '__replay:room', event: 'denied', data: { code: 'FORBIDDEN' } }], 7, undefined]
+	]) {
+		it(name, async () => {
+			const recovering = await reconnect();
+			for (const frame of frames) send(recovering.socket, frame);
+			await barrier(recovering.socket, 'replayed');
+			// A connection that breaks before the answer asks from the old offset.
+			const again = await reconnect();
+			const lost = frames.some(frame => frame.event === 'truncated' || frame.event === 'denied' || frame.data?.truncated);
+			expect(again.frame.recover?.room).toEqual(lost ? undefined : { offset: 1, epoch: 7 });
+			if (lost) return;
+			for (const frame of frames) send(again.socket, frame);
+			send(again.socket, { type: 'subscribed', topic: 'room', ref: again.frame.ref, epoch });
+			await barrier(again.socket, 'answered');
+			expect((await reconnect()).frame.recover?.room).toEqual(expected && { offset: expected, epoch: 7 });
+		});
+	}
+
+	it('passes a replayed message without data on, with the rest of its batch, and does not count it', async () => {
+		const { socket, frame } = await reconnect();
+		const empty = [{ topic: '__replay:room', event: 'msg', data: null }, { topic: '__replay:other', event: 'msg' }];
+		send(socket, { type: 'batch', events: [replayed(2), ...empty, { topic: 'probe', event: 'put', data: 'same batch' }] });
+		send(socket, empty[0]);
+		send(socket, { type: 'subscribed', topic: 'room', ref: frame.ref, epoch: 7 });
+		await barrier(socket, 'answered');
+		expect(events.filter(event => event.topic.startsWith('__replay:')).map(event => event.data?.seq)).toEqual([2, undefined, undefined, undefined]);
+		expect(events.some(event => event.data === 'same batch')).toBe(true);
+		expect((await reconnect()).frame.recover?.room).toEqual({ offset: 2, epoch: 7 });
+	});
+
+	it('leaves no replayed number when a lossy recovery is answered', async () => {
+		const recovering = await reconnect();
+		for (const frame of [{ topic: '__replay:room', event: 'truncated', data: null }, replayed(5)]) send(recovering.socket, frame);
+		send(recovering.socket, { type: 'subscribed', topic: 'room', ref: recovering.frame.ref, epoch: 7 });
+		await barrier(recovering.socket, 'answered');
+		expect((await reconnect()).frame.recover?.room).toBeUndefined();
+	});
+
 	it('clears an unanswered recovery when the next socket subscribes without an offset', async () => {
 		const recovering = await reconnect();
 		send(recovering.socket, { topic: '__replay:room', event: 'truncated', data: null });
