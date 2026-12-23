@@ -538,6 +538,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Six alerts of the shipped Prometheus rules fire at the first event of their
+  counter, not only at the second: state divergence, relay quarantine, refused
+  relay frames, both assertion alerts and resource growth. In a cluster the counts
+  of a worker that ends itself survive, so a fatal assertion is visible. Copy
+  [`rules.yml`](./examples/observability/rules.yml) again; it now needs Prometheus
+  2.42 or newer.
 - With three or more workers, or after a worker has ended, the `_sum` values and
   fractional counters of `platform.metricsSnapshot()` no longer fall by a rounding
   error, which Prometheus read as a restart and showed as a peak.

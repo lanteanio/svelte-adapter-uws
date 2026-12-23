@@ -1163,6 +1163,8 @@ if (is_primary) {
 				}
 			} else if (msg.type === 'metrics-report') {
 				if (metricsCollections.note(msg.id, msg.threadId, msg.samples)) finishMetricsCollection();
+			} else if (msg.type === 'metrics-final') {
+				metricsCollections.noteFinal(msg.threadId, msg.samples);
 			} else if (msg.type === 'relay-gap') {
 				// A worker found a hole in a relay stream that is dense by
 				// construction, so it lost frames its siblings received - it has
@@ -1590,6 +1592,9 @@ if (is_primary) {
 		if (isMainThread) { process.exit(code); return; }
 		if (workerExiting) return;
 		workerExiting = true;
+		// The counts since the last scrape, among them the fatal assertion that may
+		// be the reason for this exit. The message arrives before the exit does.
+		try { parentPort?.postMessage({ type: 'metrics-final', threadId, samples: collectLocalMetrics() }); } catch { /* the exit below still stands */ }
 		// Release the worker's relay rings before teardown so no Atomics.waitAsync
 		// promise remains parked on either SharedArrayBuffer when the thread exits.
 		closeWorkerRelay();

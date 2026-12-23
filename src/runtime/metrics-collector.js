@@ -44,6 +44,7 @@ import { roundedAway } from './utils/metrics-merge.js';
  *   join(requester: any, id: string): boolean,
  *   note(threadId: number, samples: unknown): boolean,
  *   missed(): boolean,
+ *   noteFinal(threadId: number, samples: unknown): void,
  *   retire(threadId: number): void,
  *   retiredReport(): { worker: string, samples: Array<{ name: string, labels: Record<string, string>, value: number }> } | null,
  *   take(): Collection | null,
@@ -69,9 +70,10 @@ export function createMetricsCollections() {
 	// describes a live worker (its connections, its heap) and a dead one
 	// contributes nothing to it.
 	//
-	// The residual is bounded and one-directional: activity between a worker's
-	// last report and its death is not counted, so the total can lag by at most
-	// one collection interval of one worker's traffic. It never decreases.
+	// A worker that ends itself reports once more on its way out. One that is
+	// killed cannot: activity after its last report is not counted, so the total
+	// can lag by one collection interval of one worker's traffic. It never
+	// decreases.
 	/** @type {Map<number, any[]>} */
 	const lastByThread = new Map();
 	/** @type {Map<string, any>} */
@@ -249,6 +251,11 @@ export function createMetricsCollections() {
 			}
 			open.pending--;
 			return open.pending <= 0;
+		},
+
+		/** The last report of a worker that is about to end, for `retire`. */
+		noteFinal(threadId, samples) {
+			if (Array.isArray(samples) && samples.length > 0) lastByThread.set(threadId, samples);
 		},
 
 		/**

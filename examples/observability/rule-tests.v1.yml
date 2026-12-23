@@ -739,3 +739,219 @@ tests:
       - eval_time: 20m
         alertname: AdapterResourceGrowth
         exp_alerts: []
+
+  - name: first event of a counter with labels, as the adapter writes it
+    interval: 1m
+    external_labels:
+      adapter_runbook_url: https://ops.example.com/adapter
+    input_series:
+      # The first event at minute 30, beside one of long ago with another label value.
+      - series: 'metrics_snapshot_degraded{adapter="svelte-adapter-uws",job="websocket",instance="first"}'
+        values: '0x120'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="first",role="split"}'
+        values: '_x30 1x90'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="first",role="minority"}'
+        values: '1x120'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="first",reason="bytes"}'
+        values: '_x30 1x90'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="first",reason="age"}'
+        values: '1x120'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="first",lane="publish"}'
+        values: '_x30 1x90'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="first",lane="batched"}'
+        values: '1x120'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="first",severity="fatal",category="relay"}'
+        values: '_x30 1x90'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="first",severity="fatal",category="wire"}'
+        values: '1x120'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="first",severity="soft",category="relay"}'
+        values: '_x30 1x90'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="first",severity="soft",category="wire"}'
+        values: '1x120'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="first",resource="decodeCache"}'
+        values: '_x30 1x90'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="first",resource="staticCache"}'
+        values: '1x120'
+      # An event of long ago: a scrape fails at minute 19, the document is degraded at 38, the process restarts at 60.
+      - series: 'metrics_snapshot_degraded{adapter="svelte-adapter-uws",job="websocket",instance="old"}'
+        values: '0x18 stale 0x18 1 0x20 stale 0x59'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="old",role="split"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="old",reason="bytes"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="old",lane="publish"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="old",severity="fatal",category="relay"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="old",severity="soft",category="relay"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="old",resource="decodeCache"}'
+        values: '1x18 stale 1x18 stale 1x20 stale _x59'
+      # The same number of events again, five minutes after a restart.
+      - series: 'metrics_snapshot_degraded{adapter="svelte-adapter-uws",job="websocket",instance="restarted"}'
+        values: '0x59 stale 0x59'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",role="split"}'
+        values: '1x59 stale _x4 1x54'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",reason="bytes"}'
+        values: '1x59 stale _x4 1x54'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",lane="publish"}'
+        values: '1x59 stale _x4 1x54'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",severity="fatal",category="relay"}'
+        values: '1x59 stale _x4 1x54'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",severity="soft",category="relay"}'
+        values: '1x59 stale _x4 1x54'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="restarted",resource="decodeCache"}'
+        values: '1x59 stale _x4 1x54'
+      # Seen for the first time at minute 10, long after the events.
+      - series: 'metrics_snapshot_degraded{adapter="svelte-adapter-uws",job="websocket",instance="late"}'
+        values: '_x10 0x109'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="late",role="split"}'
+        values: '_x10 7x109'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="late",reason="bytes"}'
+        values: '_x10 7x109'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="late",lane="publish"}'
+        values: '_x10 7x109'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="late",severity="fatal",category="relay"}'
+        values: '_x10 7x109'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="late",severity="soft",category="relay"}'
+        values: '_x10 7x109'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="late",resource="decodeCache"}'
+        values: '_x10 7x109'
+      # While the alert is on, a scrape fails at minute 33 and the document is degraded at 37.
+      - series: 'metrics_snapshot_degraded{adapter="svelte-adapter-uws",job="websocket",instance="rough"}'
+        values: '0x32 stale 0x2 1 0x82'
+      - series: 'state_divergence_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",role="split"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+      - series: 'relay_spill_quarantines_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",reason="bytes"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+      - series: 'relay_frame_refused_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",lane="publish"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",severity="fatal",category="relay"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+      - series: 'framework_assertion_violations_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",severity="soft",category="relay"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+      - series: 'framework_resource_growth_suspected_total{adapter="svelte-adapter-uws",job="websocket",instance="rough",resource="decodeCache"}'
+        values: '_x30 1x2 stale 1x2 stale 1x82'
+    # How many of the six alerts fire for each instance.
+    promql_expr_test:
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 20m
+        exp_samples: []
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 29m
+        exp_samples: []
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 30m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 33m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 34m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 37m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 38m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 39m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 43m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 6
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 50m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 2
+          - labels: '{instance="rough"}'
+            value: 2
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 2
+          - labels: '{instance="rough"}'
+            value: 2
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 65m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 2
+          - labels: '{instance="restarted"}'
+            value: 6
+          - labels: '{instance="rough"}'
+            value: 2
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 88m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 2
+          - labels: '{instance="restarted"}'
+            value: 2
+          - labels: '{instance="rough"}'
+            value: 2
+      - expr: 'count by (instance) (ALERTS{alertstate="firing",alertname=~"Adapter(StateDivergence|RelaySpillQuarantine|RelayFrameRefused|FatalAssertion|AssertionViolations|ResourceGrowth)"})'
+        eval_time: 100m
+        exp_samples:
+          - labels: '{instance="restarted"}'
+            value: 2
+      # The shorter form docs/observability.md shows for rules of your own.
+      - expr: 'count by (instance) (increase((sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"}) or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0))[15m:30s]) > 0)'
+        eval_time: 20m
+        exp_samples: []
+      - expr: 'count by (instance) (increase((sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"}) or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0))[15m:30s]) > 0)'
+        eval_time: 30m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 1
+          - labels: '{instance="rough"}'
+            value: 1
+      - expr: 'count by (instance) (increase((sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"}) or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0))[15m:30s]) > 0)'
+        eval_time: 39m
+        exp_samples:
+          - labels: '{instance="first"}'
+            value: 1
+          - labels: '{instance="rough"}'
+            value: 1
+      - expr: 'count by (instance) (increase((sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"}) or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0))[15m:30s]) > 0)'
+        eval_time: 61m
+        exp_samples: []
+      - expr: 'count by (instance) (increase((sum without (lane) (relay_frame_refused_total{adapter="svelte-adapter-uws"}) or 0 * (metrics_snapshot_degraded{adapter="svelte-adapter-uws"} == 0))[15m:30s]) > 0)'
+        eval_time: 65m
+        exp_samples:
+          - labels: '{instance="restarted"}'
+            value: 1

@@ -482,6 +482,11 @@ not expect.
 source-declared and never user input, so the cardinality is bounded. The
 queryable `platform.assertions` map mirrors the same counts.
 
+**With one process** a fatal assertion never shows up here: the count ends with
+the process before a scrape can read it. Watch for exit code 78 and the log line
+with `event=invariant.violated severity=fatal` there. In a cluster the worker
+hands its counts to the primary first.
+
 **Do:** a fatal assertion is a bug report. Capture the category and the
 surrounding logs before the worker is replaced.
 

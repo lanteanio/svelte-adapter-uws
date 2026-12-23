@@ -54,6 +54,14 @@ function totals(text) {
 		return { peers: [...peers.values()], registered };
 	}
 
+	it('counts a fatal assertion that ended its worker', async () => {
+		const { peers: [doomed, other], registered } = await boot(2);
+		doomed.send({ type: 'fatal' });
+		await vi.waitUntil(() => registered() >= 3, { timeout: 30_000 });
+		const series = 'framework_assertion_violations_total{category="test.last-words",severity="fatal"}';
+		await vi.waitUntil(async () => totals((await other.scrape()).text).get(series) === 1, { timeout: 10_000, interval: 100 });
+	}, 90_000);
+
 	it('never reports a lower total, also while a worker is replaced', async () => {
 		const { peers } = await boot(4);
 		for (const [i, peer] of peers.entries()) for (const value of [0.1, 0.0588, 0.3]) peer.send({ type: 'spend', value: value + i / 7 });
