@@ -2,7 +2,7 @@ import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistr
 import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
-import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
+import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
@@ -2048,11 +2048,10 @@ export async function createTestServer(input = {}) {
 			));
 		}
 		const ref = nextRequestRefT++;
-		const timeoutMs = (options && options.timeoutMs) || 5000;
 		return new Promise((resolve, reject) => {
 			const timer = setTimer(() => {
 				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-			}, timeoutMs);
+			}, requestTimeoutMs(options));
 			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
@@ -3712,7 +3711,6 @@ export async function createTestServer(input = {}) {
 		// (a timed-out / errored / closed socket -> { ok:false, error }). Mirrors
 		// the production platform.requestTopic.
 		requestTopic(topic, event, data, options) {
-			const timeoutMs = (options && options.timeoutMs) || 5000;
 			const targets = [];
 			for (const ws of wsConnections) {
 				let ud;
@@ -3724,7 +3722,7 @@ export async function createTestServer(input = {}) {
 			const fanout = deliveryAuthorization.begin();
 			try {
 				requests = targets.map((ws) =>
-					requestSocketT(ws, event, data, { timeoutMs }, topic)
+					requestSocketT(ws, event, data, options, topic)
 						.then((reply) => ({ ok: true, reply }))
 						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
 			} finally {

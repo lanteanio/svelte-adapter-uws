@@ -178,6 +178,7 @@ it.runIf(hasUWS)('arms one timer for all subscribers of a call on the built serv
 		await instance.stop();
 	}
 }, REAL_BOOT_BUDGET_MS);
+
 it.each(serverSurfaces)('leaves nothing behind for data without a JSON form on %s', async (_surface, boot) => {
 	const instance = await boot();
 	const topic = 'room:no-json';
@@ -192,6 +193,34 @@ it.each(serverSurfaces)('leaves nothing behind for data without a JSON form on %
 		}
 		expect(await instance.platform.requestTopic(topic, 'ask', 1)).toEqual([{ ok: true, reply: 'here' }]);
 		await expect.poll(() => socket.getUserData()[WS_PENDING_REQUESTS].size).toBe(0);
+	} finally {
+		peer?.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);
+
+it.each(serverSurfaces)('waits for the answer with a timeout above the range of a timer on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:patient';
+	let peer;
+	try {
+		peer = await connectRealClient(instance.wsUrl);
+		peer.send({ type: 'subscribe', topic, ref: 1 });
+		expect(await peer.waitFor((frame) => frame?.type === 'subscribed', 2000)).not.toBeNull();
+		let socket;
+		instance.platform.forEachSubscriber(topic, (ws) => { socket = ws; });
+		for (const timeoutMs of [2 ** 31, Infinity]) {
+			const answers = Promise.allSettled([
+				instance.platform.request(socket, 'direct', timeoutMs, { timeoutMs }),
+				instance.platform.requestTopic(topic, 'topic', timeoutMs, { timeoutMs })
+			]);
+			const asked = () => peer.frames.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'request' && frame.data === (timeoutMs === Infinity ? null : timeoutMs));
+			await expect.poll(asked).toHaveLength(2);
+			// A timer that overflows ends the request after a millisecond.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			for (const { ref, event } of asked()) peer.send({ type: 'reply', ref, data: event });
+			expect(await answers).toEqual([{ status: 'fulfilled', value: 'direct' }, { status: 'fulfilled', value: [{ ok: true, reply: 'topic' }] }]);
+		}
 	} finally {
 		peer?.close();
 		await instance.stop();

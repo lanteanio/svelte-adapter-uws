@@ -1,7 +1,7 @@
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WS_OPTIONS */
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
-import { requestSendFailureDetail } from '../utils/request-outcome.js';
+import { requestSendFailureDetail, requestTimeoutMs } from '../utils/request-outcome.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { subscribeRecorded, unsubscribeRecorded, receivesTopic } from '../utils/subscription-topics.js';
@@ -323,7 +323,7 @@ function collectReplies(sockets, timeoutMs, request) {
 	if (sockets.length === 0) return Promise.resolve([]);
 	/** @type {Array<() => void>} */
 	const deadline = [];
-	const timer = setTimer(() => { for (const expire of deadline) expire(); }, Math.min(timeoutMs, 2 ** 31 - 1));
+	const timer = setTimer(() => { for (const expire of deadline) expire(); }, timeoutMs);
 	return Promise.all(sockets.map((ws) => request(ws, deadline).then(
 		(reply) => ({ ok: true, reply }),
 		(err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })
@@ -3452,7 +3452,7 @@ export const platform = {
 	 * so cleanup is automatic on close - no module-level leak risk.
 	 */
 	request(ws, event, data, options) {
-		return requestSocket(ws, event, data, (options && options.timeoutMs) || 5000, null);
+		return requestSocket(ws, event, data, requestTimeoutMs(options), null);
 	},
 
 	/**
@@ -3488,7 +3488,7 @@ export const platform = {
 		}
 		const fanout = deliveryAuthorization.begin();
 		try {
-			const timeoutMs = (options && options.timeoutMs) || 5000;
+			const timeoutMs = requestTimeoutMs(options);
 			return collectReplies(targets, timeoutMs, (ws, deadline) => requestSocket(ws, event, data, timeoutMs, topic, deadline));
 		} finally {
 			deliveryAuthorization.finish(fanout);

@@ -521,6 +521,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.request` and `platform.requestTopic` wait for the answers with a
+  `timeoutMs` above 2147483647 in `createTestServer` and `vite dev`. They timed
+  out at once. `Infinity` now waits on the built server as well.
 - `ws.isSubscribed()` and `ws.getTopics()` throw in the `close` hook on every
   server and say to read `ctx.subscriptions`. In development `getTopics()`
   answered there, and in `runSim` both answered as if the connection had left

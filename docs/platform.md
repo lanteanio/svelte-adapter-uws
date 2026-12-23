@@ -708,7 +708,7 @@ if (reply.confirmed) {
 
 The framework picks a fresh `ref`, sends `{type:'request', ref, event, data}`, and the returned Promise resolves with whatever the client's `onRequest` handler returned.
 
-Rejects with `Error('request timed out')` after `timeoutMs` (default `5000`) and with `Error('connection closed')` if the WebSocket closes before a reply arrives - the closed rejection appends whether the frame was never sent (safe to retry after reconnect) or was handed to the transport unanswered (retry only idempotently). In production a timeout of 500 ms or more shares a 250 ms clock with the others and may end up to 250 ms late; `createTestServer` and `vite dev` end it on time.
+Rejects with `Error('request timed out')` after `timeoutMs` (default `5000`) and with `Error('connection closed')` if the WebSocket closes before a reply arrives - the closed rejection appends whether the frame was never sent (safe to retry after reconnect) or was handed to the transport unanswered (retry only idempotently). In production a timeout of 500 ms or more shares a 250 ms clock with the others and may end up to 250 ms late; `createTestServer` and `vite dev` end it on time. The longest timeout is 2147483647 ms, about 24 days; a larger value counts as that.
 
 The client side opts in by registering a single handler. Module-level `onRequest()` follows an explicit `connect()` after `close()` until its returned cleanup function is called or a newer handler replaces it:
 
