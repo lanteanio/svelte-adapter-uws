@@ -101,6 +101,22 @@ describe('throttle plugin', () => {
 			]);
 		});
 
+		it('sends a value stored while the leading send threw', () => {
+			const t = throttle(100);
+			const sent = [];
+			const platform = {
+				publish(topic, event, data) {
+					sent.push(data);
+					if (data !== 'leading') return;
+					t.publish(platform, topic, event, 'stored');
+					throw new Error('send failed');
+				}
+			};
+			expect(() => t.publish(platform, 'cursor', 'move', 'leading')).toThrow('send failed');
+			vi.advanceTimersByTime(100);
+			expect(sent).toEqual(['leading', 'stored']);
+		});
+
 		it('discards intermediate values (latest wins)', () => {
 			const platform = mockPlatform();
 			const t = throttle(100);

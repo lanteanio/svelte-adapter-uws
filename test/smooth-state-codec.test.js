@@ -55,6 +55,19 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 	}
 });
 
+it('sends the other rows of a group compactly after one row needed JSON', () => {
+	const big = Array.from({ length: 40000 }, (_, i) => i % 90);
+	const row = (key, data) => ({ key, data });
+	// An unpaired surrogate sends b as JSON after its list was already written.
+	const updates = [
+		row('a', { item: { id: 1 }, tag: 'left' }), row('b', { list: big, text: '\ud800' }),
+		row('c', { list: big, item: { id: 2 } }), row('d', { list: big.slice(0, 20000), long: 'z'.repeat(100) })
+	];
+	const frame = encodeSmooth('update-batch', { updates }, new SmoothEncodeDict(() => 1));
+	expect(decodeSmooth(frame, new SmoothDecodeDict())?.data).toEqual({ updates });
+	expect(Buffer.from(frame).toString('latin1').split('[0,1,2')).toHaveLength(2);
+});
+
 it.each(['update', 'update-batch'])('keeps the existing BigInt representation during a JSON retry in %s', event => {
 	const row = { key: 'p', data: { nested: [1n], date: new Date(0) } };
 	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));

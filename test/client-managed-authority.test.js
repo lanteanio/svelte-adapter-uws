@@ -130,6 +130,27 @@ it('keeps ordinary members of a queued batch when one topic becomes server manag
 	releaseManaged(); releasePlain();
 });
 
+it('does not let the denial of a server-managed topic pace the retry of another one', async () => {
+	connection = client.connect();
+	const socket = Socket.all[0]; socket.open();
+	const releases = ['managed:pacing', 'plain:pacing'].map(topic => client.on(topic).subscribe(() => {}));
+	await vi.advanceTimersByTimeAsync(0);
+	const batch = socket.sent.find(frame => frame.type === 'subscribe-batch');
+	expect(batch.topics).toEqual(['managed:pacing', 'plain:pacing']);
+	const retried = () => socket.sent.filter(frame => frame !== batch && frame.type.startsWith('subscribe'))
+		.flatMap(frame => frame.topics ?? [frame.topic]);
+	client.setTopicManaged('managed:pacing');
+	socket.receive({ type: 'subscribe-denied', topic: 'managed:pacing', ref: batch.ref, reason: 'RATE_LIMITED' });
+	await vi.advanceTimersByTimeAsync(200);
+	socket.receive({ type: 'subscribe-denied', topic: 'plain:pacing', ref: batch.ref, reason: 'RATE_LIMITED' });
+	// The ordinary topic waits its own jittered 375 ms.
+	await vi.advanceTimersByTimeAsync(300);
+	expect(retried()).toEqual([]);
+	await vi.advanceTimersByTimeAsync(100);
+	expect(retried()).toEqual(['plain:pacing']);
+	for (const release of releases) release();
+});
+
 it('drops an already queued retry when its topic becomes server managed', async () => {
 	const topic = 'managed:queued-retry';
 	connection = client.connect();

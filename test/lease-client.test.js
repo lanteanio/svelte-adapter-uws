@@ -200,6 +200,22 @@ describe('adapter client send gate (production-wired)', () => {
 		off();
 	});
 
+	it('drops the subscribes queued under a lost lease, which the reopen already covers', async () => {
+		conn.close();
+		conn = clientModule.connect({ url: 'ws://localhost:5173/ws', reconnectInterval: 1 });
+		await flush();
+		const first = MockWebSocket._last;
+		openWindow(first, 0);
+		await subscribeOne(conn, 'room');
+		expect(countSent(first, 'subscribe')).toBe(0);
+		first.close(1006);
+		await expect.poll(() => MockWebSocket._last).not.toBe(first);
+		await flush();
+		const second = MockWebSocket._last;
+		openWindow(second, 10);
+		expect(sentFrames(second).filter((f) => f.type.startsWith('subscribe')).map((f) => [f.type, f.topics])).toEqual([['subscribe-batch', ['room']]]);
+	});
+
 	it('reports a backlog that grows AFTER the replenish already went out', async () => {
 		// The window empties before the queue fills, so the replenish leaves
 		// with nothing to report and the once-per-window latch closes behind
