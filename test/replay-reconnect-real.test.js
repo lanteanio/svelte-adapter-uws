@@ -8,11 +8,11 @@ describe.runIf(hasUWS)('onReplay() after a lost connection', () => {
 	let client, onReplay, server, connection, replay, requests, stops;
 
 	/**
-	 * @param {{ size?: number, resume?: boolean, message?: Function, subscribe?: Function }} [options]
+	 * @param {{ size?: number, maxTopics?: number, resume?: boolean, message?: Function, subscribe?: Function }} [options]
 	 */
-	async function start({ size = 100, resume = false, message, subscribe } = {}) {
+	async function start({ size = 100, maxTopics, resume = false, message, subscribe } = {}) {
 		vi.resetModules();
-		replay = createReplay({ size }); requests = []; stops = [];
+		replay = createReplay({ size, maxTopics }); requests = []; stops = [];
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({
 			handler: {
@@ -124,6 +124,30 @@ describe.runIf(hasUWS)('onReplay() after a lost connection', () => {
 		await expect.poll(() => requests.length).toBe(1);
 		outage(() => publish(4));
 		await back(reader, [4, 5, 'truncated']);
+	});
+
+	it('goes on after the buffer dropped the topic past maxTopics, and reports only what was missed', async () => {
+		next = 0;
+		await start({ maxTopics: 1 });
+		const drop = () => replay.publish(server.platform, 'other', 'said', 0);
+		publish(2);
+		const reader = read(collect(onReplay('chat', cursor())));
+		await expect.poll(() => requests.length).toBe(1);
+		for (const round of [1, 2]) {
+			drop();
+			publish();
+			await expect.poll(() => reader.value).toEqual(round === 1 ? [3] : [3, 4]);
+			// Nothing was missed: the buffer holds no message, only the last number.
+			outage(drop);
+			await expect.poll(() => requests.length).toBe(1 + round);
+		}
+		await back(reader, [3, 4]);
+		publish();
+		await expect.poll(() => reader.value).toEqual([3, 4, 5]);
+		outage(() => { publish(); drop(); });
+		await back(reader, [3, 4, 5, 'truncated']);
+		publish();
+		await expect.poll(() => reader.value).toEqual([3, 4, 5, 'truncated', 7]);
 	});
 
 	it.each([true, false])('reports a new generation, again while nothing arrived in it (epoch given: %s)', async given => {

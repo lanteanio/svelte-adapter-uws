@@ -10,8 +10,10 @@ export interface ReplayOptions {
 	size?: number;
 
 	/**
-	 * Max number of topics to track.
-	 * The least recently used topic is evicted when this limit is reached.
+	 * Max number of topics that keep their messages. Past it, the least recently
+	 * used one is dropped: it loses its messages, and its number and epoch stay
+	 * for 24 hours, for up to 10,000 topics. Set it above the number of topics in
+	 * use at the same time.
 	 * Topics are touched (marked recently used) by publish(), seq(), since(), and replay().
 	 * @default 100
 	 */
@@ -72,11 +74,11 @@ export interface ReplayPublishOptions {
 	 * (a bigint in that range is accepted), strictly above the topic's current
 	 * seq; holes are allowed. Omit it to number the topic from the buffer's
 	 * counter. The first publish of a buffer generation decides how a topic is
-	 * numbered.
+	 * numbered, and a dropped topic (`maxTopics`) keeps that.
 	 *
 	 * The numbering is the application's persistent order for the topic NAME:
 	 * every seq is above every seq already issued for that name, across
-	 * `clearTopic()`, `clear()`, eviction and process restarts, because the
+	 * `clearTopic()`, `clear()`, a drop and process restarts, because the
 	 * buffer cannot tell a restarted numbering from a continued one. To start
 	 * a numbering over, publish under a new topic name, and keep each name on
 	 * one numbering for good: the buffer forgets which one a topic used when
@@ -273,7 +275,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 *
 	 * With `{ seq }` the topic is numbered by the caller: the buffer stores and
 	 * stamps that seq. The first publish after the topic's generation starts
-	 * (first use, `clear()`, `clearTopic()`, eviction) decides the numbering,
+	 * (first use, `clear()`, `clearTopic()`) decides the numbering,
 	 * and a publish in the other numbering throws an `Error` with
 	 * `code: 'REPLAY_SEQ_MODE'`. A caller seq at or below the topic's current
 	 * seq throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`;
@@ -311,10 +313,11 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	/**
 	 * Get the generation of a topic's sequence space: an opaque integer,
 	 * compared only for equality. It changes whenever the topic's sequence
-	 * restarts - the topic was evicted (`maxTopics`), cleared (`clear()`,
-	 * `clearTopic()`), or the process restarted - so a cursor that carries it
-	 * next to its seq can tell a restarted sequence from the one it was read
-	 * from. Read it together with `seq()` and hand both to the client.
+	 * restarts - the topic was cleared (`clear()`, `clearTopic()`), forgotten
+	 * after `maxTopics` dropped it, or the process restarted - so a
+	 * cursor that carries it next to its seq can tell a restarted sequence from
+	 * the one it was read from. Read it together with `seq()` and hand both to
+	 * the client.
 	 *
 	 * A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so
 	 * a `resume` hook that compares the client's `lastSeenEpochs` cold-
@@ -323,9 +326,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 *
 	 * Generations never repeat within a process and do not reveal how many
 	 * topics restarted between two reads; a restarted process matches an old
-	 * cursor only by a 2^-32 chance. Size `maxTopics` above the working set:
-	 * past 4096 restarts on a worker, each further one sends about 1/65536 of
-	 * other topics' next resume to a cold rehydrate (it fails safe).
+	 * cursor only by a 2^-32 chance. Past 4096 restarts on a worker, each
+	 * further one sends about 1/65536 of other topics' next resume to a cold
+	 * rehydrate (it fails safe).
 	 *
 	 * A topic that holds no messages reports the generation its first publish
 	 * will inherit, so a cursor read at seq 0 stays valid across that publish.
@@ -361,7 +364,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * instead of a run from a different history that happens to share the
 	 * sequence numbers. A topic numbered by the caller honours the epoch here
 	 * too, although `read()` ignores it there: a stale epoch costs a reload,
-	 * never a wrong run.
+	 * never a wrong run. With an epoch, `null` also says that the
+	 * buffer has lost a message after the cursor, because the topic had more than
+	 * `size` messages or was dropped (`maxTopics`).
 	 */
 	since(topic: string, since: number): BufferedMessage[];
 	since(topic: string, since: number, epoch: number | undefined): BufferedMessage[] | null;
@@ -391,9 +396,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * the buffer has lost: `complete` is true for a well-formed cursor at or
 	 * above the floor and not past `seq`. The floor is one below the seq of
 	 * the current generation's first message, raised to each seq the ring
-	 * overwrites after that. Holes in the numbering do not make a cursor
-	 * incomplete. A topic with no messages has no numbering yet and answers as
-	 * above: incomplete for a cursor without an epoch.
+	 * overwrites after that, and to the last seq when the topic is dropped.
+	 * Holes in the numbering do not make a cursor incomplete. A topic with no
+	 * messages has no numbering yet and answers as above: incomplete for a cursor without an epoch.
 	 *
 	 * @example
 	 * ```js

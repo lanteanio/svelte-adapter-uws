@@ -128,6 +128,19 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 		expect(replay.read(first.topic, 0, first.epoch)).toMatchObject({ complete: true, epoch: first.epoch });
 	});
 
+	it('goes on with a topic dropped past maxTopics when its next row reaches the other server', async () => {
+		const { topic, epoch, platform } = await subscriber('built server');
+		const other = await subscriber('test server', topic);
+		const replay = createReplay({ maxTopics: 1 });
+		for (const data of [1, 2]) replay.publish(platform, topic, 'row', data);
+		replay.publish(platform, topic + '-more', 'row', 0);
+		expect(replay.publish(servers['test server'].platform, topic, 'row', 3)).toMatchObject({ outcome: 'committed', seq: 3 });
+		expect((await other.client.waitFor((f) => f?.data === 3, 5000)).parsed).toMatchObject({ seq: 3, epoch });
+		expect(servers['test server'].platform.topicEpoch(topic)).toBe(epoch);
+		expect(replay.read(topic, 2, epoch)).toMatchObject({ complete: true, events: [{ data: 3 }] });
+		expect(replay.read(topic, 1, epoch).complete).toBe(false);
+	});
+
 	it('binds a nested publish to the other server without moving the outer one', async () => {
 		const outer = await subscriber('built server');
 		const inner = await subscriber('test server');

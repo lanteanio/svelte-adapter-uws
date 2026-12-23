@@ -27,7 +27,9 @@
 
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
-import { randomU32 } from '../../runtime/runtime.js';
+import { monotonicNow, randomU32 } from '../../runtime/runtime.js';
+import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { createReplayAuthority, envelopeData, explicitSeqValue, replayServers, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
@@ -46,6 +48,13 @@ import { readPluginOptions } from '../_shared/options.js';
 
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
+
+/** How long the number and the epoch of a topic outlive its messages, and for how many topics. */
+const DROPPED_TOPIC_MS = 86_400_000;
+const MAX_DROPPED_TOPICS = 10_000;
+
+/** The span in which dropped topics that get messages again are counted for the warning. */
+const RETURN_WINDOW_MS = 3_600_000;
 
 /** @typedef {{ epoch: number, seq: number }} Delivery */
 /** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
@@ -531,7 +540,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 /**
  * @typedef {Object} ReplayOptions
  * @property {number} [size=1000] - Max messages per topic in the ring buffer
- * @property {number} [maxTopics=100] - Max number of topics to track (least recently used topic evicted on overflow)
+ * @property {number} [maxTopics=100] - Max number of topics that keep their messages (the least recently used one loses them on overflow)
  */
 
 /**
@@ -546,7 +555,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
  * @typedef {Object} ReplayRing
  * @property {number} seq - The topic's current sequence number
  * @property {number} epoch - The generation of that sequence
- * @property {BufferedMessage[]} buf - Ring buffer storage
+ * @property {BufferedMessage[] | null} buf - Ring buffer storage, null while the topic is dropped
  * @property {number} start - Index of the oldest message
  * @property {number} len - Messages held
  */
@@ -554,7 +563,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & Reservation & { retired: boolean, authority: Authority | null, delivery: import('../../runtime/utils/epoch.js').ReplayDelivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, authority: Authority | null, delivery: import('../../runtime/utils/epoch.js').ReplayDelivery | null, older: TopicState | null, newer: TopicState | null, forgetAt: number, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -599,14 +608,14 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   a topic throws `REPLAY_SEQ_MODE`, a seq that does not increase throws
  *   `REPLAY_SEQ_NOT_INCREASING`, and malformed options or a seq that is not a
  *   positive safe integer throw a TypeError. When it throws, no seq is used up,
- *   nothing is stored or sent, and no other topic is evicted.
+ *   nothing is stored or sent, and no other topic is dropped.
  * @property {(topic: string) => number} seq -
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
  *   current position to the client.
  * @property {(topic: string) => number} currentEpoch -
  *   Get the generation of a topic's sequence space. It changes whenever the
- *   topic's sequence restarts (the topic is evicted, cleared, or the process
+ *   topic's sequence restarts (the topic is cleared or forgotten, or the process
  *   restarts), so a cursor that carries it next to its seq can tell a
  *   restarted sequence from the one it was read from.
  * @property {(topic: string) => number} cachedEpoch -
@@ -616,7 +625,8 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   Get all buffered messages for a topic after a given sequence number.
  *   Returns an empty array if the sequence is current or the topic has no buffer.
  *   With `epoch`, returns null when it is not the topic's current generation,
- *   on a caller-numbered topic too (where read() ignores the epoch).
+ *   on a caller-numbered topic too (where read() ignores the epoch), and when
+ *   the buffer has lost a message after the cursor.
  * @property {(topic: string, sinceSeq: number, epoch?: number) => ReplayRead} read -
  *   Read the run after a cursor together with the topic's current seq and
  *   generation, and whether that run is the complete recovery of the cursor.
@@ -990,21 +1000,107 @@ export function createReplay(options = {}) {
 		appendTopic(state);
 	}
 
+	// The topics of the map that lost their messages to maxTopics, linked in the
+	// order they were dropped. Such a state goes on without a ring: the next
+	// message takes the next number in the same epoch, so a reader that has seen
+	// everything misses nothing.
+	/** @type {TopicState | null} */
+	let firstDropped = null;
+	/** @type {TopicState | null} */
+	let lastDropped = null;
+	let droppedCount = 0;
+
+	/** @param {TopicState} state */
+	function unlinkDropped(state) {
+		const { older, newer } = state;
+		if (older !== null) older.newer = newer;
+		else firstDropped = newer;
+		if (newer !== null) newer.older = older;
+		else lastDropped = older;
+		state.older = state.newer = null;
+		droppedCount--;
+	}
+
+	/** The state of a topic, unless the time of a dropped one is over. @param {string} topic */
+	function findTopic(topic) {
+		const state = topics.get(topic);
+		if (state === undefined || state.buf !== null || state.forgetAt > monotonicNow()) return state;
+		forgetTopic(state, lastPlatform);
+		return topics.get(topic);
+	}
+
 	/**
-	 * Touch a topic in the LRU order without creating it. Call this from read
-	 * operations (seq, since, replay) so topics under active use are not evicted
-	 * while cold topics with earlier creation times are still around.
+	 * Find a topic for a read and touch it in the LRU order, so topics under
+	 * active use are not dropped while cold topics with earlier creation times
+	 * are still around. A read does not bring a dropped topic back.
 	 * @param {string} topic
 	 */
 	function touchTopic(topic) {
-		const state = topics.get(topic);
-		if (state !== undefined && state !== newest) promoteTopic(state);
+		const state = findTopic(topic);
+		if (state !== undefined && state !== newest && state.buf !== null) promoteTopic(state);
+		return state;
 	}
 
-	// Topics whose first publish is still inside platform.publish. They do not
-	// count against maxTopics and are never picked for eviction until that
-	// call ends, so a publish nested inside one that is about to fail neither
-	// evicts a topic for it nor evicts it.
+	/** End a topic's sequence: the next one starts in another epoch. @param {TopicState} state @param {any} platform */
+	function forgetTopic(state, platform) {
+		topics.delete(state.topic);
+		if (state.buf === null) unlinkDropped(state);
+		else unlinkTopic(state);
+		restarted(state, platform);
+	}
+
+	/**
+	 * Drop the messages of a topic and keep its number, its epoch and the name
+	 * of its last event. The delivery record stays too, so the platform keeps
+	 * the epoch and no other buffer numbers a message under it.
+	 * @param {TopicState} state @param {any} platform
+	 */
+	function dropTopic(state, platform) {
+		unlinkTopic(state);
+		if (state.len > 0) state.event = state.buf[(state.start + state.len - 1) % maxSize].event;
+		state.buf = null;
+		state.start = state.len = 0;
+		if (state[CALLER_FLOOR] !== undefined) state[CALLER_FLOOR] = state.seq;
+		const at = monotonicNow();
+		state.forgetAt = at + DROPPED_TOPIC_MS;
+		state.older = lastDropped;
+		if (lastDropped !== null) lastDropped.newer = state;
+		else firstDropped = state;
+		lastDropped = state;
+		droppedCount++;
+		while (firstDropped !== null && (firstDropped.forgetAt <= at || droppedCount > MAX_DROPPED_TOPICS)) forgetTopic(firstDropped, platform);
+	}
+
+	// Dropped topics that got a message again within the window. A late message
+	// or two on a finished topic say nothing about maxTopics.
+	const manyReturns = Math.min(Math.max(maxTopics, 10), 100);
+	let returns = 0;
+	let returnsUntil = -Infinity;
+	function countReturn() {
+		if (replayServers.droppedReported) return;
+		const at = monotonicNow();
+		if (at >= returnsUntil) {
+			returnsUntil = at + RETURN_WINDOW_MS;
+			returns = 0;
+		}
+		if (++returns < manyReturns) return;
+		replayServers.droppedReported = true;
+		const warning = adapterErrorDefinition(ADAPTER_ERROR_IDS.REPLAY_DROPPED_TOPICS);
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: warning.component,
+			event: warning.event,
+			severity: warning.severity,
+			dataClass: 'operational',
+			message: warning.problemPrefix,
+			attributes: { errorId: warning.id, maxTopics }
+		});
+	}
+
+	// Topics whose first publish, or the first after a drop, is still inside
+	// platform.publish. They do not count against maxTopics and are never picked
+	// for dropping until that call ends, so a publish nested inside one that is
+	// about to fail neither drops a topic for it nor drops it.
 	// Store the outermost key directly. A set is only needed when the
 	// platform synchronously publishes the first message of another topic.
 	const noPending = Symbol();
@@ -1013,23 +1109,35 @@ export function createReplay(options = {}) {
 	/** @type {Set<string> | undefined} */
 	let nestedPending;
 
+	/** @param {string} topic @returns {boolean} whether this call has to end it */
+	function holdPending(topic) {
+		if (firstPending === noPending) firstPending = topic;
+		else if (firstPending === topic || nestedPending?.has(topic)) return false;
+		else (nestedPending ??= new Set()).add(topic);
+		return true;
+	}
+
+	/** @param {string} topic @param {boolean} held @param {any} platform */
+	function endPending(topic, held, platform) {
+		if (held) {
+			if (firstPending === topic) firstPending = noPending;
+			else nestedPending?.delete(topic);
+		}
+		evictOverflow(platform, topic);
+	}
+
 	/**
-	 * Evict least-recently-used topics until at most maxTopics remain, not
+	 * Drop least-recently-used topics until at most maxTopics remain in use, not
 	 * counting topics whose first publish is still in flight, and never the
 	 * topic the room is being made for (maxTopics is at least 1).
 	 * @param {import('../../index.js').Platform | null} platform
 	 * @param {string} self
 	 */
 	function evictOverflow(platform, self) {
-		let excess = topics.size - maxTopics;
+		let excess = topics.size - droppedCount - maxTopics;
 		if (excess <= 0) return;
 		if (firstPending === noPending && excess === 1) {
-			if (oldest !== null && oldest.topic !== self) {
-				const evicted = oldest;
-				unlinkTopic(evicted);
-				if (topics.delete(evicted.topic)) restarted(evicted, platform);
-				return;
-			}
+			if (oldest !== null && oldest.topic !== self) return dropTopic(oldest, platform);
 		} else if (firstPending !== noPending) {
 			if (topics.has(firstPending)) excess--;
 			if (nestedPending) for (const name of nestedPending) if (topics.has(name)) excess--;
@@ -1039,8 +1147,7 @@ export function createReplay(options = {}) {
 			while (evicted !== null && (evicted.topic === self || evicted.topic === firstPending ||
 				nestedPending?.has(evicted.topic))) evicted = evicted.newer;
 			if (evicted === null) return;
-			unlinkTopic(evicted);
-			if (topics.delete(evicted.topic)) restarted(evicted, platform);
+			dropTopic(evicted, platform);
 			excess--;
 		}
 	}
@@ -1152,6 +1259,18 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
+	/**
+	 * Whether the buffer still holds every message after `cursor`. A number the
+	 * caller left out is not a loss, so its topics go by their floor. A dropped
+	 * topic holds nothing and covers its last seq only.
+	 * @param {TopicState} state @param {number} cursor
+	 */
+	function covers(state, cursor) {
+		const floor = state[CALLER_FLOOR];
+		if (floor !== undefined) return cursor >= floor;
+		return cursor + 1 >= (state.len > 0 ? state.buf[state.start].seq : state.seq + 1);
+	}
+
 	function notePublished(platform, state, seq, reservation) {
 		if (!reservation.superseded && reservation.previous !== null) {
 			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
@@ -1261,10 +1380,7 @@ export function createReplay(options = {}) {
 	 * @returns {ReplayPublishOutcome}
 	 */
 	function publishNew(platform, publishFn, topic, event, data, state, seq) {
-		const outermost = firstPending === noPending;
-		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
-		if (outermost) firstPending = topic;
-		else if (marked) (nestedPending ??= new Set()).add(topic);
+		const held = holdPending(topic);
 		const reservation = reserveDelivery(state, platform, event, data);
 		const unbound = () => state.authority === null || state.authority === standaloneAuthority;
 		const previous = replayServers.forward;
@@ -1318,9 +1434,7 @@ export function createReplay(options = {}) {
 		} finally {
 			replayServers.forward = previous;
 			releaseDelivery(reservation);
-			if (outermost) firstPending = noPending;
-			else if (marked) nestedPending?.delete(topic);
-			evictOverflow(platform, topic);
+			endPending(topic, held, platform);
 		}
 	}
 
@@ -1340,7 +1454,7 @@ export function createReplay(options = {}) {
 		const seq = options == null ? undefined : publishSeq(options);
 		const captured = captureData(data);
 		// Reject an invalid sequence before a platform getter can run.
-		const checked = newest !== null && newest.topic === topic ? newest : topics.get(topic);
+		const checked = newest !== null && newest.topic === topic ? newest : findTopic(topic);
 		let prevFloor = floorForPublish(checked, seq);
 		const checkedSeq = checked?.seq;
 		if (platform == null) {
@@ -1366,7 +1480,7 @@ export function createReplay(options = {}) {
 				detachName(topic);
 				detachName(event);
 				buf[0] = { seq: firstSeq, topic, event, data: captured };
-				state = { topic, event, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, event, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, forgetAt: Infinity, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1380,7 +1494,23 @@ export function createReplay(options = {}) {
 		}
 		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
 		if (lastPlatform !== platform) lastPlatform = platform;
-		if (newest !== state) promoteTopic(state);
+		let returned = false, held = false, keptEvent;
+		if (newest !== state) {
+			if (state.buf !== null) promoteTopic(state);
+			else {
+				// The topic was dropped: it gets a ring again and counts again.
+				try {
+					state.buf = new Array(maxSize);
+				} catch (error) {
+					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+				}
+				unlinkDropped(state);
+				appendTopic(state);
+				held = holdPending(topic);
+				keptEvent = state.event;
+				returned = true;
+			}
+		}
 		// A partial ring always starts at zero. Once full, it stays full
 		// and the next write replaces the oldest row. Keep its fields for
 		// rollback and the attempted seq for reentrant delivery. On a
@@ -1427,21 +1557,37 @@ export function createReplay(options = {}) {
 				releaseStateDelivery(state, platform);
 			}
 			if (stillCurrent && state.seq === next) {
-				if (overwritten === undefined) state.buf[slot] = overwritten;
-				else {
-					overwritten.seq = oldSeq;
-					overwritten.event = oldEvent;
-					overwritten.data = oldData;
-				}
 				state.seq = prevSeq;
-				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
-				state.start = prevStart;
-				state.len = prevLen;
+				if (state.buf === null) {
+					// A publish nested in the call dropped the topic with all it held.
+					// The kept name is the one of this message, so a client that names
+					// the message before it loads again.
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevSeq;
+				} else {
+					if (overwritten === undefined) state.buf[slot] = overwritten;
+					else {
+						overwritten.seq = oldSeq;
+						overwritten.event = oldEvent;
+						overwritten.data = oldData;
+					}
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
+					state.start = prevStart;
+					state.len = prevLen;
+				}
 				invalidateUncertainCursor(platform, state, event, false, reservation);
 			}
-			return fanoutError(next, stillCurrent && state.buf[slot]?.seq === next, err);
+			return fanoutError(next, stillCurrent && state.buf?.[slot]?.seq === next, err);
 		} finally {
 			releaseDelivery(reservation);
+			if (returned) {
+				if (state.len === 0 && state.buf !== null && topics.get(topic) === state) {
+					// The platform threw, so the topic holds nothing again.
+					state.event = keptEvent;
+					dropTopic(state, platform);
+				}
+				endPending(topic, held, platform);
+				countReturn();
+			}
 		}
 		return committed(next, result);
 	}
@@ -1453,19 +1599,17 @@ export function createReplay(options = {}) {
 		publish,
 
 		seq(topic) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			return state ? state.seq : 0;
 		},
 
 		currentEpoch(topic) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
 		cachedEpoch(topic) {
-			const state = topics.get(topic);
+			const state = findTopic(topic);
 			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
@@ -1479,8 +1623,7 @@ export function createReplay(options = {}) {
 			// "resume from N" would degrade to "dump everything" when the
 			// caller is buggy. Treat invalid as "no data."
 			if (!Number.isInteger(since) || since < 0) return [];
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			// A cursor from another generation points into a sequence that no
 			// longer exists; any run returned against it would be a different
 			// history with matching numbers. null is the gap answer. A caller-
@@ -1490,12 +1633,12 @@ export function createReplay(options = {}) {
 			const current = state ? state.epoch : resolveVacant(topic).epoch;
 			if (epoch != null && epoch !== current) return null;
 			if (!state) return [];
+			if (epoch != null && !covers(state, since)) return null;
 			return readSince(state, since);
 		},
 
 		read(topic, sinceSeq, epoch) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			const seq = state ? state.seq : 0;
 			const current = state ? state.epoch : readVacantEpoch(topic);
 			// Every early answer is incomplete: a malformed cursor, one from
@@ -1507,15 +1650,14 @@ export function createReplay(options = {}) {
 			// consulted: the run is complete when the buffer has lost nothing
 			// above the cursor. Holes in the numbering are not losses.
 			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
-				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
+				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: covers(state, sinceSeq) };
 			}
 			if (epoch != null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
 			// A cursor without a generation cannot prove which sequence it was
 			// read in, so its run is never complete. With one, the run is
 			// complete when the buffer still holds the message after it.
-			let complete = epoch !== undefined && epoch !== null;
-			if (complete && sinceSeq < seq) complete = state.len > 0 && state.buf[state.start].seq <= sinceSeq + 1;
+			const complete = epoch != null && (state === undefined || covers(state, sinceSeq));
 			return { events, seq, epoch: current, complete };
 		},
 
@@ -1527,11 +1669,10 @@ export function createReplay(options = {}) {
 				platform.send(ws, TOPIC_PREFIX + topic, 'end', reqId != null ? { reqId } : null);
 				return;
 			}
-			touchTopic(topic);
 			if (authorityFor(platform) !== null) {
 				lastPlatform = platform;
 			}
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			if (!state && sinceSeq > 0) authorityFor(platform)?.untell?.(topic);
 			const effectiveEpoch = state ? state.epoch : resolveVacant(topic, platform).epoch;
 			const synced = syncPlatformEpoch(platform, topic, effectiveEpoch, state);
@@ -1554,23 +1695,16 @@ export function createReplay(options = {}) {
 			const missed = readSince(state, sinceSeq);
 			// platform.publish() on this topic numbers its messages on its own, and
 			// a client that saw one can hold a number that is not this buffer's. The
-			// message before the missed ones has to be the one the client names.
+			// message before the missed ones has to be the one the client names. Of a
+			// dropped topic the state itself names the last one.
 			const last = state.len - missed.length - 1;
-			const seen = last < 0 ? undefined : state.buf[(state.start + last) % maxSize];
+			const seen = state.len === 0 ? state : last < 0 ? undefined : state.buf[(state.start + last) % maxSize];
 			const foreign = typeof event === 'string' && (seen?.seq !== sinceSeq || seen.event !== event);
 			const replayTopic = TOPIC_PREFIX + topic;
-			// Detect whether the buffer covers sinceSeq completely.
-			// If the oldest retained message has seq > sinceSeq + 1, the buffer
-			// was overwritten before the client connected and some messages are lost.
-			// Signal this via the end payload so callers can show a "missed events"
-			// warning or trigger a full data reload instead of silently continuing.
-			// On a caller-numbered topic seqs may skip, so the test is the floor
-			// rather than the oldest seq being the next one. A cursor past the
-			// topic's seq is one this buffer cannot continue, as read() says.
-			const oldestSeq = state.len > 0 ? state.buf[state.start].seq : null;
-			const truncated = foreign || sinceSeq > state.seq || (state[CALLER_FLOOR] !== undefined
-				? sinceSeq < state[CALLER_FLOOR]
-				: oldestSeq !== null && oldestSeq > sinceSeq + 1);
+			// When the buffer has lost messages the client missed, the end payload says
+			// so, and callers can show a warning or load the data again.
+			// A cursor past the topic's seq is one this buffer cannot continue, as read() says.
+			const truncated = foreign || sinceSeq > state.seq || !covers(state, sinceSeq);
 			const send = () => {
 				for (let i = 0; i < missed.length; i++) {
 					const msg = missed[i];
@@ -1616,28 +1750,24 @@ export function createReplay(options = {}) {
 		},
 
 		clear() {
-			const dropped = [];
-			const droppedEpochs = new Set();
+			const cleared = [];
+			const clearedEpochs = new Set();
 			for (const [, state] of topics) {
 				state.retired = true;
-				dropped.push(state);
-				droppedEpochs.add(state.epoch);
+				cleared.push(state);
+				clearedEpochs.add(state.epoch);
 			}
 			topics.clear();
-			oldest = null;
-			newest = null;
-			if (dropped.length === 0) return;
-			nextVacantEpoch(droppedEpochs);
-			for (const state of dropped) resetPlatformEpoch(lastPlatform, state.topic, state);
+			oldest = newest = firstDropped = lastDropped = null;
+			droppedCount = 0;
+			if (cleared.length === 0) return;
+			nextVacantEpoch(clearedEpochs);
+			for (const state of cleared) resetPlatformEpoch(lastPlatform, state.topic, state);
 		},
 
 		clearTopic(topic) {
 			const state = topics.get(topic);
-			if (state) {
-				topics.delete(topic);
-				unlinkTopic(state);
-				restarted(state, lastPlatform);
-			}
+			if (state) forgetTopic(state, lastPlatform);
 		}
 	};
 

@@ -22,7 +22,7 @@ const EVENT_SCAN_DIRECTORIES = Object.freeze(['src/runtime']);
 // so leaving it unscanned let a shipped failure event escape the coverage gate.
 const EVENT_SCAN_FILES = Object.freeze([
 	'src/observability.js', 'src/vite.js', 'src/testing.js',
-	'src/plugins/groups/server.js', 'src/plugins/throttle/server.js'
+	'src/plugins/groups/server.js', 'src/plugins/replay/server.js', 'src/plugins/throttle/server.js'
 ]);
 const EVENT_SCAN_EXCLUDED = Object.freeze(['src/runtime/error-registry.js']);
 const EVENT_LITERAL = /event: '([a-z][a-z0-9.-]*)'/;

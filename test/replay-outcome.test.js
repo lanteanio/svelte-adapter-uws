@@ -259,7 +259,7 @@ describe('replay.publish', () => {
 		expect(r3.publish(/** @type {any} */ (p3), 'room', 'second', 2)).toEqual({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, phase: 'fanout', seq: 2, error: boom
 		});
-		expect(r3.seq('room')).toBe(0);
+		expect(r3.read('room', 0)).toMatchObject({ seq: 1, events: [] });
 	});
 
 	it('throws synchronously on missing/invalid platform, mutated cached platform, sequence refusals, and uncopyable data', () => {

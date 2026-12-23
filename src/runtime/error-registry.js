@@ -128,7 +128,8 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
 	WIRE_MESSAGE_OVERSIZED: 'ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED',
 	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN',
-	THROTTLE_PUBLISH: 'ADAPTER-ERR-THROTTLE-PUBLISH'
+	THROTTLE_PUBLISH: 'ADAPTER-ERR-THROTTLE-PUBLISH',
+	REPLAY_DROPPED_TOPICS: 'ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE'
 });
 
 const HEAD = '[lantean/diagnostic source=svelte-adapter-uws component=';
@@ -1970,6 +1971,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/plugins/throttle/server.js']),
 		anchor: 'adapter-err-throttle-publish',
 		help: 'docs/errors.md#adapter-err-throttle-publish'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.REPLAY_DROPPED_TOPICS,
+		code: null,
+		event: 'replay.dropped-topics-in-use',
+		component: 'plugins.replay',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'Topics that the replay buffer dropped past maxTopics keep getting events.',
+		messagePrefix: direct('plugins.replay', 'replay.dropped-topics-in-use', 'warn', 'Topics that the replay buffer dropped past maxTopics keep getting events.'),
+		cause: 'More topics are in use than maxTopics allows. The buffer drops the one idle longest whenever another gets an event, and the dropped ones get events again: as many as maxTopics, but at least 10 and at most 100, within an hour. The maxTopics attribute is the configured limit.',
+		consequence: 'A dropped topic has lost its events, so a client that missed one loads the full data instead of a replay. Live delivery goes on under the same numbers. Reported once per process.',
+		automaticRecovery: 'None; this is configuration.',
+		nextAction: 'Set maxTopics of createReplay() above the number of topics in use at the same time.',
+		sources: Object.freeze(['src/plugins/replay/server.js']),
+		anchor: 'adapter-err-replay-dropped-topics-in-use',
+		help: 'docs/errors.md#adapter-err-replay-dropped-topics-in-use'
 	})
 ]);
 

@@ -87,11 +87,11 @@
       "purpose": "Replay recent topic events after a transient subscriber gap.",
       "data": ["topic", "event name", "application payload", "sequence and epoch"],
       "subjects": ["application-defined users and entities represented in payloads"],
-      "storage": "Per-process memory, bounded by 100 topics and 1000 entries per topic by default.",
+      "storage": "Per-process memory, bounded by 100 topics and 1000 entries per topic by default. Of up to 10,000 further topics it keeps the name, the last event name, the sequence and the epoch, without payloads.",
       "defaultRetention": {
-        "policy": "capacity and process lifetime; no time TTL",
+        "policy": "capacity and process lifetime; no time TTL for payloads",
         "automatic": true,
-        "limit": "Least-recently-used topic and oldest-entry eviction, explicit clear/clearTopic, or process termination."
+        "limit": "Least-recently-used topic and oldest-entry eviction, explicit clear/clearTopic, or process termination. The name of a topic without payloads counts for 24 hours and leaves memory with a later eviction or read."
       },
       "controls": ["size option", "maxTopics option", "clear()", "clearTopic(topic)"],
       "erasure": {
