@@ -895,11 +895,28 @@ It returns a boolean and never throws, including when `options` is omitted entir
 > body-only signature: accepting that legacy entry would keep captured
 > deliveries replayable forever while making the migration look secure.
 
-Freshness bounds replay; it does not make a request single-use inside the
-five-minute window. After successful verification, deduplicate on the
-authenticated `x-webhook-signature` value or on a unique event identifier
-inside the signed body. Do not rely on the mutable `idempotency-key` header
-alone as a security replay token: that header is not part of the HMAC.
+Within the five minutes a copy of a delivery still verifies. To handle each event
+once, remember an event ID from inside the signed body. If there is none, remember
+a hash of what was signed. Two events with the same body in the same second then count
+as one:
+
+```js
+import { createHash } from "node:crypto";
+
+// The same for every copy of a delivery. Call it after the verification.
+export function deliveryId(headers, rawBody) {
+  // A header that came twice can be an array. The verification reads the first entry.
+  const [timestamp] = [headers["x-webhook-timestamp"]].flat();
+  return createHash("sha256")
+    .update(timestamp + ".")
+    .update(rawBody instanceof ArrayBuffer ? Buffer.from(rawBody) : rawBody)
+    .digest("hex");
+}
+```
+
+Do not remember the `x-webhook-signature` header. It is a list and is accepted when
+one entry fits, so a copy with another entry added verifies and looks new. The
+`idempotency-key` header is not signed.
 
 **Guarantee:** Verification covers the received timestamp and exact body bytes,
 uses constant-time digest comparison, rejects stale or malformed inputs, and
