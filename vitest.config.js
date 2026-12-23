@@ -10,11 +10,12 @@ export default defineConfig({
 		name: 'built-fixture-source-maps',
 		enforce: 'post',
 		configureVitest({ vitest }) {
-			trimFixtureMaps = !vitest.config.watch && !vitest.config.coverage.enabled;
+			trimFixtureMaps = !vitest.config.watch;
 		},
 		transform(code, id) {
 			// Each compiled fixture already has its own source maps on disk.
-			// Only ordinary runs can skip Vitest's inlined copy.
+			// Vitest's inlined copy would stay in the main process for the whole
+			// run, for every variant.
 			if (!trimFixtureMaps || !id.startsWith(fixtureRoot)) return;
 			const [relative] = id.slice(fixtureRoot.length).split('?', 1);
 			if (builtJavaScript.test(relative)) {
@@ -37,6 +38,9 @@ export default defineConfig({
 	},
 	test: {
 		pool: 'vmForks',
+		// The built fixtures map to generated SvelteKit output, never to src/.
+		// Their reports filled the heap of the main process.
+		coverage: { exclude: ['test/fixture/build*/**'] },
 		// Recycle VM workers before host-sized defaults exceed container heaps.
 		vmMemoryLimit: '512MB',
 		// Expose `global.gc` to every worker so the real-server leak harness runs
