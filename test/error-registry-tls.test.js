@@ -154,7 +154,7 @@ describe('ADAPTER-ERR-TLS-WATCH: the degraded-state ledger', () => {
 			const watcher = createCertWatcher({
 				certPath: '/certs/live.crt', debounceMs: 500,
 				onChange: () => s.ledger.recovered(),
-				onError: () => s.ledger.watchFailed('the primary certificate directory watch stopped, so no worker will be told to reload'),
+				onError: () => s.ledger.watchFailed('the primary certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute'),
 				watchFs: (_dir, _opts, cb) => { fsCallback = cb; return { close() {} }; },
 				statFs: () => ({ dev: 7n, ino: stats++ === 0 ? 100n : 101n }),
 				setTimer: (cb) => { pending.push(cb); return pending.length; },
@@ -359,7 +359,7 @@ describeWatchWiring('ADAPTER-ERR-TLS-WATCH: the wiring against the built runtime
 				// ...and the degradation survives it: the watcher is still dead,
 				// so a success must fall back to the watch reason, not clear.
 				expect(after.watching).toBe(false);
-				expect(after.degraded).toBe('the certificate directory watch failed to start, so no renewal will be seen');
+				expect(after.degraded).toBe('the certificate directory watch failed to start, so a renewal is noticed only by the check of the files every minute');
 			} finally {
 				try { await handler.shutdown(); } catch { /* already down */ }
 				try { handler.forceCloseApp(); } catch { /* already closed */ }

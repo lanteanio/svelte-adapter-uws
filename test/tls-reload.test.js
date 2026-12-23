@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, copyFileSync, readFileSync, openSync, closeSync, fstatSync, statSync, chmodSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -363,6 +363,128 @@ describe('createCertWatcher (injected clock + fs)', () => {
 		const watchFs = () => { const e = new Error("ENOENT: no such file or directory, watch '/no/such/dir'"); e.code = 'ENOENT'; throw e; };
 		const w = createCertWatcher({ certPath: '/no/such/dir/live.crt', onChange: () => {}, watchFs });
 		expect(() => w.start()).toThrow(/ENOENT/);
+	});
+});
+
+describe('createCertWatcher: the check of the files every minute', () => {
+	function setup(extra = {}) {
+		const status = { 'certs/site.pem': 1n, 'private/site.key': 1n };
+		const asked = [];
+		let hangs = false;
+		const timers = new Map();
+		let id = 0;
+		const s = { status, asked, timers, reloads: 0, fake: new EventEmitter(), hang() { hangs = true; } };
+		s.fake.close = () => {};
+		s.watcher = createCertWatcher({
+			certPath: 'certs/site.pem', keyPath: 'private/site.key', debounceMs: 7,
+			watchFs: () => s.fake, statFs: () => ({ dev: 1n, ino: 1n }),
+			statFile(path, options, done) {
+				if (path === '/') return done(null, {});
+				asked.push(path);
+				if (hangs) return;
+				if (status[path] === null) done(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+				else done(null, { dev: 1n, ino: 1n, size: 1n, mtimeNs: status[path], ctimeNs: status[path] });
+			},
+			onChange() { s.reloads++; },
+			setTimer(run, ms) { timers.set(++id, { run, ms }); return id; },
+			clearTimer(handle) { timers.delete(handle); },
+			...extra
+		});
+		s.due = (ms) => {
+			for (const [handle, timer] of [...timers]) if (timer.ms === ms) { timers.delete(handle); timer.run(); }
+		};
+		return s;
+	}
+
+	it.each([
+		['the key', (s) => { s.status['private/site.key'] = 2n; }],
+		['the certificate', (s) => { s.status['certs/site.pem'] = 2n; }],
+		['a file that goes away', (s) => { s.status['private/site.key'] = null; }]
+	])('reloads once after a change of %s, and not without one', (_what, change) => {
+		const s = setup();
+		s.watcher.start();
+		for (let i = 0; i < 3; i++) { s.due(60000); s.due(7); }
+		expect(s.reloads).toBe(0);
+		change(s);
+		for (let i = 0; i < 3; i++) { s.due(60000); s.due(7); }
+		expect(s.reloads).toBe(1);
+		s.watcher.stop();
+		expect(s.timers.size).toBe(0);
+	});
+
+	it.each([
+		['could not start', { watchFs() { throw new Error('ENOSPC'); } }],
+		['stopped', {}]
+	])('goes on when the watch %s', (_what, extra) => {
+		const s = setup(extra);
+		if (extra.watchFs) expect(() => s.watcher.start()).toThrow('ENOSPC');
+		else { s.watcher.start(); s.fake.emit('error', new Error('lost')); }
+		s.status['certs/site.pem'] = 2n;
+		s.due(60000); s.due(7);
+		expect(s.reloads).toBe(1);
+		s.watcher.stop();
+		expect(s.timers.size).toBe(0);
+	});
+
+	it('starts no second request while one has not returned', () => {
+		const s = setup();
+		s.watcher.start();
+		s.hang();
+		s.asked.length = 0;
+		for (let i = 0; i < 3; i++) s.due(60000);
+		expect(s.asked).toEqual(['certs/site.pem']);
+		s.watcher.stop();
+	});
+
+	it.skipIf(process.platform === 'win32')('does not hold up process.exit() while a request never returns', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'cert-hang-'));
+		try {
+			const pipe = join(dir, 'pipe');
+			execFileSync('mkfifo', [pipe]);
+			// Opening a pipe nobody writes to blocks a thread of the pool, as a
+			// share that hangs does.
+			const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+				import { open, stat } from 'node:fs';
+				import { createCertWatcher } from ${JSON.stringify(new URL('../src/runtime/utils/tls-reload.js', import.meta.url).href)};
+				createCertWatcher({ certPath: ${JSON.stringify(join(dir, 'c.pem'))}, onChange() {}, statFile: (path, options, done) => path === '/' ? stat(path, options, done) : open(${JSON.stringify(pipe)}, done) }).start();
+				setTimeout(() => process.exit(0), 1500);
+			`], { timeout: 10000, encoding: 'utf8' });
+			expect(run.error, run.stderr).toBeUndefined();
+			expect(run.signal).toBe('SIGKILL');
+			expect(run.stderr).toContain("c.pem' does not return");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('leaves exit code and error alone while other work fills the thread pool', () => {
+		const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+			import { pbkdf2 } from 'node:crypto';
+			import { createCertWatcher } from ${JSON.stringify(new URL('../src/runtime/utils/tls-reload.js', import.meta.url).href)};
+			let done = 0;
+			for (let i = 0; i < 16; i++) pbkdf2('a', 'b', 2e6, 64, 'sha512', () => { done++; });
+			createCertWatcher({ certPath: 'package.json', keyPath: 'package.json', onChange() {} }).start();
+			setTimeout(() => { throw new Error('no database, jobs done: ' + (done < 16 ? 'some' : 'all')); }, 1500);
+		`], { env: { ...process.env, UV_THREADPOOL_SIZE: '2' }, timeout: 60000, encoding: 'utf8' });
+		expect([run.signal, run.status]).toEqual([null, 1]);
+		expect(run.stderr).toContain('no database, jobs done: some');
+	}, 60000);
+
+	it.each([
+		['in that turn', (block, fail) => block + fail],
+		// Due while the loop is blocked, so it runs before the answers are read.
+		['in a timer', (block, fail) => `setTimeout(() => { ${fail} }, 1400); ${block}`]
+	])('leaves exit code and error alone when the start blocks the loop and fails %s', (_where, script) => {
+		const start = (fail) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+			import { createCertWatcher } from ${JSON.stringify(new URL('../src/runtime/utils/tls-reload.js', import.meta.url).href)};
+			createCertWatcher({ certPath: 'package.json', keyPath: 'package.json', onChange() {} }).start();
+			${script('Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);', fail)}
+		`], { timeout: 10000, encoding: 'utf8' });
+		const thrown = start("throw new Error('no database');");
+		expect([thrown.signal, thrown.status]).toEqual([null, 1]);
+		expect(thrown.stderr).toContain('no database');
+		const left = start('process.exit(3);');
+		expect([left.signal, left.status]).toEqual([null, 3]);
 	});
 });
 

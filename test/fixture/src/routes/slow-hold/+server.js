@@ -13,7 +13,9 @@
 // to a handler that does not stop. `globalThis.__slowHoldStarted` counts the
 // holds that have begun and `__slowHoldEntered` the handlers watching their
 // signal, which is when a suite may cut the client off. POST reads its whole
-// body first, then holds the same way.
+// body first, then holds the same way. `as=clone` and `as=copy` watch a clone or
+// a `new Request(request)` instead, and `as=fetch` passes the request to `fetch()`,
+// which reaches this route again and is watched and held there.
 
 /**
  * Report the signal aborting, whenever it does - before this call included.
@@ -50,7 +52,9 @@ function holdMs(url) {
 
 export async function GET({ url, request }) {
 	const ms = holdMs(url);
-	watch(request, ms);
+	const as = url.searchParams.get('as');
+	if (as === 'fetch' && !request.headers.has('x-again')) return fetch(request, { headers: { 'x-again': '1' } });
+	watch(as === 'clone' ? request.clone() : as === 'copy' ? new Request(request) : request, ms);
 	return hold(ms);
 }
 

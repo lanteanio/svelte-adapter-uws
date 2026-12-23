@@ -10,21 +10,21 @@ const ZSTD_OPTIONS = zstdCompressSync && zlibConstants.ZSTD_c_compressionLevel !
 	: undefined;
 const BR_SYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 2 } };
 const BR_ASYNC_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
-const GZ_SYNC_OPTIONS = { level: 1 };
-const GZ_ASYNC_OPTIONS = { level: 6 };
+const GZ_OPTIONS = { level: 6 };
 import { responseChunkBytes } from './response-body.js';
-import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
+import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
+import { createRequest } from '../utils/request-headers.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endText, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
+import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
 import { WRITABLE_LIMIT_MS, onWritable } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
-import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
+import { is_tls, origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
@@ -158,16 +158,15 @@ const SMALL_BODY_THRESHOLD = 65536;
 
 // Dynamic response compression: only compress text content types within
 // [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
-// precompression and are never affected by this. Responses up to
-// SYNC_COMPRESS_MAX_SIZE use fast synchronous compression; larger bodies up to
-// MAX_DYNAMIC_COMPRESS_BYTES compress asynchronously on libuv's threadpool so
-// they never stall the JS event loop.
+// precompression and are never affected by this. Bodies up to the limit of their
+// coding compress on the event loop, larger ones on libuv's threadpool: the loop
+// also carries every WebSocket, and gzip takes the longest of the three.
 const COMPRESS_MIN_SIZE = 1024;
-export const SYNC_COMPRESS_MAX_SIZE = 64 * 1024;
+const SYNC_COMPRESS_MAX_BYTES = { gzip: 8 * 1024, br: 64 * 1024, zstd: 64 * 1024 };
 export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
 
 /**
- * Compress a dynamic SSR body (> 64 KiB, <= 1 MiB) asynchronously on libuv's
+ * Compress a dynamic SSR body above its synchronous limit on libuv's
  * threadpool. Returns `body` unchanged when compression does not shrink it.
  *
  * @param {Uint8Array} body
@@ -186,7 +185,7 @@ function compressDynamicAsync(body, chosen) {
 		} else if (chosen === 'br') {
 			brotliCompress(body, BR_ASYNC_OPTIONS, cb);
 		} else {
-			gzip(body, GZ_ASYNC_OPTIONS, cb);
+			gzip(body, GZ_OPTIONS, cb);
 		}
 	});
 }
@@ -310,6 +309,7 @@ class RequestBody {
 		this.polled = false;     // a pause limit ran out: poll once more before pausing
 		this.pauseTask = null;
 		this.pauseTimer = null;
+		this.held = null;        // over TLS: what the read under way has brought
 		this.stream = new ReadableStream(this, BODY_STRATEGY);
 	}
 
@@ -325,7 +325,38 @@ class RequestBody {
 		this.state.body = this;
 		// Install synchronously: native chunks arriving while the route is
 		// awaiting authentication must never be lost before the first pull.
-		this.res.onData((chunk, isLast) => this.onData(chunk, isLast));
+		this.res.onData(is_tls
+			? (chunk, isLast) => this.afterRead(chunk, isLast)
+			: (chunk, isLast) => this.onData(chunk, isLast));
+	}
+
+	// uWS hands out a large TLS read in parts, and a write on any connection in
+	// between makes it drop the parts still to come. So the app, which may answer
+	// a chunk at once, sees the body after the read. Chunks the app does not get
+	// and a small body that arrived whole need no wait.
+	afterRead(chunk, isLast) {
+		const length = chunk.byteLength;
+		if (this.held === null) {
+			if (this.settled || this.refused || length > this.limit - this.size || (isLast && this.size === 0 && length <= SMALL_BODY_THRESHOLD)) {
+				this.onData(chunk, isLast);
+				return;
+			}
+			this.held = { bytes: 0, chunks: [] };
+			setImmediateTimer(() => this.flushHeld());
+		} else if (length > this.limit - this.size - this.held.bytes) {
+			this.flushHeld();
+			this.onData(chunk, isLast);
+			return;
+		}
+		this.held.bytes += length;
+		this.held.chunks.push([chunk.slice(0), isLast]);
+	}
+
+	flushHeld() {
+		if (this.held === null) return;
+		const { chunks } = this.held;
+		this.held = null;
+		for (const [chunk, isLast] of chunks) this.onData(chunk, isLast, true);
 	}
 
 	pull() { this.resume(); }
@@ -358,7 +389,8 @@ class RequestBody {
 		});
 	}
 
-	onData(chunk, isLast) {
+	// `owned`: the chunk is a copy already, not memory uWS takes back.
+	onData(chunk, isLast, owned = false) {
 		const length = chunk.byteLength;
 		if (this.refused) {
 			if (this.refusal === 1) this.drain(length, isLast);
@@ -401,7 +433,7 @@ class RequestBody {
 			return;
 		}
 		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
-		else if (length !== 0) this.controller.enqueue(Buffer.from(new Uint8Array(chunk)));
+		else if (length !== 0) this.controller.enqueue(owned ? Buffer.from(chunk) : Buffer.from(new Uint8Array(chunk)));
 		if (isLast) {
 			if (buf !== null) this.controller.enqueue(buf.subarray(0, this.size));
 			this.controller.close();
@@ -539,6 +571,7 @@ class RequestBody {
 	}
 
 	fail() {
+		this.flushHeld();
 		this.detach();
 		this.settle(new Error('Request aborted'));
 		if (this.waiting !== null) this.endWait(null);
@@ -733,6 +766,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				contentLengthHint = cl;
 			}
 			body = readBody(res, bodyLimit, state, contentLengthHint);
+			// The read that brought the head may hold more of the body, so the app
+			// starts after it (see afterRead).
+			if (is_tls && !(contentLengthHint <= SMALL_BODY_THRESHOLD)) await new Promise((resolve) => setImmediateTimer(resolve));
 		} else if (method !== 'GET' && method !== 'HEAD') {
 			// A form post without fields has all of its body already: a
 			// disconnect from here on leaves its signal alone, as it does once
@@ -747,45 +783,14 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 		// never touches the response after this answer.
 		let request;
 		try {
-			if (typeof state.getSignal === 'function') {
-				request = new Request(base_origin + url, {
-					method,
-					headers,
-					body,
-					// @ts-expect-error
-					duplex: 'half'
-				});
-				let detached = false;
-				/** @type {AbortSignal | null} */
-				let latchedSignal = null;
-				let latchedAborted = false;
-				/** @type {any} */
-				let latchedReason;
-				state.detachSignal = () => {
-					if (detached) return;
-					detached = true;
-					latchedSignal = state.signal;
-					latchedAborted = Boolean(state.signalAborted);
-					latchedReason = state.abortReason;
-				};
-				const readSignal = () => {
-					if (!detached) return state.getSignal();
-					if (latchedSignal === null) {
-						latchedSignal = latchedAborted ? AbortSignal.abort(latchedReason) : new AbortController().signal;
-					}
-					return latchedSignal;
-				};
-				attachLazySignal(request, readSignal);
-			} else {
-				request = new Request(base_origin + url, {
-					method,
-					headers,
-					body,
-					signal: state.signal ?? undefined,
-					// @ts-expect-error
-					duplex: 'half'
-				});
-			}
+			request = createRequest(base_origin + url, {
+				method,
+				headers,
+				body,
+				signal: state.signal ?? undefined,
+				// @ts-expect-error
+				duplex: 'half'
+			});
 		} catch {
 			let close = answerBody(state);
 			if (close !== false) {
@@ -900,7 +905,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			const release = () => { if (holds) { holds = false; ssrHeld--; } };
 			/** @type {(() => void) | null} */
 			let depart = null;
-			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !isSignalAborted(state)) {
+			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signal?.aborted) {
 				const renders = ssrInflight.get(dedupKey);
 				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
 					// Leader: register the entry before any await so waiters attach to it
@@ -937,7 +942,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 			// a render says nothing reliable about the key.
 			const note = (/** @type {boolean} */ publicly) => {
 				judged = true;
-				if (dedupKey !== null && !isSignalAborted(state)) ssrPublic.note(dedupKey, accept, publicly);
+				if (dedupKey !== null && !state.signal?.aborted) ssrPublic.note(dedupKey, accept, publicly);
 			};
 
 			try {
@@ -947,7 +952,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				if (state.aborted) {
 					if (depart !== null) depart();
 					else settle(null);
-					response.body?.cancel().catch(() => {});
+					void discardBody(response.body);
 					return;
 				}
 
@@ -964,7 +969,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				// Skip buffering altogether for non-shareable answers (e.g. private,
 				// Set-Cookie, non-200) and never-ending streams (SSE), avoiding
 				// double ReadableStream construction and body copying on the hot path.
-				if (!response.body || response.body.locked || !responseMayBeShared(response) ||
+				if (!response.body || response.body.locked || !responseMayBeShared(response) || response.bodyUsed ||
 					!isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
 					note(false);
 					settle(null);
@@ -1001,7 +1006,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 					// The application can still edit its Response while compression
 					// runs. Give every writer the same private headers from EOF,
 					// including the fields used for negotiation and framing.
-					const shared = shareable && !isSignalAborted(state)
+					const shared = shareable && !state.signal?.aborted
 						? {
 							response: { status: response.status, headers: new Headers(response.headers), body: null },
 							body: read.bytes,
@@ -1041,7 +1046,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 
 		// Credentialed requests and other methods, written as they stream.
 		const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
-		if (state.aborted) { response.body?.cancel().catch(() => {}); return; }
+		if (state.aborted) { void discardBody(response.body); return; }
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly, url, requestId);
 	} catch (err) {
 		recordTraceException(span, err);
@@ -1067,46 +1072,17 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				close = await close;
 				if (close === null || state.aborted) return;
 			}
-			send500(res, requestId, headOnly, close);
+			send500(res, requestId, headOnly, close, err instanceof SpentBodyError ? 'Fatal error: ' + err.message : undefined);
 		}
 	}
 }
 
-/**
- * Whether the request signal has aborted, covering both lazy pooled states
- * (where `state.signal` stays null until accessed) and plain states carrying
- * a materialized `AbortSignal`.
- *
- * @param {{ signalAborted?: boolean, signal?: AbortSignal | null }} state
- * @returns {boolean}
- */
-function isSignalAborted(state) {
-	return Boolean(state.signalAborted || state.signal?.aborted);
-}
-
-/**
- * Attach a lazy non-enumerable `signal` getter to a `Request` and propagate
- * it to `request.clone()` so cloned requests share the same lazy abort signal.
- *
- * @param {Request} req
- * @param {() => AbortSignal} readSignal
- */
-function attachLazySignal(req, readSignal) {
-	Object.defineProperty(req, 'signal', {
-		configurable: true,
-		enumerable: false,
-		get: readSignal
-	});
-	Object.defineProperty(req, 'clone', {
-		configurable: true,
-		enumerable: false,
-		writable: true,
-		value() {
-			const cloned = Request.prototype.clone.call(this);
-			attachLazySignal(cloned, readSignal);
-			return cloned;
-		}
-	});
+/** A route returned a Response whose body was read before. */
+class SpentBodyError extends TypeError {
+	constructor() {
+		super('Response body is locked. ' +
+			"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').");
+	}
 }
 
 /**
@@ -1681,7 +1657,7 @@ function closeAtCheckPhase(res, state) {
  */
 export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, target = '', requestId = '', shared = null, bufferedBody = null) {
 	assertResponseStatus(response.status);
-	const preRead = shared ? shared.body : bufferedBody;
+	let preRead = shared ? shared.body : bufferedBody;
 	// No body - write headers + end in a single cork (one syscall). What the
 	// response may say about its length - and when a declared Content-Length
 	// counts - is endBodyless's rule.
@@ -1701,30 +1677,19 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		return;
 	}
 
-	if (preRead === null && response.body.locked) {
+	// The application answered with this Response before, or read it itself.
+	if (preRead === null && (response.body.locked || response.bodyUsed)) {
+		const spent = await bodyIsSpent(response.body);
 		if (state.aborted) return;
-		let close = answerBody(state);
-		if (close !== false) {
-			close = await close;
-			if (close === null || state.aborted) return;
-		}
-		state.responseStarted = true;
-		res.cork(() => {
-			res.writeStatus('500 Internal Server Error');
-			res.writeHeader('content-type', 'text/plain');
-			endText(res,
-				'Fatal error: Response body is locked. ' +
-					"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').",
-				headOnly, close);
-		});
-		return;
+		if (spent) throw new SpentBodyError();
+		preRead = EMPTY;
 	}
 
 	// HEAD: SvelteKit renders it as the GET - its endpoint lane routes HEAD to
 	// the GET handler and hands that Response back unchanged, and pages render
 	// in full - and leaves dropping the body to the server (adapter-node gets
 	// that from node:http, which uWS does not replicate). The body is never
-	// read; endBodyless reports a declared Content-Length or none. No encoding
+	// sent; endBodyless reports a declared Content-Length or none. No encoding
 	// is negotiated for it either, a trade taken deliberately: the length
 	// named is the identity one and no Content-Encoding or Vary of the
 	// adapter's own accompanies it, so a HEAD sent with Accept-Encoding sees a
@@ -1739,7 +1704,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			writeHeaders(res, response, false, false, shared);
 			endBodyless(res, response.status, cl, true);
 		});
-		if (preRead === null) response.body.cancel().catch(() => {});
+		if (preRead === null) void discardBody(response.body);
 		return;
 	}
 
@@ -1765,6 +1730,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const first = reader ? await reader.read() : { done: false, value: preRead };
 		if (first.done || state.aborted) {
 			if (!state.aborted) {
+				noteEmptyBody(response.body);
 				let close = answerBody(state);
 				if (close !== false) {
 					close = await close;
@@ -1824,12 +1790,12 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				}
 				let body = firstBytes;
 				let encoding = '';
-				// A partial answer stays as it is: its Content-Range counts the
-				// bytes of the uncompressed representation. Bodies above
+				// A partial answer and any other with a Content-Range stay as
+				// they are: the range counts the bytes the app wrote. Bodies above
 				// MAX_DYNAMIC_COMPRESS_BYTES skip synchronous compression so a
 				// multi-megabyte dynamic response cannot stall the event loop.
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && body.byteLength <= MAX_DYNAMIC_COMPRESS_BYTES &&
-					response.status !== 206 && !response.headers.has('content-encoding') && !declaresOtherLength(response, body) &&
+					response.status !== 206 && !response.headers.has('content-encoding') && !response.headers.has('content-range') && !declaresOtherLength(response, body) &&
 					responseMayBeCompressed(response.headers)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
@@ -1842,12 +1808,12 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 							/** @type {Uint8Array | Promise<Uint8Array> | undefined} */
 							let compressed = shared?.[chosen];
 							if (compressed === undefined) {
-								if (body.byteLength <= SYNC_COMPRESS_MAX_SIZE) {
+								if (body.byteLength <= SYNC_COMPRESS_MAX_BYTES[chosen]) {
 									const out = chosen === 'zstd' && zstdCompressSync !== null
 										? zstdCompressSync(body, ZSTD_OPTIONS)
 										: chosen === 'br'
 											? brotliCompressSync(body, BR_SYNC_OPTIONS)
-											: gzipSync(body, GZ_SYNC_OPTIONS);
+											: gzipSync(body, GZ_OPTIONS);
 									compressed = out.byteLength < body.byteLength ? out : body;
 									if (shared) shared[chosen] = compressed;
 								} else {

@@ -129,10 +129,20 @@ export function authenticate({ cookies, headers, url, request }) {
 }
 
 export function upgrade({ headers, cookies, url }) {
+	if (globalThis.__stopHooks) return globalThis.__stopHooks.upgrade({ url });
 	const token = cookies?.token;
 	if (token === 'reject') return false;
 	if (token === 'error') throw new Error('auth error');
 	return token ? { token } : {};
+}
+
+/** A suite that stops the server in its own process decides what these wait for. */
+export function shutdown(ctx) {
+	return globalThis.__stopHooks?.shutdown(ctx);
+}
+
+export function dispose(ctx) {
+	return globalThis.__stopHooks?.dispose?.(ctx);
 }
 
 export function subscribe(ws, topic, { platform }) {
@@ -601,6 +611,8 @@ export function message(ws, ctx) {
 }
 
 export function close(ws, ctx) {
+	const held = globalThis.__stopHooks?.close?.();
 	cursors.hooks.close(ws, ctx);
 	ctx.platform.publish('test-topic', 'disconnected', { code: ctx.code }, { seq: false });
+	return held;
 }

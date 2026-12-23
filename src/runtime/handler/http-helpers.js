@@ -6,7 +6,8 @@ import { framingRefusal } from '../utils/request-headers.js';
 import { stopWaiting } from '../utils/writable-wait.js';
 
 // In normal operation a synchronous route answers or yields without installing
-// any wrappers. During shutdown it also needs the HTTP connection close policy.
+// any wrappers. During shutdown, and for a client that asked for the close, it
+// also needs the HTTP connection close policy.
 const pendingHttp = Symbol('pendingHttp');
 
 /**
@@ -19,7 +20,8 @@ export function trackHttp(counters, handler, onPending = null) {
 		counters.inflightRequests++;
 		let returned = false;
 		try {
-			if (counters.closeHttp) {
+			// uWS closes the connection after this answer but does not say so.
+			if (counters.closeHttp || req.getHeader('connection').toLowerCase() === 'close') {
 				const pending = bindHttp(res);
 				pending.closing = true;
 				trackConnection(res, req, pending);
@@ -525,13 +527,14 @@ export function assertResponseStatus(status) {
  * @param {string} [requestId]
  * @param {boolean} [headOnly]
  * @param {boolean} [closeConnection]
+ * @param {string} [text]
  */
-export function send500(res, requestId, headOnly = false, closeConnection = false) {
+export function send500(res, requestId, headOnly = false, closeConnection = false, text = 'Internal Server Error') {
 	res.cork(() => {
 		res.writeStatus('500 Internal Server Error');
 		res.writeHeader('content-type', 'text/plain');
 		if (requestId) res.writeHeader('x-request-id', requestId);
-		endText(res, 'Internal Server Error', headOnly, closeConnection);
+		endText(res, text, headOnly, closeConnection);
 	});
 }
 

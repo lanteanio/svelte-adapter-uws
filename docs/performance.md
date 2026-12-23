@@ -81,7 +81,7 @@ and use the deterministic I/O budgets above for merge-blocking operation counts.
 
 - No middleware chain (no Polka, no Express)
 - No routing layer (uWS native routing + SvelteKit's router)
-- No per-request stream allocation for static files (in-memory Buffer, not `fs.createReadStream`)
+- No per-request stream for static files held in memory. Only files above the [memory limits](./http.md) are streamed from disk
 - No Node.js `http.IncomingMessage` shim (we construct `Request` directly from uWS)
 
 ## Internal optimizations
@@ -139,7 +139,8 @@ Every `s-maxage` must be a positive whole number, unquoted and with no
 whitespace around `=`. One that is zero, missing, quoted or otherwise invalid
 prevents sharing, even alongside `public` or a valid `s-maxage` in the same or
 another `Cache-Control` header. A quoting mistake anywhere in the header
-prevents it as well.
+prevents it as well, and so does a character that no directive may contain, such
+as a no-break space copied from a web page.
 
 SvelteKit marks `__data.json` and remote-function answers
 `private, no-store` unless `setHeaders` or a `handle` hook overrides it.

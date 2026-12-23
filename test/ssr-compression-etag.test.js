@@ -355,12 +355,13 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 				expect(headerOf(rec, 'etag')).toBe('"app-pre"');
 			}
 
-			// 6. 206 Partial Content
-			{
+			// 6. 206 Partial Content, and Content-Range on any status
+			const range = { 'content-range': `bytes 0-${html.length - 1}/${html.length}` };
+			for (const [status, extra] of /** @type {[number, Record<string, string>][]} */ ([[206, range], [206, {}], [200, range]])) {
 				const rec = createRecorder();
 				await writeResponse(
 					rec.res,
-					singleChunkResponse(html, { 'content-type': 'text/plain', 'content-range': `bytes 0-${html.length - 1}/${html.length}`, etag: '"partial"' }, 206),
+					singleChunkResponse(html, { 'content-type': 'text/plain', ...extra, etag: '"partial"' }, status),
 					{ aborted: false },
 					'br'
 				);

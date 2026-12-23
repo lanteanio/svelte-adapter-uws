@@ -39,7 +39,7 @@ import { requiresObserverMembership, isSubscriptionSettled, observableSubscripti
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
-import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { closeHooksSettled, createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { noteRevocationReason } from './runtime/utils/revocation-reason.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -3070,7 +3070,10 @@ export default function uws(options = {}) {
 
 	async function runLifecycleHook(instance, hook) {
 		if (typeof instance.handlers[hook] !== 'function') return;
-		const call = () => Promise.resolve().then(() => instance.handlers[hook]({ platform: instance.platform }));
+		const context = { platform: instance.platform };
+		if (hook === 'shutdown' && typeof instance.handlers.dispose === 'function') context.deferDispose = true;
+		const ready = () => hook === 'dispose' ? closeHooksSettled(instance.handlers) : Promise.resolve();
+		const call = () => ready().then(() => instance.handlers[hook](context));
 		const runHook = hook === 'init' ? () => initContext.run(instance, call) : call;
 		const running = devLifecycle.run(instance.owner, runHook);
 		if (hook === 'init') {
@@ -3087,7 +3090,7 @@ export default function uws(options = {}) {
 				timer = setTimeout(() => {
 					const reset = resetPlatform(instance);
 					const advice = reset ? ' Dev platform state was reset. Restart the dev process if initialization relies on state outside the platform.' : '';
-					if (hook === 'shutdown') {
+					if (hook !== 'init') {
 						// The adapter deadline ends the wait. Only a rejection from the
 						// application hook belongs to the shutdown-failure reporter.
 						try {
@@ -3111,12 +3114,14 @@ export default function uws(options = {}) {
 		instance.stopped = true;
 		const cleanup = async () => {
 			if (!instance.epoch.abandoned) instance.epoch.handlers = instance.handlers;
-			try { await runLifecycleHook(instance, 'shutdown'); }
-			catch (error) { instance.cleanupFailed = true; reportShutdownHookError(error); }
-			finally {
-				if (instance.epoch.handlers === instance.handlers) instance.epoch.handlers = retiredHandlers;
-				replacePlatform(instance);
+			// The sockets of a retired instance are closed by now, so nothing runs
+			// between its two teardown hooks here.
+			for (const hook of ['shutdown', 'dispose']) {
+				try { await runLifecycleHook(instance, hook); }
+				catch (error) { instance.cleanupFailed = true; reportShutdownHookError(error); }
 			}
+			if (instance.epoch.handlers === instance.handlers) instance.epoch.handlers = retiredHandlers;
+			replacePlatform(instance);
 		};
 		if (instance.initializing && !instance.initSettled) {
 			// A timed-out init can still acquire resources when its await ends.

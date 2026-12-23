@@ -4,7 +4,8 @@
 /* global EXTRA_ENTRIES */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { env, readBootSettings } from 'ENV';
 import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
@@ -18,6 +19,8 @@ import { createMetricsCollections } from './metrics-collector.js';
 import { recordWorkerMessage, resolveBootTimeout, routeWorkerMessage, sweepWorkerHealth } from './worker-watchdog.js';
 import { createPostureAggregator } from './posture-collector.js';
 import { startPostureExport } from './utils/posture-export.js';
+import { whenAborted } from './utils/closing-hook.js';
+import { shareStaticFiles } from './handler/static-files.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/operational-diagnostic.js';
@@ -382,6 +385,9 @@ if (is_primary) {
 			`(${io_count} io${compute_count ? `, ${compute_count} compute` : ''}, ${cluster_mode} mode)...`
 		));
 
+	const runtime_dir = dirname(fileURLToPath(import.meta.url));
+	const static_files = num > 1 ? shareStaticFiles([join(runtime_dir, 'client'), join(runtime_dir, 'prerendered')]) : null;
+
 	/**
 	 * Per-worker metadata. `role` is the worker's assigned role ('io' | 'compute')
 	 * and `slot` is its stable `{ role, index }` identity, both retained so a
@@ -744,6 +750,7 @@ if (is_primary) {
 				totalWorkers: num,
 				ioWorkers: io_count,
 				app: app_worker_data,
+				staticFiles: static_files,
 				relayRing: relay_ring,
 				// Threaded rather than re-read from env in the worker: the
 				// sender-side ceiling is derived from the primary's spill budget,
@@ -1382,11 +1389,12 @@ if (is_primary) {
 		// Guard the watcher start: fs.watch throws ENOENT synchronously when the
 		// cert's parent directory does not exist (a not-yet-mounted secret volume,
 		// a mistyped path). Single-process degrades gracefully here (its cert-read
-		// gates the watcher), so the cluster primary must too - log and disable
-		// hot-reload rather than crash-loop the whole process at boot.
+		// gates the watcher), so the cluster primary must too - log and rely on
+		// the check of the files rather than crash-loop the whole process at boot.
 		try {
 			primaryCertWatcher = createCertWatcher({
 				certPath: ssl_cert,
+				keyPath: ssl_key,
 				debounceMs: ssl_reload_debounce_ms,
 				onChange: onCertChange,
 				// A watch that dies AFTER starting arrives as an event, not a
@@ -1400,7 +1408,7 @@ if (is_primary) {
 				// inside the debounce window must still be able to reach it.
 				onError: (err) => {
 					console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH_LOST), err && err.message ? err.message : err);
-					primaryTlsWatchDegraded('the primary certificate directory watch stopped, so no worker will be told to reload');
+					primaryTlsWatchDegraded('the primary certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute');
 				}
 			});
 			primaryCertWatcher.start();
@@ -1409,14 +1417,12 @@ if (is_primary) {
 				{ directory },
 				() => console.log(`[tls] primary watching ${directory} for certificate renewals (cluster broadcast reload)`));
 		} catch (err) {
-			primaryCertWatcher = null;
+			// The watcher is kept: it goes on checking the files.
 			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_PRIMARY_WATCH), err && err.message ? err.message : err);
-			// Nothing retries this: with no watcher on the primary, no worker is ever
-			// told to reload, so the whole cluster serves its current certificate
-			// until it expires. Sticky, because no later success can resurrect a
+			// Nothing retries the watch. Sticky, because no later success can resurrect a
 			// watcher - a read that works proves a certificate was readable and
 			// proves nothing about the watch.
-			primaryTlsWatchDegraded('the primary certificate directory watch failed to start, so no worker will be told to reload');
+			primaryTlsWatchDegraded('the primary certificate directory watch failed to start, so a renewal is noticed only by the check of the files every minute');
 		}
 	}
 
@@ -1535,7 +1541,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, shutdown, drain, getDescriptor, trace, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
+	const { start, shutdown, dispose, drain, getDescriptor, trace, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
@@ -1689,23 +1695,6 @@ if (is_primary) {
 	const MAX_TIMER_MS = 2147483647;
 
 	/**
-	 * Resolve when `signal` aborts, never otherwise. Every phase of the shutdown
-	 * below bounds itself against the SAME signal, which is what makes
-	 * SHUTDOWN_TIMEOUT a budget for the whole sequence instead of one timer that
-	 * a step running before it can walk past. A null signal is the no-budget
-	 * configuration: nothing ever aborts, so every phase is simply awaited.
-	 * @param {AbortSignal | null} signal
-	 * @returns {Promise<void>}
-	 */
-	function whenAborted(signal) {
-		if (!signal) return new Promise(() => {});
-		if (signal.aborted) return Promise.resolve();
-		return new Promise((resolve) => {
-			signal.addEventListener('abort', () => resolve(), { once: true });
-		});
-	}
-
-	/**
 	 * Fire the process-level `sveltekit:shutdown` event and AWAIT what its
 	 * listeners return.
 	 *
@@ -1846,7 +1835,7 @@ if (is_primary) {
 			// cron drain, external bridge teardown), then the listen socket closes and
 			// WebSocket clients get their 1001. The hook is bounded inside shutdown()
 			// by the signal below, so a wedged hook no longer keeps the socket open.
-			await shutdown({ reason, signal, deadline });
+			await shutdown({ reason, signal, deadline, dispose: true });
 
 			// Step 4: in-flight requests finish.
 			drained = await Promise.race([drain().then(() => true), whenAborted(signal).then(() => false)]);
@@ -1860,8 +1849,10 @@ if (is_primary) {
 					`${budget_ms}ms)${prefix ? ' ' + prefix.trim() : ''}; closing anyway - the requests still open at this point are dropped.`));
 			}
 
-			// Step 5: process-level cleanup, after the drain so a listener closing a
+			// Step 5: the hooks.ws `dispose` hook, which no `close` hook or request
+			// needs any more, then process-level cleanup, after the drain so a listener closing a
 			// pool or writing a final record sees no request still using it.
+			await dispose({ reason, signal, deadline });
 			cleaned = await runShutdownCleanup(reason, signal, deadline, prefix);
 			if (!cleaned) {
 				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_LISTENERS_UNSETTLED,

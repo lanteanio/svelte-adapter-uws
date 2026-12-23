@@ -23,7 +23,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -72,7 +72,7 @@ import { startPostureExport } from './utils/posture-export.js';
 import { noticeUngrantedSubscribe } from './utils/open-subscribe-notice.js';
 import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
-import { collectRequestHeaders, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
+import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
@@ -252,14 +252,14 @@ import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './h
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
-import { requestDone, trackPendingResponse, isDraining, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
+import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
 // contract. `beginDrain`, `lifecycleState` and `tlsReloadState` were reachable
 // only that way - the boot driver dynamic-imports the submodule for the first
 // (src/runtime/index.js), which is the shape this list exists to end.
-export { drain, start, shutdown, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
+export { drain, start, shutdown, dispose, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
 export { setRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
 export { trace } from './tracing.js';
 export { collectLocalMetrics, resolveMetricsSnapshot } from './handler/metrics-snapshot.js';
@@ -1817,7 +1817,7 @@ if (WS_ENABLED) {
 			let request;
 			let cookies;
 			try {
-				request = new Request(base_origin + url, {
+				request = createRequest(base_origin + url, {
 					method,
 					headers: authHeaders,
 					body,
@@ -2166,15 +2166,25 @@ if (WS_ENABLED) {
 					? WAITING_ROOM.jitteredRetryAfter(spread)
 					: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 			};
-			const serveUpgradeRefusal = () => {
+			const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
 				const retryAfter = refusalRetryAfter();
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end('Server is at upgrade capacity, please retry');
+					res.end(text);
 				});
 			};
+
+			// The app's shutdown hook is taking apart what a new connection would use.
+			if (refusesUpgrades()) {
+				if (rejectFramingEarly()) return;
+				mUpgradeRejected?.inc({ reason: 'shutdown' });
+				traceUpgradeRejection(req, undefined, 'shutdown', res);
+				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'shutdown');
+				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
+				return;
+			}
 
 			// Siege refuses every NEW upgrade at static-serve cost, even
 			// while the gate has free slots - no slot is acquired, so an
@@ -2233,6 +2243,14 @@ if (WS_ENABLED) {
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
+			}
+			// An upgrade that was waiting for its hook or its turn when the shutdown hook started.
+			function rejectForShutdown(hdrs, requestId, clientIp) {
+				mUpgradeRejected?.inc({ reason: 'shutdown' });
+				traceUpgradeRejection(null, hdrs, 'shutdown', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'shutdown');
+				releaseInFlight();
+				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 			}
 
 			if (!admission.tryAcquireConnection()) {
@@ -2426,6 +2444,7 @@ if (WS_ENABLED) {
 				}
 				const pacingOutcome = admission.admit(() => {
 					if (fastPathAborted) return;
+					if (refusesUpgrades()) return rejectForShutdown(headers, wsRequestId, clientIp);
 					try {
 						const acceptUpgrade = () => {
 							const connectionTraceContext = activeTraceContext() ?? wsTraceParent;
@@ -2623,8 +2642,9 @@ if (WS_ENABLED) {
 						// Recheck after possible setImmediate defer: the client
 						// may have hung up between admission and execution.
 						if (aborted || timedOut || responseStarted) { releaseInFlight(); return; }
+						responseStarted = true;
+						if (refusesUpgrades()) return rejectForShutdown(headers, wsRequestId, clientIp);
 						try {
-							responseStarted = true;
 							res.cork(() => {
 								if (safeHeaders) {
 									// Write the switching-protocols status line BEFORE any

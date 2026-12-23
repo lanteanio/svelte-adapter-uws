@@ -2597,7 +2597,7 @@ function assertDeliveryGateCopyAuthority(source) {
 		if (frame) {
 			// Reads that copy nothing, the held entry, and the sinks.
 			if (parent?.type === 'MemberExpression' && parent.object === node &&
-				!parent.computed && parent.property.name === 'byteLength') return;
+				!parent.computed && (parent.property.name === 'byteLength' || parent.property.name === 'length')) return;
 			if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
 			if (parent?.type === 'Property' && entryProperties.has(parent)) return;
 			if (parent?.type === 'CallExpression' && parent.arguments.includes(node)) {

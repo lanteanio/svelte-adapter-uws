@@ -26,6 +26,7 @@ import { server } from '../_init.js';
 import { origin } from './config.js';
 import { getRuntimeEnv, monotonicNow, setTimer, clearTimer } from '../runtime.js';
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { noteEmptyBody } from './response-read.js';
 import { isDedupBufferable } from './ssr-dedup.js';
 import { tagWarmupRequest } from './warmup-registry.js';
 
@@ -88,8 +89,9 @@ export async function warmSSR(paths, platform) {
 			// already warmed the path. This is the same rule the real SSR
 			// dedup path applies.
 			if (response.body) {
-				if (isDedupBufferable(response)) await response.arrayBuffer();
-				else await response.body.cancel();
+				if (isDedupBufferable(response)) {
+					if ((await response.arrayBuffer()).byteLength === 0) noteEmptyBody(response.body);
+				} else await response.body.cancel();
 			}
 			warmed++;
 		} catch (err) {

@@ -1293,7 +1293,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 
 			expect(probe.response.upgradeCalls).toBe(0);
 			expect(probe.response.status).toBe('503 Service Unavailable');
-			expect(probe.response.body).toBe('Server is at upgrade capacity, please retry');
+			expect(probe.response.body).toBe('Server is shutting down, please retry');
 			expect(probe.userData).toBeNull();
 		} finally {
 			releaseShutdown();
@@ -1439,7 +1439,7 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 		}
 	});
 
-	it.each(['immediate', 'deferred'])('releases admission permits when %s draining refusal throws while writing 503', async (mode) => {
+	it.each(['queued', 'held'])('releases admission permits when the refusal of a %s upgrade throws during shutdown', async (mode) => {
 		const { app, uws } = createProtoTestApp();
 		let notifyShutdownStarted;
 		let releaseShutdown;
@@ -1466,50 +1466,45 @@ describe('pending-close interaction with cohort subscriptions, async subscribes,
 			},
 			histogram() { return { observe() {} }; }
 		};
-		const upgradeSpy = vi.fn(() => ({}));
+		let releaseUpgrade;
+		const upgradeSpy = vi.fn(() => new Promise((resolve) => { releaseUpgrade = resolve; }));
 		const handler = {
 			shutdown() {
 				notifyShutdownStarted();
 				return shutdownGate;
 			}
 		};
-		if (mode === 'deferred') handler.upgrade = upgradeSpy;
+		if (mode === 'held') handler.upgrade = upgradeSpy;
 		const server = await createTestServer({
 			__app: app,
 			__uws: uws,
 			metrics,
-			upgradeAdmission: { maxConcurrent: 1, maxConnections: 1 },
+			upgradeAdmission: { maxConnections: 2, perTickBudget: 1 },
 			handler
 		});
+		// The first upgrade uses up the budget of this tick, so without a hook
+		// the second one waits in the queue.
+		if (mode === 'queued') app.driveUpgrade(createProtoUpgradeProbe());
 		const probe = createProtoUpgradeProbe();
-		probe.res.cork = () => { throw new Error('socket aborted during 503 write'); };
+		const cork = vi.fn(() => { throw new Error('socket aborted during 503 write'); });
+		probe.res.cork = cork;
+		app.driveUpgrade(probe);
+		expect(headroom).toBe(1);
 		const closing = server.close();
 		await shutdownStarted;
 		try {
-			if (mode === 'immediate') {
-				expect(() => app.driveUpgrade(probe)).not.toThrow();
-			} else {
-				app.driveUpgrade(probe);
-				await new Promise((resolve) => setImmediate(resolve));
-				await new Promise((resolve) => setImmediate(resolve));
-			}
-			// Both maxConcurrent=1 and maxConnections=1 permits must have been released
-			// before res.cork threw: headroom is restored to 1, and on deferred mode
-			// probe2 reaches handler.upgrade (impossible if either permit leaked).
-			expect(headroom).toBe(1);
+			releaseUpgrade?.({});
+			await vi.waitFor(() => expect(cork).toHaveBeenCalledTimes(1));
+			// The connection permit was released before res.cork threw.
+			expect(headroom).toBe(2);
+			expect(rejectedReasons).toEqual(['shutdown']);
+
 			const probe2 = createProtoUpgradeProbe();
 			app.driveUpgrade(probe2);
-			if (mode === 'deferred') {
-				await new Promise((resolve) => setImmediate(resolve));
-				await new Promise((resolve) => setImmediate(resolve));
-				expect(upgradeSpy).toHaveBeenCalledTimes(2);
-			}
-			expect(headroom).toBe(1);
 			expect(probe2.response.status).toBe('503 Service Unavailable');
 			expect(probe2.response.upgradeCalls).toBe(0);
-			// If maxConnections leaked, probe2 would record 'connection_capacity'
-			// instead of 'over_capacity' (and on deferred mode never reach upgradeSpy).
-			expect(rejectedReasons).toEqual(['over_capacity', 'over_capacity']);
+			expect(upgradeSpy).toHaveBeenCalledTimes(mode === 'held' ? 1 : 0);
+			expect(rejectedReasons).toEqual(['shutdown', 'shutdown']);
 		} finally {
 			releaseShutdown();
 			await closing;

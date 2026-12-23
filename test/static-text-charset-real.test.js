@@ -9,6 +9,16 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 const describeUWS = hasUWS ? describe : describe.skip;
 const TEXT = 'Gr\u00fc\u00dfe aus K\u00f6ln. \u65e5\u672c\u8a9e.\n'.repeat(120);
 const MEDIA = { txt: 'text/plain', csv: 'text/csv', md: 'text/markdown', css: 'text/css', html: 'text/html', js: 'text/javascript', ics: 'text/calendar', vtt: 'text/vtt', yaml: 'text/yaml' };
+const OTHER = {
+	'application/atom+xml': ['atom'], 'application/dash+xml': ['mpd'], 'application/geo+json': ['geojson'], 'application/gpx+xml': ['gpx'],
+	'application/rss+xml': ['rss'], 'application/ttml+xml': ['ttml'], 'application/xml': ['xsd', 'xsl', 'xslt'],
+	'audio/mp4': ['m4a'], 'audio/mpeg': ['mp2'], 'image/jp2': ['jp2'], 'image/jpeg': ['jpe'], 'image/jxl': ['jxl'], 'image/ktx2': ['ktx2'],
+	'model/obj': ['obj'], 'model/stl': ['stl'],
+	'text/markdown; charset=utf-8': ['markdown'], 'text/plain; charset=utf-8': ['conf', 'ini', 'log', 'text'],
+	'text/tab-separated-values; charset=utf-8': ['tsv'], 'text/wgsl; charset=utf-8': ['wgsl'],
+	'video/iso.segment': ['m4s'], 'video/mp4': ['mp4v', 'mpg4'], 'video/mpeg': ['mpe', 'mpg'], 'video/quicktime': ['mov', 'qt'],
+	'application/octet-stream': ['unknown']
+};
 function request(port, method, target, coding) {
 	return new Promise((resolve, reject) => {
 		const req = http.request({ host: '127.0.0.1', port, method, path: target, headers: { 'Accept-Encoding': coding } }, (res) => {
@@ -33,6 +43,7 @@ describeUWS('UTF-8 content types for static text', () => {
 			fs.writeFileSync(file + '.br', zlib.brotliCompressSync(Buffer.from(TEXT)));
 			fs.writeFileSync(file + '.gz', zlib.gzipSync(Buffer.from(TEXT)));
 		}
+		for (const ext of Object.values(OTHER).flat()) fs.writeFileSync(path.join(dir, 'other.' + ext), ext);
 		const { cacheDir } = await import('./fixture/build/handler/static-assets.js');
 		cacheDir(dir, '/charset-static', true);
 		cacheDir(dir, '/charset-prerender', false);
@@ -52,6 +63,12 @@ describeUWS('UTF-8 content types for static text', () => {
 			});
 		}
 	}
+	it.each(Object.entries(OTHER))('sends %s for .%s', async (type, ...endings) => {
+		for (const ext of endings.flat()) for (const method of ['GET', 'HEAD']) {
+			const res = await request(server.port, method, '/charset-static/other.' + ext, 'identity');
+			expect([ext, res.status, res.headers['content-type'], res.body.toString()]).toEqual([ext, 200, type, method === 'GET' ? ext : '']);
+		}
+	});
 	it('prerendered HTML aliases carry the same UTF-8 type', async () => {
 		const res = await request(server.port, 'GET', '/charset-prerender/text', 'identity');
 		expect(res.status).toBe(200);

@@ -14,7 +14,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_SEND_BURST, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createScopedTopic, createTopicHelperCache, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
@@ -567,6 +567,13 @@ export const platform = {
 	[WS_REPLAY_AUTHORITY]: replayAuthority,
 	[WS_SYNC_TOPIC_EPOCH](topic, epoch) {
 		if (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);
+	},
+	[WS_SEND_BURST](ws, send) {
+		let cork = canCorkPreparedBatch(ws);
+		// The cork of a closed socket throws, as this does.
+		if (cork) try { ws.getBufferedAmount(); } catch { cork = false; }
+		if (cork) ws.cork(send);
+		else send();
 	},
 	/**
 	 * Publish a message to all WebSocket clients subscribed to a topic.
@@ -2116,12 +2123,16 @@ export const platform = {
 			// last frame was dropped, with nothing left to send, still reports it.
 			const sendJsonFrom = (i, source, prior = 1) => {
 				let result = prior;
-				for (; i < count; i++) {
-					const d = source === null ? entries[i].data : source[i];
-					const json = (bodies ? bodies[i] : prefix + envelopeData(d)) + '}';
-					try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
-					if (result !== 2) bumpOutUserData(ud, json);
-				}
+				const send = () => {
+					for (; i < count; i++) {
+						const d = source === null ? entries[i].data : source[i];
+						const json = (bodies ? bodies[i] : prefix + envelopeData(d)) + '}';
+						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; result = 2; return; }
+						if (result !== 2) bumpOutUserData(ud, json);
+					}
+				};
+				if (count - i > 1) platform[WS_SEND_BURST](ws, send);
+				else send();
 				return result;
 			};
 			if (!caps || !caps.has(wire.capability) || wireStatePoisoned(ud, wire.capability) || !wire.state) {

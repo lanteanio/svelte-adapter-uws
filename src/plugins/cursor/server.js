@@ -58,7 +58,7 @@ import { brandedInstance } from '../_shared/error-brand.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
 import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks, sendBurst } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
@@ -1303,7 +1303,9 @@ export function createCursor(options = {}) {
 		if (wait === false) return 'RATE_LIMITED';
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait, prefix);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
-		(feed ? sendSnapshot : sendSelf)(ws, room, platform);
+		// One frame needs no burst.
+		if (feed) sendBurst(platform, ws, () => sendSnapshot(ws, room, platform));
+		else sendSelf(ws, room, platform);
 		return null;
 	}
 
@@ -1614,7 +1616,7 @@ export function createCursor(options = {}) {
 			const refused = await admitTap(ws, topic, platform, undefined);
 			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
 			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
-			sendSnapshot(ws, topic, platform);
+			sendBurst(platform, ws, () => sendSnapshot(ws, topic, platform));
 		},
 
 		detach(ws, topic, platform) {

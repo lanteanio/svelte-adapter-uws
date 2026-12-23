@@ -45,8 +45,9 @@ export type { WebSocket } from 'uWebSockets.js';
  * This uses uWebSockets.js `SSLApp` - HTTPS and WSS with zero proxy overhead.
  *
  * A renewed cert on disk (certbot / cert-manager) is picked up automatically: the
- * server watches the cert directory and swaps the SNI server name in place, so a
- * fresh cert is served without dropping the listen socket or live connections.
+ * server watches the cert directory, compares the status of both files once a
+ * minute and swaps the SNI server name in place, so a fresh cert is served
+ * without dropping the listen socket or live connections.
  * Set `SSL_WATCH=0` to opt out. A non-SNI / unmatched-SNI client keeps the boot
  * cert until a restart (the SSLApp default context is static). In clustered modes
  * the primary watches the cert directory and broadcasts the reload to every
@@ -1203,7 +1204,7 @@ export interface WebSocketOptions {
 	 *   exactly one key that is the base64 of 16 octets, or with a repeated
 	 *   version line or a query outside visible ASCII or carrying a `#`; 426
 	 *   with `Sec-WebSocket-Version: 13` for any version but 13). Then
-	 *   `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, and
+	 *   `shutdown` (from the start of the `shutdown` hook), `siege`, `over_capacity`, `cursor_lane`, `connection_capacity`, and
 	 *   then header collection, which answers either `ambiguous_framing` (for
 	 *   a framing header sent empty or sent twice) or `duplicate_header` (for
 	 *   a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization`,
@@ -1857,7 +1858,7 @@ export interface WebSocketOptions {
 	authPathRequireOrigin?: boolean;
 
 	/**
-	 * Apply dynamic brotli/gzip compression to responses for credentialed
+	 * Apply dynamic compression to responses for credentialed
 	 * requests (those carrying `Cookie` or `Authorization`). Default
 	 * `false` defends against the [BREACH](https://en.wikipedia.org/wiki/BREACH)
 	 * attack (compressed length leaks attacker-influenced reflected
@@ -2592,6 +2593,24 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * ```
 	 */
 	shutdown?: (ctx: {
+		platform: Platform;
+		reason?: string | null;
+		signal?: AbortSignal | null;
+		deadline?: number | null;
+		/** Set when the handler exports `dispose`: leave that part to it. */
+		deferDispose?: true;
+	}) => void | Promise<void>;
+
+	/**
+	 * Called once after `shutdown`, when every `close` hook has finished, with the
+	 * promise it returned, and the requests in flight are done, before the
+	 * `sveltekit:shutdown` listeners.
+	 * Use it for what those still need: a message bus, a presence registry, a
+	 * store of sessions. Same context, budget and error handling as `shutdown`.
+	 *
+	 * With this export the context of `shutdown` carries `deferDispose: true`.
+	 */
+	dispose?: (ctx: {
 		platform: Platform;
 		reason?: string | null;
 		signal?: AbortSignal | null;

@@ -142,12 +142,12 @@ describeUWS('request lanes against the real built runtime', () => {
 		expect(identity.body.byteLength, 'the fixture page must be large enough to compress').toBeGreaterThanOrEqual(1024);
 
 		const browser = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
-		expect(browser.headers['content-encoding']).toBe(HAS_ZSTD ? 'zstd' : 'br');
-		expect(browser.body.byteLength).toBeLessThan(identity.body.byteLength);
+		expect(browser.headers['content-encoding']).toBe('br');
+		expect(zlib.brotliDecompressSync(browser.body).equals(identity.body)).toBe(true);
 		if (HAS_ZSTD) {
-			expect(zlib.zstdDecompressSync(browser.body).equals(identity.body)).toBe(true);
-			const noZstd = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'zstd;q=0, br, gzip' }));
-			expect(noZstd.headers['content-encoding']).toBe('br');
+			const zstd = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip, zstd' }));
+			expect(zstd.headers['content-encoding']).toBe('zstd');
+			expect(zlib.zstdDecompressSync(zstd.body).equals(identity.body)).toBe(true);
 		}
 
 		const refused = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'br;q=0, gzip' }));
@@ -166,7 +166,10 @@ describeUWS('request lanes against the real built runtime', () => {
 		expect(identity.status).toBe(200);
 		expect(identity.headers['content-encoding']).toBeUndefined();
 
-		const zstdRes = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
+		const browser = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
+		expect(browser.headers['content-encoding']).toBe('br');
+
+		const zstdRes = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, br;q=0.9, zstd' }));
 		expect(zstdRes.status).toBe(200);
 		expect(zstdRes.headers['content-encoding']).toBe('zstd');
 		expect(zstdRes.headers['vary']).toBe('Accept-Encoding');
@@ -176,7 +179,7 @@ describeUWS('request lanes against the real built runtime', () => {
 		expect(zstdRes.headers['etag']).not.toBe(identity.headers['etag']);
 
 		const revalidated = await exchange(port, request('GET', '/big-asset.txt', {
-			'Accept-Encoding': 'zstd, br, gzip',
+			'Accept-Encoding': 'zstd, gzip',
 			'If-None-Match': zstdRes.headers['etag']
 		}));
 		expect(revalidated.status).toBe(304);

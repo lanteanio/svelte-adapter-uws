@@ -141,7 +141,7 @@ not an adapter option or a way to hide a failed sampler. See the
 | `http_requests_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | method=get/post/put/patch/delete/options/head/other; outcome=ok/client_error/server_error/aborted | - | - |
 | `http_request_duration_seconds` | histogram | seconds | worker | sum | operational | `registry_histogram_zero` | `zero_when_registered` | method=get/post/put/patch/delete/options/head/other; outcome=ok/client_error/server_error/aborted | 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 | - |
 | `upgrade_admitted_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | - | - | - |
-| `upgrade_rejected_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | reason=auth_rate_limit/siege/cursor_lane/over_capacity/connection_capacity/duplicate_header/ambiguous_framing/malformed_handshake/ip_rate_limit/bad_origin/deferred_overflow/auth_timeout/auth_rejected/hook_error | - | - |
+| `upgrade_rejected_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | reason=auth_rate_limit/shutdown/siege/cursor_lane/over_capacity/connection_capacity/duplicate_header/ambiguous_framing/malformed_handshake/ip_rate_limit/bad_origin/deferred_overflow/auth_timeout/auth_rejected/hook_error | - | - |
 | `upgrade_duration_seconds` | histogram | seconds | worker | sum | operational | `registry_histogram_zero` | `zero_when_registered` | outcome=admitted/rejected/aborted/error | 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 | - |
 | `upgrade_rate_map_evicted_total` | counter | count | worker | sum | operational | `registry_zero` | `zero_when_complete` | door=auth/upgrade | - | - |
 | `upgrade_inflight` | gauge | count | worker | sum | operational | `last_sample` | `incomplete_until_sampled` | - | - | - |
@@ -208,8 +208,8 @@ parser rejects them:
 
 - **Refused before the adapter runs** (malformed or empty `Host`,
   `Transfer-Encoding` alongside `Content-Length` including an empty
-  `Transfer-Encoding`, non-HTTP/1.1 request lines, header blocks over 4 KiB or
-  100 headers, empty header names, and raw target bytes outside visible ASCII):
+  `Transfer-Encoding`, non-HTTP/1.1 request lines, header blocks over
+  [16 KiB by default](./environment.md#request-head-size) or 100 headers, empty header names, and raw target bytes outside visible ASCII):
   no adapter code runs, so nothing increments `http_requests_total`,
   `http_request_duration_seconds`, or `upgrade_rejected_total` (in particular,
   `upgrade_rejected_total{reason="ambiguous_framing"}` no longer counts

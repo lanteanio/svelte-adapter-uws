@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Concurrent visitors no longer share a render when a directive next to `public`
+  is hidden by a character it may not contain, such as a no-break space in front of
+  `private`, `no-store` or `s-maxage=0`, or by a missing comma. See
+  [request deduplication](./docs/performance.md#ssr-request-deduplication).
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom waiting-room
@@ -162,6 +166,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hooks.ws` can export `dispose`. It runs once every `close` hook has finished,
+  asynchronous ones included, and the last requests are done, so a bus or registry
+  they use can be stopped there. See
+  [graceful shutdown](./docs/environment.md#graceful-shutdown).
 - `getCoreConnection()` and `onReservedEvent()` in `svelte-adapter-uws/client/core`
   let an [RPC-only client](./docs/client.md#rpc-only-clients) receive reserved
   JSON events such as `__rpc` without the topic runtime or the option code.
@@ -214,6 +222,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Rendered pages and JSON of up to 64 KiB are compressed with Brotli quality 2
+  instead of 4, which takes less CPU for slightly more bytes. Larger ones, and
+  gzip above 8 KiB, are compressed on Node's thread pool, so they no longer
+  hold up other requests and WebSocket messages.
+- The workers of a cluster share one copy of the static files held in memory. Each
+  used to hold its own, up to 64 MiB.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on
@@ -307,11 +321,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a chunk and event streams still start at once.
 - With `precompress`, the build also writes zstd (`.zst`) files beside the
   Brotli and gzip ones. Static files, rendered pages and API responses answer
-  `Content-Encoding: zstd` to clients that accept it. This needs Node 22.15
-  or 24; older versions keep Brotli and gzip.
+  `Content-Encoding: zstd` to clients that prefer it or do not take Brotli.
+  This needs Node 22.15 or 24; older versions keep Brotli and gzip.
 - Static files over 4 MiB, and files beyond 64 MiB in total per worker, are
   read from disk on each request instead of being held in memory. Keep the
-  build directory in place while the server runs.
+  build directory in place while the server runs: a file that was replaced
+  meanwhile answers `500` until the server restarts, and is named in the log.
 - With WebSocket compression on, text frames under 256 bytes and binary
   frames under 512 bytes are sent uncompressed, also with `compress: true`.
 - Cursor and Smooth write short sequences of packed numbers without
@@ -512,8 +527,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     followers never run. An identical repeated `Content-Length` is still served
     on non-reading lanes.
   - **HTTP/1.0 and oversized headers**: HTTP/1.0 requests now return `400`
-    instead of `505`, and header blocks over 4 KiB or over 100 headers return
-    `400` instead of `431`. A header line with an empty name, which next.99
+    instead of `505`, and header blocks over the limit or over 100 headers
+    return `400` instead of `431`. A header line with an empty name, which next.99
     served, now returns `400` as well. Operators alerting on
     `505` (such as nginx before 1.29.7 with its default `proxy_http_version 1.0`,
     or HAProxy's default `option httpchk`) should watch for `400`.
@@ -547,6 +562,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The guide to [omit the uWebSockets response header](./docs/http.md#omitting-the-uwebsockets-response-header)
+  has a build script that works and a check for the WebSocket handshake.
+- With `SSL_CERT`, an endpoint that answers while a large upload still arrives, such
+  as `new Response(request.body)`, no longer breaks nearly every connection. See
+  [HTTPS](./docs/http.md#quick-start-https) for when to use a proxy.
+- A replayed run of messages, the cursor snapshot and a `sendWireBatch()` that
+  falls back to JSON reach the client in far fewer socket writes when they are
+  sent after an `await`, for example once an asynchronous `subscribe` hook has
+  answered.
+- The answer to a request with `Connection: close` now carries that header too.
+  Clients that pool connections used to put the closed one back and lose the
+  next request.
+- Static files with 31 more endings are sent with their own type instead of
+  `application/octet-stream`, among them `.mov`, `.m4a`, `.mpg`, `.jxl`, `.rss`,
+  `.atom`, `.geojson`, `.gpx`, `.tsv` and `.log`. A link to a
+  log or an audio file opens it now; browsers used to download it.
+- The 500 for a `Response` that was already sent or read now carries
+  `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
+- The build error for a `staticHeaders` value with a character above U+00FF, such
+  as the euro sign, names that character instead of control characters.
+- A route's response with a `Content-Range` header is no longer compressed,
+  whatever its status, so the range still counts the bytes that are sent.
+- A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
+  waiting for the `upgrade` hook then, now gets `503` with a varying
+  `Retry-After`. The server used to open it and close it again with 1001.
+  `upgrade_rejected_total` counts these under the new reason `shutdown`.
+- A renewed TLS certificate is served within about a minute when its key arrives
+  later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
+  folder, and when the folder cannot be watched. The server used to keep the old
+  certificate until a restart. See [rotating certificates](./docs/environment.md#rotate-tls-certificates).
+- A request head may have 16,384 bytes instead of 4,096, as in Node. A login that
+  splits its session over two cookies used to lock the signed-in visitor out. Set
+  [`UWS_HTTP_MAX_HEADERS_SIZE`](./docs/environment.md#request-head-size) for another limit.
+- A cookie or header with a character above U+00FF, such as a euro sign or a
+  Polish letter, no longer makes every page answer `400`. `cookies.get()` returns
+  the [text of such a cookie](./docs/authentication.md).
+- Stack traces of a deployed build name the files and lines of the app. They
+  used to end at intermediate files that exist only where the app was built.
+  The maps in the build now contain the source text of your server code. Do not
+  serve or publish the build folder. See
+  [stack traces](./docs/development.md#stack-traces).
 - `status` reports `disconnected` again when a page wakes while its socket is still
   closing. It went straight from `open` to `connecting`.
 - The WebTransport client announces `liveness:1` like the WebSocket client. A page
@@ -594,8 +650,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   different value on `uws()` still wins in development and prints a warning.
 - The one-time warning about clients that all share the address of a proxy also
   appears when `upgradeAdmission.maxConnectionsPerIp` refuses such a client.
+- A route that returns a `Response` whose body was already sent or read now
+  answers `500` with the "already read" message. One kept from an earlier
+  request used to answer an empty `200`, and one the route had started to read
+  itself sent only the rest. A `Response` without content can still be returned
+  any number of times.
 - `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
-  substitution. The startup check used to read the pipe empty.
+  substitution. The startup check used to read the pipe empty. A named pipe
+  made with `mkfifo` stops the start with an error instead of hanging it.
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
   file path is no longer printed when startup refuses it. If this happened to
   you, treat the key in the deploy log as leaked and replace it.

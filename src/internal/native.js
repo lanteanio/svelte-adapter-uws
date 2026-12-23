@@ -1,6 +1,16 @@
 import { readAdapterPackageJson, uwsLoadErrorMessage } from '../uws-load-hint.js';
 import { loadNative } from './native-require.js';
 
+// The library reads this limit once, when it is loaded, and takes 4,096 bytes
+// without it. A session split over several cookies does not fit into that, so
+// the default is the one of Node. Workers get the value of the primary.
+const HEAD_LIMIT = 'UWS_HTTP_MAX_HEADERS_SIZE';
+const limit = process.env[HEAD_LIMIT] ||= '16384';
+// It reads leading digits only: with 16k it would refuse every request.
+if (!/^[0-9]+$/.test(limit) || Number(limit) < 1 || Number(limit) > 0x7fffffff) {
+	throw new Error(`${HEAD_LIMIT} must be a positive whole number of bytes, for example 16384. It limits the request line and headers of a request.`);
+}
+
 // Shared by adapt() and the generated server. A deployment may run on a
 // different platform or Node ABI from the build machine.
 let native;

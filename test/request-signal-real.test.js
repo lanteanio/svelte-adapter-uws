@@ -46,10 +46,15 @@ describeUWS('request.signal on an SSR route', () => {
 	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
-	it('aborts when the client goes away mid-request', async () => {
+	it.each([
+		['request.signal', '/slow-hold?ms=1500'],
+		['the signal of its clone', '/slow-hold?ms=1500&as=clone'],
+		['the signal of a Request built from it', '/slow-hold?ms=1500&as=copy'],
+		['the request a route forwards with fetch', '/slow-hold?ms=1500&as=fetch']
+	])('aborts %s when the client goes away mid-request', async (_, target) => {
 		const before = aborts().length;
 		const began = started();
-		const socket = openRequest(server.port, get('/slow-hold?ms=1500'));
+		const socket = openRequest(server.port, get(target).replace('127.0.0.1', '127.0.0.1:' + server.port));
 		await until(() => started() === began + 1, 'the handler to watch its signal');
 		socket.destroy();
 		await until(() => aborts().length === before + 1, 'the signal to abort');

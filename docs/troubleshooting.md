@@ -151,6 +151,18 @@ The HTTPS archive needs no Git client.
 FROM node:22-trixie-slim
 ```
 
+## "On Windows a request hangs after my app started a child process"
+
+On Windows a process started with `spawn`, `exec` or `fork` inherits the sockets
+that are open at that moment. The server can close its end of such a connection,
+after the idle timeout for example, but the client is not told until the child
+ends. A browser that uses the connection again waits for an answer that never
+comes. A child that outlives the server also keeps the port in use.
+
+Start long-running helpers at the top level of `hooks.ws.js`, which runs before
+the server listens, or from a separate process. A child that ends quickly holds its connections only for
+that long. Linux and containers are not affected.
+
 ## "I can't see what's happening with WebSocket messages"
 
 Turn on debug mode. It logs every WebSocket event to the browser console:

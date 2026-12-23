@@ -50,6 +50,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap) | `runtime.relay-gap.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay-gap event=runtime.relay-gap.detected severity=error] This worker is missing relayed state that sibling workers received.` |
 | [ADAPTER-ERR-SSR](#adapter-err-ssr) | `runtime.ssr.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.failed severity=error] SvelteKit request handling failed.` |
 | [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length) | `runtime.ssr.length-mismatch` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.` |
+| [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed) | `runtime.static.file-changed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.` |
 | [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook) | `runtime.websocket-upgrade.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.` |
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
@@ -66,8 +67,8 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-UNSUBSCRIBE-HOOK](#adapter-err-unsubscribe-hook) | `unsubscribe.hook-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=unsubscribe.hook-failed severity=error] The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.` |
 | [ADAPTER-ERR-TLS-RELOAD-SKIPPED](#adapter-err-tls-reload-skipped) | `tls.reload-skipped` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.reload-skipped severity=warn] A certificate reload was skipped and the previous certificate was kept; the renewal on disk is not being served.` |
 | [ADAPTER-ERR-TLS-SWAP](#adapter-err-tls-swap) | `tls.swap-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.swap-failed severity=error] A certificate swap failed mid-apply; some SNI hosts may be unroutable until the retry succeeds.` |
-| [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch) | `tls.watch-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.` |
-| [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost) | `tls.watch-lost` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.` |
+| [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch) | `tls.watch-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.` |
+| [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost) | `tls.watch-lost` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-WORKERS](#adapter-err-cluster-config-workers) | `cluster.config.invalid-workers` | `[svelte-adapter-uws] Invalid CLUSTER_WORKERS value: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE](#adapter-err-cluster-config-compute) | `cluster.config.invalid-compute-count` | `[svelte-adapter-uws] websocket.workers.compute (` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-uws] Invalid CLUSTER_MODE: '` |
@@ -80,8 +81,8 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-uws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
 | [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read) | `tls.primary.reload-read-failed` | `[tls] renewed certificate unreadable on the primary (workers gate on their own reads)` |
-| [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch) | `tls.primary.watch-failed` | `[tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` |
-| [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost) | `tls.primary.watch-lost` | `[tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)` |
+| [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch) | `tls.primary.watch-failed` | `[tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute` |
+| [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost) | `tls.primary.watch-lost` | `[tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute` |
 | [ADAPTER-ERR-SHUTDOWN-LISTENER-REJECTED](#adapter-err-shutdown-listener-rejected) | `shutdown.listener-rejected` | `[svelte-adapter-uws] a sveltekit:shutdown listener rejected` |
 | [ADAPTER-ERR-SHUTDOWN-LISTENER-THREW](#adapter-err-shutdown-listener-threw) | `shutdown.listener-threw` | `[svelte-adapter-uws] a sveltekit:shutdown listener threw` |
 | [ADAPTER-ERR-SHUTDOWN-REQUESTS-DROPPED](#adapter-err-shutdown-requests-dropped) | `shutdown.requests-dropped` | `[svelte-adapter-uws] in-flight requests did not finish within the shutdown budget (` |
@@ -161,6 +162,7 @@ Indexed events:
 - `runtime.relay-gap.detected` - [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap)
 - `runtime.ssr.failed` - [ADAPTER-ERR-SSR](#adapter-err-ssr)
 - `runtime.ssr.length-mismatch` - [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length)
+- `runtime.static.file-changed` - [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed)
 - `runtime.websocket-upgrade.failed` - [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook)
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
@@ -212,8 +214,8 @@ the stable ID tag on the line):
 - `[svelte-adapter-uws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
 - `[tls] renewed certificate unreadable on the primary (workers gate on their own reads)` - [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read)
-- `[tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` - [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch)
-- `[tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)` - [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost)
+- `[tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute` - [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch)
+- `[tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute` - [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost)
 - `[svelte-adapter-uws] a sveltekit:shutdown listener rejected` - [ADAPTER-ERR-SHUTDOWN-LISTENER-REJECTED](#adapter-err-shutdown-listener-rejected)
 - `[svelte-adapter-uws] a sveltekit:shutdown listener threw` - [ADAPTER-ERR-SHUTDOWN-LISTENER-THREW](#adapter-err-shutdown-listener-threw)
 - `[svelte-adapter-uws] in-flight requests did not finish within the shutdown budget (` - [ADAPTER-ERR-SHUTDOWN-REQUESTS-DROPPED](#adapter-err-shutdown-requests-dropped)
@@ -666,6 +668,18 @@ searchable log prefix is:
 - **Runtime help:** `docs/errors.md#adapter-err-ssr-length`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
 
+<a id="adapter-err-static-file-changed"></a>
+## `ADAPTER-ERR-STATIC-FILE-CHANGED`
+
+- **Code/event:** `runtime.static.file-changed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.`
+- **Cause:** A static file that is read from disk on each request (above 4 MiB, or beyond 64 MiB in total) was replaced or touched while the server runs, usually by a deploy into the build directory in use.
+- **Consequence:** Every request for that file's content answers 500, because the new bytes do not fit the ETag, type and length of the file indexed at startup. Other files are not affected. Reported once per file in each worker, with its path below the build directory.
+- **Automatic recovery:** None, unless the indexed file comes back with its time.
+- **Next action:** Restart the server. Deploy into a new directory and switch over, instead of writing into the one a server reads from.
+- **Runtime help:** `docs/errors.md#adapter-err-static-file-changed`
+- **Runtime sources:** [src/runtime/handler/static-assets.js](../src/runtime/handler/static-assets.js)
+
 <a id="adapter-err-upgrade-hook"></a>
 ## `ADAPTER-ERR-UPGRADE-HOOK`
 
@@ -862,11 +876,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-TLS-WATCH`
 
 - **Code/event:** `tls.watch-failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.`
 - **Cause:** The filesystem watch on the certificate directory or its parent could not be established. Both directories must permit watching.
-- **Consequence:** Certificate hot reload is off for the process lifetime and the TLS degraded state is set - and stays set, because no later reload can resurrect the watcher. One arm-time catch-up read runs right after this failure, so a renewal already on disk at that moment is still served; nothing that lands afterwards is ever picked up, and the failure surfaces much later as an expired certificate.
-- **Automatic recovery:** None for the watch itself: it is not retried, so this does not resolve without a restart. The arm-time catch-up may still swap in a renewal that was already on disk when the watch failed; the degraded state and its expiry sentinel survive even that success.
-- **Next action:** Fix the path or permissions and restart the process. Until then, treat certificate renewal as requiring a restart, and alert on certificate expiry independently. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
+- **Consequence:** The status of the certificate and key files is still compared once a minute, so a renewal is served within about a minute instead of at once. The TLS degraded state is set and stays set, because no later reload can resurrect the watcher.
+- **Automatic recovery:** None. The watch is not retried, but renewals are picked up all the same; the degraded state and its expiry sentinel survive them.
+- **Next action:** Fix the path or permissions. A restart brings the watch back and is not needed for renewals. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-watch`
 - **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
@@ -874,11 +888,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-TLS-WATCH-LOST`
 
 - **Code/event:** `tls.watch-lost`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.`
 - **Cause:** A watch that started successfully died later. The certificate or parent watch emitted an error event, a target notification found the certificate directory removed or replaced by checking its identity, or a parent notification detected removal, replacement or movement. A retained directory descriptor prevents inode reuse from hiding identity changes where supported; the parent watch detects removal while that descriptor remains open. This happens while the process is serving rather than at boot.
-- **Consequence:** Certificate hot reload is off from that moment for the process lifetime, and the TLS degraded state is set and stays set. A directory replaced by a new one at the same path is read once more, so a certificate that arrived with the replacement is served; after that, and in every other case, whatever this instance serves is what it keeps serving, and the failure surfaces much later as an expired certificate.
-- **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
-- **Next action:** Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it, or a directory removed and rebuilt - and restart the process. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
+- **Consequence:** The status of the certificate and key files is still compared once a minute, so a renewal is served within about a minute instead of at once. A directory replaced by a new one at the same path is read once more right away. The TLS degraded state is set and stays set.
+- **Automatic recovery:** None. The watch is not re-armed, but renewals are picked up all the same.
+- **Next action:** Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it, or a directory removed and rebuilt. A restart brings the watch back and is not needed for renewals.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-watch-lost`
 - **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
@@ -1035,11 +1049,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-TLS-PRIMARY-WATCH`
 
 - **Code/event:** `tls.primary.watch-failed`
-- **Message prefix:** `[tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)`
+- **Message prefix:** `[tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute`
 - **Cause:** The filesystem watch on the certificate directory or its parent could not start on the cluster primary, commonly a not-yet-mounted secret volume, a mistyped path or permissions that deny watching either directory.
-- **Consequence:** Cluster-wide certificate hot reload is off for the process lifetime: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. The primary enters the degraded TLS state; readiness probes stay green throughout.
-- **Automatic recovery:** None. The watch is not retried, so this does not resolve without a restart.
-- **Next action:** Fix the path or permissions and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
+- **Consequence:** The primary still compares the status of the certificate and key files once a minute and tells every worker about a change, so a renewal is served within about a minute instead of at once. The primary enters the degraded TLS state for the process lifetime; readiness probes stay green throughout.
+- **Automatic recovery:** None. The watch is not retried, but renewals are picked up all the same.
+- **Next action:** Fix the path or permissions. A restart brings the watch back and is not needed for renewals.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-primary-watch`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -1047,11 +1061,11 @@ searchable log prefix is:
 ## `ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST`
 
 - **Code/event:** `tls.primary.watch-lost`
-- **Message prefix:** `[tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)`
+- **Message prefix:** `[tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute`
 - **Cause:** On the cluster primary, the certificate or parent watch emitted an error event, a target notification found the certificate directory removed or replaced by checking its identity, or a parent notification detected removal, replacement or movement. The primary retains a directory descriptor where supported to prevent inode reuse from hiding identity changes, and watches the parent to detect removal while that descriptor remains open. A redeployed secret volume that replaces the directory rather than the files in it lands as the replaced case.
-- **Consequence:** Cluster-wide certificate hot reload is off from that moment: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. A directory replaced by a new one at the same path is read once more and that reload is broadcast, so a certificate that arrived with the replacement is served. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
-- **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
-- **Next action:** Find what happened to the certificate directory and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently. A watch that never started at all is reported separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
+- **Consequence:** The primary still compares the status of the certificate and key files once a minute and tells every worker about a change, so a renewal is served within about a minute instead of at once. A directory replaced by a new one at the same path is read once more right away, and that reload is broadcast. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
+- **Automatic recovery:** None. The watch is not re-armed, but renewals are picked up all the same.
+- **Next action:** Find what happened to the certificate directory. A restart brings the watch back and is not needed for renewals. A watch that never started at all is reported separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-primary-watch-lost`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -1136,7 +1150,7 @@ searchable log prefix is:
 - **Cause:** TLS hot-reload is in the degraded state and the recorded certificate expiry is inside the alert window.
 - **Consequence:** On a worker the figure is the certificate that worker actually serves, so the countdown is real: the renewal on disk is not being applied and handshakes fail at the printed expiry while readiness probes stay green. On the CLUSTER PRIMARY the figure is the last certificate the primary read cleanly, not necessarily what the workers serve - after a primary-local reload-read failure this alarm can count down against a certificate the fleet already replaced.
 - **Automatic recovery:** The alert re-checks hourly while degraded. A reload that succeeds clears the degraded state and silences it.
-- **Next action:** From a worker, treat this as an outage countdown: fix the certificate files now, and restart the instance if the reload cannot be repaired before the printed expiry. From the primary, verify the served certificate first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ) before treating the countdown as real.
+- **Next action:** From a worker, treat this as an outage countdown: fix the certificate files now. A valid pair is picked up within about a minute, without a restart. From the primary, verify the served certificate first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ) before treating the countdown as real.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-degraded-expiry`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js), [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
@@ -1158,24 +1172,24 @@ searchable log prefix is:
 
 - **Code/event:** `ws.shutdown-hook.threw`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.`
-- **Cause:** The `shutdown` export of the WebSocket handler threw synchronously or rejected while the server was closing.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler threw synchronously or rejected while the server was closing.
 - **Consequence:** Whatever that hook was flushing did not finish - final writes, external deregistration, or draining a queue. The throw is contained and the teardown carries on regardless, so the failure is reported through the operational sink. The same event is emitted for the same hook on all three surfaces: under the production runtime and createTestServer the listen socket closes after the hook, and on the dev server the hook runs from the server's own close event, so the socket is already gone by then.
 - **Automatic recovery:** None. Shutdown is best-effort and proceeds without the hook.
 - **Next action:** Fix the hook, then check whatever it was flushing for state left behind. Under the production runtime and createTestServer the hook is handed a `signal` it can watch to give up cleanly instead of throwing - but only when a shutdown budget is configured, and it is null without one. The dev server passes no such field at all, so a hook that reads it must tolerate undefined. Register setOperationalEventSink from svelte-adapter-uws/observability to receive this event with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-threw`
-- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-ws-shutdown-hook-unsettled"></a>
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED`
 
 - **Code/event:** `ws.shutdown-hook.unsettled`
 - **Message prefix:** `[ws] the WebSocket shutdown hook has not settled after `
-- **Cause:** The `shutdown` export of the WebSocket handler was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler, or a `close` hook that `dispose` waits for, was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
 - **Consequence:** The close path stops waiting and the listen socket closes anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is now a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook. The development server continues the handler replacement. If the retiring instance still owns the current platform, its deadline resets that platform.
 - **Automatic recovery:** None by design: the budget exists so a wedged hook cannot hold the process open.
 - **Next action:** Make the hook finish inside its budget. Production and createTestServer can raise SHUTDOWN_TIMEOUT and pass the hook a `signal` that aborts at expiry. In development, restart the process after a platform reset if initialization relies on external state.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-unsettled`
-- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
+- **Runtime sources:** [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-message-hook"></a>
 ## `ADAPTER-ERR-MESSAGE-HOOK`

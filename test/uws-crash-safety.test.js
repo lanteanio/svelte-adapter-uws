@@ -14,7 +14,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -392,7 +392,7 @@ describeUWS('built production runtime crash-safety invariants', () => {
 					if (sent === total) resolve(undefined);
 					return [true, sent === total];
 				}
-			}, { buffer: null, filePath, byteLength: bytes.length, contentType: 'application/octet-stream', etag: 'W/"3"', headers: [], revalidationHeaders: [] }, '', ''));
+			}, { buffer: null, filePath, fileStat: statSync(filePath), byteLength: bytes.length, contentType: 'application/octet-stream', etag: 'W/"3"', headers: [], revalidationHeaders: [] }, '', ''));
 			expect(Buffer.concat(pieces).equals(bytes)).toBe(true);
 			expect(pieces.at(-1).length).toBeGreaterThan(16384);
 		} finally { rmSync(dir, { recursive: true, force: true }); }

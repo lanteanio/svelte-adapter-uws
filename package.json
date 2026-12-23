@@ -261,6 +261,7 @@
 		"./src/runtime/handler/ssr.js",
 		"./src/runtime/handler/state.js",
 		"./src/runtime/handler/static-assets.js",
+		"./src/runtime/handler/static-files.js",
 		"./src/runtime/handler/static-last-modified.js",
 		"./src/runtime/index.js",
 		"./src/runtime/leak-lane-rules.js",

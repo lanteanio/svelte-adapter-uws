@@ -53,7 +53,7 @@ result, a missing number or a result outside the finite number range gives
 | `PROXY_PROTOCOL` | - | `1` accepts a PROXY protocol v2 preamble as the client address (combine with `TRUSTED_PROXIES`) |
 | `BODY_SIZE_LIMIT` | `512K` | Max request body size in bytes. Supports `B`, `K`/`KB`, `M`/`MB`, and `G`/`GB` with powers of 1024 for the larger units. A complete numeric literal takes precedence, so `0xBB` is 187 bytes. |
 | `SHUTDOWN_DELAY_MS` | `0` | Milliseconds to keep serving after readiness flips to 503, so a load balancer can deregister this instance before its sockets close. Only applies to `SIGTERM` / `SIGINT` (in cluster mode the primary waits it once for the whole fleet). `0` is correct outside Kubernetes-style rolling deploys |
-| `SHUTDOWN_TIMEOUT` | `30` | Seconds the whole shutdown sequence may take, measured from the end of `SHUTDOWN_DELAY_MS`: the `shutdown` hook, the in-flight request drain and the `sveltekit:shutdown` listeners share this one budget. When it expires the close path continues, the phase that ran out is named in the log, and the process exits. `0` means no budget at all - every phase is awaited for as long as it takes, so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit |
+| `SHUTDOWN_TIMEOUT` | `30` | Seconds the whole shutdown sequence may take, measured from the end of `SHUTDOWN_DELAY_MS`: the `shutdown` hook, the in-flight request drain, the `dispose` hook with the `close` hooks it waits for, and the `sveltekit:shutdown` listeners share this one budget. When it expires the close path continues, the phase that ran out is named in the log, and the process exits. `0` means no budget at all - every phase is awaited for as long as it takes, so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Graceful-shutdown reconnect dispersal window (ms); `0` disables the advisory |
 | `CLUSTER_WORKERS` | - | Number of worker threads (or `auto` for CPU count) |
 | `CLUSTER_MODE` | _(auto)_ | `reuseport` (Linux default) or `acceptor` (other platforms) |
@@ -65,6 +65,18 @@ result, a missing number or a result outside the finite number range gives
 | `STATE_HASH_EPOCH_MS` | `0` | Width in milliseconds of the interval the cluster primary uses to group worker state hashes. `0` uses twice the worker's reporting interval. Set `websocket.stateHashIntervalMs` to enable reporting. |
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Clustered mode: how long a worker may run its `init` hook before the primary treats a non-acking boot as wedged and escalates the slot. A healthy async init keeps acking the primary's heartbeats and is never affected regardless of how long it takes; only a boot that blocks the event loop (a sync loop / native hang) and stops acking hits this deadline. `0` disables it; a value below two heartbeat intervals (20s) is raised to that floor |
 | `WS_DEBUG` | - | Set to `1` to enable structured WebSocket debug logging: one line per upgrade outcome (`runtime.websocket-upgrade.admitted` with a keyed reference to the session (`sessionRef`, the same for a `resume` handled by the same worker) and whether admission pacing deferred it, `.refused` with the HTTP status and the refusing gate, `.aborted` when the client left while the upgrade waited), each carrying only the request id and an address class, with `addressSource` saying whether it is the transport peer's (refusals before the headers are read) or the client address the proxy settings resolve, plus open, close, subscribe and publish |
+
+## Request head size
+
+`UWS_HTTP_MAX_HEADERS_SIZE` is the largest request head in bytes: the request
+line and all headers together, of pages and WebSocket handshakes alike. The
+default is `16384`, as in Node. Raise it when a login splits a large session
+over several cookies. A larger head is answered `400` with uWebSockets.js 20.72
+(`431` with older versions) before the adapter runs, so no log line shows it.
+
+uWebSockets.js reads this variable itself, so `envPrefix` does not apply to its
+name. An empty value counts as not set. Any other value that is not a positive
+whole number stops the start.
 
 ## Relay limits
 
@@ -89,12 +101,13 @@ On `SIGTERM` or `SIGINT`, the server:
 
 1. Reports **not ready** - `readinessCheckPath` (default `/readyz`) answers `503` with the body `draining`, so a load balancer stops routing new work here. The server keeps accepting and serving; liveness (`healthCheckPath`, default `/healthz`) keeps answering `200`, so a liveness probe never restarts an instance that is shutting down on purpose.
 2. Waits `SHUTDOWN_DELAY_MS` (default `0`) for that readiness change to propagate to the balancer. The listener stays open. Ordinary HTTP/1.1 responses that start during shutdown signal `Connection: close`, overriding any static keep-alive header. Downloads already sending their bodies keep their original headers.
-3. Runs the `hooks.ws` `shutdown` hook, then closes the listen socket and sends every WebSocket client a clean `1001 Going Away`.
+3. Runs the `hooks.ws` `shutdown` hook, then closes the listen socket and sends every WebSocket client a clean `1001 Going Away`. From the start of the hook a new WebSocket upgrade, or one still waiting for the `upgrade` hook, gets `503` with a `Retry-After` of a few seconds that varies between clients, so they do not all return at once. HTTP requests are still served.
 4. Waits for in-flight SSR work and pending HTTP responses, including static downloads and replies waiting for a request body to finish. Admin requests stay outside this wait. On SSR and admin requests, `request.signal` aborts on a client disconnect for GET and HEAD, and while a request body is still arriving. Once a body has arrived in full, including a form post without fields, a disconnect leaves the signal active so the action can finish. When the shutdown budget runs out, the signal aborts with a reason naming the shutdown even if the body arrived in full.
-5. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
-6. Exits.
+5. Runs the `hooks.ws` `dispose` hook, if there is one. It starts once every `close` hook has finished, the promises they returned included, so this is the place to stop what those hooks use.
+6. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
+7. Exits.
 
-Steps 3 to 5 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which starts after the delay in step 2. Application code runs in steps 3 to 5, and none of it can hold the process past that budget: when it expires the sequence continues, the phase that ran out is named on stderr, and the exit still happens.
+Steps 3 to 6 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which starts after the delay in step 2. Application code runs in steps 3 to 6, and none of it can hold the process past that budget: when it expires the sequence continues, the phase that ran out is named on stderr, and the exit still happens.
 
 The hook and the listeners receive an `AbortSignal` and the deadline, and each request still open has its own `request.signal` aborted, so all of them can give up cleanly on their own terms.
 
@@ -127,6 +140,11 @@ Existing `process.on("sveltekit:shutdown", listener)` registrations still work.
 // closes, which is where flushing app state belongs.
 export async function shutdown({ platform, reason, signal, deadline }) {
   await flushMetrics({ signal });
+}
+
+// Runs once the close hooks and the last requests are done with the bus.
+export async function dispose() {
+  await bus.close();
 }
 ```
 
@@ -166,9 +184,14 @@ connections open.
 3. In a cluster, the primary broadcasts the reload. Each worker checks
    the files and fingerprint again before switching.
 
+A change in the folder of `SSL_CERT` is seen at once. The status of both files
+is also compared once a minute. That covers a key in another folder, links to
+files in another folder and network folders, so certificate and key can arrive
+in either order. Reading a file's status needs no right to list its folder.
+
 Allow filesystem watching on both the certificate directory and its
 parent. The parent watch detects directory removal, movement or replacement.
-If watching fails, fix the path or permissions and restart.
+If watching fails, the server reports it and relies on the check every minute.
 
 A failed validation or swap keeps the previous certificate in service.
 Readiness stays unchanged. If watching or reloading is degraded and the

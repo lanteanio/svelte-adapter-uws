@@ -21,8 +21,9 @@ before init runs.
 Existing sockets close with code 1012. Their synchronous close callbacks run
 against the accepting handler and its platform before that instance's shutdown
 begins. A client that does not complete its close handshake is terminated after
-five seconds, and its close callback runs once with code 1006. A close hook's
-returned promise is not awaited; put asynchronous resource cleanup in shutdown.
+five seconds, and its close callback runs once with code 1006. Shutdown does not
+wait for the promise a close hook returned; `dispose` does, so put the cleanup of
+what such a hook uses there.
 Frames a retiring socket still sends run no hooks. The new instance initializes
 after shutdown finishes or reaches its deadline. During normal operation, the
 dev server's `ws` transport transitions `readyState` to `CLOSING` and writes

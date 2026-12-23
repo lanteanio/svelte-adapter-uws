@@ -1,4 +1,4 @@
-import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
+import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
@@ -218,7 +218,12 @@ export function reloadTls() {
 	let swappedHosts = null;
 	try {
 		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS', cipherPolicy: ssl_cipher_policy }, tlsState);
-		if (!result.changed) return;
+		if (!result.changed) {
+			// The certificate being served is the one on disk, also after a
+			// refused pair was taken back.
+			tlsRecovered();
+			return;
+		}
 		swappedHosts = result.hosts;
 		// The swap just replaced each host's SNI domain router with a fresh empty
 		// one; mirror the app's full route set onto them before any handshake
@@ -271,8 +276,8 @@ export function reloadTls() {
 			}
 		} else {
 			// Validation threw before the app was touched (half-written cert, key
-			// mismatch): the previous cert is fully intact, and the file write that
-			// completes the renewal fires the watcher again.
+			// mismatch): the previous cert is fully intact, and the change that
+			// completes the renewal is seen by the watch or the check of the files.
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
 				component: 'runtime.tls',
@@ -323,12 +328,13 @@ function initTlsReload() {
 		try {
 			certWatcher = createCertWatcher({
 				certPath: ssl_cert,
+				keyPath: ssl_key,
 				debounceMs: ssl_reload_debounce_ms,
 				onChange: reloadTls,
 				// A watch that dies AFTER starting arrives as an event, not a
 				// throw, so the catch below never sees it. Same consequence as a
-				// watch that never started - no renewal will be seen again - and
-				// sticky for the same reason, but reported under its own id
+				// watch that never started - only the check of the files is left -
+				// and sticky for the same reason, but reported under its own id
 				// because the causes and the operator's next move differ. A
 				// replaced directory is read once more after this report; the
 				// watcher owns that timer and `stop()` clears it.
@@ -340,10 +346,10 @@ function initTlsReload() {
 						event: 'tls.watch-lost',
 						severity: 'error',
 						dataClass: 'pseudonymous',
-						message: 'The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.',
+						message: 'The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.',
 						attributes: { error: diagnosticError(err) }
 					});
-					tlsWatchDegraded('the certificate directory watch stopped, so no further renewal will be seen');
+					tlsWatchDegraded('the certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute');
 				}
 			});
 			certWatcher.start();
@@ -353,21 +359,20 @@ function initTlsReload() {
 				{ threadId, directory },
 				() => console.log(`[tls] watching ${directory} for certificate renewals`));
 		} catch (err) {
-			certWatcher = null;
+			// The watcher is kept: it goes on checking the files.
 			emitOperationalEvent({
 				source: 'svelte-adapter-uws',
 				component: 'runtime.tls',
 				event: 'tls.watch-failed',
 				severity: 'error',
 				dataClass: 'pseudonymous',
-				message: 'The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.',
+				message: 'The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.',
 				attributes: { error: diagnosticError(err) }
 			});
-			// Nothing will ever retry this: without a watcher no renewal is seen, so
-			// this instance will serve its current certificate until it expires.
-			// Sticky - the arm-time catch-up below may still swap a renewal that
-			// was already on disk, and that success must not read as recovery.
-			tlsWatchDegraded('the certificate directory watch failed to start, so no renewal will be seen');
+			// Nothing will ever retry this. Sticky - the arm-time catch-up below may
+			// still swap a renewal that was already on disk, and that success must
+			// not read as recovery.
+			tlsWatchDegraded('the certificate directory watch failed to start, so a renewal is noticed only by the check of the files every minute');
 		}
 	}
 	// Arm-time catch-up: swap now if the cert on disk already differs from the
@@ -499,21 +504,15 @@ export function beginDrain() {
 	return true;
 }
 
+let upgradesRefused = false;
+
 /**
- * Resolve when `signal` aborts, never otherwise. The shutdown budget is one
- * AbortSignal shared by every phase, and a phase bounds itself by racing this
- * against its own work rather than arming a timer of its own: per-phase timers
- * would make the real bound the SUM of the phases, not the budget.
- * A missing signal means the caller set no budget, so nothing ever aborts.
- * @param {AbortSignal | null | undefined} signal
- * @returns {Promise<void>}
+ * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
+ * started. Draining alone does not refuse them: until the balancer has noticed,
+ * a client has nowhere else to go.
  */
-function whenAborted(signal) {
-	if (!signal) return new Promise(() => {});
-	if (signal.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		signal.addEventListener('abort', () => resolve(), { once: true });
-	});
+export function refusesUpgrades() {
+	return upgradesRefused;
 }
 
 /**
@@ -552,6 +551,7 @@ export async function start(host, port, opts) {
 	// A fresh boot of the same App must not inherit Connection: close
 	// from its previous shutdown. An in-progress drain still wins.
 	if (lifecycle_state === 'closed') setLifecycleState('starting');
+	upgradesRefused = false;
 	const doListen = !opts || opts.listen !== false;
 	const serves = opts?.serves ?? doListen;
 	/** @type {number | undefined} */
@@ -668,13 +668,14 @@ export async function start(host, port, opts) {
  * In-flight HTTP requests continue until `drain()` resolves - the caller
  * (index.js) races `drain()` against the same budget.
  *
- * @param {{ reason?: string, signal?: AbortSignal | null, deadline?: number | null }} [ctx]
+ * @param {{ reason?: string, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} [ctx]
  *   The shutdown budget, forwarded to the app's hook: `reason` is the signal or
  *   message that started it, `signal` aborts when the budget is spent, and
  *   `deadline` is the wall-clock epoch ms it expires at. Both are null when the
  *   caller set no budget - SHUTDOWN_TIMEOUT=0, or a test harness closing a
  *   server - and then the hook is awaited for as long as it takes, exactly as an
- *   unbounded await did.
+ *   unbounded await did. `dispose` says that the caller runs `dispose()` once the
+ *   requests are drained; without it the hook does its whole teardown at once.
  * @returns {Promise<void>}
  */
 export async function shutdown(ctx) {
@@ -682,6 +683,7 @@ export async function shutdown(ctx) {
 	// before its load-balancer delay, so this only fires for callers that close
 	// the server directly.
 	beginDrain();
+	upgradesRefused = true;
 	const signal = ctx?.signal ?? null;
 	const hookContext = {
 		platform,
@@ -689,32 +691,12 @@ export async function shutdown(ctx) {
 		signal,
 		deadline: ctx?.deadline ?? null
 	};
-	if (WS_ENABLED && typeof wsModule.shutdown === 'function') {
-		const started = monotonicNow();
-		try {
-			// The failure handler is attached before the race, not after it: once the
-			// race is lost nothing awaits the hook any more, and a late rejection
-			// would surface as an unhandled rejection in the middle of the exit.
-			const hook = Promise.resolve(wsModule.shutdown(hookContext)).then(
-				() => true,
-				(err) => { reportShutdownHookError(err); return true; }
-			);
-			// The hook keeps running after the budget expires - user code cannot be
-			// interrupted - but it no longer holds the close path. Its `signal` is
-			// how a hook that wants to give up cleanly can.
-			const settled = await Promise.race([hook, whenAborted(signal).then(() => false)]);
-			if (!settled) {
-				console.error(adapterConsoleLine(
-					ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
-					`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
-					'closing the listen socket anyway - whatever the hook was flushing did NOT finish.'
-				));
-			}
-		} catch (err) {
-			// A hook that throws synchronously, before it ever returned a promise.
-			// Log-and-continue: shutdown is best-effort, we cannot refuse.
-			reportShutdownHookError(err);
-		}
+	// A hook that never settles (an await on a dependency that is already gone)
+	// no longer holds the listen socket once the budget is spent.
+	if (WS_ENABLED) {
+		await runClosingHook(wsModule, 'shutdown', ctx?.dispose && typeof wsModule.dispose === 'function'
+			? { ...hookContext, deferDispose: true }
+			: hookContext);
 	}
 	if (listenSocket) {
 		uWS.us_listen_socket_close(listenSocket);
@@ -765,6 +747,15 @@ export async function shutdown(ctx) {
 	// after this resolves, so it waits here (or until the budget is spent).
 	const held = deliveryAuthorization.ended();
 	if (held !== null) await Promise.race([held, whenAborted(signal)]);
+}
+
+/**
+ * Run the app's `dispose` hook: the part of its teardown that the `close` hooks
+ * and the last requests must not miss. Runs after `shutdown()` and `drain()`.
+ * @param {{ reason: string, signal: AbortSignal | null, deadline: number | null }} ctx
+ */
+export async function dispose(ctx) {
+	if (WS_ENABLED) await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
 }
 
 let appClosed = false;

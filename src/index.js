@@ -21,7 +21,7 @@ import {
 import { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys } from './websocket-option-keys.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
-import { resolveHostModule, serverBundleResolver } from './build-resolve.js';
+import { resolveHostModule, serverBundleResolver, viteSourceMaps } from './build-resolve.js';
 import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './module-option.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
@@ -1231,6 +1231,8 @@ export default function (opts = {}) {
 					/^svelte-adapter-uws\/internal\/native$/
 				],
 				plugins: [
+					// Absent on the builders of older SvelteKit releases.
+					...(builder.getServerDirectory ? [viteSourceMaps(tmp, builder.getServerDirectory())] : []),
 					serverBundleResolver(),
 					commonjs({ strictRequires: true }),
 					json()

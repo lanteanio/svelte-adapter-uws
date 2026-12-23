@@ -23,7 +23,7 @@
 // seeded harness (check-determinism).
 
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import { readFileSync, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync } from 'node:fs';
+import { readFileSync, stat as fsStat, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { tlsOptions } from './tls-policy.js';
 import { setTimer as seamSetTimer, clearTimer as seamClearTimer } from '../runtime.js';
@@ -154,7 +154,7 @@ export function certExpiryAlert(state, now, withinMs = CERT_EXPIRY_ALERT_MS) {
 	return (
 		`${state.degraded}) and the certificate being served expires ` +
 		`${state.notAfterText || state.notAfter} (${formatRemaining(remaining)}). A failed reload keeps the PREVIOUS ` +
-		'certificate, so a renewal landing on disk will not fix this by itself: check the certificate files and restart this instance.'
+		'certificate. Check the certificate files: a valid pair is picked up within about a minute, without a restart.'
 	);
 }
 
@@ -193,9 +193,9 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
 		/** A reload succeeded: clear what a success can clear. */
 		recovered() {
 			if (watchReason !== null) {
-				// The swap worked, the watcher is still dead: this process will
-				// not see the next renewal, so the degradation and its expiry
-				// sentinel stay.
+				// The swap worked, the watcher is still dead: only the check of
+				// the files is left to see the next renewal, so the degradation
+				// and its expiry sentinel stay.
 				if (health.degraded !== watchReason) {
 					onRecovered(health.degraded, watchReason);
 					health.degraded = watchReason;
@@ -288,6 +288,9 @@ export function applyServerNames(app, source, prev) {
 	return { hosts, fingerprint: cert.fingerprint256, changed: true };
 }
 
+/** How often the status of the certificate and key files is compared. */
+const FILE_CHECK_MS = 60000;
+
 /**
  * Watch the DIRECTORY containing the certificate and fire a debounced `onChange`.
  * Directory-watch (not file-watch) survives the atomic rename / symlink swap
@@ -306,7 +309,12 @@ export function applyServerNames(app, source, prev) {
  * read; a removed one gets none. Ordinary certificate entry events still avoid
  * a directory stat.
  *
- * @param {{ certPath: string, onChange: () => void, onError?: (err: any) => void, dir?: string, debounceMs?: number, watchFs?: typeof import('node:fs').watch, watchParentFs?: typeof import('node:fs').watch, statFs?: typeof import('node:fs').statSync, openFs?: typeof import('node:fs').openSync, fstatFs?: typeof import('node:fs').fstatSync, closeFs?: typeof import('node:fs').closeSync, setTimer?: Function, clearTimer?: Function }} config
+ * The watch does not see a key in another directory, a file behind a link or a
+ * change made on a network share by another machine. The status of both files is
+ * therefore compared once a minute as well, whatever state the watch is in,
+ * until `stop()`. Nothing is read for that: a pipe would lose its bytes.
+ *
+ * @param {{ certPath: string, keyPath?: string, statFile?: typeof import('node:fs').stat, onChange: () => void, onError?: (err: any) => void, dir?: string, debounceMs?: number, watchFs?: typeof import('node:fs').watch, watchParentFs?: typeof import('node:fs').watch, statFs?: typeof import('node:fs').statSync, openFs?: typeof import('node:fs').openSync, fstatFs?: typeof import('node:fs').fstatSync, closeFs?: typeof import('node:fs').closeSync, setTimer?: Function, clearTimer?: Function }} config
  * @returns {{ start: () => void, stop: () => void }}
  */
 export function createCertWatcher(config) {
@@ -323,10 +331,12 @@ export function createCertWatcher(config) {
 	const openFs = config.openFs || ((!config.watchFs && !config.statFs) ? fsOpenSync : null);
 	const fstatFs = config.fstatFs || fsFstatSync;
 	const closeFs = config.closeFs || fsCloseSync;
+	const statFile = config.statFile || ((!config.watchFs && !config.statFs) ? fsStat : null);
 	const setTimer = config.setTimer || seamSetTimer;
 	const clearTimer = config.clearTimer || seamClearTimer;
 	let watcher = null;
 	let timer = null;
+	let checkTimer = null;
 	let generation = 0;
 
 	function cancelTimer() {
@@ -348,6 +358,54 @@ export function createCertWatcher(config) {
 		}, debounceMs);
 		// An injected timer can fire synchronously and stop or replace its owner.
 		if (timer !== pending) { try { clearTimer(pending.handle); } catch { /* the callback already retired this timer */ } }
+	}
+
+	/**
+	 * @param {number} token
+	 * @param {string[] | null} previous the status of each file at the last check
+	 */
+	function checkFiles(token, previous) {
+		if (generation !== token) return;
+		// One file after the other, so a share that hangs holds one thread of the
+		// pool. process.exit() waits for that thread, so end the process then.
+		/** @type {string[]} */
+		const current = [];
+		const files = [config.certPath, config.keyPath].filter(Boolean);
+		let turns = 0;
+		/** @type {any} */
+		let turnTimer = null;
+		const countTurn = () => {
+			turnTimer = turns < 10 ? setTimer(() => { turns++; countTurn(); }, 100) : null;
+			turnTimer?.unref?.();
+		};
+		const leave = () => {
+			if (turns < 10) return;
+			try { writeSync(2, `[tls] ending the process: the status of '${files[current.length]}' does not return\n`); } catch { /* no stderr */ }
+			process.kill(process.pid, 'SIGKILL');
+		};
+		process.once('exit', leave);
+		const next = () => {
+			const at = current.length;
+			if (at < files.length) {
+				statFile(files[at], { bigint: true }, (error, stat) => {
+					current.push(error ? String(error.code) : [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join());
+					if (turnTimer !== null) clearTimer(turnTimer);
+					turns = 0;
+					next();
+				});
+				// The pool takes requests in order. Once this later one is answered the
+				// first has been started, so it no longer waits behind other work, and
+				// ten turns of the loop from there it hangs. A blocked loop makes none.
+				statFile('/', { bigint: true }, () => { if (current.length === at) countTurn(); });
+				return;
+			}
+			process.off('exit', leave);
+			if (generation !== token) return;
+			checkTimer = setTimer(() => checkFiles(token, current), FILE_CHECK_MS);
+			checkTimer?.unref?.();
+			if (previous !== null && current.some((status, i) => status !== previous[i])) schedule(token);
+		};
+		next();
 	}
 
 	function identityFrom(st) {
@@ -472,6 +530,7 @@ export function createCertWatcher(config) {
 			if (watcher) return;
 			const started = { watch: null, parentWatch: null, fd: null, identity: null, generation: ++generation, initializing: true, events: [] };
 			watcher = started;
+			if (statFile) checkFiles(started.generation, null);
 			try {
 				cancelTimer();
 				if (watcher !== started) return;
@@ -508,6 +567,8 @@ export function createCertWatcher(config) {
 			watcher = null;
 			generation++;
 			cancelTimer();
+			if (checkTimer !== null) clearTimer(checkTimer);
+			checkTimer = null;
 			if (started) closeOwned(started);
 		}
 	};

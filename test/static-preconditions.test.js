@@ -248,7 +248,7 @@ describeMaybe('static preconditions follow the RFC evaluation order', () => {
 		expect(entry.zstEtag).toBeTruthy();
 		expect(entry.zstEtag).not.toBe(entry.etag);
 		expect(entry.zstEtag).not.toBe(entry.brEtag);
-		const zstdRec = serve({ acceptEncoding: 'zstd, br' });
+		const zstdRec = serve({ acceptEncoding: 'zstd, br;q=0.5' });
 		expect(zstdRec.status).toBe('200 OK');
 		expect(header(zstdRec, 'content-encoding')).toBe('zstd');
 		expect(header(zstdRec, 'etag')).toBe(entry.zstEtag);

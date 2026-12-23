@@ -532,6 +532,13 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// The prefix of the variables uWebSockets.js reads itself.
+	uwsprefix: {
+		out: 'build-uws-prefix',
+		envPrefix: 'UWS_',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
 	// An `attribution` export whose behavior is selected per connection through
 	// upgrade-header-derived userData: healthy ids, an unattributed default, an
 	// invalid id, and a throwing resolver. The refusal (close 1008 before the

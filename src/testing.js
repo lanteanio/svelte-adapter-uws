@@ -1,5 +1,6 @@
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
-import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { runClosingHook, whenAborted } from './runtime/utils/closing-hook.js';
+import { reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -13,8 +14,8 @@ import { captureDeferredBodies, deferredBodies, snapshotPublicationEntries, comp
 import { now, monotonicNow, processMonotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer, microtask, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
-import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
-import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
+import { collectRequestHeaders, createRequest, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
+import { stampSeq, stampSeqValue, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, assertStampableSeq, throwInvalidSeq, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, NO_SAMPLER_PUBLISH_RATE, createPosture, recordAdmissionRefusal, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED } from './runtime/utils.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -225,24 +226,6 @@ function shutdownBudgetMs() {
 }
 
 /**
- * A promise that settles when `signal` aborts, and never when there is none.
- *
- * The never-settling half is deliberate: it is one side of a `Promise.race`, so
- * "no budget" has to mean "this side never wins" rather than "this side wins
- * immediately".
- *
- * @param {AbortSignal | null} signal
- * @returns {Promise<void>}
- */
-function whenAbortedT(signal) {
-	if (!signal) return new Promise(() => {});
-	if (signal.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		signal.addEventListener('abort', () => resolve(), { once: true });
-	});
-}
-
-/**
  * `false` disables the liveness route, and `null` and `''` read the same
  * way, as the adapter reads them.
  * @param {unknown} value
@@ -399,6 +382,8 @@ export async function createTestServer(input = {}) {
 	// the route without tearing the server down.
 	/** @type {'starting' | 'ready' | 'draining' | 'closed'} */
 	let lifecycleT = 'starting';
+	// Set when the shutdown hook starts, as in production; draining alone accepts upgrades.
+	let upgradesRefusedT = false;
 	// Mirror production: block client-initiated subscribes to `__`-prefixed
 	// system topics by default. A registered plugin namespace may reach its hook,
 	// but landing still requires tracked membership. Tests that intentionally
@@ -4067,23 +4052,28 @@ export async function createTestServer(input = {}) {
 					? WAITING_ROOM.jitteredRetryAfter(spread)
 					: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 			};
-			const serveUpgradeRefusal = () => {
+			const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
 				const retryAfter = refusalRetryAfter();
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end('Server is at upgrade capacity, please retry');
+					res.end(text);
 				});
 			};
-			const refuseDrainingUpgrade = (onRefuse) => {
-				if (lifecycleT !== 'draining' && lifecycleT !== 'closed') return false;
-				const reason = recordAdmissionRefusal(activePostureT, 'over_capacity');
-				mUpgradeRejectedT?.inc({ reason });
-				onRefuse();
-				try { serveUpgradeRefusal(); } catch { /* socket already closed or aborted during drain */ }
+			const refuseShutdownUpgrade = (onRefuse) => {
+				if (!upgradesRefusedT) return false;
+				mUpgradeRejectedT?.inc({ reason: 'shutdown' });
+				onRefuse?.();
+				try { serveUpgradeRefusal(SHUTDOWN_REFUSAL); } catch { /* socket already closed or aborted during drain */ }
 				return true;
 			};
+
+			// The app's shutdown hook is taking apart what a new connection would use.
+			if (upgradesRefusedT) {
+				if (!refuseWebSocketFraming(res, req, true)) refuseShutdownUpgrade();
+				return;
+			}
 
 			// Siege refuses every NEW upgrade at static-serve cost even while the
 			// gate has free slots - no slot is acquired, so an existing connection
@@ -4223,7 +4213,7 @@ export async function createTestServer(input = {}) {
 				}
 				const pacingOutcome = admission.admit(() => {
 					if (fastPathAborted) return;
-					if (refuseDrainingUpgrade(releaseInFlight)) return;
+					if (refuseShutdownUpgrade(releaseInFlight)) return;
 					try {
 						res.cork(() => {
 							upgradeWithConnectionPermit({ remoteAddress: clientIp }, { requestId: wsRequestId, startedAt, requireGrants: false, permit: false });
@@ -4305,7 +4295,7 @@ export async function createTestServer(input = {}) {
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }
-						if (refuseDrainingUpgrade(releaseInFlight)) return;
+						if (refuseShutdownUpgrade(releaseInFlight)) return;
 						try {
 							responseStarted = true;
 							res.cork(() => {
@@ -5657,7 +5647,7 @@ export async function createTestServer(input = {}) {
 				let request;
 				try {
 					adminController = new AbortController();
-					request = new Request(adminParsed, { method, headers: adminHeaders, body, signal: adminController.signal });
+					request = createRequest(adminParsed, { method, headers: adminHeaders, body, signal: adminController.signal });
 				} catch { failAdmin(400); return; }
 				Promise.resolve()
 					.then(() => handler.admin(request))
@@ -5798,6 +5788,7 @@ export async function createTestServer(input = {}) {
 				// mirroring production's `beginDrain()` - the readiness route now
 				// reports 503 `draining` while we drain.
 				lifecycleT = 'draining';
+				upgradesRefusedT = true;
 				// Failed opens never joined wsConnections. Cancel their deferred close
 				// and terminate them explicitly when no earlier attempt is inside its
 				// retry deadline. Their weak marker suppresses every application hook,
@@ -5827,37 +5818,8 @@ export async function createTestServer(input = {}) {
 				// me off" rather than having to guess from a far-future number.
 				const signal = budgetMs > 0 ? expiry.signal : null;
 				const deadline = budgetMs > 0 ? wallEpoch() + budgetMs : null;
-				if (typeof handler.shutdown === 'function') {
-					const started = monotonicNow();
-					try {
-						// The rejection handler is attached BEFORE the race: once
-						// the race is lost nothing awaits the hook any more, and a
-						// late rejection would surface as an unhandled rejection in
-						// the middle of teardown.
-						const hook = Promise.resolve(
-							handler.shutdown({ platform, reason: 'shutdown', signal, deadline })
-						).then(() => true, (err) => { reportShutdownHookError(err); return true; });
-						// The hook keeps running after the budget expires - user
-						// code cannot be interrupted - but it no longer holds the
-						// close path.
-						const settled = await Promise.race([hook, whenAbortedT(signal).then(() => false)]);
-						if (!settled) {
-							console.error(adapterConsoleLine(
-								ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
-								`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
-								'closing anyway - whatever the hook was flushing did NOT finish.'
-							));
-						}
-					} catch (err) {
-						// A hook that threw synchronously, before it ever returned a
-						// promise. Log-and-continue: shutdown is best-effort.
-						reportShutdownHookError(err);
-					} finally {
-						if (budgetTimer !== null) clearTimer(budgetTimer);
-					}
-				} else if (budgetTimer !== null) {
-					clearTimer(budgetTimer);
-				}
+				const closing = { platform, reason: 'shutdown', signal, deadline };
+				await runClosingHook(handler, 'shutdown', typeof handler.dispose === 'function' ? { ...closing, deferDispose: true } : closing);
 				// Advise clients to reconnect on a jittered schedule before closing
 				// (opt-in via createTestServer({ reconnectDispersalMs }); 0 = no-op),
 				// mirroring production shutdown() so the dispersal path is testable.
@@ -5902,12 +5864,7 @@ export async function createTestServer(input = {}) {
 				// never past the shutdown budget.
 				const heldEnds = deliveryAuthorization.ended();
 				if (heldEnds !== null) {
-					let budgetLeft = null;
-					const spent = deadline === null ? null : new Promise((resolve) => {
-						budgetLeft = setTimer(resolve, Math.max(0, deadline - wallEpoch()));
-					});
-					await (spent === null ? heldEnds : Promise.race([heldEnds, spent]));
-					if (budgetLeft !== null) clearTimer(budgetLeft);
+					await Promise.race([heldEnds, whenAborted(signal)]);
 					// The budget is spent: a connection still waiting for held frames
 					// is closed outright, as production force-closes its app.
 					for (const ws of [...wsConnections]) {
@@ -5936,7 +5893,9 @@ export async function createTestServer(input = {}) {
 					// production moves the same state at the same point.
 					lifecycleT = 'closed';
 					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+					await runClosingHook(handler, 'dispose', closing);
 				} finally {
+					if (budgetTimer !== null) clearTimer(budgetTimer);
 					releaseAdvertisedReplayAuthority(platform);
 				}
 			}

@@ -1,4 +1,5 @@
-import { readFileSync, realpath as realpathCallback, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpath as realpathCallback, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -526,4 +527,44 @@ export async function resolveHostModule(specifier, rootDir) {
 		// entry, and Node finds most of its functions on the default export only.
 		return mod.default && typeof mod.default === 'object' ? { ...mod.default, ...mod } : mod;
 	}
+}
+
+/**
+ * Hand Rollup the source maps Vite wrote, so the maps of the bundle name the
+ * files of the application. Rollup does not read a map next to its input.
+ * The copy in `copied` keeps its relative paths or not depending on the
+ * SvelteKit version, so the map comes from beside the original. Without a
+ * usable map the module is loaded as it is.
+ *
+ * Only files of the application keep their text in the map. SvelteKit writes the
+ * values of private variables into modules it generates, also of variables the
+ * bundle does not contain.
+ *
+ * @param {string} copied the server output copied for bundling
+ * @param {string} original the server output Vite wrote
+ * @returns {import('rollup').Plugin}
+ */
+export function viteSourceMaps(copied, original) {
+	const generated = path.dirname(path.resolve(copied)) + path.sep;
+	/** @param {string | null} name */
+	const ownText = name => name !== null && !name.startsWith(generated) && existsSync(name);
+	return {
+		name: 'adapter-uws:vite-source-maps',
+		async load(id) {
+			const file = path.relative(path.resolve(copied), id);
+			if (id.startsWith('\0') || file.startsWith('..') || path.isAbsolute(file)) return null;
+			const source = path.resolve(original, file);
+			try {
+				const [json, code, written] = await Promise.all([source + '.map', id, source].map(name => readFile(name, 'utf8')));
+				const map = JSON.parse(json);
+				if (typeof map.mappings !== 'string' || code !== written) return null;
+				const base = path.resolve(path.dirname(source), map.sourceRoot ?? '');
+				const sources = map.sources.map(name => name && path.resolve(base, name));
+				const sourcesContent = map.sourcesContent?.map((text, i) => ownText(sources[i]) ? text : null);
+				return { code, map: { ...map, sourceRoot: undefined, sources, sourcesContent } };
+			} catch {
+				return null;
+			}
+		}
+	};
 }

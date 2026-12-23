@@ -642,6 +642,18 @@ export const WS_COHORT_LEAVE = Symbol.for('adapter-uws.platform.cohort-leave');
 // replay.read() agree on one generation token.
 export const WS_SYNC_TOPIC_EPOCH = Symbol.for('adapter-uws.platform.sync-topic-epoch');
 
+// Platform slot `(ws, send)`: runs `send`, which writes several frames to `ws`
+// synchronously, so that they leave in as few socket writes as possible. A
+// surface without it gets its frames one by one.
+export const WS_SEND_BURST = Symbol.for('adapter-uws.platform.send-burst');
+
+/** @param {any} platform @param {any} ws @param {() => void} send */
+export function sendBurst(platform, ws, send) {
+	const burst = platform[WS_SEND_BURST];
+	if (typeof burst === 'function') burst(ws, send);
+	else send();
+}
+
 // Each surface owns its membership accounting. Returns null for a closed
 // handle, otherwise whether native/logical membership was removed.
 export const WS_RELEASE_MEMBERSHIP = Symbol.for('adapter-uws.platform.release-membership');

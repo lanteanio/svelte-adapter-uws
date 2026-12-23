@@ -4,7 +4,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
 export const knownWsExports = new Set([
-	'init', 'shutdown',
+	'init', 'shutdown', 'dispose',
 	'open', 'message', 'upgrade', 'close', 'drain',
 	'subscribe', 'subscribeBatch', 'unsubscribe',
 	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
@@ -232,11 +232,12 @@ export function copyTransientArrayBuffer(value) {
 // throws would otherwise leave through the seam the catch is here to close.
 // An export that is present but not a function is still called, so its
 // TypeError is reported for every connection rather than skipped in silence.
+// Returns what settles with a promise the hook returned, for `close` to remember.
 function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
 		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
 		if (result != null && typeof result.then === 'function') {
-			result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
+			return result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
 		}
 	} catch (err) {
 		lifecycleHookFailed(ws, report, closeReason, err);
@@ -274,6 +275,18 @@ export function runDrainHook(handlers, ws, context) {
 	runLifecycleHook(handlers, 'drain', ws, context, reportDrainHook, 'Drain handler error');
 }
 
+/** Close hooks that still run, for apps whose `dispose` waits for them. @type {WeakMap<object, Set<Promise<void>>>} */
+const runningCloseHooks = new WeakMap();
+
+/**
+ * Resolve once every `close` hook of these handlers has settled.
+ * @param {object} handlers
+ */
+export async function closeHooksSettled(handlers) {
+	const running = runningCloseHooks.get(handlers);
+	while (running !== undefined && running.size > 0) await Promise.all(running);
+}
+
 /**
  * Invoke the app `close` hook inside the exception boundary. A throw or
  * rejection is logged and nothing else: the connection is already gone, and
@@ -291,5 +304,11 @@ export function runCloseHook(handlers, ws, context) {
 		const retained = copyTransientArrayBuffer(message);
 		if (retained !== message) safeContext = { ...context, message: retained };
 	}
-	invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
+	const result = invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
+	if (result === undefined || typeof handlers.dispose !== 'function') return;
+	let running = runningCloseHooks.get(handlers);
+	if (running === undefined) runningCloseHooks.set(handlers, running = new Set());
+	const forget = () => { running.delete(settled); };
+	const settled = Promise.resolve(result).then(forget, forget);
+	running.add(settled);
 }
