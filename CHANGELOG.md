@@ -526,6 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The guide to [omit the uWebSockets response header](./docs/http.md#omitting-the-uwebsockets-response-header)
+  has a build script that works and a check for the WebSocket handshake.
 - The `message` hook in the README passes `svelte-check` in a new TypeScript app.
 - The health and readiness probes answer with `Cache-Control: no-store`.
 - `WS_DEBUG` lines name a session by a keyed reference, `sessionRef`. They used
