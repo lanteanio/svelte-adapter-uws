@@ -2,70 +2,68 @@
 
 [Package overview](../README.md) | [Public entry points](./entry-points.md)
 
-For a deployment targeting a high concurrent-connection count, measure host
-limits before copying any tuning values. The examples below are starting
-points, not universal settings; validate them against the kernel, container,
-service manager, workload, and rollback procedure you actually run.
+A current Linux needs no change for a normal site. For many connections at once, look at
+the running system first, and raise only the value that is too low.
 
-## Kernel parameters
+## Connection tracking
 
-Add to `/etc/sysctl.conf` and run `sysctl -p`:
+A firewall, and Docker with its own network, can track connections. Every open connection
+then takes an entry in a table of fixed size. When the table is full, the kernel drops new
+connections to every program on the machine, SSH included, and its log says
+`nf_conntrack: table full, dropping packet`.
 
-```
-net.ipv4.tcp_max_syn_backlog = 4096   # pending TCP connection queue
-net.ipv4.tcp_tw_reuse = 1             # reuse TIME_WAIT sockets faster
-net.core.somaxconn = 4096             # listen() backlog limit
-fs.file-max = 1024000                 # system-wide file descriptor limit
-net.netfilter.nf_conntrack_max = 262144  # connection tracking table size (default 65536 fills up fast under load, drops ALL new TCP including SSH)
-net.ipv4.tcp_fastopen = 3             # TCP Fast Open for both client and server (saves 1 RTT on reconnecting clients)
-net.ipv4.tcp_defer_accept = 5         # don't wake the app until data arrives (ignores port scanners and half-open probes)
+Compare the entries in use with the limit while the site is busy:
+
+```bash
+sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max
 ```
 
-**TCP Fast Open** (`tcp_fastopen = 3`) lets a returning client send data in the SYN packet, eliminating one round-trip for the first request after a short idle. Browsers and HTTP clients that support TFO will use it automatically. The value `3` enables it for both incoming (server) and outgoing (client) connections.
+If `sysctl` does not find these names, nothing is tracked and there is nothing to change. If
+the count comes near the limit, set a higher one than you have now:
 
-**TCP Defer Accept** (`tcp_defer_accept = 5`) keeps the kernel from delivering the accepted socket to the application until data arrives. Port scanners, SYN probes, and clients that open a TCP connection but send nothing are handled at the kernel level rather than consuming event loop time. The value is the timeout in seconds before a data-less connection is dropped.
+```bash
+echo 'net.netfilter.nf_conntrack_max = 524288' > /etc/sysctl.d/90-my-app.conf
+echo nf_conntrack > /etc/modules-load.d/my-app.conf
+sysctl --system
+```
+
+The first file is read at every start of the machine. The second one loads the connection
+tracking before that, because the setting exists only once it is loaded.
 
 ## File descriptor limits
 
-Add to `/etc/security/limits.conf` (takes effect on next login):
+Every WebSocket takes one file descriptor of the server. Its files, pipes and other
+connections take some more. The hard limit is the one that counts, because Node raises its
+soft limit to it at the start. Look at the running server, `<pid>` is its process id:
 
-```
-*     soft  nofile  1024000
-*     hard  nofile  1024000
-root  soft  nofile  1024000
-root  hard  nofile  1024000
-```
-
-The wildcard `*` does not apply to the root user on most Linux distributions. If the app runs as root (common in Docker), the explicit `root` lines are required.
-
-## Docker
-
-If running in Docker, the container also needs raised limits. Add to your `docker-compose.yml`:
-
-```yaml
-services:
-  app:
-    ulimits:
-      nofile:
-        soft: 65536
-        hard: 65536
+```bash
+grep "open files" /proc/<pid>/limits
 ```
 
-**Guarantee:** A process cannot keep more sockets open than its file-descriptor
-soft limit permits, and descriptors used by files, pipes, and other sockets
-reduce the remaining WebSocket capacity.
+A systemd service on a current Debian or Ubuntu has 524288. A container has what the Docker
+daemon gives it, often much more. Change the limit only when it is too low for you, because
+each of these can lower it as well:
 
-**Requires:** Inspect the deployed process's actual soft limit rather than
-assuming `1024`; container, service-manager, login-shell, and host limits can
-differ. One established WebSocket normally consumes one descriptor, but the
-application needs headroom for every other descriptor it owns.
+- systemd: `LimitNOFILE=1048576` in the `[Service]` part of the unit.
+- Compose:
 
-**In the adapter repository**, run `npm exec vitest -- run test/fd-limit.test.js test/fd-limit-real.test.js test/metrics-snapshot.test.js`;
-the suites pin the warning's content and its `8192` floor, boot the built runtime
-to verify the warning and exported descriptor gauges, and check how the
-`open_fds` and `fd_soft_limit` gauges merge across workers.
+  ```yaml
+  services:
+    app:
+      ulimits:
+        nofile: 1048576
+  ```
 
-The server checks this at boot: when the soft limit is below 8192 it logs a warning with the remediation above, so a low-limit deployment is caught before the first connection storm instead of during it. With the [`metrics`](./adapter-options.md#backpressure-and-connection-limits) option configured, the `open_fds` and `fd_soft_limit` gauges chart the live headroom.
+- A server started from a login shell: the two lines below in `/etc/security/limits.conf`,
+  then log in again. Services and containers do not read this file. The `*` does not include
+  `root`.
+
+  ```text
+  *     -  nofile  1048576
+  root  -  nofile  1048576
+  ```
+
+The server warns at the start when its limit is below 8192. With the [`metrics`](./adapter-options.md#backpressure-and-connection-limits) option configured, the `open_fds` and `fd_soft_limit` gauges chart the live headroom.
 
 For a deeper walkthrough, see [Millions of active WebSockets with Node.js](https://unetworkingab.medium.com/millions-of-active-websockets-with-node-js-7dc575746a01) from the uWebSockets.js authors.
 
