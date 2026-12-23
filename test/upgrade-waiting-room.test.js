@@ -419,6 +419,29 @@ describeUWS('upgrade waiting room on createTestServer', () => {
 			expect(body).not.toContain('lang="stale"');
 		});
 
+		it('serves a page that contains two low surrogates in a row', async () => {
+			const { createTestServer } = await import('../src/testing.js');
+			server = await createTestServer({
+				upgradeAdmission: {
+					maxConcurrent: 1,
+					waitingRoom: {
+						renderer: (context) => {
+							const page = renderer(context);
+							// Some parse5 versions accept the pair in text but not in a name.
+							const body = page.body.replace('Localized', 'Queue \uDC00\uDC00').replace('<main', '<main data-\uDC00\uDC00');
+							return { ...page, body };
+						}
+					}
+				}
+			});
+
+			for (let request = 0; request < 2; request++) {
+				const response = await fetch(server.url + '/__waiting-room', { headers: { 'accept-language': 'en' } });
+				expect(response.status).toBe(200);
+				expect(await response.text()).toMatch(/Queue \uFFFD+ en/);
+			}
+		});
+
 		it('does not render localized HTML for a real WebSocket handshake', async () => {
 			const { createTestServer } = await import('../src/testing.js');
 			const held = makeHeldGate();

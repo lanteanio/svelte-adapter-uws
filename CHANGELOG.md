@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `parse5` 8.1.1 or newer is now required
+  ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
+  Older versions throw on two low surrogates in a row, and a custom waiting-room
+  page with such a name was replaced by the default page.
 - `adapter({ out })` also refuses the project and working directories and
   their parents when they are written as another path to the same directory,
   such as `\\localhost\C$\app` or a mapped drive.
