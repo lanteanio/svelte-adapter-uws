@@ -69,8 +69,9 @@ server {
 app otherwise, and the app refuses every request.
 
 If one app serves multiple public host names, set `HOST_HEADER=x-forwarded-host`
-and `PROTOCOL_HEADER=x-forwarded-proto` instead of `ORIGIN`. In each HTTPS
-location above, pass both the public name and scheme to the app.
+and `PROTOCOL_HEADER=x-forwarded-proto` instead of `ORIGIN`. List every name in
+`server_name`. In each HTTPS location above, pass both the public name and scheme
+to the app.
 
 ```nginx
 proxy_set_header X-Forwarded-Host $host;
