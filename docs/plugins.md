@@ -333,8 +333,15 @@ several servers run in one process, the topic takes the epoch of the first
 server that receives the publish. A
 standalone publisher in the same process keeps a cursor read before its
 first publish. Clearing its history leaves the worker's epoch unchanged.
-Keep cursors with their publisher. A standalone publisher and a live
-worker are independent histories, even when they use the same topic name.
+The worker remembers the last 4,096 topics that such publishers cleared. It
+moves an older one to a new epoch, unless a client is subscribed to it, and
+a cursor from before is then told to load again. A wrapper that copies the
+data or renames the topic counts as a standalone publisher. Do not switch a
+topic between such a wrapper and the platform: the next message starts a new
+epoch, and a client that has subscribed but received nothing yet gets no
+replay of what it misses. Keep cursors with their publisher. A standalone publisher and a live
+worker are independent histories, even when they use the same topic name,
+but no two of their rows share an epoch and a number.
 
 Standalone buffers start with independent generations. If two buffers
 read the same empty topic before startup, the worker can carry only one

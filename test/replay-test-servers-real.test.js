@@ -154,18 +154,24 @@ describe.skipIf(!hasUWS)('replay on several test servers in one module', () => {
 		expect(own.read('shared', seq, epoch)).toMatchObject({ complete: false });
 	});
 
-	it('no two rows share an epoch and a number in random runs with nested publishes and throws', async () => {
+	it.each([false, true])('no two rows share an epoch and a number in random runs with nested publishes and throws (publishers that hide the server: %s)', async (hiding) => {
 		const server = await serve(createReplay());
 		let seed = 7;
 		const pick = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n);
 		for (let run = 0; run < 1500; run++) {
 			const buffers = [createReplay(), createReplay(), createReplay()];
-			const add = (through, data) => buffers[pick(3)].publish(through, 'run' + run, 'row', data);
+			const add = (through, data) => {
+				const buffer = buffers[pick(3)];
+				if (hiding && pick(3) === 0) buffer.currentEpoch('run' + run);
+				if (hiding && pick(6) === 0) buffer.clearTopic('run' + run);
+				buffer.publish(hiding && pick(2) ? hidden : through, 'run' + run, 'row', data);
+			};
 			let depth = 0;
 			const { sent, platform } = recording(server, (through, data) => {
 				if (depth < 2 && pick(3) === 0) { depth++; add(through, data + '.nested'); depth--; }
 				if (pick(5) === 0) boom();
 			});
+			const hidden = { publish: (topic, event, data, options) => platform.publish(topic, event, data + ' hidden', options) };
 			for (let i = 0; i < 6; i++) add(platform, 'row ' + i);
 			expect(new Set(sent.map(([, epoch, seq]) => epoch + ':' + seq)).size, JSON.stringify(sent)).toBe(sent.length);
 		}
