@@ -105,6 +105,12 @@ describe.each(serverSurfaces)('%s', (surface, boot) => {
 		observer.client.ws.close();
 	});
 
+	it('gives the upgrade hook a trace context of null and fills in the client address', async () => {
+		const visitor = await connect();
+		expect(await visitor.ask('user')).toEqual({ traceContext: null, remoteAddress: expect.stringMatching(/^(127\.0\.0\.1|::1)$/) });
+		visitor.client.ws.close();
+	});
+
 	it('returns the socket from cork and reports a bare end as code 0', async () => {
 		const observer = await connect(), ended = await connect();
 		expect(await ended.ask('cork')).toBe(true);

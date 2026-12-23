@@ -4259,7 +4259,7 @@ export async function createTestServer(input = {}) {
 			// slot (releaseInFlight would never run).
 			let upgradeHookResult;
 			try {
-				upgradeHookResult = Reflect.apply(upgrade, handler, [{ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId }]);
+				upgradeHookResult = Reflect.apply(upgrade, handler, [{ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId, traceContext: activeTraceContext() }]);
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}

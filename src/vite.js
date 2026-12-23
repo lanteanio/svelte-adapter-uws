@@ -5777,7 +5777,8 @@ export default function uws(options = {}) {
 									cookies: parseCookies(upgradeHeaders['cookie']),
 									url: target,
 									remoteAddress: req.socket?.remoteAddress || '',
-									requestId: wsRequestId
+									requestId: wsRequestId,
+									traceContext: trace.current()
 								})
 							);
 							if (socket.destroyed) { discardUpgradeRefusal(result); return; }
@@ -5849,7 +5850,7 @@ export default function uws(options = {}) {
 						const remoteAddress = /** @type {any} */ (userData).remoteAddress
 							|| req.socket?.remoteAddress
 							|| '';
-						const merged = { remoteAddress, .../** @type {any} */ (userData), [WS_UPGRADE_GRANTS]: requireGrants, [WS_UPGRADE_STARTED]: startedAt };
+						const merged = { .../** @type {any} */ (userData), remoteAddress, [WS_UPGRADE_GRANTS]: requireGrants, [WS_UPGRADE_STARTED]: startedAt };
 						pendingUpgradeRequestIds.set(ws, wsRequestId);
 						/** @type {any} */ (ws).__userData = merged;
 						wss.emit('connection', ws, req, upgradeHandlers.instance);

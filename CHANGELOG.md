@@ -575,6 +575,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closed socket throw.
 - Under `vite dev` a message that arrives together with a `subscribe` no longer
   runs its hook before the subscription exists.
+- The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
+  too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
+  keeps the client address under `vite dev`.
 - `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
   `.svelte-kit` instead of clearing them. On a Windows drive without a native
   `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.

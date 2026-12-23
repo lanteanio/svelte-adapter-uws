@@ -16,6 +16,10 @@ const commands = {
 		return [ws.isSubscribed(topic), platform.subscribers(topic)];
 	},
 	fail: async () => { await null; throw new Error('failed on purpose'); },
+	user: (ws) => {
+		const { traceContext, remoteAddress } = ws.getUserData();
+		return { traceContext: traceContext === undefined ? 'undefined' : traceContext, remoteAddress };
+	},
 	cork: (ws) => ws.cork(() => {}) === ws,
 	end: (ws) => { ws.end(); },
 	closed: (_ws, { name }) => closed.get(name)?.seen ?? null,
@@ -35,8 +39,8 @@ const commands = {
 	revoke: (_ws, { name }, platform) => platform.unsubscribe(closed.get(name).ws, 'room')
 };
 
-export function upgrade({ url }) {
-	return { name: new URLSearchParams(url.split('?')[1]).get('name') };
+export function upgrade({ url, traceContext }) {
+	return { name: new URLSearchParams(url.split('?')[1]).get('name'), traceContext, remoteAddress: undefined };
 }
 
 /** The subscription hooks that ran, by connection name. */
