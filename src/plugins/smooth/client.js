@@ -612,10 +612,10 @@ export function createSmoothChannel(options) {
 	}
 
 	// One authority update (a single frame, or one entry of a batched frame).
-	// `ev` is the per-entity envelope the smoother ingests; `d` its data.
-	function ingestUpdate(ev, d, recvMono) {
-		if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-		const s = unpackState(d.data);
+	// `data` is the state as it came, packed or not; `t` is the server stamp.
+	function ingestUpdate(key, data, t, recvMono) {
+		if (typeof key !== 'string') return;
+		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
@@ -623,7 +623,7 @@ export function createSmoothChannel(options) {
 		// pending it is adopted as authoritative continuation - the
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
-		if (selfKey !== null && d.key === selfKey) {
+		if (selfKey !== null && key === selfKey) {
 			if (predictor.rebase(s)) revision++;
 			return;
 		}
@@ -631,11 +631,16 @@ export function createSmoothChannel(options) {
 		// stall detector (own-key updates above are the local-avatar path and do
 		// not count - a stall is about the REMOTE world going quiet).
 		lastFrameAt = recvMono;
-		merged.set(d.key, s);
-		// The smoother reads the envelope's data.data; hand it the unpacked
-		// state (a fresh envelope only when a codec is on - the raw path
-		// stays allocation-identical).
-		smoother.ingest(s === d.data ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
+		merged.set(key, s);
+		smoother.ingestUpdate(key, s, t, recvMono);
+		revision++;
+	}
+
+	function ingestRemove(key, recvMono) {
+		if (typeof key !== 'string') return;
+		lastFrameAt = recvMono;
+		merged.delete(key);
+		smoother.ingestRemove(key);
 		revision++;
 	}
 
@@ -668,7 +673,7 @@ export function createSmoothChannel(options) {
 			return;
 		}
 		if (ev.event === 'update') {
-			ingestUpdate(ev, ev.data, recvMono);
+			ingestUpdate(ev.data?.key, ev.data?.data, ev.t, recvMono);
 			return;
 		}
 		if (ev.event === 'update-batch') {
@@ -681,24 +686,13 @@ export function createSmoothChannel(options) {
 			for (let i = 0; i < d.updates.length; i++) {
 				const u = d.updates[i];
 				if (u === null || typeof u !== 'object') continue;
-				if (u.remove === true && typeof u.key === 'string') {
-					lastFrameAt = recvMono;
-					merged.delete(u.key);
-					smoother.ingest({ event: 'remove', data: { key: u.key } }, recvMono);
-					revision++;
-					continue;
-				}
-				ingestUpdate({ event: 'update', data: u, t: ev.t }, u, recvMono);
+				if (u.remove === true) ingestRemove(u.key, recvMono);
+				else ingestUpdate(u.key, u.data, ev.t, recvMono);
 			}
 			return;
 		}
 		if (ev.event === 'remove') {
-			const d = ev.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-			lastFrameAt = recvMono;
-			merged.delete(d.key);
-			smoother.ingest(ev, recvMono);
-			revision++;
+			ingestRemove(ev.data?.key, recvMono);
 			return;
 		}
 		if (ev.event === 'event') {
@@ -728,44 +722,33 @@ export function createSmoothChannel(options) {
 	// cell it arrived on. Both feed the SAME merged/smoother path as the base tap's
 	// `ingest`; a remove is cell-scoped so a transition's stale remove-to-old-cell
 	// cannot drop an entity already re-placed in a new cell (its update re-pointed
-	// cellOf first). A self-key update still routes through `ingest` (rebase, no
+	// cellOf first). A self-key update goes through `ingestUpdate` (rebase, no
 	// ghost twin), so the owner's own cell echo never double-renders.
 	function ingestCell(decoded, cellKey) {
 		if (destroyed) return;
-		if (decoded.event === 'event') {
-			ingest(decoded);
-			return;
-		}
-		if (decoded.event === 'cell-batch') {
-			const entries = decoded.data && Array.isArray(decoded.data.entries) ? decoded.data.entries : null;
-			if (!entries) return;
-			for (let i = 0; i < entries.length; i++) {
-				const entry = entries[i];
-				if (!entry || typeof entry.key !== 'string') continue;
-				if (entry.event === 'remove') {
-					ingestCell({ event: 'remove', data: { key: entry.key } }, cellKey);
-				} else {
-					ingestCell({ event: 'update', data: { key: entry.key, data: entry.data }, t: decoded.t }, cellKey);
-				}
+		const { event, data, t } = decoded;
+		if (event === 'event') { ingest(decoded); return; }
+		const recvMono = monotonicNow();
+		if (event !== 'cell-batch') ingestCellEntry(event, data?.key, data?.data, t, cellKey, recvMono);
+		else if (Array.isArray(data?.entries)) {
+			for (const entry of data.entries) {
+				if (entry) ingestCellEntry(entry.event === 'remove' ? 'remove' : 'update', entry.key, entry.data, t, cellKey, recvMono);
 			}
-			return;
 		}
-		if (decoded.event === 'update') {
-			const d = decoded.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
-			cellOf.set(d.key, cellKey);
-			ingest(decoded);
-			return;
-		}
-		if (decoded.event === 'remove') {
-			const d = decoded.data;
-			if (d === null || typeof d !== 'object' || typeof d.key !== 'string') return;
+	}
+
+	function ingestCellEntry(event, key, data, t, cellKey, recvMono) {
+		if (destroyed || typeof key !== 'string') return;
+		if (event === 'update') {
+			cellOf.set(key, cellKey);
+			ingestUpdate(key, data, t, recvMono);
+		} else if (event === 'remove') {
 			// A synchronized roster has no placement until its first update.
 			// Once placed, only the current cell can remove the entity.
-			const current = cellOf.get(d.key);
-			if (current === undefined ? !merged.has(d.key) : current !== cellKey) return;
-			cellOf.delete(d.key);
-			ingest(decoded);
+			const current = cellOf.get(key);
+			if (current === undefined ? !merged.has(key) : current !== cellKey) return;
+			cellOf.delete(key);
+			ingestRemove(key, recvMono);
 		}
 	}
 

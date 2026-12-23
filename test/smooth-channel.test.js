@@ -576,6 +576,35 @@ describe('batched update ingest', () => {
 	});
 });
 
+describe('batched cell ingest', () => {
+	it('takes the time once for a batch and keeps the owner and cell rules for each entry', async () => {
+		let reads = 0;
+		const start = performance.now();
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => { reads++; return performance.now() - start; } } });
+		onTestFinished(() => resetRuntimeEnv());
+		const t = makeTransport({ cells: 1 });
+		const ch = makeChannel(t, { mode: 'pull' });
+		onTestFinished(() => ch.destroy());
+		await flush();
+		const seen = () => { const rows = {}; ch.sample((key, _x, _y, state) => { rows[key] = state.x; }); return rows; };
+		const send = (cell, entries) => {
+			reads = 0;
+			MockWebSocket._last.emit({ topic: '__smoothcell:' + t.name + '#' + cell, event: 'cell-batch', data: { t: Date.now(), entries } });
+			return reads;
+		};
+		const update = (key, x) => ({ key, data: { x, y: 0 } });
+		const one = send('0,0', [update('a', 1)]);
+		expect(send('0,0', [update('a', 2), update('b', 3), update('me', 9), ...Array.from({ length: 30 }, (_, i) => update('c' + i, i))])).toBe(one);
+		expect(seen()).toMatchObject({ a: 2, b: 3, c29: 29 });
+		expect(seen()).not.toHaveProperty('me');
+		// b has moved on to another cell, so its old one can no longer remove it.
+		send('1,0', [update('b', 4)]);
+		send('0,0', [{ key: 'a', event: 'remove' }, { key: 'b', event: 'remove' }]);
+		expect(seen()).toMatchObject({ b: 4 });
+		expect(seen()).not.toHaveProperty('a');
+	});
+});
+
 describe('remote freshness tag', () => {
 	it('tags each remote frame state with a freshness label', async () => {
 		const t = makeTransport();

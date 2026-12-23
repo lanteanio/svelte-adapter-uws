@@ -491,11 +491,10 @@ export function createSmoother(options) {
 	/**
 	 * Resolve the server-axis timestamp for an inbound position event and
 	 * feed the clock/interval estimators from it.
-	 * @param {any} event @param {number} recvMono
+	 * @param {any} t @param {number} recvMono
 	 * @returns {number}
 	 */
-	function stampOf(event, recvMono) {
-		const t = event.t;
+	function stampOf(t, recvMono) {
 		if (typeof t === 'number' && Number.isFinite(t)) {
 			clock.sample(t, recvMono);
 			if (lastStampT >= 0) {
@@ -548,13 +547,13 @@ export function createSmoother(options) {
 			const name = event.event;
 			if (name === 'update') {
 				if (event.data == null) return;
-				writeRing(event.data.key, event.data.data, stampOf(event, recvMono));
+				writeRing(event.data.key, event.data.data, stampOf(event.t, recvMono));
 				return;
 			}
 			if (name === 'bulk') {
 				const arr = event.data;
 				if (!Array.isArray(arr) || arr.length === 0) return;
-				const t = stampOf(event, recvMono);
+				const t = stampOf(event.t, recvMono);
 				for (let i = 0; i < arr.length; i++) {
 					const e = arr[i];
 					if (e) writeRing(e.key, e.data, t);
@@ -571,6 +570,14 @@ export function createSmoother(options) {
 				if (typeof sendMono === 'number') clock.seed(t, sendMono, recvMono);
 				else clock.sample(t, recvMono);
 			}
+		},
+
+		/** One entry of a batch, without an event object around it. */
+		ingestUpdate(key, state, t, recvMono) {
+			writeRing(key, state, stampOf(t, recvMono));
+		},
+		ingestRemove(key) {
+			rings.delete(key);
 		},
 
 		/**
