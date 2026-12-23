@@ -612,6 +612,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A smooth channel whose join was refused or lost asks again on its own with
   growing pauses. A viewer without input used to see an empty room until the
   next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- A smooth channel that comes back from a hidden tab drops the entities that are no
+  longer in the room or in range. They used to stay on screen when their
+  removal had been lost.
+- `frame.changed` of a smooth channel stays `true` while entities are moving, also
+  after a frame whose `forEachRemote()` was left out. It turned `false`, and
+  the entities stood still until the next message.
 - `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.

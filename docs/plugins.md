@@ -1608,7 +1608,7 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. An entity at rest reads `'live'`, one that went quiet while it was moving reads `'stale'`. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
 
-**Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
+**Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while the refocus of a tab whose socket survived leaves the motion of everybody in the reply as it is. Each reply replaces the roster, so entities missing from it are dropped. A manual or overflow resync always finishes as a full rebuild, even when the page is hidden and shown before the reply arrives.
 
 **Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'` or `'UNAUTHENTICATED'` is final until the next connection or an explicit `resync()`.
 

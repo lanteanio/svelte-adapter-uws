@@ -598,10 +598,12 @@ describe('batched cell ingest', () => {
 		expect(seen()).toMatchObject({ a: 2, b: 3, c29: 29 });
 		expect(seen()).not.toHaveProperty('me');
 		// b has moved on to another cell, so its old one can no longer remove it.
+		// 'other' is known from the sync alone and has no cell yet.
 		send('1,0', [update('b', 4)]);
-		send('0,0', [{ key: 'a', event: 'remove' }, { key: 'b', event: 'remove' }]);
+		send('0,0', ['a', 'b', 'other'].map((key) => ({ key, event: 'remove' })));
 		expect(seen()).toMatchObject({ b: 4 });
 		expect(seen()).not.toHaveProperty('a');
+		expect(seen()).not.toHaveProperty('other');
 	});
 });
 
@@ -659,20 +661,19 @@ describe('suspend-survived light resume', () => {
 			sendCommand() {},
 			sync() {
 				syncCount++;
-				// First (fresh) sync carries the full roster; the later sync
-				// omits 'other'. A fresh resync would drop it; a soft one keeps it.
-				const states =
-					syncCount === 1
-						? [{ key: 'me', state: { x: 0, y: 0 } }, { key: 'other', state: { x: 5, y: 5 } }]
-						: [{ key: 'me', state: { x: 0, y: 0 } }];
-				return Promise.resolve({ topic: name, t: Date.now(), you: 'me', ack: 0, states });
+				// Only the first reply is stamped and holds 'gone'. A fresh resync
+				// forgets the clock and the rings; a soft one keeps both, and either
+				// drops who is not in the reply.
+				const states = [{ key: 'me', state: { x: 0, y: 0 } }, { key: 'other', state: { x: 5, y: 5 } }];
+				if (syncCount === 1) states.push({ key: 'gone', state: { x: 7, y: 7 } });
+				return Promise.resolve({ topic: name, ...(syncCount === 1 && { t: Date.now() + 60_000 }), you: 'me', ack: 0, states });
 			}
 		};
 		const ch = makeChannel(t, { mode: 'pull' });
 		const statuses = [];
 		const stop = clientModule.status.subscribe(s => statuses.push(s));
 		try {
-			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(1));
+			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(2));
 			expect(syncCount).toBe(1);
 			fireVisibility(true);
 			expect(statuses.at(-1)).toBe('suspended');
@@ -687,7 +688,10 @@ describe('suspend-survived light resume', () => {
 			}
 			fireVisibility(false);
 			await vi.waitFor(() => expect(syncCount).toBe(2));
-			expect(ch.sample().remoteCount).toBe(scenario === 'new socket' ? 0 : 1);
+			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(1));
+			ch.forEachRemote(key => expect(key).toBe('other'));
+			if (scenario === 'new socket') expect(ch.clockOffset).toBeNull();
+			else expect(ch.clockOffset).toBeGreaterThan(50_000);
 		} finally {
 			stop();
 			ch.destroy();

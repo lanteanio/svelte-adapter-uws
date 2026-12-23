@@ -557,6 +557,8 @@ export function createSmoothChannel(options) {
 	let activeRenderTime = 0;
 	let hasSampled = false;
 	let stepping = false;
+	// The last frame moved, and nobody has asked for its entities.
+	let undrawn = false;
 	/** @type {((key: string, x: number, y: number, state: any, freshness: 'live' | 'coasting' | 'stale' | undefined) => void) | null} */
 	let activeVisitor = null;
 
@@ -591,6 +593,7 @@ export function createSmoothChannel(options) {
 		activeVisitor = visitor;
 		try {
 			merged.forEach(visitRemoteEntry);
+			undrawn = false;
 		} finally {
 			activeVisitor = prev;
 		}
@@ -820,8 +823,9 @@ export function createSmoothChannel(options) {
 	 * Re-request the authoritative catalog. `mode` selects the resume shape:
 	 *   - `'soft'` (a 'suspended' -> 'open' transition, socket survived a
 	 *     background pause): the rings/clock stayed valid and frames kept
-	 *     arriving, so reconcile the catalog IN PLACE - no clear, no reset, no
-	 *     pop. Used only for a socket-survived refocus.
+	 *     arriving, so the clock and the rings of the entities in the catalog
+	 *     stay: no pop. Who is not in it has left. Used only for a refocus that the
+	 *     socket survived.
 	 *   - `'fresh'` (default: first connect, a reconnect on a new socket,
 	 *     overflow recovery): rebuild the basis, and ease the remote entities
 	 *     from where they were last drawn into the new positions when the world
@@ -884,22 +888,25 @@ export function createSmoothChannel(options) {
 				const states = Array.isArray(reply.states) ? reply.states : [];
 				const ack = typeof reply.ack === 'number' ? reply.ack : 0;
 
-				// Soft resume keeps the roster and interpolation rings on the live
-				// socket. A fresh binding may use another machine's clock. Capture
-				// a recent rendering for easing, then reset before seeding it.
+				// The reply replaces the roster. A soft resume keeps the clock and the
+				// interpolation rings of who is still in it. A fresh binding may use
+				// another machine's clock. Capture a recent rendering for easing, then
+				// reset before seeding it.
 				let easeFrom = null;
 				if (!soft) {
 					if (resumeEaseMs > 0 && merged.size > 0 && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
 						easeFrom = smoother.renderedSnapshot();
 					}
-					merged.clear();
-					cellOf.clear();
 					smoother.reset();
 					hasSampled = false;
+					undrawn = false;
 					renderedRevision = -1;
 				}
+				merged.clear();
+				cellOf.clear();
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
+				if (soft) smoother.compact(merged);
 				if (bulk.length > 0) {
 					smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
 				}
@@ -1019,6 +1026,10 @@ export function createSmoothChannel(options) {
 			// frames a packet happened to land in, quantizing motion to the wire
 			// rate. The flag only bridges playback: once every ring settles it
 			// stays false and the loop goes quiet again.
+			// Without a visit there is no verdict yet, so the frame is sampled here.
+			if (undrawn) {
+				for (const key of merged.keys()) smoother.sampleInto(key, activeRenderTime, samplePoint);
+			}
 			const moving = smoother.motionPending;
 			activeRenderTime = smoother.beginFrame(mono);
 			hasSampled = true;
@@ -1028,6 +1039,7 @@ export function createSmoothChannel(options) {
 			const changed = moving || wasMoving || localMoving || renderedRevision !== revision;
 			renderedRevision = revision;
 			if (changed) observedRevision = -1;
+			undrawn = changed;
 			return changed;
 		} finally {
 			stepping = false;
@@ -1060,6 +1072,7 @@ export function createSmoothChannel(options) {
 				remote.set(key, state);
 			}
 		}
+		undrawn = false;
 		frameCb(local, remote);
 	}
 
