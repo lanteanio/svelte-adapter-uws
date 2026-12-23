@@ -3515,6 +3515,25 @@ export interface Platform {
 	): boolean;
 
 	/**
+	 * Prepare one message for connections you pick yourself, for example inside
+	 * `forEachSubscriber`. The function it returns sends the message to one
+	 * connection and answers like `send`, or like `sendWire` when `wire` is given:
+	 * same bytes, checks and return codes. The JSON text, and the bytes of a codec
+	 * without `state`, are made for the first connection that needs them and used
+	 * for the rest, so nothing is made when every connection is skipped.
+	 *
+	 * Use it within the same synchronous step and leave `data` unchanged until
+	 * the last send. Prepare again for the next flush. `options` are read once.
+	 */
+	prepareSend(
+		topic: string,
+		event: string,
+		data?: unknown,
+		wire?: Parameters<Platform['sendWire']>[4] | null,
+		options?: Parameters<Platform['sendWire']>[5]
+	): (ws: PortableWebSocket<any>) => number;
+
+	/**
 	 * Single-target counterpart to `publishWire()`. The connection receives a
 	 * binary topic frame when it advertised `wire.capability` and the codec
 	 * can encode the frame; otherwise the JSON envelope `send()` would have

@@ -30,6 +30,7 @@ import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
 import { WS_RELAY_WATCH } from '../utils/relay-watch.js';
 import { createDeliveryObserver } from '../utils/delivery-observer.js';
+import { createPrepareSend, keepText, sharedPayload } from '../utils/prepared-send.js';
 import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, bumpOutUserData, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribeDenied } from './subscribe-hooks.js';
@@ -753,20 +754,26 @@ export const platform = {
 	 * advance, no max-seen record, no resume capture. The send lanes touch no
 	 * shared state, and that invariant is load-bearing.
 	 */
-	send(ws, topic, event, data, options) {
+	send(ws, topic, event, data, options, shared) {
 		if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
-		const payload = completeEnvelope(envelopePrefix(topic, event), data, seq, null, epoch);
+		const payload = shared?.text ?? keepText(shared, completeEnvelope(envelopePrefix(topic, event), data, seq, null, epoch), shared && deliveryAuthorization.cache());
 		assert(payload.length > 0, 'envelope.send-empty', null);
 		const compress = WS_COMPRESSION_ON && (!options || options.compress !== false);
 		let result;
-		try { result = deliveryAuthorization.send(ws, payload, false, compress); }
+		try { result = deliveryAuthorization.send(ws, payload, false, compress, null, shared ? shared.cache : null); }
 		catch { counters.closedWsAborts++; return 2; }
 		if (result !== 2) bumpOut(ws, payload);
 		return result;
 	},
+
+	/**
+	 * One message for connections the caller picks: `send` or `sendWire` for each,
+	 * with the JSON text and the bytes of a stateless codec made once.
+	 */
+	prepareSend: createPrepareSend(() => ({ platform, send: builtinSend, sendWire: builtinSendWire })),
 
 	/**
 	 * Publish via a plugin-declared binary wire codec. Binary-capable
@@ -2019,7 +2026,7 @@ export const platform = {
 	 *   configured (binary frames are uncompressed by default).
 	 * @returns {number} uWS send status (0/1/2), or 2 on a freed handle
 	 */
-	sendWire(ws, topic, event, data, wire, options) {
+	sendWire(ws, topic, event, data, wire, options, shared) {
 		validateSchemaVersion(wire.schemaVersion);
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
@@ -2048,18 +2055,18 @@ export const platform = {
 			if (caps && caps.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
 				const stateful = wire.state;
 				const state = stateful ? ensureWireState(ws, ud, wire) : undefined;
-				const encoder = directFrameEncoder(wire);
+				const encoder = shared && !stateful ? null : directFrameEncoder(wire);
 				if (encoder) scratch = borrowFrameWriter();
 				payload = scratch
 					? encoder.write(event, data, state, scratch)
-					: stateful ? wire.encode(event, data, state) : wire.encode(event, data);
+					: stateful ? wire.encode(event, data, state)
+						: shared ? sharedPayload(shared, wire, event, data) : wire.encode(event, data);
 				if (payload != null) schemaVersion = state != null ? encodedVersion(state, wire, ws, ud, poisonWireState) : wire.schemaVersion;
 			}
 			if (payload == null) {
-				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
-				const json = completeSerializedEnvelope(body, seq, null, epoch);
+				const json = shared?.text ?? keepText(shared, completeSerializedEnvelope((operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data)), seq, null, epoch), shared && deliveryAuthorization.cache());
 				let result;
-				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
+				try { result = deliveryAuthorization.send(ws, json, false, compress, null, shared ? shared.cache : null); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOutUserData(ud, json);
 				return result;
 			}
@@ -2067,18 +2074,23 @@ export const platform = {
 			const id = ensureWireId(ws, ud, topic);
 			if (id === -1) {
 				poisonWireState(ws, ud, wire.capability);
-				const body = (operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data));
-				const json = completeSerializedEnvelope(body, seq, null, epoch);
+				const json = shared?.text ?? keepText(shared, completeSerializedEnvelope((operation ? preparedBatchBody(options) : undefined) ?? (prefix + envelopeData(data)), seq, null, epoch), shared && deliveryAuthorization.cache());
 				let result;
-				try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
+				try { result = deliveryAuthorization.send(ws, json, false, compress, null, shared ? shared.cache : null); } catch { counters.closedWsAborts++; return 2; }
 				if (result !== 2) bumpOutUserData(ud, json);
 				return result;
 			}
 			const generation = epoch !== null && seq !== null;
 			const writer = directFrameWriter(scratch, payload);
-			const frame = generation
-				? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload, writer)
-				: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload, writer, caps.has(WIRE_NO_SEQ_CAP));
+			const noSeq = seq === null && caps.has(WIRE_NO_SEQ_CAP);
+			const frames = shared && !wire.state ? shared.frames ??= new Map() : null;
+			let frame = frames?.get(noSeq ? -id : id);
+			if (frame === undefined) {
+				frame = generation
+					? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload, writer)
+					: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload, writer, noSeq);
+				frames?.set(noSeq ? -id : id, frame);
+			}
 			let result;
 			try {
 				result = writer
@@ -3786,6 +3798,8 @@ export const platform = {
 // double-intercept batch/slow-path/deferred calls, loop back onto the bus, or
 // receive private RELAY_RECEIVE / BATCH_PREPARED symbols).
 const builtinPublish = platform.publish;
+const builtinSend = platform.send;
+const builtinSendWire = platform.sendWire;
 const builtinPublishWire = platform.publishWire;
 const builtinPublishWireBatch = platform.publishWireBatch;
 const builtinBatch = platform.batch;

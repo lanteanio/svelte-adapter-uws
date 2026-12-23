@@ -130,6 +130,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `platform.prepareSend(topic, event, data, wire?, options?)` sends one message to
+  the connections you pick and serializes it once for all of them. See
+  [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
 - The `PortableWebSocket` type has only the connection methods that every adapter
   of the family has. `WebSocket` stays the whole type of uWebSockets.js, and both
   need the type argument. See

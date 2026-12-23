@@ -43,6 +43,7 @@ const portableHooks: WebSocketHandler<{ id: string }> = {
 	open(ws: PortableWebSocket<{ id: string }>, { platform }) {
 		join(ws);
 		platform.send(ws, 'room', 'x', 1);
+		platform.prepareSend('room', 'x', 1)(ws);
 		platform.publishWire('room', 'x', 1, { capability: 'x:1', schemaVersion: 1, encode: () => null }, { excludeWs: ws });
 		platform.subscribe(ws, 'room').then(() => platform.publishGame(ws, 'room', 'x'));
 		// What the platform hands out is the whole socket.

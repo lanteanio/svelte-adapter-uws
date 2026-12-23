@@ -6,6 +6,7 @@ import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/requ
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { createRelayWatch, WS_RELAY_WATCH } from './runtime/utils/relay-watch.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
+import { createPrepareSend, keepText, sharedPayload } from './runtime/utils/prepared-send.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
@@ -2274,14 +2275,15 @@ export async function createTestServer(input = {}) {
 			}
 		},
 		deliverReceivedBatch: batchDelivery.receive,
-		send(ws, topic, event, data, options) {
+		send(ws, topic, event, data, options, shared) {
 			if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
 			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
-			const payload = completeSerializedEnvelope(envelopeBody(topic, event, data), seq, null, epoch);
-			return sendOutboundT(ws, payload);
+			const payload = shared?.text ?? keepText(shared, completeSerializedEnvelope(envelopeBody(topic, event, data), seq, null, epoch), shared && deliveryAuthorization.cache());
+			return sendOutboundT(ws, payload, true, OUTBOUND_APPLICATION, shared ? shared.cache : null);
 		},
+		prepareSend: createPrepareSend(() => ({ platform, send: builtinSend, sendWire: builtinSendWire })),
 		publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 			// Snapshot every wire publish option once before validation and
 			// serialization, matching production's platform.publishWire.
@@ -3079,7 +3081,7 @@ export async function createTestServer(input = {}) {
 			builtinPublishWire.call(platform, topic, event, data, codec, { compress, epoch }, RELAY_RECEIVE_T, seq);
 			return true;
 		},
-		sendWire(ws, topic, event, data, wire, options) {
+		sendWire(ws, topic, event, data, wire, options, shared) {
 			validateSchemaVersion(wire.schemaVersion);
 			const seq = resolveSendSeq(options != null ? options.seq : undefined);
 			const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
@@ -3101,6 +3103,7 @@ export async function createTestServer(input = {}) {
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				const caps = ud[WS_CAPS];
 				const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
+				const jsonText = () => shared?.text ?? keepText(shared, completeSerializedEnvelope(preparedBatchBody(options) ?? (prefix + envelopeData(data)), seq, null, epoch), shared && deliveryAuthorization.cache());
 				let payload = null;
 				let schemaVersion;
 				if (caps && caps.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) {
@@ -3109,22 +3112,28 @@ export async function createTestServer(input = {}) {
 						payload = wire.encode(event, data, state);
 						if (payload != null) schemaVersion = state != null ? encodedVersion(state, wire, ws, ud, poisonWireStateT) : wire.schemaVersion;
 					} else {
-						payload = wire.encode(event, data);
+						payload = shared ? sharedPayload(shared, wire, event, data) : wire.encode(event, data);
 						schemaVersion = wire.schemaVersion;
 					}
 				}
 				if (payload == null) {
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (prefix + envelopeData(data)), seq, null, epoch));
+					return sendOutboundT(ws, jsonText(), true, OUTBOUND_APPLICATION, shared ? shared.cache : null);
 				}
 				if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 				const id = ensureWireIdT(ws, ud, topic);
 				if (id === -1) {
 					poisonWireStateT(ws, ud, wire.capability);
-					return sendOutboundT(ws, completeSerializedEnvelope(preparedBatchBody(options) ?? (prefix + envelopeData(data)), seq, null, epoch));
+					return sendOutboundT(ws, jsonText(), true, OUTBOUND_APPLICATION, shared ? shared.cache : null);
 				}
-				const frame = epoch !== null && seq !== null
-					? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
-					: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload, undefined, caps.has(WIRE_NO_SEQ_CAP));
+				const noSeq = seq === null && caps.has(WIRE_NO_SEQ_CAP);
+				const frames = shared && !wire.state ? shared.frames ??= new Map() : null;
+				let frame = frames?.get(noSeq ? -id : id);
+				if (frame === undefined) {
+					frame = epoch !== null && seq !== null
+						? buildBinaryGenerationFrame(schemaVersion, id, seq, epoch, payload)
+						: buildBinaryFrame(schemaVersion, id, seq === null ? 0 : seq, payload, undefined, noSeq);
+					frames?.set(noSeq ? -id : id, frame);
+				}
 				const result = sendOutboundBinaryT(ws, frame, true, topic);
 				if (result === 2 && wire.state) poisonWireStateT(ws, ud, wire.capability);
 				return result;
@@ -4109,6 +4118,8 @@ export async function createTestServer(input = {}) {
 	// caller-installed external-bus wrapper on `platform` (parity with handler/platform.js).
 	const builtinPublish = platform.publish;
 	const builtinPublishWire = platform.publishWire;
+	const builtinSend = platform.send;
+	const builtinSendWire = platform.sendWire;
 	const builtinPublishWireBatch = platform.publishWireBatch;
 	const builtinBatch = platform.batch;
 	const builtinPublishBatched = platform.publishBatched;

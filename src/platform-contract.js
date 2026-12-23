@@ -35,6 +35,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"observeDelivery",
 	"onPressure",
 	"onPublishRate",
+	"prepareSend",
 	"pressure",
 	"processId",
 	"protection",

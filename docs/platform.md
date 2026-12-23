@@ -307,6 +307,17 @@ platform.forEachSubscriber(`__cursor:${board}`, (ws) => {
 });
 ```
 
+When several of the picked connections get the same message, prepare it once. `platform.prepareSend(topic, event, data, wire?, options?)` returns a function that sends it to one connection, with the bytes, checks and return codes of `platform.send` (or of `platform.sendWire` when you pass a codec). The data is serialized for the first connection that needs it and not again:
+
+```js
+const sendAll = platform.prepareSend(`__cursor:${board}`, "bulk", positions);
+platform.forEachSubscriber(`__cursor:${board}`, (ws) => {
+  if (platform.bufferedAmount(ws) <= maxQueued) sendAll(ws);
+});
+```
+
+Use the function within the same synchronous step, leave `data` unchanged until the last send, and prepare again for the next flush. A codec with per-connection `state` still encodes for each connection.
+
 The walk is O(connections) and synchronous, and is paid only by the caller, so reserve it for the topics that genuinely need per-subscriber treatment; the zero-config `publish` path never calls it. Pair it with `platform.send` (closed-WS safe) and `platform.bufferedAmount` inside `fn`.
 
 In clustered mode each instance holds only its own connections, so the walk is per-instance - the same locality the Redis-backed cursor / presence variants rely on.

@@ -5,6 +5,7 @@ import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/requ
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
+import { createPrepareSend, keepText } from './runtime/utils/prepared-send.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
@@ -1499,15 +1500,15 @@ export default function uws(options = {}) {
 	 * @param {unknown} [data]
 	 * @returns {number}
 	 */
-	function send(ws, topic, event, data, options) {
+	function send(ws, topic, event, data, options, shared) {
 		const target = wsWrappers.get(ws) || ws;
 		if (!hasSendMethod(target, wsWrappers)) return 2;
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
-		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-		const payload = completeSerializedEnvelope(body, seq, null, epoch);
-		const result = sendAuthorizedV(target, payload, false, false) ?? 1;
+		const payload = shared?.text ?? keepText(shared, completeSerializedEnvelope(preparedBatchBody(options) ??
+			('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)), seq, null, epoch), shared && deliveryAuthorization.cache());
+		const result = sendAuthorizedV(target, payload, false, false, null, shared ? shared.cache : null) ?? 1;
 		if (result !== 2) bumpOutV(target.getUserData?.(), payload);
 		return result;
 	}
@@ -1973,7 +1974,8 @@ export default function uws(options = {}) {
 				const excludeWs = (options != null && options.excludeWs) || null;
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
-			sendWire(ws, topic, event, data, wire, options) {
+			prepareSend: createPrepareSend(() => ({ platform, send, sendWire: builtinSendWire })),
+			sendWire(ws, topic, event, data, wire, options, shared) {
 				validateSchemaVersion(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					const seq = resolveSendSeq(options?.seq);
@@ -1983,7 +1985,7 @@ export default function uws(options = {}) {
 					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 					return 0;
 				}
-				return send.call(this, ws, topic, event, data, options);
+				return send.call(this, ws, topic, event, data, options, shared);
 			},
 			// The batched wire forms delegate to N per-entry JSON deliveries - the
 			// same degradation the production walk applies to a JSON-only
@@ -2716,6 +2718,7 @@ export default function uws(options = {}) {
 		});
 		// Captured at platform construction so deferred replay never re-enters a
 		// caller-installed external-bus wrapper on this epoch's platform.
+		const builtinSendWire = platform.sendWire;
 		const builtinPublishWireBatch = platform.publishWireBatch;
 		const builtinBatch = platform.batch;
 
