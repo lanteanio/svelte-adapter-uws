@@ -212,7 +212,7 @@ position you want to inspect.
 SSR, `authenticate`, `upgrade` and `userData` use
 [one spelling per client address](./native-security.md#one-spelling-per-client-address).
 
-If your load balancer speaks [PROXY protocol v2](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) (HAProxy, AWS NLB, etc.), opt in with `PROXY_PROTOCOL=1`. A listed balancer can supply the effective transport address.
+If your load balancer speaks [PROXY protocol v2](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) (HAProxy's `send-proxy-v2`, for example), opt in with `PROXY_PROTOCOL=1`. A listed balancer can supply the effective transport address. Let it send the addresses alone: the length in its header may be at most 36, so IPv4 leaves 24 bytes for extra fields (TLVs) and IPv6 none. A request behind a longer header gets no answer.
 
 To honor `ADDRESS_HEADER`, `HOST_HEADER`, `PROTOCOL_HEADER` or `PORT_HEADER` as well, include the proxy that wrote the header in `TRUSTED_PROXIES`. Its address appears as the PROXY-protocol source.
 
