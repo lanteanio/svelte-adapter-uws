@@ -455,6 +455,28 @@ describe('dynamic compression lanes', () => {
 		expect((encoded ? decode(res.body) : res.body).toString()).toBe(text);
 	});
 
+	it('serves the other codings on a Node.js version without zstd', async () => {
+		const real = await vi.importActual('node:zlib');
+		vi.resetModules();
+		vi.doMock('node:zlib', () => ({ ...real, zstdCompress: undefined, zstdCompressSync: undefined }));
+		try {
+			const old = await import('../src/runtime/handler/ssr.js');
+			serverMock.respond = async () => new Response(line.repeat(100), { headers: { 'content-type': 'text/html' } });
+			const coding = async (accept) => {
+				const res = createMockStaticRes();
+				await old.handleSSR(res, 'GET', '/no-zstd', { 'accept-encoding': accept, host: 'localhost' }, '127.0.0.1', { aborted: false });
+				await res.done;
+				return res.headers.find(([k]) => k === 'content-encoding')?.[1];
+			};
+			expect(await coding('gzip, deflate, br, zstd')).toBe('br');
+			expect(await coding('gzip, zstd')).toBe('gzip');
+			expect(await coding('zstd')).toBeUndefined();
+		} finally {
+			vi.doUnmock('node:zlib');
+			vi.resetModules();
+		}
+	});
+
 	it('compresses a small page with gzip as well as a large one', async () => {
 		const { res, text } = await render('gzip', 8 * 1024);
 		expect(res.body.byteLength).toBeLessThanOrEqual(zlib.gzipSync(text, { level: 6 }).byteLength);

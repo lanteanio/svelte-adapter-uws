@@ -277,8 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a chunk and event streams still start at once.
 - With `precompress`, the build also writes zstd (`.zst`) files beside the
   Brotli and gzip ones. Static files, rendered pages and API responses answer
-  `Content-Encoding: zstd` to clients that accept it. This needs Node 22.15
-  or 24; older versions keep Brotli and gzip.
+  `Content-Encoding: zstd` to clients that prefer it or do not take Brotli.
+  This needs Node 22.15 or 24; older versions keep Brotli and gzip.
 - Static files over 4 MiB, and files beyond 64 MiB in total per worker, are
   read from disk on each request instead of being held in memory. Keep the
   build directory in place while the server runs.

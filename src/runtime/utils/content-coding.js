@@ -5,16 +5,17 @@
  * RFC 9110 12.5.3, applied in full rather than by substring: a coding is
  * acceptable when it is listed with a non-zero weight, or when it is not listed
  * and `*` is; `q=0` is a refusal; the highest weight wins and the server's own
- * preference (zstd, then brotli, then gzip) breaks a tie. So `br;q=0, gzip`
+ * preference (brotli, then zstd, then gzip) breaks a tie. So `br;q=0, gzip`
  * serves gzip, `gzip;q=1.0, br;q=0.5` serves gzip, `*;q=0, gzip` serves gzip,
- * and a bare `gzip, deflate, br, zstd` serves zstd when available (or brotli
- * otherwise). Coding names compare case-insensitively, as tokens do.
+ * and a bare `gzip, deflate, br, zstd` serves brotli: precompressed files are
+ * about a tenth smaller with it, and rendered pages about the same size. Coding
+ * names compare case-insensitively, as tokens do.
  *
  * One line is drawn on purpose. RFC 9110 does not say what a coding listed
  * twice means; the full pass takes the first listing. The fast path below
- * settles on the first lowercase, weightless top-priority coding (`zstd`, `br`,
- * or `gzip`) and does not look for an earlier listing in another letter case,
- * so `BR;q=0, br` is served brotli (when zstd is absent). No client sends a
+ * settles on a lowercase, weightless `br` (or the next coding held when there is
+ * no brotli) and does not look for an earlier listing in another letter case,
+ * so `BR;q=0, br` is served brotli. No client sends a
  * coding twice in two cases, and looking costs about 10 ns on the header every
  * browser sends - a 69% slower negotiation, measured - on every static hit. The
  * served answer is pinned in test/content-coding.test.js so the line cannot
@@ -45,10 +46,10 @@
  */
 export function negotiateEncoding(header, hasBr, hasGz, hasZstd = false) {
 	if (header.length === 0 || (!hasZstd && !hasBr && !hasGz)) return '';
-	if (hasZstd) {
-		if (listedWeightless(header, 'zstd')) return 'zstd';
-	} else if (hasBr) {
+	if (hasBr) {
 		if (listedWeightless(header, 'br')) return 'br';
+	} else if (hasZstd) {
+		if (listedWeightless(header, 'zstd')) return 'zstd';
 	} else if (listedWeightless(header, 'gzip')) {
 		// Without a higher-priority representation, gzip is the top preference.
 		return 'gzip';
@@ -146,8 +147,8 @@ function negotiateWeighted(header, hasBr, hasGz, hasZstd) {
 	const zstd = hasZstd ? (qZstd >= 0 ? qZstd : (qStar >= 0 ? qStar : 0)) : 0;
 	const br = hasBr ? (qBr >= 0 ? qBr : (qStar >= 0 ? qStar : 0)) : 0;
 	const gz = hasGz ? (qGz >= 0 ? qGz : (qStar >= 0 ? qStar : 0)) : 0;
-	if (zstd > 0 && zstd >= br && zstd >= gz) return 'zstd';
-	if (br > 0 && br >= gz) return 'br';
+	if (br > 0 && br >= zstd && br >= gz) return 'br';
+	if (zstd > 0 && zstd >= gz) return 'zstd';
 	if (gz > 0) return 'gzip';
 	return '';
 }

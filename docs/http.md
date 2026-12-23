@@ -9,12 +9,12 @@ the app. This works with SvelteKit 2 and 3.
 
 The server caches static files in memory at startup (up to 4 MiB per file and
 64 MiB total, streaming larger or overflow files directly from disk) and serves
-precompressed zstd, Brotli and gzip variants. Hashed files under `/_app/immutable/` carry
+precompressed Brotli, zstd and gzip variants. Hashed files under `/_app/immutable/` carry
 no validator but still answer a plain byte range with 206; a range sent with `If-Range`
 gets the full file. See [static file behavior](./adapter-options.md#static-file-behavior).
 
 The adapter can compress SSR HTML and API JSON responses up to 1 MiB
-with zstd (Node 22.15+ and 24+), Brotli or gzip. It weakens a strong `ETag` on compressed responses.
+with Brotli, zstd (Node 22.15+ and 24+) or gzip. It weakens a strong `ETag` on compressed responses.
 Bodies up to 64 KiB (8 KiB for gzip) are compressed on the event loop, larger
 ones on Node's thread pool, so a large page does not delay WebSocket messages.
 A response that sets a cookie still qualifies for compression from 1 KiB

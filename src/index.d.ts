@@ -1858,7 +1858,7 @@ export interface WebSocketOptions {
 	authPathRequireOrigin?: boolean;
 
 	/**
-	 * Apply dynamic brotli/gzip compression to responses for credentialed
+	 * Apply dynamic compression to responses for credentialed
 	 * requests (those carrying `Cookie` or `Authorization`). Default
 	 * `false` defends against the [BREACH](https://en.wikipedia.org/wiki/BREACH)
 	 * attack (compressed length leaks attacker-influenced reflected
