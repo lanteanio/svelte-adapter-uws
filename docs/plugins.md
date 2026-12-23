@@ -1825,7 +1825,12 @@ Edits before the first sync or while disconnected appear locally right away.
 A writable sync uploads them. If the server grants read-only access, the
 channel keeps the local view until it receives a complete server snapshot,
 then corrects the existing facets and calls their `onChange` handlers before
-reporting `synced`. Disable editing while `channel.readOnly` is true.
+reporting `synced`. That also happens when write access returns in the
+meantime: the rejected edits are never sent, and `readOnly` stays true until
+they are gone. An edit of a nested type while the document is read-only is
+taken back in the same way. Read nested types from the facet again once
+`synced` is reported, the ones from before no longer belong to the document.
+Disable editing while `channel.readOnly` is true.
 
 A transport may also supply `ingress`, the bind target of a `crdt.update:1` binary ingress binding, and `canSendBinaryUpdate(byteLength)`: the channel then sends each update the predicate allows as raw bytes over that binding and uses `sendUpdate` while the binding is not live or the predicate refuses. The server side decodes it with `decodeCrdtIngressUpdate` from `svelte-adapter-uws/plugins/crdt`; the decoded `bytes` is a view of the received frame, so copy it before keeping it past the ingress `route` call.
 

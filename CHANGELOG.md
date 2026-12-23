@@ -135,6 +135,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A CRDT document that refers to an edit the server never got made every open
   tab sync four times a second for good. A tab now asks once, then at
   `reconcileIntervalMs`, and writes one `client.crdt.gap` warning.
+- A CRDT channel could upload edits that the server had rejected when write
+  access came back during the correction, and sent edits of nested types while
+  read-only. It discards both now.
+- A read-only CRDT channel stopped showing remote edits for up to 30 seconds
+  after Yjs had cleaned up formatting in its replica.
 - CRDT containers nested thousands of levels deep could be added but not
   deleted again. A client's update with more than 512 levels is refused with
   `UPDATE_TOO_COMPLEX`.

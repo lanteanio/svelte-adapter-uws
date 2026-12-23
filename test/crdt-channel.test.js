@@ -813,6 +813,394 @@ describe('read-only mounts', () => {
 		expect(ch.synced).toBe(false);
 		expect(s.uploads).toHaveLength(0);
 	});
+
+	it.each([true, false])('completes a read-only delta replacement even when the [0] reply grants writes (gc=%s)', async (gc) => {
+		const s = makeServer();
+		const sFolder = new Y.Map();
+		sFolder.set('keep', 'server');
+		s.doc.getMap('root').set('folder', sFolder);
+		s.doc.getMap('root').set('confirmed', 1);
+		const ch = createCrdtChannel({ transport: s.transport, gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		await flush();
+		expect(ch.synced && !ch.readOnly).toBe(true);
+
+		// Confirm one local write so localWrites is set, then disconnect and draft rejected edits.
+		map.set('accepted', 'yes');
+		expect(s.uploads).toHaveLength(1);
+		clientModule.connect().close();
+		map.delete('confirmed');
+		map.set('draft', 'rejected');
+		map.get('folder').set('nestedDraft', 'rejected');
+
+		// Reconnect gets a valid read-only delta, then write access returns before the [0] snapshot replies.
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		s.transport.sync = async (sv, id) => {
+			if (sv.length === 1 && sv[0] === 0) s.access.write = true;
+			return exchange(sv, id);
+		};
+		clientModule.connect();
+		await flush();
+
+		expect(s.syncs.at(-1)).toEqual([0]);
+		expect(ch.synced).toBe(true);
+		expect(ch.readOnly).toBe(false);
+		expect(ch.degraded).toBe(false);
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').toJSON()).toEqual({
+			confirmed: 1,
+			accepted: 'yes',
+			folder: { keep: 'server' }
+		});
+		expect(map.toJSON()).toEqual({
+			confirmed: 1,
+			accepted: 'yes',
+			folder: { keep: 'server' }
+		});
+
+		// Subsequent legitimate edits after the grant upload cleanly.
+		map.set('legit', 42);
+		map.get('folder').set('nestedLegit', true);
+		expect(s.uploads).toHaveLength(3);
+		expect(s.doc.getMap('root').toJSON()).toEqual({
+			confirmed: 1,
+			accepted: 'yes',
+			legit: 42,
+			folder: { keep: 'server', nestedLegit: true }
+		});
+		ch.destroy();
+	});
+
+	it.each([
+		[true, undefined],
+		[true, null],
+		[true, []],
+		[false, undefined],
+		[false, null],
+		[false, []]
+	])('refuses a diff-less writable [0] reply after a read-only delta without uploading the rejected draft (gc=%s, diff=%s)', async (gc, omittedDiff) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('confirmed', 1);
+		const ch = createCrdtChannel({ transport: s.transport, gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		await flush();
+
+		map.set('accepted', 1);
+		expect(s.uploads).toHaveLength(1);
+		clientModule.connect().close();
+		map.delete('confirmed');
+		map.set('rejected', 'draft');
+
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		let omitOnce = true;
+		s.transport.sync = async (sv, id) => {
+			if (sv.length === 1 && sv[0] === 0) {
+				s.access.write = true;
+				const reply = await exchange(sv, id);
+				if (omitOnce) {
+					omitOnce = false;
+					if (omittedDiff === undefined) delete reply.diff;
+					else reply.diff = omittedDiff;
+				}
+				return reply;
+			}
+			return exchange(sv, id);
+		};
+
+		clientModule.connect();
+		await flush();
+		expect(ch.degraded).toBe(true);
+		expect(ch.synced).toBe(false);
+		expect(ch.readOnly).toBe(true);
+		expect(() => map.set('blocked', 1)).toThrow('read-only');
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ confirmed: 1, accepted: 1 });
+
+		// Retry delivers the full writable snapshot: rejected draft is discarded, never uploaded.
+		ch.resync();
+		await flush();
+		expect(ch.degraded).toBe(false);
+		expect(ch.synced).toBe(true);
+		expect(ch.readOnly).toBe(false);
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ confirmed: 1, accepted: 1 });
+		expect(map.toJSON()).toEqual({ confirmed: 1, accepted: 1 });
+
+		map.set('after', 'ok');
+		expect(s.uploads).toHaveLength(2);
+		expect(s.doc.getMap('root').get('after')).toBe('ok');
+		ch.destroy();
+	});
+
+	it.each([true, false])('never uploads nested shared-type edits made while read-only or inside a correction observer (gc=%s)', async (gc) => {
+		const s = makeServer();
+		s.access.write = false;
+		const sFolder = new Y.Map();
+		sFolder.set('a', 1);
+		const sList = new Y.Array();
+		sList.push(['item']);
+		const sText = new Y.Text('hello');
+		sFolder.set('list', sList);
+		sFolder.set('text', sText);
+		s.doc.getMap('root').set('folder', sFolder);
+
+		const ch = createCrdtChannel({ transport: s.transport, gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		map.set('draft', 1);
+
+		// Unconditional observer mutating a nested Y.Map during correction must not loop or leak.
+		let observerHits = 0;
+		map.onChange(() => {
+			observerHits++;
+			const folder = map.get('folder');
+			if (folder) folder.set('fromObserver', observerHits);
+		});
+
+		await flush();
+		expect(observerHits).toBe(1);
+		expect(ch.synced && ch.readOnly).toBe(true);
+		expect(s.uploads).toHaveLength(0);
+		expect(map.get('folder').toJSON()).toEqual({ a: 1, list: ['item'], text: 'hello' });
+
+		// Direct nested Y.Map / Y.Array / Y.Text mutations while read-only must never send or survive.
+		const restoredFolder = map.get('folder');
+		restoredFolder.set('illegal', 'nope');
+		restoredFolder.delete('a');
+		restoredFolder.get('list').push(['bad']);
+		restoredFolder.get('text').insert(0, 'bad-');
+		expect(s.uploads).toHaveLength(0);
+
+		// Grant write access: pending correction discards all read-only nested mutations.
+		s.access.write = true;
+		ch.resync();
+		await flush();
+		expect(ch.synced && !ch.readOnly).toBe(true);
+		expect(s.uploads).toHaveLength(0);
+		expect(s.doc.getMap('root').toJSON()).toEqual({
+			folder: { a: 1, list: ['item'], text: 'hello' }
+		});
+		expect(map.toJSON()).toEqual({
+			folder: { a: 1, list: ['item'], text: 'hello' }
+		});
+
+		// Old reference captured before the second correction stays detached.
+		restoredFolder.set('staleAfterGrant', 1);
+		expect(s.uploads).toHaveLength(0);
+
+		// Fresh nested handle after write grant uploads cleanly.
+		map.get('folder').set('legit', 'yes');
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').get('folder').get('legit')).toBe('yes');
+		ch.destroy();
+	});
+
+	it.each([
+		['a reader', 'a root', false],
+		['a reader', 'a nested', false],
+		['a writer', 'a nested', true]
+	])('shows %s what comes after Yjs cleaned up the formatting of %s text, without another sync', async (_, kind, write) => {
+		const s = makeServer();
+		const get = (doc) => kind === 'a root' ? doc.getText('t') : doc.getMap('root').get('text');
+		s.doc.getMap('root').set('text', new Y.Text());
+		get(s.doc).insert(0, 'one two');
+		s.access.write = write;
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		ch.text('t');
+		try {
+			await flush();
+			// One editor makes a word bold while another one deletes it. That leaves marks without effect, and everybody's Yjs deletes them.
+			for (const edit of [(doc) => get(doc).format(0, 3, { bold: true }), (doc) => get(doc).delete(0, 3), (doc) => doc.getMap('root').set('next', 1)]) {
+				const editor = new Y.Doc();
+				Y.applyUpdate(editor, Y.encodeStateAsUpdate(s.doc));
+				const update = captureUpdate(editor, () => edit(editor));
+				MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(update) } });
+				await flush(5);
+			}
+			expect(map.get('next')).toBe(1);
+			expect(ch.synced).toBe(true);
+			expect(s.syncs).toHaveLength(1);
+			expect(s.uploads).toHaveLength(write ? 1 : 0);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it('takes back what a reader\'s callback edits when a remote update arrives', async () => {
+		const s = makeServer();
+		s.doc.getMap('root').set('folder', new Y.Map());
+		s.access.write = false;
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		try {
+			await flush();
+			map.onChange(() => { map.get('folder').set('seen', true); });
+			const update = captureUpdate(s.doc, () => s.doc.getMap('root').set('next', 1));
+			MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(update) } });
+			expect(ch.synced).toBe(false);
+			await flush();
+			expect(ch.synced).toBe(true);
+			expect(s.syncs).toHaveLength(2);
+			expect(s.syncs[1]).toEqual([0]);
+			expect(map.toJSON()).toEqual({ folder: {}, next: 1 });
+			expect(s.uploads).toHaveLength(0);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it.each([true, false])('detaches deleted nested handles before correction and survives multiple access flips and reconnects (gc=%s)', async (gc) => {
+		const s = makeServer();
+		const sFolder = new Y.Map();
+		sFolder.set('v', 1);
+		s.doc.getMap('root').set('folder', sFolder);
+
+		const ch = createCrdtChannel({ transport: s.transport, gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		await flush();
+
+		// Capture server-originated nested map, disconnect, delete it (triggers GC when gc=true),
+		// and also create+delete a nested draft container tree.
+		const oldServerFolder = map.get('folder');
+		const localOuter = new Y.Map();
+		const localInner = new Y.Map();
+		localOuter.set('inner', localInner);
+		clientModule.connect().close();
+		map.set('temp', localOuter);
+		map.delete('temp');
+		map.delete('folder');
+
+		// Downgrade to read-only, then disconnect mid-[0] snapshot and reconnect with write access restored.
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		let holdSnapshot = true;
+		let snapshotHeld = false;
+		let releaseSnapshot;
+		s.transport.sync = async (sv, id) => {
+			if (sv.length === 1 && sv[0] === 0 && holdSnapshot) {
+				holdSnapshot = false;
+				snapshotHeld = true;
+				return new Promise(resolve => {
+					releaseSnapshot = () => resolve(exchange(sv, id));
+				});
+			}
+			return exchange(sv, id);
+		};
+		clientModule.connect();
+		await flush();
+		expect(ch.readOnly).toBe(true);
+		expect(ch.synced).toBe(false);
+		expect(snapshotHeld).toBe(true);
+
+		// Disconnect while [0] is in flight; grant write access before reconnect.
+		clientModule.connect().close();
+		s.access.write = true;
+		releaseSnapshot?.();
+		clientModule.connect();
+		await flush();
+
+		expect(ch.synced && !ch.readOnly).toBe(true);
+		expect(s.uploads).toHaveLength(0);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ folder: { v: 1 } });
+		expect(map.toJSON()).toEqual({ folder: { v: 1 } });
+
+		// Mutating previously deleted/GC'd handles must NEVER emit or upload.
+		oldServerFolder.set('ghost', 1);
+		localOuter.set('ghost', 2);
+		localInner.set('ghost', 3);
+		expect(s.uploads).toHaveLength(0);
+
+		// Second cycle: write -> downgrade -> nested edit during in-flight delta -> re-grant.
+		map.get('folder').set('v', 2);
+		expect(s.uploads).toHaveLength(1);
+		s.access.write = false;
+		ch.resync();
+		await flush();
+		expect(ch.synced && ch.readOnly).toBe(true);
+
+		let releaseDelta;
+		s.transport.sync = async (sv, id) => {
+			if (sv.length !== 1 || sv[0] !== 0) {
+				return new Promise(resolve => {
+					releaseDelta = () => resolve(exchange(sv, id));
+				});
+			}
+			return exchange(sv, id);
+		};
+		ch.resync();
+		await flush(5);
+		// Mutate nested map while read-only and delta is in flight, then server grants write.
+		map.get('folder').set('race', 'bad');
+		expect(s.uploads).toHaveLength(1);
+		s.access.write = true;
+		releaseDelta();
+		await flush();
+
+		expect(ch.synced && !ch.readOnly).toBe(true);
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ folder: { v: 2 } });
+		expect(map.toJSON()).toEqual({ folder: { v: 2 } });
+		ch.destroy();
+	});
+
+	it('detaches a nested handle that a callback deletes while a remote update is applied', async () => {
+		const s = makeServer();
+		s.doc.getMap('root').set('folder', new Y.Map([['inner', new Y.Map([['v', 1]])]]));
+		s.access.write = false;
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		await flush();
+		const inner = map.get('folder').get('inner');
+		const off = map.onChange(() => { off(); map.get('folder').delete('inner'); });
+		const update = captureUpdate(s.doc, () => s.doc.getMap('root').set('other', 1));
+		MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: Array.from(update) } });
+		s.access.write = true;
+		await flush();
+		expect(ch.synced && !ch.readOnly).toBe(true);
+		inner.set('v', 'old handle');
+		inner.set('ghost', 1);
+		expect(s.uploads).toHaveLength(0);
+		expect(s.doc.getMap('root').toJSON()).toEqual({ folder: { inner: { v: 1 } }, other: 1 });
+		ch.destroy();
+	});
+
+	it.each([true, false])('preserves offline draft after a malformed initial snapshot for gc=%s', async (gc) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('server', 'ok');
+		s.access.write = false;
+		const exchange = s.transport.sync;
+		let malformed = true;
+		s.transport.sync = async (sv, id) => {
+			const reply = await exchange(sv, id);
+			if (malformed) {
+				malformed = false;
+				reply.diff = null;
+			}
+			return reply;
+		};
+		const ch = createCrdtChannel({ transport: s.transport, gc, reconcileIntervalMs: 0 });
+		const map = ch.map();
+		const draftFolder = new Y.Map();
+		draftFolder.set('k', 'v');
+		map.set('draftFolder', draftFolder);
+		await flush();
+		expect(ch.degraded).toBe(true);
+		expect(ch.synced).toBe(false);
+		expect(map.toJSON()).toEqual({ draftFolder: { k: 'v' } });
+
+		s.access.write = true;
+		ch.resync();
+		await flush();
+		expect(ch.synced && !ch.readOnly && !ch.degraded).toBe(true);
+		expect(s.uploads).toHaveLength(1);
+		expect(s.doc.getMap('root').toJSON()).toEqual({
+			server: 'ok',
+			draftFolder: { k: 'v' }
+		});
+		ch.destroy();
+	});
 });
 
 describe('facets', () => {

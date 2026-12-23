@@ -41,13 +41,15 @@
  *
  * Read-only mounts: when the access record says `write: false`, the facet
  * mutators throw. A complete snapshot corrects optimistic edits in place,
- * including local deletions an ordinary merge cannot undo.
+ * including local deletions an ordinary merge cannot undo. An edit through a
+ * handle of a nested type does not pass the mutators; it is never sent and is
+ * corrected the same way, also when write access returns in the meantime.
  *
  * @module svelte-adapter-uws/plugins/crdt/channel
  */
 
 import * as Y from 'yjs';
-import { restoreSnapshot } from './rollback.js';
+import { restoreSnapshot, detachTypeTree } from './rollback.js';
 import { on, status, bindIngress } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
@@ -178,7 +180,16 @@ export function createCrdtChannel(options) {
 	}
 	assertTimerCeiling('crdt: reconcileIntervalMs', reconcileIntervalMs);
 
-	const doc = new Y.Doc({ gc: options.gc !== false });
+	/** Takes over nested types deleted here: a snapshot can bring them back, and a kept handle must not write into it. @type {Y.Doc | null} */
+	let detached = null;
+	let applying = false;
+	const doc = new Y.Doc({
+		gc: options.gc !== false,
+		gcFilter(item) {
+			if (!applying && item.content instanceof Y.ContentType) detachTypeTree(item.content.type, detached ??= new Y.Doc());
+			return true;
+		}
+	});
 	// Route the replica's actor id through the injectable RNG so a
 	// deterministic harness reproduces identical struct ids run to run.
 	doc.clientID = randomU32();
@@ -201,6 +212,10 @@ export function createCrdtChannel(options) {
 	// State vectors do not acknowledge deletes. Even after an upload, a
 	// later downgrade needs one full exchange to confirm local edits.
 	let localWrites = false;
+	// Edits were rejected: only a complete snapshot removes them, whatever the
+	// access is by the time it arrives.
+	let rejected = false;
+	let restoring = false;
 	let degraded = false;
 	/** Dispatched transport.sync calls that have not settled yet. */
 	let inFlightSyncs = 0;
@@ -217,7 +232,7 @@ export function createCrdtChannel(options) {
 	let lastStatus = '';
 	/** @type {{ read: boolean, write: boolean, comment: boolean } | null} */
 	let access = null;
-	const replacing = () => localWrites && access?.write === false;
+	const replacing = () => rejected || restoring || (localWrites && access?.write === false);
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
 	/** @type {(() => void) | null} */
@@ -279,13 +294,33 @@ export function createCrdtChannel(options) {
 	// the next sync's two-way state-vector exchange uploads everything the
 	// server lacks in one merged blob, so nothing is lost and nothing needs a
 	// queue.
-	function onDocUpdate(update, origin) {
+	function onDocUpdate(update, origin, _doc, transaction) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
+		if (restoring || access?.write === false) {
+			if (transaction.meta.has(REMOTE_ORIGIN)) return;
+			localWrites = rejected = true;
+			if (restoring) return;
+			const wasSynced = synced;
+			synced = false;
+			if (wasSynced) notifyState();
+			if (lastStatus === 'open') resync();
+			return;
+		}
 		localWrites = true;
-		if (!synced) return;
-		sendUpstream(update);
+		if (synced) sendUpstream(update);
 	}
 	doc.on('update', onDocUpdate);
+
+	// After a remote update Yjs deletes the formatting marks it left without
+	// effect, in a transaction of its own that starts between the first and the
+	// last of these events. A writer passes that on. For a reader it is no edit.
+	let cleaning = false;
+	const cleanupEvents = Object.entries({
+		// A callback's own transaction in there is not a remote one.
+		afterTransaction(transaction) { applying = cleaning = transaction.origin === REMOTE_ORIGIN; },
+		beforeTransaction(transaction) { if (cleaning) transaction.meta.set(REMOTE_ORIGIN, true); },
+		afterTransactionCleanup() { cleaning = false; }
+	});
 
 	function bufferFrame(topic, bytes) {
 		if (presyncBuffer.length >= PRESYNC_BUFFER_CAP) presyncBuffer.shift();
@@ -296,10 +331,16 @@ export function createCrdtChannel(options) {
 	function applyRemote(u8) {
 		if (u8.length === 0) return; // an empty diff carries nothing
 		if (replacing()) return bufferFrame(wireTopic, u8);
+		const events = access?.write === false ? cleanupEvents : [];
+		applying = true;
+		for (const [name, mark] of events) doc.on(name, mark);
 		try {
 			Y.applyUpdate(doc, u8, REMOTE_ORIGIN);
 		} catch {
 			return; // drop; the pending-structs detector or next sync reconciles
+		} finally {
+			for (const [name, mark] of events) doc.off(name, mark);
+			applying = false;
 		}
 		checkPending();
 	}
@@ -502,8 +543,9 @@ export function createCrdtChannel(options) {
 				// callback, even on an otherwise-silent healthy reconcile, or the
 				// UI keeps inputs enabled while the mutators throw.
 				let accessChanged = false;
+				let next = access;
 				if (record != null) {
-					const next = {
+					next = {
 						read: !!record.read,
 						write: !!record.write,
 						comment: !!record.comment
@@ -512,7 +554,8 @@ export function createCrdtChannel(options) {
 						|| access.read !== next.read
 						|| access.write !== next.write
 						|| access.comment !== next.comment;
-					access = next;
+					// A grant has to wait until the rejected edits are gone.
+					if (!rejected || !next.write) access = next;
 				}
 				if (wireTopic === null) {
 					wireTopic = topic;
@@ -522,22 +565,36 @@ export function createCrdtChannel(options) {
 				const diff = toBytes(reply.diff);
 				const vector = toBytes(reply.sv);
 				let before = new Set();
-				if (replacing()) {
+				const replaced = replacing();
+				if (replaced) {
 					const changed = synced || accessChanged;
 					synced = false;
 					if (!snapshot) {
 						// A delta omits structs already present in the local vector.
+						rejected = true;
 						if (changed) notifyState();
 						if (lastStatus === 'open') resync();
 						return;
 					}
-					if ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {
+					const notify = reply.sv != null && !vector ? null : restoreSnapshot(doc, diff, vector, facets);
+					if (notify === null) {
 						if (degraded && changed) notifyState();
 						setDegraded(true);
 						scheduleRetry();
 						return;
 					}
-					localWrites = false;
+					localWrites = rejected = false;
+					restoring = true;
+					for (const emit of notify) {
+						try { emit(); } catch { /* isolate consumers */ }
+					}
+					restoring = false;
+					// A callback edited a nested type. Its next call would do the
+					// same, so this goes without another round of callbacks.
+					if (rejected && !destroyed) {
+						restoreSnapshot(doc, diff, vector, facets);
+						localWrites = rejected = false;
+					}
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
 				} else if (diff !== null) {
@@ -562,9 +619,13 @@ export function createCrdtChannel(options) {
 					}
 					if (destroyed) return;
 				}
+				// A callback edited a nested type on a read-only mount.
+				if (rejected) return;
+				access = next;
 				// Upload exactly what the server lacks (the offline flush). A
-				// read-only mount skips it: the server would reject the bytes.
-				if (vector?.length && access?.write !== false) {
+				// read-only mount skips it: the server would reject the bytes. One
+				// that was just replaced has nothing of its own.
+				if (vector?.length && access?.write !== false && !replaced) {
 					let mine = null;
 					try {
 						mine = Y.encodeStateAsUpdate(doc, vector);
@@ -926,6 +987,7 @@ export function createCrdtChannel(options) {
 			}
 			doc.off('update', onDocUpdate);
 			try { doc.destroy(); } catch { /* ignore */ }
+			detached?.destroy();
 		}
 	};
 }
