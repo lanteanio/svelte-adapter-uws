@@ -122,7 +122,7 @@ describe('ratelimit sweep cooldown with live buckets', () => {
 		c.wall -= 3_600_000;
 		c.mono = 70_000;
 		rl.consume(sockets[0]);
-		expect(c.exactReads, 'the sweep still comes when the interval has passed').toBe(1);
+		expect(sweeps.count, 'the sweep still comes when the interval has passed').toBe(1);
 
 		// Cap pressure path stays throttled under backward wall-clock steps too.
 		const capped = createRateLimit({ points: 1_000_000, interval: 60_000, maxBuckets: 1500 });
