@@ -3,6 +3,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 import { cellSpan, createViewportCuller } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { setRuntimeEnv } from '../src/runtime/runtime.js';
+import { receiveRelayed, workerRelay } from '../src/runtime/utils/worker-relay.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
 
@@ -2322,6 +2323,91 @@ describe('cursor plugin - viewport culling', () => {
 			expect(wire.length).toBeLessThan(5);
 			vi.advanceTimersByTime(1100);
 			expect(wire.length).toBe(1001);
+		});
+	});
+
+	describe('moves of another worker', () => {
+		const { receivers } = workerRelay;
+		let there, away, here, p, viewer, mover, connected;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			receivers.clear(); // trackers of other tests that were not ended
+			[there, here] = [viewportTracker(), viewportTracker()];
+			[away, p] = [mockWalkPlatform(), mockWalkPlatform()];
+			p.checkSubscribe = async () => null;
+			[viewer, mover] = [mockWs({ id: 'V' }), mockWs({ id: 'M' })];
+			connected = true;
+			// What the runtime does with it on the other worker. Both trackers are in
+			// this thread, so `there` must not see its own frames.
+			const relay = (topic, key, event, data, envelope) => {
+				if (!connected) return;
+				const own = [...receivers][0];
+				receivers.delete(own);
+				const taken = receiveRelayed(topic, key, event, data, envelope, p);
+				const rest = [...receivers];
+				receivers.clear();
+				for (const receiver of [own, ...rest]) receivers.add(receiver);
+				if (!taken) p.publish(topic, event ?? JSON.parse(envelope).event, data);
+			};
+			away.publish = (topic, event, data) => relay(topic, null, undefined, undefined, JSON.stringify({ topic, event, data }));
+			workerRelay.send = (topic, event, data, key) => relay(topic, key, event, JSON.parse(JSON.stringify(data)), null);
+			// First in the set, as `own` above expects.
+			there.viewport(mover, 'elsewhere', { x: 0, y: 0, w: 1, h: 1 });
+			p.addSubscriber(viewer, CURSOR);
+			here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+		});
+		afterEach(() => {
+			there.clear();
+			here.clear();
+			workerRelay.send = null;
+			expect(receivers.size).toBe(0);
+			vi.useRealTimers();
+		});
+		const to = (x) => there.update(mover, 'board', { x, y: 0 }, away);
+		const got = () => p.sentTo(viewer).flatMap((e) => [e.data].flat()).map((e) => e.data?.x);
+		const look = (x) => {
+			here.viewport(viewer, 'board', { x, y: 0, w: 1000, h: 1000 });
+			vi.advanceTimersByTime(200);
+		};
+
+		it.each([['nobody there', () => {}], ['somebody there too', () => there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 })]])('culls them here when %s reports a visible part', (_, prepare) => {
+			prepare();
+			for (const x of [9000, 9100, 500, 5000, 5100]) to(x);
+			expect(got()).toEqual([500, 5000]);
+			look(5050);
+			expect(got()).toEqual([500, 5000, 5100]);
+		});
+
+		it.each([[true, [500, 5000, 5100]], [false, [500, 5000]]])('sends a cursor that rests after 100 s when its worker lives: %s', (lives, want) => {
+			for (const x of [500, 5000, 5100]) to(x);
+			connected = lives;
+			vi.advanceTimersByTime(100_000);
+			look(5050);
+			expect(got()).toEqual(want);
+		});
+
+		it('has them in a snapshot, and not after they have left', async () => {
+			for (const x of [500, 5000, 5100]) to(x);
+			const late = mockWs({ id: 'L' });
+			await here.snapshot(late, 'board', p);
+			expect(p.sentTo(late).at(-1)).toMatchObject({ event: 'bulk', data: [{ data: { x: 5100 } }] });
+			there.remove(mover, away);
+			await here.snapshot(late, 'board', p);
+			expect(p.sentTo(late).at(-1)).toMatchObject({ event: 'bulk', data: [] });
+			look(5050);
+			expect(got()).toEqual([500, 5000]);
+		});
+
+		it('leaves the room to the tracker whose viewers report a visible part', () => {
+			const twin = viewportTracker();
+			twin.viewport(mockWs({ id: 'T' }), 'other', { x: 0, y: 0, w: 1, h: 1 });
+			here.clear();
+			here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			for (const x of [500, 5000, 5100]) to(x);
+			expect(got()).toEqual([500, 5000]);
+			twin.clear();
 		});
 	});
 

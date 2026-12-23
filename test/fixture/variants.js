@@ -343,6 +343,14 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
+	// Cursor trackers with viewport culling and backpressure, for the suite with
+	// several workers.
+	cursorcluster: {
+		out: 'build-cursor-cluster',
+		handler: './src/hooks.ws.cursor-cluster.js',
+		websocket: { allowedOrigins: '*', authorizeWireSubscribe: false, upgradeRateLimit: 2000 }
+	},
+
 	// Presence with a reconnect grace window and a close audit lane, for the
 	// intentional-departure suite. Its own build for the same reason as
 	// `presence`: the handler is a build-time choice.

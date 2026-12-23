@@ -16,6 +16,7 @@ import { batchDelivery, platform, publishJsonFanout, relayPublishWire } from './
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
+import { receiveRelayed, workerRelay } from '../utils/worker-relay.js';
 import { bumpOutUserData, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
@@ -26,6 +27,10 @@ import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/ope
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { runWarmup } from './warmup.js';
 import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
+
+// Taken here, so that an app that wraps the platform for another bus does not
+// change how the workers of one server talk.
+if (parentPort) workerRelay.send = platform.relayCoalesced;
 
 /** @type {Array<() => void>} */
 let drainResolvers = [];
@@ -888,6 +893,7 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	if (streamTracking.enabled) {
 		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);
 	}
+	if (workerRelay.receivers.size > 0 && receiveRelayed(topic, null, event, data, envelope, platform)) return;
 	const validEpoch = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
 	const fanout = deliveryAuthorization.begin();
 	try {
@@ -985,6 +991,7 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	});
 	if (topicSubscribers.count(topic) === 0) return;
 	const data = JSON.parse(json);
+	if (workerRelay.receivers.size > 0 && receiveRelayed(topic, key, event, data, null, platform)) return;
 	const fullKey = topic + '\0' + key;
 	const fanout = deliveryAuthorization.begin();
 	try {
