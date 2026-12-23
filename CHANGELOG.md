@@ -130,6 +130,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `PortableWebSocket` type has only the connection methods that every adapter
+  of the family has. `WebSocket` stays the whole type of uWebSockets.js, and both
+  need the type argument. See
+  [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
 - `platform.observeDelivery(observer)` asks once per published event and worker,
   with the topic, the event, the data and the number of local connections. The
   observer can refuse the event there, and learns whether it went out.

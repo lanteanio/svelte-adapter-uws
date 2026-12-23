@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 it('types only the worker and connection capabilities the test server supplies', () => {
 	const fixture = fileURLToPath(new URL('./testing-platform-consumer.mts', import.meta.url));
 	const source = `
-import type { WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-uws';
+import type { PortableWebSocket, WebSocket, WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-uws';
 import type { SubscribeDenialReason as ClientReason } from 'svelte-adapter-uws/client';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
 
@@ -32,6 +32,28 @@ const asyncHooks = {
 	close: async () => {}
 } satisfies WebSocketHandler;
 await createTestServer({ handler: asyncHooks });
+
+function join(ws: PortableWebSocket<{ id: string }>) {
+	ws.cork(() => { if (!ws.isSubscribed('room') && ws.getBufferedAmount() === 0) ws.subscribe(ws.getUserData().id); });
+	ws.send('hi'); ws.publish('room', 'hi'); ws.unsubscribe('room'); ws.end(1000, 'bye'); ws.close();
+	// @ts-expect-error Only some transports can ping.
+	ws.ping();
+}
+const portableHooks: WebSocketHandler<{ id: string }> = {
+	open(ws: PortableWebSocket<{ id: string }>, { platform }) {
+		join(ws);
+		platform.send(ws, 'room', 'x', 1);
+		platform.publishWire('room', 'x', 1, { capability: 'x:1', schemaVersion: 1, encode: () => null }, { excludeWs: ws });
+		platform.subscribe(ws, 'room').then(() => platform.publishGame(ws, 'room', 'x'));
+		// What the platform hands out is the whole socket.
+		platform.forEachSubscriber('room', (each) => { each.ping(); });
+	},
+	message(ws) { join(ws); ws.ping(); }
+};
+// @ts-expect-error The user data has to be named, as uWebSockets.js has it.
+type Bare = WebSocket;
+// @ts-expect-error So it has to be here.
+type PortableBare = PortableWebSocket;
 
 const handler: TestWebSocketHandler<{ account: string }> = {
 	init({ platform }) {

@@ -470,6 +470,8 @@ The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js 
 - `ws.send(data)` - send a message to this connection
 - `ws.end(code?, reason?)` - close with a close frame the client reads: `code` must be 1000-1003, 1007-1014 or 3000-4999 (anything else throws a `TypeError`, as does a reason without a code), and a reason over 123 UTF-8 bytes is shortened at a character boundary. `ws.close()` drops the connection with no close frame, so the client reads 1006 and reconnects
 
+Code that has to run on another adapter of the family can keep to the [socket methods they all have](./platform-contract.md#socket-methods-on-every-adapter).
+
 Once the connection has closed, `ws.end()` and `ws.close()` do nothing, so a timer may call them without checking. `ws.send`, `ws.subscribe` and the other methods throw then, except `ws.getUserData()`. That includes the `close` hook: read `subscriptions` from its context there, as `ws.getTopics()` and `ws.isSubscribed()` throw. Send from a timer or after an `await` with `platform.send(ws, topic, event, data)`, which answers `2` on a closed connection:
 
 ```js
@@ -482,3 +484,10 @@ export function open(ws, { platform }) {
 ```
 
 Call these methods on `ws` itself: `const { send } = ws; send(data)` throws a `TypeError`.
+
+### Send pings and fragments
+
+`ws.ping(data?)` and `ws.sendFirstFragment`, `ws.sendFragment` and `ws.sendLastFragment` go to uWebSockets.js as they are. It does not check two rules of the protocol, and a client closes the connection when one is broken:
+
+- A ping carries at most 125 bytes.
+- Send all fragments of a message in one go, without an `await` or a timer in between. Any other message to that connection, also one published to a topic it is on, must not come before the last fragment. To stream over a longer time, send a message of its own for each part.

@@ -9,6 +9,15 @@ import type { Attribution } from './connection.js';
 export type { WebSocket } from 'uWebSockets.js';
 
 /**
+ * The connection methods every adapter of the family has. Annotate shared hook
+ * code with it to keep to them, or with `WebSocket` for all of uWebSockets.js.
+ * See [Socket methods on every adapter](../docs/platform-contract.md#socket-methods-on-every-adapter).
+ */
+export type PortableWebSocket<UserData> = Pick<WebSocket<UserData>,
+	| 'cork' | 'getUserData' | 'send' | 'publish' | 'subscribe' | 'unsubscribe'
+	| 'isSubscribed' | 'getBufferedAmount' | 'end' | 'close'>;
+
+/**
  * ## Environment variables (runtime)
  *
  * See [Environment variables](../docs/environment.md#environment-variables) in the
@@ -3495,7 +3504,7 @@ export interface Platform {
 			epoch?: number | null;
 			compress?: boolean;
 			/** Never delivered to this socket; exclusion is local to this instance. */
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously when this wire publish commits (including with
 			 * zero local subscribers), and NEVER on an egress refusal or error.
@@ -3522,7 +3531,7 @@ export interface Platform {
 	 * thrown before its wire id or frame is sent. Codec exceptions propagate.
 	 */
 	sendWire(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		data: unknown,
@@ -3612,7 +3621,7 @@ export interface Platform {
 	publishWireBatch(
 		topic: string,
 		event: string,
-		entries: Array<{ data: unknown; excludeWs?: WebSocket<any>; seq?: boolean | number | bigint | null }>,
+		entries: Array<{ data: unknown; excludeWs?: PortableWebSocket<any>; seq?: boolean | number | bigint | null }>,
 		wire: {
 			capability: string;
 			schemaVersion: number;
@@ -3644,7 +3653,7 @@ export interface Platform {
 			 * lanes; whether the codec has state decides framing, never who is
 			 * excluded.
 			 */
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously, in entry order, once for every entry this
 			 * call delivered, with the batch's own snapshot of it: `index` in
@@ -3690,7 +3699,7 @@ export interface Platform {
 	 * remain sent.
 	 */
 	sendWireBatch(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		entries: Array<{ data: unknown }>,
@@ -3907,7 +3916,7 @@ export interface Platform {
 	 * ```
 	 */
 	request<TReply = unknown>(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		event: string,
 		data?: unknown,
 		options?: { timeoutMs?: number }
@@ -3961,7 +3970,7 @@ export interface Platform {
 	 * }
 	 * ```
 	 */
-	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
+	send(ws: PortableWebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
 
 	/**
 	 * Send a message to a single connection with coalesce-by-key semantics.
@@ -4030,7 +4039,7 @@ export interface Platform {
 	 *   envelope fields the client store understands.
 	 */
 	sendCoalesced(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		message: { key: string; topic: string; event: string; data?: unknown }
 	): void;
 
@@ -4477,7 +4486,7 @@ export interface Platform {
 	 * platform.send(ws, topic, event, data);
 	 * ```
 	 */
-	bufferedAmount(ws: WebSocket<unknown>): number;
+	bufferedAmount(ws: PortableWebSocket<any>): number;
 
 	/**
 	 * Subscribe a connection to a topic from server-side code, running the
@@ -4545,7 +4554,7 @@ export interface Platform {
 	 * // Authorized - proceed with the loader / initial data.
 	 * ```
 	 */
-	subscribe(ws: WebSocket<unknown>, topic: string): Promise<string | null>;
+	subscribe(ws: PortableWebSocket<any>, topic: string): Promise<string | null>;
 
 	/**
 	 * Consult the user's subscribe-hook chain for a single topic without
@@ -4606,7 +4615,7 @@ export interface Platform {
 	 * ```
 	 */
 	checkSubscribe(
-		ws: WebSocket<unknown>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		options?: { requireGrant?: boolean }
 	): Promise<string | null>;
@@ -4740,7 +4749,7 @@ export interface Platform {
 	 * Closed-WS safe: returns `false` and bumps `platform.closedWsAborts`
 	 * if the socket has already closed.
 	 */
-	unsubscribe(ws: WebSocket<unknown>, topic: string): boolean;
+	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
 
 	/**
 	 * Authorize a connection to publish to `topic` via the client-driven relay
@@ -4770,7 +4779,7 @@ export interface Platform {
 	 * worker and use the remaining workers as compute workers, or supply an
 	 * external authoritative room sequencer instead.
 	 */
-	grantPublish(ws: WebSocket<unknown>, topic: string): boolean;
+	grantPublish(ws: PortableWebSocket<any>, topic: string): boolean;
 
 	/**
 	 * Clear a connection's client-publish binding - the dual of `unsubscribe`,
@@ -4778,13 +4787,13 @@ export interface Platform {
 	 * (`game-denied` `FORBIDDEN`) until re-granted. Idempotent: returns `true` if
 	 * a binding was cleared, `false` if there was none (or the socket had closed).
 	 */
-	revokePublish(ws: WebSocket<unknown>): boolean;
+	revokePublish(ws: PortableWebSocket<any>): boolean;
 
 	/**
 	 * The topic a connection is currently bound to publish to via the `game`
 	 * lane, or `null` when it holds no grant. Read-only introspection.
 	 */
-	publishGrant(ws: WebSocket<unknown>): string | null;
+	publishGrant(ws: PortableWebSocket<any>): string | null;
 
 	/**
 	 * Relay a `game`-lane message to a topic's local subscribers from
@@ -4807,7 +4816,7 @@ export interface Platform {
 	 * is needed.
 	 */
 	publishGame(
-		senderWs: WebSocket<unknown> | null,
+		senderWs: PortableWebSocket<any> | null,
 		topic: string,
 		event: string,
 		data?: unknown,

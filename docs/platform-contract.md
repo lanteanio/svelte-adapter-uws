@@ -199,6 +199,29 @@ The socket object a hook receives keeps the runtime's own `send`, `publish`,
 UTF-8 never delivers a message, so an application that writes to the raw
 socket owns what it writes.
 
+## Socket methods on every adapter
+
+The `ws` object of a hook is typed as the whole `WebSocket<UserData>` of
+uWebSockets.js. The type argument is required; write `WebSocket<unknown>` for
+code that does not read the user data. These methods exist on every adapter of
+the family, and `PortableWebSocket<UserData>` is the type that has only them:
+
+`cork`, `getUserData`, `send`, `publish`, `subscribe`, `unsubscribe`,
+`isSubscribed`, `getBufferedAmount`, `end` and `close`.
+
+```ts
+import type { PortableWebSocket } from "svelte-adapter-uws";
+
+export function open(ws: PortableWebSocket<{ userId: string }>) {
+  ws.subscribe("user:" + ws.getUserData().userId);
+}
+```
+
+Everything else, such as `ping`, `getTopics`, the `getRemote*` methods and the
+fragment calls, belongs to the transport and may be missing or behave
+differently elsewhere. For [pings and fragments](./hooks.md#send-pings-and-fragments)
+uWebSockets.js has rules of its own.
+
 Extensions and realtime consumers import the same `PlatformContract` type and
 validation function. Adapter-specific absences such as batch or request/reply
 methods remain absent when its positive declaration omits them. Plugin-added
