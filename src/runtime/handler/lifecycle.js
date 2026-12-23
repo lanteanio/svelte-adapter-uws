@@ -14,6 +14,7 @@ import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTime
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { batchDelivery, platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { relayWatch } from './relay.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
@@ -893,16 +894,16 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	const validEpoch = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
 	const fanout = deliveryAuthorization.begin();
 	try {
-		if (capability !== undefined &&
-			relayPublishWire(topic, event, data, capability, seq, compress, validEpoch)) {
-			return;
+		if (capability === undefined ||
+			!relayPublishWire(topic, event, data, capability, seq, compress, validEpoch)) {
+			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
+			const result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
+			counters.publishOutcomeHook?.(result);
 		}
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
-		const result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
-		counters.publishOutcomeHook?.(result);
 	} finally {
 		deliveryAuthorization.finish(fanout);
 	}
+	if (relayWatch.active) relayWatch.received(topic, envelope);
 }
 
 /**
@@ -963,6 +964,7 @@ export function relayPublishBatched(events, compress) {
 	} finally {
 		deliveryAuthorization.finish(operation);
 	}
+	if (relayWatch.active) for (const { topic, env } of events) relayWatch.received(topic, env);
 }
 
 /**
@@ -985,17 +987,19 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	fatal(typeof event === 'string' && typeof key === 'string' && typeof json === 'string', 'relay.coalesced-frame-type', {
 		event: typeof event, key: typeof key, json: typeof json
 	});
-	if (topicSubscribers.count(topic) === 0) return;
-	const data = JSON.parse(json);
-	const fullKey = topic + '\0' + key;
-	const fanout = deliveryAuthorization.begin();
-	try {
-		platform.forEachSubscriber(topic, (ws) => {
-			platform.sendCoalesced(ws, { key: fullKey, topic, event, data });
-		});
-	} finally {
-		deliveryAuthorization.finish(fanout);
+	if (topicSubscribers.count(topic) !== 0) {
+		const data = JSON.parse(json);
+		const fullKey = topic + '\0' + key;
+		const fanout = deliveryAuthorization.begin();
+		try {
+			platform.forEachSubscriber(topic, (ws) => {
+				platform.sendCoalesced(ws, { key: fullKey, topic, event, data });
+			});
+		} finally {
+			deliveryAuthorization.finish(fanout);
+		}
 	}
+	if (relayWatch.active) relayWatch.received(topic, json, event);
 }
 
 export { RELAY_RESYNC_CAP };

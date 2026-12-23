@@ -3,6 +3,9 @@ import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { envelopePrefixCache, streamTracking } from './state.js';
 import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
+import { createRelayWatch } from '../utils/relay-watch.js';
+
+export const relayWatch = createRelayWatch();
 import { appendRelayTrace, encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**

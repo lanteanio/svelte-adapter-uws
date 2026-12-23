@@ -12,7 +12,7 @@ let nonce = 0;
 async function until(predicate, label) {
 	const deadline = Date.now() + 10000;
 	while (Date.now() < deadline) {
-		const result = predicate();
+		const result = await predicate();
 		if (result) return result;
 		await new Promise(resolve => setTimeout(resolve, 5));
 	}
@@ -99,6 +99,33 @@ describeUWS('codec failure containment between real workers', () => {
 		await until(() => updates(receiver, 'ticks').length === 5, 'ticks');
 		const late = updates(receiver, 'ticks').map(frame => frame.at - frame.value.data.sent).sort((a, b) => a - b);
 		expect(late[2], 'ms late: ' + late).toBeLessThan(100);
+	}, 60000);
+	for (const ring of [true, false]) it('shows server code on the other worker what is published on a topic it watches over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port, output } = await boot(ring);
+		const origin = await connect(port);
+		const watcher = await onWorker(port, id => id !== origin.thread);
+		for (const client of [origin, watcher]) await command(client, 'watch', 'watching', { topic: 'flags' });
+		const publish = async () => {
+			for (const call of ['publish', 'batch', 'relayCoalesced']) await command(origin, 'mixed', 'mixed', { topic: 'flags', call });
+			await command(origin, 'publish', 'published', { topic: 'flags', marker: 9, capability: 'relay.stateless.throw:1' });
+			await command(origin, 'mixed', 'mixed', { topic: 'not watched', call: 'publish' });
+		};
+		await publish();
+		// No client is on the topic. The numbers are those of each publish.
+		const seen = [];
+		await until(async () => { seen.push(...(await command(watcher, 'seen', 'seen')).seen); return seen.length >= 10; }, 'relayed events');
+		expect(seen.map(({ topic, event, data }) => [topic, event, data.marker])).toEqual([1, 2, 3, 1, 2, 3, 1, 2, 3, 9].map(marker => ['flags', 'update', marker]));
+		expect((await command(watcher, 'seen', 'seen')).restarts).toBe(10);
+		expect((await command(origin, 'seen', 'seen')).seen).toEqual([]);
+		expect(output()).toContain('relay.watch.failed');
+
+		await command(watcher, 'unwatch', 'unwatched');
+		await publish();
+		// Follows all of them on the same relay.
+		expect((await command(watcher, 'join', 'joined', { topic: 'after' })).denial).toBeNull();
+		await command(origin, 'publish', 'published', { topic: 'after', marker: 1, capability: 'relay.stateless.throw:1' });
+		await until(() => updates(watcher, 'after').length === 1, 'the last publish');
+		expect((await command(watcher, 'seen', 'seen')).seen).toEqual([]);
 	}, 60000);
 	for (const ring of [true, false]) it('keeps the order of mixed publish calls on the other worker over ' + (ring ? 'rings' : 'postMessage'), async () => {
 		const { port } = await boot(ring);

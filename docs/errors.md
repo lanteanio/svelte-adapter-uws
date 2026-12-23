@@ -25,6 +25,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
 | [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A wire codec failed to encode for connections on this worker; they received that frame as JSON.` |
+| [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed) | `relay.watch.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
 | [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet) | `divergence.quiet-state` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.quiet-state severity=warn] Workers disagree about quiet-topic history; this is expected after a worker restart and never triggers a restart.` |
@@ -134,6 +135,7 @@ Indexed events:
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
 - `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
+- `relay.watch.failed` - [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
 - `divergence.quiet-state` - [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet)
@@ -383,6 +385,18 @@ searchable log prefix is:
 - **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw, invalid-payload or invalid-version) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-relay-watch-failed"></a>
+## `ADAPTER-ERR-RELAY-WATCH-FAILED`
+
+- **Code/event:** `relay.watch.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.`
+- **Cause:** A library that keeps state on the server, such as svelte-realtime, watches a topic on this worker and its callback threw for an event another worker published.
+- **Consequence:** The server-side state on this worker has not taken in the event and can differ from the other workers. The connected clients got the event, and other callbacks on the topic ran.
+- **Automatic recovery:** No for this event. The next event on the topic is passed on as usual.
+- **Next action:** Read the error attribute and fix the callback in the library or in the reducer it runs.
+- **Runtime help:** `docs/errors.md#adapter-err-relay-watch-failed`
+- **Runtime sources:** [src/runtime/utils/relay-watch.js](../src/runtime/utils/relay-watch.js)
 
 <a id="adapter-err-cluster-worker-error"></a>
 ## `ADAPTER-ERR-CLUSTER-WORKER-ERROR`

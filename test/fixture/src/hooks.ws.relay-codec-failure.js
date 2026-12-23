@@ -3,6 +3,9 @@
 // the failure. A stateful codec fails only for connections joined as unhealthy.
 import { threadId } from 'node:worker_threads';
 const codecs = new Map();
+const seen = [];
+let unwatch;
+let restarts = 0;
 export function init({ platform }) {
 	for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid', 'version']) {
 		const capability = 'relay.' + kind + '.' + failure + ':1';
@@ -34,6 +37,20 @@ export async function message(ws, { data, platform }) {
 	} else if (msg.type === 'publish') {
 		platform.publishWire(msg.topic, 'update', { marker: msg.marker, fault: msg.fault, origin: threadId }, codecs.get(msg.capability), { seq: false });
 		reply('published');
+	} else if (msg.type === 'watch') {
+		const watch = platform[Symbol.for('adapter-uws.platform.relay-watch')];
+		watch(msg.topic, () => { throw new Error('a watcher that fails'); });
+		// Built anew by each event it gets. Gives up if one event comes again and again.
+		let stop;
+		const restart = () => { if (++restarts < 1000) { stop(); stop = watch(msg.topic, restart); } };
+		stop = watch(msg.topic, restart);
+		unwatch = watch(msg.topic, (message) => { seen.push(message); });
+		reply('watching');
+	} else if (msg.type === 'unwatch') {
+		unwatch();
+		reply('unwatched');
+	} else if (msg.type === 'seen') {
+		reply('seen', { seen: seen.splice(0), restarts });
 	} else if (msg.type === 'tick') {
 		// The interval drifts against the timers the server itself runs each second.
 		const timer = setInterval(() => {

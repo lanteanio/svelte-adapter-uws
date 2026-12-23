@@ -26,7 +26,8 @@ import { capCounts, gameFanoutSockets, captureResumeFrame, counters, maxSeenSeq,
 import { captureDeferredBodies, deferredBodies, snapshotPublicationEntries, completeSerializedEnvelope, finishGameEnvelope, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority } from '../utils/epoch.js';
 import { app, wsDebug, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { envelopePrefix } from './envelope-cache.js';
-import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
+import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
+import { WS_RELAY_WATCH } from '../utils/relay-watch.js';
 import { readHlc } from './hlc.js';
 import { BATCH_FRAME_WARN_BYTES, bumpOut, bumpOutUserData, warnLargeBatchFrame } from './pressure-metrics.js';
 import { flushCoalescedFor, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribeDenied } from './subscribe-hooks.js';
@@ -513,6 +514,7 @@ export const platform = {
 	[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
 		runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 	},
+	[WS_RELAY_WATCH]: relayWatch.watch,
 	// trackedSubscribe / trackedUnsubscribe join and leave this worker's shared
 	// cohorts through these slots, so a plugin's server-side membership on a
 	// shared topic is served the cohort-split publish. See WS_COHORT_JOIN.

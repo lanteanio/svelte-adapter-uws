@@ -4,6 +4,7 @@ import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscri
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
+import { createRelayWatch, WS_RELAY_WATCH } from './runtime/utils/relay-watch.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
@@ -2095,6 +2096,7 @@ export async function createTestServer(input = {}) {
 		individual() { return chaos.scenario !== null; }
 	});
 
+	const relayWatchT = createRelayWatch();
 	const platform = {
 		now,
 		monotonic: monotonicNow,
@@ -2118,6 +2120,7 @@ export async function createTestServer(input = {}) {
 		[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
 			runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 		},
+		[WS_RELAY_WATCH]: relayWatchT.watch,
 		// trackedSubscribe / trackedUnsubscribe join and leave THIS server's shared
 		// cohorts through these slots, as production does through its own. See
 		// WS_COHORT_JOIN.
@@ -3994,6 +3997,9 @@ export async function createTestServer(input = {}) {
 				}
 			} finally {
 				deliveryAuthorization.finish(fanout);
+				if (frame.kind === 'publishBatched') for (const { topic, env } of frame.events ?? []) relayWatchT.received(topic, env);
+				else if (frame.kind === 'coalesced') relayWatchT.received(frame.topic, frame.json, frame.event);
+				else relayWatchT.received(frame.topic, frame.envelope);
 			}
 		}
 	};

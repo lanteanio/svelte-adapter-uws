@@ -33,6 +33,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	RELAY_FRAME_REFUSED: 'ADAPTER-ERR-RELAY-FRAME-REFUSED',
 	RELAY_SPILL_OVERFLOW: 'ADAPTER-ERR-RELAY-SPILL-OVERFLOW',
 	RELAY_CODEC_FAILED: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
+	RELAY_WATCH_FAILED: 'ADAPTER-ERR-RELAY-WATCH-FAILED',
 	CLUSTER_WORKER_ERROR: 'ADAPTER-ERR-CLUSTER-WORKER-ERROR',
 	DIVERGENCE: 'ADAPTER-ERR-DIVERGENCE',
 	DIVERGENCE_QUIET: 'ADAPTER-ERR-DIVERGENCE-QUIET',
@@ -325,6 +326,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),
 		anchor: 'adapter-err-relay-codec-failed',
 		help: 'docs/errors.md#adapter-err-relay-codec-failed'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.RELAY_WATCH_FAILED,
+		code: null,
+		event: 'relay.watch.failed',
+		component: 'runtime.relay',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'Server code that watches relayed events threw. The event reached the sockets of this worker.',
+		messagePrefix: direct('runtime.relay', 'relay.watch.failed', 'error', 'Server code that watches relayed events threw. The event reached the sockets of this worker.'),
+		cause: 'A library that keeps state on the server, such as svelte-realtime, watches a topic on this worker and its callback threw for an event another worker published.',
+		consequence: 'The server-side state on this worker has not taken in the event and can differ from the other workers. The connected clients got the event, and other callbacks on the topic ran.',
+		automaticRecovery: 'No for this event. The next event on the topic is passed on as usual.',
+		nextAction: 'Read the error attribute and fix the callback in the library or in the reducer it runs.',
+		sources: Object.freeze(['src/runtime/utils/relay-watch.js']),
+		anchor: 'adapter-err-relay-watch-failed',
+		help: 'docs/errors.md#adapter-err-relay-watch-failed'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CLUSTER_WORKER_ERROR,
