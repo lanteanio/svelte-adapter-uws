@@ -530,6 +530,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A caret stored with `anchorRange(5, 5)` of a collaborative text stays a caret when others
+  type there. It came back as a selection of their text. Offsets given backwards resolve
+  like the same range forwards.
 - An `async` callback that rejects no longer ends the server process: `onCommit` of every
   publish method, `onPressure` and `onPublishRate`, the groups callbacks, `onEvict` of the
   rate limiter and the smooth authority, `onDrop` of the queue and `onError` of the CRDT

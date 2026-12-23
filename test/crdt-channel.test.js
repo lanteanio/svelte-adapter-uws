@@ -762,6 +762,27 @@ describe('facets', () => {
 		ch.destroy();
 	});
 
+	it.each([
+		['a caret in the middle', 'hello world', [5, 5], [5, ', dear'], [5, 5]],
+		['a caret at the start', 'hello', [0, 0], [0, 'Oh, '], [0, 0]],
+		['a caret at the end', 'hello', [5, 5], [5, '. How are you?'], [5, 5]],
+		['a caret in an empty text', '', [0, 0], [0, 'hi'], [0, 0]],
+		['a caret with text inserted before it', 'hello', [5, 5], [0, 'Oh, '], [9, 9]],
+		['two offsets behind the end', 'hello', [7, 9], [5, '!'], [5, 5]],
+		['a backward range, insert at its start', 'hello world', [11, 6], [6, 'big '], [10, 15]],
+		['a backward range, insert at its end', 'hello world', [5, 0], [5, '!!'], [0, 5]]
+	])('anchors %s', async (_name, text, [start, end], [at, inserted], expected) => {
+		const s = makeServer();
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const t = ch.text('body');
+		if (text) t.insert(0, text);
+		const anchor = t.anchorRange(start, end);
+		t.insert(at, inserted);
+		expect(t.resolveRange(anchor)).toEqual({ start: expected[0], end: expected[1] });
+		ch.destroy();
+	});
+
 	it('collapses the range to a caret when the anchored text is deleted', async () => {
 		const s = makeServer();
 		const ch = createCrdtChannel({ transport: s.transport });

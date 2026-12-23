@@ -747,14 +747,18 @@ export function createCrdtChannel(options) {
 				 * relative positions); pass them to resolveRange on any converged replica.
 				 * The start binds right and the end binds left, so an insert exactly at
 				 * either edge stays outside the range while an insert strictly inside it
-				 * extends the range to keep covering the original characters. A read - no
-				 * write access required.
+				 * extends the range to keep covering the original characters. The offsets
+				 * may come in either order. Two equal ones are a caret, which stays in
+				 * front of text that others insert there. A read - no write access required.
 				 * @param {number} start @param {number} end @returns {Uint8Array}
 				 */
 				anchorRange(start, end) {
-					const rs = Y.createRelativePositionFromTypeIndex(root.type, clampIndex(start), 0);
-					const re = Y.createRelativePositionFromTypeIndex(root.type, clampIndex(end), -1);
-					return packRangeAnchor(Y.encodeRelativePosition(rs), Y.encodeRelativePosition(re));
+					const a = clampIndex(start), b = clampIndex(end);
+					const at = (index, assoc) => Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(root.type, index, assoc));
+					const last = at(Math.max(a, b), -1);
+					// The two bindings of a caret would point away from each other, and
+					// text inserted there would become a selection.
+					return packRangeAnchor(a === b ? last : at(Math.min(a, b), 0), last);
 				},
 				/**
 				 * Resolve range anchor bytes (from anchorRange) to current { start, end }
