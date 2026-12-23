@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hooks.ws` can export `dispose`. It runs once every `close` hook has finished,
+  asynchronous ones included, and the last requests are done, so a bus or registry
+  they use can be stopped there. See
+  [graceful shutdown](./docs/environment.md#graceful-shutdown).
 - `getCoreConnection()` and `onReservedEvent()` in `svelte-adapter-uws/client/core`
   let an [RPC-only client](./docs/client.md#rpc-only-clients) receive reserved
   JSON events such as `__rpc` without the topic runtime or the option code.

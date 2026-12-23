@@ -1,4 +1,4 @@
-import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
+import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
@@ -516,23 +516,6 @@ export function refusesUpgrades() {
 }
 
 /**
- * Resolve when `signal` aborts, never otherwise. The shutdown budget is one
- * AbortSignal shared by every phase, and a phase bounds itself by racing this
- * against its own work rather than arming a timer of its own: per-phase timers
- * would make the real bound the SUM of the phases, not the budget.
- * A missing signal means the caller set no budget, so nothing ever aborts.
- * @param {AbortSignal | null | undefined} signal
- * @returns {Promise<void>}
- */
-function whenAborted(signal) {
-	if (!signal) return new Promise(() => {});
-	if (signal.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		signal.addEventListener('abort', () => resolve(), { once: true });
-	});
-}
-
-/**
  * Start the uWS server. Returns a promise that resolves once the listen
  * socket is bound AND the user's `hooks.ws.init` hook (if any) has
  * completed. Awaiting `start()` gives callers a "server is fully ready"
@@ -685,13 +668,14 @@ export async function start(host, port, opts) {
  * In-flight HTTP requests continue until `drain()` resolves - the caller
  * (index.js) races `drain()` against the same budget.
  *
- * @param {{ reason?: string, signal?: AbortSignal | null, deadline?: number | null }} [ctx]
+ * @param {{ reason?: string, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} [ctx]
  *   The shutdown budget, forwarded to the app's hook: `reason` is the signal or
  *   message that started it, `signal` aborts when the budget is spent, and
  *   `deadline` is the wall-clock epoch ms it expires at. Both are null when the
  *   caller set no budget - SHUTDOWN_TIMEOUT=0, or a test harness closing a
  *   server - and then the hook is awaited for as long as it takes, exactly as an
- *   unbounded await did.
+ *   unbounded await did. `dispose` says that the caller runs `dispose()` once the
+ *   requests are drained; without it the hook does its whole teardown at once.
  * @returns {Promise<void>}
  */
 export async function shutdown(ctx) {
@@ -707,32 +691,12 @@ export async function shutdown(ctx) {
 		signal,
 		deadline: ctx?.deadline ?? null
 	};
-	if (WS_ENABLED && typeof wsModule.shutdown === 'function') {
-		const started = monotonicNow();
-		try {
-			// The failure handler is attached before the race, not after it: once the
-			// race is lost nothing awaits the hook any more, and a late rejection
-			// would surface as an unhandled rejection in the middle of the exit.
-			const hook = Promise.resolve(wsModule.shutdown(hookContext)).then(
-				() => true,
-				(err) => { reportShutdownHookError(err); return true; }
-			);
-			// The hook keeps running after the budget expires - user code cannot be
-			// interrupted - but it no longer holds the close path. Its `signal` is
-			// how a hook that wants to give up cleanly can.
-			const settled = await Promise.race([hook, whenAborted(signal).then(() => false)]);
-			if (!settled) {
-				console.error(adapterConsoleLine(
-					ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
-					`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
-					'closing the listen socket anyway - whatever the hook was flushing did NOT finish.'
-				));
-			}
-		} catch (err) {
-			// A hook that throws synchronously, before it ever returned a promise.
-			// Log-and-continue: shutdown is best-effort, we cannot refuse.
-			reportShutdownHookError(err);
-		}
+	// A hook that never settles (an await on a dependency that is already gone)
+	// no longer holds the listen socket once the budget is spent.
+	if (WS_ENABLED) {
+		await runClosingHook(wsModule, 'shutdown', ctx?.dispose && typeof wsModule.dispose === 'function'
+			? { ...hookContext, deferDispose: true }
+			: hookContext);
 	}
 	if (listenSocket) {
 		uWS.us_listen_socket_close(listenSocket);
@@ -783,6 +747,15 @@ export async function shutdown(ctx) {
 	// after this resolves, so it waits here (or until the budget is spent).
 	const held = deliveryAuthorization.ended();
 	if (held !== null) await Promise.race([held, whenAborted(signal)]);
+}
+
+/**
+ * Run the app's `dispose` hook: the part of its teardown that the `close` hooks
+ * and the last requests must not miss. Runs after `shutdown()` and `drain()`.
+ * @param {{ reason: string, signal: AbortSignal | null, deadline: number | null }} ctx
+ */
+export async function dispose(ctx) {
+	if (WS_ENABLED) await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
 }
 
 let appClosed = false;

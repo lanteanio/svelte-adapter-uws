@@ -1168,24 +1168,24 @@ searchable log prefix is:
 
 - **Code/event:** `ws.shutdown-hook.threw`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.`
-- **Cause:** The `shutdown` export of the WebSocket handler threw synchronously or rejected while the server was closing.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler threw synchronously or rejected while the server was closing.
 - **Consequence:** Whatever that hook was flushing did not finish - final writes, external deregistration, or draining a queue. The throw is contained and the teardown carries on regardless, so the failure is reported through the operational sink. The same event is emitted for the same hook on all three surfaces: under the production runtime and createTestServer the listen socket closes after the hook, and on the dev server the hook runs from the server's own close event, so the socket is already gone by then.
 - **Automatic recovery:** None. Shutdown is best-effort and proceeds without the hook.
 - **Next action:** Fix the hook, then check whatever it was flushing for state left behind. Under the production runtime and createTestServer the hook is handed a `signal` it can watch to give up cleanly instead of throwing - but only when a shutdown budget is configured, and it is null without one. The dev server passes no such field at all, so a hook that reads it must tolerate undefined. Register setOperationalEventSink from svelte-adapter-uws/observability to receive this event with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-threw`
-- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-ws-shutdown-hook-unsettled"></a>
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED`
 
 - **Code/event:** `ws.shutdown-hook.unsettled`
 - **Message prefix:** `[ws] the WebSocket shutdown hook has not settled after `
-- **Cause:** The `shutdown` export of the WebSocket handler was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler, or a `close` hook that `dispose` waits for, was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
 - **Consequence:** The close path stops waiting and the listen socket closes anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is now a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook. The development server continues the handler replacement. If the retiring instance still owns the current platform, its deadline resets that platform.
 - **Automatic recovery:** None by design: the budget exists so a wedged hook cannot hold the process open.
 - **Next action:** Make the hook finish inside its budget. Production and createTestServer can raise SHUTDOWN_TIMEOUT and pass the hook a `signal` that aborts at expiry. In development, restart the process after a platform reset if initialization relies on external state.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-unsettled`
-- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
+- **Runtime sources:** [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-message-hook"></a>
 ## `ADAPTER-ERR-MESSAGE-HOOK`

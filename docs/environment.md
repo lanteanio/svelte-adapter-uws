@@ -53,7 +53,7 @@ result, a missing number or a result outside the finite number range gives
 | `PROXY_PROTOCOL` | - | `1` accepts a PROXY protocol v2 preamble as the client address (combine with `TRUSTED_PROXIES`) |
 | `BODY_SIZE_LIMIT` | `512K` | Max request body size in bytes. Supports `B`, `K`/`KB`, `M`/`MB`, and `G`/`GB` with powers of 1024 for the larger units. A complete numeric literal takes precedence, so `0xBB` is 187 bytes. |
 | `SHUTDOWN_DELAY_MS` | `0` | Milliseconds to keep serving after readiness flips to 503, so a load balancer can deregister this instance before its sockets close. Only applies to `SIGTERM` / `SIGINT` (in cluster mode the primary waits it once for the whole fleet). `0` is correct outside Kubernetes-style rolling deploys |
-| `SHUTDOWN_TIMEOUT` | `30` | Seconds the whole shutdown sequence may take, measured from the end of `SHUTDOWN_DELAY_MS`: the `shutdown` hook, the in-flight request drain and the `sveltekit:shutdown` listeners share this one budget. When it expires the close path continues, the phase that ran out is named in the log, and the process exits. `0` means no budget at all - every phase is awaited for as long as it takes, so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit |
+| `SHUTDOWN_TIMEOUT` | `30` | Seconds the whole shutdown sequence may take, measured from the end of `SHUTDOWN_DELAY_MS`: the `shutdown` hook, the in-flight request drain, the `dispose` hook with the `close` hooks it waits for, and the `sveltekit:shutdown` listeners share this one budget. When it expires the close path continues, the phase that ran out is named in the log, and the process exits. `0` means no budget at all - every phase is awaited for as long as it takes, so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Graceful-shutdown reconnect dispersal window (ms); `0` disables the advisory |
 | `CLUSTER_WORKERS` | - | Number of worker threads (or `auto` for CPU count) |
 | `CLUSTER_MODE` | _(auto)_ | `reuseport` (Linux default) or `acceptor` (other platforms) |
@@ -103,10 +103,11 @@ On `SIGTERM` or `SIGINT`, the server:
 2. Waits `SHUTDOWN_DELAY_MS` (default `0`) for that readiness change to propagate to the balancer. The listener stays open. Ordinary HTTP/1.1 responses that start during shutdown signal `Connection: close`, overriding any static keep-alive header. Downloads already sending their bodies keep their original headers.
 3. Runs the `hooks.ws` `shutdown` hook, then closes the listen socket and sends every WebSocket client a clean `1001 Going Away`. From the start of the hook a new WebSocket upgrade, or one still waiting for the `upgrade` hook, gets `503` with a `Retry-After` of a few seconds that varies between clients, so they do not all return at once. HTTP requests are still served.
 4. Waits for in-flight SSR work and pending HTTP responses, including static downloads and replies waiting for a request body to finish. Admin requests stay outside this wait. On SSR and admin requests, `request.signal` aborts on a client disconnect for GET and HEAD, and while a request body is still arriving. Once a body has arrived in full, including a form post without fields, a disconnect leaves the signal active so the action can finish. When the shutdown budget runs out, the signal aborts with a reason naming the shutdown even if the body arrived in full.
-5. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
-6. Exits.
+5. Runs the `hooks.ws` `dispose` hook, if there is one. It starts once every `close` hook has finished, the promises they returned included, so this is the place to stop what those hooks use.
+6. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
+7. Exits.
 
-Steps 3 to 5 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which starts after the delay in step 2. Application code runs in steps 3 to 5, and none of it can hold the process past that budget: when it expires the sequence continues, the phase that ran out is named on stderr, and the exit still happens.
+Steps 3 to 6 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which starts after the delay in step 2. Application code runs in steps 3 to 6, and none of it can hold the process past that budget: when it expires the sequence continues, the phase that ran out is named on stderr, and the exit still happens.
 
 The hook and the listeners receive an `AbortSignal` and the deadline, and each request still open has its own `request.signal` aborted, so all of them can give up cleanly on their own terms.
 
@@ -139,6 +140,11 @@ Existing `process.on("sveltekit:shutdown", listener)` registrations still work.
 // closes, which is where flushing app state belongs.
 export async function shutdown({ platform, reason, signal, deadline }) {
   await flushMetrics({ signal });
+}
+
+// Runs once the close hooks and the last requests are done with the bus.
+export async function dispose() {
+  await bus.close();
 }
 ```
 

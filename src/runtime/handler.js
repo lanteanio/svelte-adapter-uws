@@ -259,7 +259,7 @@ import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecyc
 // contract. `beginDrain`, `lifecycleState` and `tlsReloadState` were reachable
 // only that way - the boot driver dynamic-imports the submodule for the first
 // (src/runtime/index.js), which is the shape this list exists to end.
-export { drain, start, shutdown, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
+export { drain, start, shutdown, dispose, getDescriptor, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, beginDrain, lifecycleState, tlsReloadState, signalRelayGaps, RELAY_RESYNC_CAP } from './handler/lifecycle.js';
 export { setRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
 export { trace } from './tracing.js';
 export { collectLocalMetrics, resolveMetricsSnapshot } from './handler/metrics-snapshot.js';

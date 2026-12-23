@@ -19,6 +19,7 @@ import { createMetricsCollections } from './metrics-collector.js';
 import { recordWorkerMessage, resolveBootTimeout, routeWorkerMessage, sweepWorkerHealth } from './worker-watchdog.js';
 import { createPostureAggregator } from './posture-collector.js';
 import { startPostureExport } from './utils/posture-export.js';
+import { whenAborted } from './utils/closing-hook.js';
 import { shareStaticFiles } from './handler/static-files.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
@@ -1540,7 +1541,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, shutdown, drain, getDescriptor, trace, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
+	const { start, shutdown, dispose, drain, getDescriptor, trace, relayPublish, relayPublishBatched, relayPublishCoalesced, forceCloseApp, trackAppSockets, liveAppSockets, closeAppSocketsAgain, reloadTls, setRelayRingWriter, setRelayFrameCeiling, markRelayAttached, collectLocalMetrics, resolveMetricsSnapshot, noteRelayFrameRefused } = await import('HANDLER');
 	// The readiness/drain state machine lives in the lifecycle module, imported
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
@@ -1694,23 +1695,6 @@ if (is_primary) {
 	const MAX_TIMER_MS = 2147483647;
 
 	/**
-	 * Resolve when `signal` aborts, never otherwise. Every phase of the shutdown
-	 * below bounds itself against the SAME signal, which is what makes
-	 * SHUTDOWN_TIMEOUT a budget for the whole sequence instead of one timer that
-	 * a step running before it can walk past. A null signal is the no-budget
-	 * configuration: nothing ever aborts, so every phase is simply awaited.
-	 * @param {AbortSignal | null} signal
-	 * @returns {Promise<void>}
-	 */
-	function whenAborted(signal) {
-		if (!signal) return new Promise(() => {});
-		if (signal.aborted) return Promise.resolve();
-		return new Promise((resolve) => {
-			signal.addEventListener('abort', () => resolve(), { once: true });
-		});
-	}
-
-	/**
 	 * Fire the process-level `sveltekit:shutdown` event and AWAIT what its
 	 * listeners return.
 	 *
@@ -1851,7 +1835,7 @@ if (is_primary) {
 			// cron drain, external bridge teardown), then the listen socket closes and
 			// WebSocket clients get their 1001. The hook is bounded inside shutdown()
 			// by the signal below, so a wedged hook no longer keeps the socket open.
-			await shutdown({ reason, signal, deadline });
+			await shutdown({ reason, signal, deadline, dispose: true });
 
 			// Step 4: in-flight requests finish.
 			drained = await Promise.race([drain().then(() => true), whenAborted(signal).then(() => false)]);
@@ -1865,8 +1849,10 @@ if (is_primary) {
 					`${budget_ms}ms)${prefix ? ' ' + prefix.trim() : ''}; closing anyway - the requests still open at this point are dropped.`));
 			}
 
-			// Step 5: process-level cleanup, after the drain so a listener closing a
+			// Step 5: the hooks.ws `dispose` hook, which no `close` hook or request
+			// needs any more, then process-level cleanup, after the drain so a listener closing a
 			// pool or writing a final record sees no request still using it.
+			await dispose({ reason, signal, deadline });
 			cleaned = await runShutdownCleanup(reason, signal, deadline, prefix);
 			if (!cleaned) {
 				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_LISTENERS_UNSETTLED,

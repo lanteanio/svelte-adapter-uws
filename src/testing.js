@@ -1,5 +1,6 @@
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
-import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { runClosingHook, whenAborted } from './runtime/utils/closing-hook.js';
+import { reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -221,24 +222,6 @@ function shutdownBudgetMs() {
 	const seconds = Number.parseInt(raw, 10);
 	if (!Number.isFinite(seconds) || seconds < 0) return DEFAULT_SHUTDOWN_TIMEOUT_S * 1000;
 	return seconds * 1000;
-}
-
-/**
- * A promise that settles when `signal` aborts, and never when there is none.
- *
- * The never-settling half is deliberate: it is one side of a `Promise.race`, so
- * "no budget" has to mean "this side never wins" rather than "this side wins
- * immediately".
- *
- * @param {AbortSignal | null} signal
- * @returns {Promise<void>}
- */
-function whenAbortedT(signal) {
-	if (!signal) return new Promise(() => {});
-	if (signal.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		signal.addEventListener('abort', () => resolve(), { once: true });
-	});
 }
 
 /**
@@ -5843,37 +5826,8 @@ export async function createTestServer(input = {}) {
 				// me off" rather than having to guess from a far-future number.
 				const signal = budgetMs > 0 ? expiry.signal : null;
 				const deadline = budgetMs > 0 ? wallEpoch() + budgetMs : null;
-				if (typeof handler.shutdown === 'function') {
-					const started = monotonicNow();
-					try {
-						// The rejection handler is attached BEFORE the race: once
-						// the race is lost nothing awaits the hook any more, and a
-						// late rejection would surface as an unhandled rejection in
-						// the middle of teardown.
-						const hook = Promise.resolve(
-							handler.shutdown({ platform, reason: 'shutdown', signal, deadline })
-						).then(() => true, (err) => { reportShutdownHookError(err); return true; });
-						// The hook keeps running after the budget expires - user
-						// code cannot be interrupted - but it no longer holds the
-						// close path.
-						const settled = await Promise.race([hook, whenAbortedT(signal).then(() => false)]);
-						if (!settled) {
-							console.error(adapterConsoleLine(
-								ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED,
-								`${(monotonicNow() - started).toFixed(0)}ms and the shutdown budget is spent; ` +
-								'closing anyway - whatever the hook was flushing did NOT finish.'
-							));
-						}
-					} catch (err) {
-						// A hook that threw synchronously, before it ever returned a
-						// promise. Log-and-continue: shutdown is best-effort.
-						reportShutdownHookError(err);
-					} finally {
-						if (budgetTimer !== null) clearTimer(budgetTimer);
-					}
-				} else if (budgetTimer !== null) {
-					clearTimer(budgetTimer);
-				}
+				const closing = { platform, reason: 'shutdown', signal, deadline };
+				await runClosingHook(handler, 'shutdown', typeof handler.dispose === 'function' ? { ...closing, deferDispose: true } : closing);
 				// Advise clients to reconnect on a jittered schedule before closing
 				// (opt-in via createTestServer({ reconnectDispersalMs }); 0 = no-op),
 				// mirroring production shutdown() so the dispersal path is testable.
@@ -5918,12 +5872,7 @@ export async function createTestServer(input = {}) {
 				// never past the shutdown budget.
 				const heldEnds = deliveryAuthorization.ended();
 				if (heldEnds !== null) {
-					let budgetLeft = null;
-					const spent = deadline === null ? null : new Promise((resolve) => {
-						budgetLeft = setTimer(resolve, Math.max(0, deadline - wallEpoch()));
-					});
-					await (spent === null ? heldEnds : Promise.race([heldEnds, spent]));
-					if (budgetLeft !== null) clearTimer(budgetLeft);
+					await Promise.race([heldEnds, whenAborted(signal)]);
 					// The budget is spent: a connection still waiting for held frames
 					// is closed outright, as production force-closes its app.
 					for (const ws of [...wsConnections]) {
@@ -5952,7 +5901,9 @@ export async function createTestServer(input = {}) {
 					// production moves the same state at the same point.
 					lifecycleT = 'closed';
 					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
+					await runClosingHook(handler, 'dispose', closing);
 				} finally {
+					if (budgetTimer !== null) clearTimer(budgetTimer);
 					releaseAdvertisedReplayAuthority(platform);
 				}
 			}

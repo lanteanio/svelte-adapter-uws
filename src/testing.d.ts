@@ -313,7 +313,7 @@ type TestHook<Hook, ContextPlatform> = Hook extends (...args: infer Arguments) =
 export type TestWebSocketHandler<UserData = unknown> = {
 	[Key in keyof WebSocketHandler<UserData>]: TestHook<
 		WebSocketHandler<UserData>[Key],
-		Key extends 'init' | 'shutdown' ? TestPlatform : TestConnectionPlatform
+		Key extends 'init' | 'shutdown' | 'dispose' ? TestPlatform : TestConnectionPlatform
 	>;
 };
 

@@ -136,9 +136,13 @@ export function upgrade({ headers, cookies, url }) {
 	return token ? { token } : {};
 }
 
-/** A suite that stops the server in its own process decides what this waits for. */
-export function shutdown() {
-	return globalThis.__stopHooks?.shutdown();
+/** A suite that stops the server in its own process decides what these wait for. */
+export function shutdown(ctx) {
+	return globalThis.__stopHooks?.shutdown(ctx);
+}
+
+export function dispose(ctx) {
+	return globalThis.__stopHooks?.dispose?.(ctx);
 }
 
 export function subscribe(ws, topic, { platform }) {
@@ -607,6 +611,8 @@ export function message(ws, ctx) {
 }
 
 export function close(ws, ctx) {
+	const held = globalThis.__stopHooks?.close?.();
 	cursors.hooks.close(ws, ctx);
 	ctx.platform.publish('test-topic', 'disconnected', { code: ctx.code }, { seq: false });
+	return held;
 }

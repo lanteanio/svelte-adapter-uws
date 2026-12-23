@@ -2597,6 +2597,24 @@ export interface WebSocketHandler<UserData = unknown> {
 		reason?: string | null;
 		signal?: AbortSignal | null;
 		deadline?: number | null;
+		/** Set when the handler exports `dispose`: leave that part to it. */
+		deferDispose?: true;
+	}) => void | Promise<void>;
+
+	/**
+	 * Called once after `shutdown`, when every `close` hook has finished, with the
+	 * promise it returned, and the requests in flight are done, before the
+	 * `sveltekit:shutdown` listeners.
+	 * Use it for what those still need: a message bus, a presence registry, a
+	 * store of sessions. Same context, budget and error handling as `shutdown`.
+	 *
+	 * With this export the context of `shutdown` carries `deferDispose: true`.
+	 */
+	dispose?: (ctx: {
+		platform: Platform;
+		reason?: string | null;
+		signal?: AbortSignal | null;
+		deadline?: number | null;
 	}) => void | Promise<void>;
 
 	/**
