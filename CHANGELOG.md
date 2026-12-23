@@ -540,6 +540,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A replay buffer whose first row was sent before the publish threw no longer gives a later
+  row the same epoch and number, when another row was published during that call. A client
+  with the first row was told that it had everything.
 - `createRateLimit` no longer refuses or bans clients that stay below the limit. Short
   windows could last up to a second too long: 10 messages per second banned a client that
   sent 8. Outside a ban `resetMs` is never above `interval`.

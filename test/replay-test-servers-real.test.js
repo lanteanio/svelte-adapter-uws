@@ -118,4 +118,56 @@ describe.skipIf(!hasUWS)('replay on several test servers in one module', () => {
 		expect(second.platform.topicEpoch('restart')).toBe(other);
 		expect(first.platform.bumpTopicEpoch('bumped')).not.toBe(second.platform.topicEpoch('bumped'));
 	});
+
+	/** The platform of a server, recording each row it sends; `during` runs after the row is out and may throw. */
+	function recording(server, during) {
+		const sent = [];
+		const platform = Object.create(server.platform);
+		platform.publish = (topic, event, data, options) => {
+			sent.push([data, options.epoch, options.seq]);
+			const result = server.platform.publish(topic, event, data, options);
+			during(platform, data);
+			return result;
+		};
+		return { sent, platform };
+	}
+	const boom = () => { throw new Error('after sending'); };
+
+	it.each([
+		['another buffer publishes', (own, other) => other],
+		['the same buffer publishes and fails', (own) => own]
+	])('a first row whose call throws keeps its epoch and number for itself when %s meanwhile', async (_name, pick) => {
+		const server = await serve(createReplay());
+		const [other, own] = [createReplay(), createReplay()];
+		const inner = pick(own, other);
+		const { sent, platform } = recording(server, (through, data) => {
+			if (data === 'first') { inner.publish(through, 'shared', 'row', 'nested'); boom(); }
+			if (data === 'nested' && inner === own) boom();
+		});
+		other.publish(platform, 'shared', 'row', 'before');
+		expect(own.publish(platform, 'shared', 'row', 'first').outcome).toBe('indeterminate');
+		other.publish(platform, 'shared', 'row', 'between');
+		own.publish(platform, 'shared', 'row', 'second');
+		const [, epoch, seq] = sent.find(([data]) => data === 'first');
+		expect(sent.find(([data]) => data === 'second').slice(1)).not.toEqual([epoch, seq]);
+		// Who has the first row learns that the second one is missing.
+		expect(own.read('shared', seq, epoch)).toMatchObject({ complete: false });
+	});
+
+	it('no two rows share an epoch and a number in random runs with nested publishes and throws', async () => {
+		const server = await serve(createReplay());
+		let seed = 7;
+		const pick = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n);
+		for (let run = 0; run < 1500; run++) {
+			const buffers = [createReplay(), createReplay(), createReplay()];
+			const add = (through, data) => buffers[pick(3)].publish(through, 'run' + run, 'row', data);
+			let depth = 0;
+			const { sent, platform } = recording(server, (through, data) => {
+				if (depth < 2 && pick(3) === 0) { depth++; add(through, data + '.nested'); depth--; }
+				if (pick(5) === 0) boom();
+			});
+			for (let i = 0; i < 6; i++) add(platform, 'row ' + i);
+			expect(new Set(sent.map(([, epoch, seq]) => epoch + ':' + seq)).size, JSON.stringify(sent)).toBe(sent.length);
+		}
+	});
 });
