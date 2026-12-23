@@ -365,8 +365,8 @@ describe('opt-in reliable connection', () => {
 			peer.incomingUni.enqueue(new ReadableStream({ cancel: (error) => { refused.push(error.streamErrorCode); } }));
 			await expect.poll(() => refused).toEqual(Array(3).fill(STREAM_ERROR.STREAM_LIMIT));
 			expect(peer.sent[0]).toMatchObject({ type: 'hello' });
-			// The WebSocket hello minus liveness:1, which QUIC liveness replaces.
-			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
+			// The WebSocket hello.
+			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
 			peer.push({ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 });
 			await expect.poll(() => seen).toEqual([{ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 }]);
 			connection.send(new Uint8Array([9, 0, 7]).subarray(1));
@@ -376,6 +376,35 @@ describe('opt-in reliable connection', () => {
 			await expect.poll(() => peer.closes).toEqual([[4403, 'session_revoked']]);
 			expect(TestTransport.opened).toHaveLength(1);
 		} finally { off(); }
+	});
+
+	it('keeps a quiet lane whose server answers probes, and one where a large message arrives slowly', async () => {
+		setup();
+		vi.useFakeTimers();
+		connection = connectWebTransport({ url: HTTPS, reconnectInterval: 5 });
+		const events = [];
+		const off = connection.on('board').subscribe((event) => { if (event) events.push(event); });
+		const [peer] = TestTransport.opened;
+		const pass = (ms) => vi.advanceTimersByTimeAsync(ms);
+		peer.welcome();
+		await pass(0);
+		peer.push({ type: 'liveness' });
+		let answered = 0;
+		for (let second = 0; second < 400; second++) {
+			await pass(1000);
+			const probes = peer.sent.filter((frame) => frame.type === 'liveness').length;
+			if (probes > answered) { answered = probes; peer.push({ type: 'liveness' }); }
+		}
+		expect(answered).toBeGreaterThan(5);
+		const { record } = encodeStreamMessage(JSON.stringify({ topic: 'board', event: 'moved', data: 'x'.repeat(1200) }));
+		for (let at = 0; at < record.length; at += 10) {
+			peer.input.enqueue(record.slice(at, at + 10));
+			await pass(1000);
+		}
+		expect(events).toHaveLength(1);
+		await pass(50_000);
+		expect(TestTransport.opened.length).toBeGreaterThan(1);
+		off();
 	});
 
 	it('reports unanswered recoveries after a size reset and dials a fresh session', async () => {

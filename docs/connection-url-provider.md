@@ -108,7 +108,8 @@ Each invocation receives:
   `status` to `'disconnected'`, sets `failure` to
   `{ kind: 'url-provider', class: 'RETRY', status: 'unavailable', ... }`, and
   schedules bounded reconnect backoff with `retryAfterMs` (clamped to
-  `[0, 300000]` ms) as a floor.
+  `[0, 300000]` ms) as a floor. Up to a quarter of it is added at random, so
+  that clients told the same time do not return together.
 - **`{ status: 'terminal', reason? }`**:
   Stops automatic retries immediately, sets `status` to `'failed'`, sets
   `failure` to

@@ -1,7 +1,7 @@
 import { derived } from 'svelte/store';
 import { clientWritable as writable, subscribeContained } from './client-store.js';
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
-import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
+import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
 import { singleton, sessionGeneration, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
@@ -502,7 +502,7 @@ function createTimedCollection(source, maxAge, seed, storage, options) {
 	let sweepTimer;
 
 	function sweep() {
-		const cutoff = now() - maxAge;
+		const cutoff = monotonicNow() - maxAge;
 		let next = state;
 		for (const [id, ts] of timestamps) {
 			if (ts < cutoff) {
@@ -523,7 +523,7 @@ function createTimedCollection(source, maxAge, seed, storage, options) {
 			if (id === undefined) return;
 			const next = applyCrudReducer(state, evt, data, storage, options);
 			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
+			else timestamps.set(id, monotonicNow());
 			if (next !== state) output.set(state = next);
 		});
 		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
@@ -570,7 +570,7 @@ export function crud(topic, initial = [], options = {}) {
 	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
 	return createTimedCollection(source, maxAge, (timestamps) => {
 		const list = initial.filter(item => keyOf(item) !== undefined);
-		const seededAt = now();
+		const seededAt = monotonicNow();
 		for (const item of initial) {
 			const id = keyOf(item);
 			if (id !== undefined) timestamps.set(id, seededAt);
@@ -613,7 +613,7 @@ export function lookup(topic, initial = [], options = {}) {
 
 	return createTimedCollection(source, maxAge, (timestamps) => {
 		const map = { ...initialMap };
-		const seededAt = now();
+		const seededAt = monotonicNow();
 		for (const id in initialMap) timestamps.set(id, seededAt);
 		return map;
 	}, recordCrudStorage, { keyOf: (/** @type {any} */ x) => collectionId(x, key) });

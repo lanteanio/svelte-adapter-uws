@@ -25,7 +25,7 @@ const TOPIC_PREFIX = '__presence:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { managedTopics } from '../../client-topics.js';
-import { now, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
+import { monotonicNow, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
 import { keepTap, releaseTap } from '../_shared/tap.js';
@@ -151,7 +151,7 @@ export function presence(topic, options) {
 
 	function sweep() {
 		if (!maxAge || maxAge <= 0) return;
-		const cutoff = now() - maxAge;
+		const cutoff = monotonicNow() - maxAge;
 		let changed = false;
 		for (const [key, ts] of timestamps) {
 			if (ts < cutoff) {
@@ -175,7 +175,7 @@ export function presence(topic, options) {
 			if (event.event === 'state' && event.data && typeof event.data === 'object') {
 				userMap = new Map();
 				timestamps.clear();
-				const ts = now();
+				const ts = monotonicNow();
 				for (const [key, data] of Object.entries(event.data)) {
 					userMap.set(key, data);
 					timestamps.set(key, ts);
@@ -186,7 +186,7 @@ export function presence(topic, options) {
 
 			if (event.event === 'diff' && event.data && typeof event.data === 'object') {
 				const { joins, leaves, updates } = event.data;
-				const ts = now();
+				const ts = monotonicNow();
 				let changed = false;
 				// Apply leaves first so a leave-then-rejoin in the same diff
 				// (rare) ends with the user present.
@@ -227,7 +227,7 @@ export function presence(topic, options) {
 			}
 
 			if (event.event === 'heartbeat') {
-				const ts = now();
+				const ts = monotonicNow();
 				let changed = false;
 				if (event.data && typeof event.data === 'object' && !Array.isArray(event.data)) {
 					// New shape: `{userKey: data}` map. Refresh existing AND

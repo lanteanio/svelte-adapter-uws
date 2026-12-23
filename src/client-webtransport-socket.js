@@ -311,6 +311,8 @@ export function openReliableStream(url, hello) {
 		onopen: null,
 		/** @type {((event: { data: string | ArrayBuffer }) => void) | null} */
 		onmessage: null,
+		/** Every piece that arrives, also of a message that is not complete yet. */
+		onprogress: null,
 		/** @type {((event: StreamClose) => void) | null} */
 		onclose: null,
 		onerror: null,
@@ -369,6 +371,7 @@ export function openReliableStream(url, hello) {
 				else if (!peerClose) reset(STREAM_ERROR.NO_ERROR);
 				return;
 			}
+			if (readyState === 1) socket.onprogress?.();
 			decode.read(value);
 		}
 	})().catch(failed);

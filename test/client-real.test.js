@@ -3996,9 +3996,9 @@ describe('client.js (real module)', () => {
 				});
 				expect(closedForGood).toBe(false);
 
-				await vi.advanceTimersByTimeAsync(1900);
+				await vi.advanceTimersByTimeAsync(1999);
 				expect(globalThis.fetch, 'not before the server asked').toHaveBeenCalledTimes(1);
-				await vi.advanceTimersByTimeAsync(300);
+				await vi.advanceTimersByTimeAsync(501);
 				expect(globalThis.fetch, 'retried after Retry-After').toHaveBeenCalledTimes(2);
 				unsubFailure();
 				unsubPerma();

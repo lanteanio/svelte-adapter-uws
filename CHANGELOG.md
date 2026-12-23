@@ -509,6 +509,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The WebTransport client announces `liveness:1` like the WebSocket client. A page
+  on which nothing happens no longer reconnects every three minutes, and clock sync
+  works there. PROTOCOL.md 15.4 now recommends it.
+- The auth preflight retries after 407, 408 and 425, which stopped the client for
+  good, and waits for `Retry-After` on every status it retries. Up to a quarter of
+  that time is added at random, so that clients do not return all at once.
+- A dead connection is noticed in time after the computer's clock was set back, and
+  the `maxAge` of `crud()`, `lookup()` and `presence()` no longer depends on it.
 - On a page that shows cursors only with `cursor(topic, { canvas })`, other users see
   the user's own `move()`. In worker mode the server used to drop every one.
 - An event published while an async `resume` hook runs reaches the client also when

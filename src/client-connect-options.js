@@ -50,10 +50,10 @@ export function createAuthPreflight({ url, auth, debug }) {
 	/**
 	 * Run the auth preflight. Returns one of:
 	 *  - `'ok'` - request accepted (2xx). Open the socket.
-	 *  - `'unauthorized'` - server rejected with 4xx. Terminal: the user is
+	 *  - `'unauthorized'` - server rejected with another 4xx. Terminal: the user is
 	 *    not authenticated and retrying won't help without new credentials.
-	 *  - `'transient'` - 5xx or network error. Fall back to normal reconnect
-	 *    backoff so the preflight retries alongside the socket.
+	 *  - `'transient'` - 407, 408, 425, 5xx or network error. Fall back to normal
+	 *    reconnect backoff so the preflight retries alongside the socket.
 	 *
 	 * Deduped: concurrent doConnect() calls share a single in-flight fetch.
 	 *
@@ -90,6 +90,7 @@ export function createAuthPreflight({ url, auth, debug }) {
 				}
 				if (debug) console.log('[ws] auth preflight status=%d', resp.status);
 				if (resp.ok) return { outcome: 'ok', status: resp.status, reason: '' };
+				const wait = retryAfterMs(resp.headers?.get?.('retry-after'));
 				if (resp.status === 429) {
 					// Rate-limited, not refused: many clients behind one address can
 					// hit the per-IP budget together, and none of them is unauthorized.
@@ -97,13 +98,15 @@ export function createAuthPreflight({ url, auth, debug }) {
 						outcome: 'throttled',
 						status: 429,
 						reason: resp.statusText || 'too many requests',
-						retryAfterMs: retryAfterMs(resp.headers?.get?.('retry-after'))
+						retryAfterMs: wait
 					};
 				}
-				if (resp.status >= 400 && resp.status < 500) {
+				// Something on the way answered 407 (a proxy or captive portal), 408
+				// (too slow) or 425 (too early): none of them judged the user.
+				if (resp.status >= 400 && resp.status < 500 && ![407, 408, 425].includes(resp.status)) {
 					return { outcome: 'unauthorized', status: resp.status, reason: resp.statusText || 'unauthorized' };
 				}
-				return { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable' };
+				return { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable', retryAfterMs: wait };
 			} catch (err) {
 				if (debug) console.warn('[ws] auth preflight network error:', err);
 				return { outcome: 'transient', status: 0, reason: 'network error' };

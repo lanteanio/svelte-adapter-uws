@@ -990,8 +990,8 @@ declares what it can decode; the server honours it or falls back to JSON).
 The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
 "wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
 "hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
-token each registered wire codec can decode. On the WebTransport reliable
-stream (section 15) it sends the same list without `liveness:1`.
+token each registered wire codec can decode, also on the WebTransport reliable
+stream (section 15).
 
 ### 5.1 Capability registry
 
@@ -2694,10 +2694,10 @@ reliable protocol action before it has sent `welcome`.
 
 Liveness uses QUIC/WebTransport idle timeout, keepalive, path validation, and
 connection health. The WebSocket ping behavior in section 1.3 does not become an
-inner record, and a peer MUST NOT invent a JSON heartbeat. The negotiated
-`liveness` frame of section 3.12 keeps its meaning on this carriage, but QUIC
-liveness already covers what it detects, so a stream client has no need to
-advertise it.
+inner record, and a peer MUST NOT invent a JSON heartbeat. A browser shows a page
+none of that: a quiet lane and a dead one look the same to the script. A stream
+client SHOULD therefore negotiate `liveness:1` as on WebSocket; probes and clock
+sync (section 3.12) work unchanged on this carriage.
 
 A close record (`kind` `0x02`, 15.1) is the WebSocket close frame. Its
 `messageBytes` are that frame's payload: empty, or a 2-byte big-endian status

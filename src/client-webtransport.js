@@ -6,11 +6,6 @@ import { WIRE_REVISION } from './runtime/utils/wire-revision.js';
 
 const reliableConnections = new WeakSet();
 
-// The reliable stream carries the WebSocket protocol unchanged (PROTOCOL.md
-// section 15.3), so it advertises the WebSocket hello minus `liveness:1`:
-// QUIC liveness already covers what that frame detects (section 15.4).
-const reliableHelloCaps = () => buildHelloCaps().filter((token) => token !== 'liveness:1');
-
 /**
  * Validate HTTPS in this entry, carry it as WSS through the shared WebSocket
  * resolver, and restore HTTPS in openResolvedStream before opening WebTransport.
@@ -51,7 +46,7 @@ function openResolvedStream(url) {
 	return openReliableStream(
 		url.startsWith('wss:') ? 'https:' + url.slice(4) : url,
 		// The text the connection sends on open, so an unchanged one is not sent again.
-		() => JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: reliableHelloCaps() })
+		() => JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: buildHelloCaps() })
 	);
 }
 
@@ -80,6 +75,6 @@ export function connectWebTransport(options) {
 	const connectionOptions = resolveUrl
 		? { ...options, resolveUrl: reliableUrlProvider(resolveUrl) }
 		: options;
-	const connection = connectStreamCore(connectionOptions, openResolvedStream, reliableHelloCaps, prepareReliableConnection);
+	const connection = connectStreamCore(connectionOptions, openResolvedStream, buildHelloCaps, prepareReliableConnection);
 	return withTopics(connection);
 }

@@ -176,8 +176,9 @@ export type ConnectOptions = ({
 	 * The preflight is a `fetch(authPath, { method: 'POST', credentials: 'include' })`
 	 * that runs before every connect (including reconnects) so rotated session
 	 * cookies are picked up. Concurrent connect attempts share a single in-flight
-	 * request. A 429 retries with Retry-After respected; network and server errors
-	 * retry through the reconnect policy. Other 4xx responses stop retries and
+	 * request. A 407, 408, 425, 429 or 5xx answer and a network error retry through
+	 * the reconnect policy, which waits at least as long as Retry-After says; a page
+	 * that wakes up asks once without waiting. Other 4xx responses stop retries and
 	 * transition the status store to `'failed'` without opening a socket.
 	 *
 	 * This exists because `Set-Cookie` on a 101 Switching Protocols response is
@@ -505,8 +506,8 @@ export const revoked: Readable<ConnectionRevocation | null>;
  *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
  *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
- *   was opened. HTTP 429 reports `'THROTTLE'`. Other 4xx responses stop
- *   retries. Network errors and 5xx responses retry.
+ *   was opened. HTTP 429 reports `'THROTTLE'`. Network errors, 407, 408, 425
+ *   and 5xx responses retry. Other 4xx responses stop retries.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
  *   draining or restarting). Reconnect is scheduled on a dispersed delay so a
  *   whole fleet does not stampede the replacement node all at once; distinct
