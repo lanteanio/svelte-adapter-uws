@@ -3,6 +3,7 @@ import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookErro
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
+import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
@@ -45,7 +46,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed } from './runtime/utils/socket-receiver.js';
+import { guardSocketReceiver, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -326,8 +327,10 @@ export async function createTestServer(input = {}) {
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: maxBackpressure,
 		closeOnOverflow: closeOnBackpressureLimit,
-		onIdle: (ws) => sendOwedT(ws, ws.getUserData())
+		onIdle: (ws) => sendOwedT(ws, ws.getUserData()),
+		onDrop: (ws) => skippedEvents.lost(ws, openUserData(ws))
 	});
+	const skippedEvents = createSkippedEvents((ws, frame) => sendOutboundT(ws, frame, false, OUTBOUND_CONTROL));
 	const closeGuardConfigT = Object.freeze({
 		maxBackpressure,
 		closeDrainTimeoutMs,
@@ -1078,6 +1081,7 @@ export async function createTestServer(input = {}) {
 				}
 				const result = sendOutboundT(ws, payload, true, OUTBOUND_REPLACEABLE);
 				if (result !== 1) pressured = true;
+				if (result === 2 && !deliveryAuthorization.armed) skippedEvents.kept(ws);
 				return result;
 			};
 			// As production: a queue of one right after the caller's set holds
@@ -1159,6 +1163,7 @@ export async function createTestServer(input = {}) {
 	 */
 	function sendLeaseGrantT(ws, slot, frame = leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) {
 		slot.regrant = sendControlStatusT(ws, frame) === CONTROL_REFUSED_T && chaos.scenario === null;
+		if (slot.regrant && !deliveryAuthorization.armed) skippedEvents.kept(ws);
 	}
 
 	/** As production's sendOwed. */
@@ -1167,6 +1172,7 @@ export async function createTestServer(input = {}) {
 		if (lease && lease.regrant) sendLeaseGrantT(ws, lease);
 		flushWireRetirements(ws, sendControlStatusT);
 		flushCoalescedForT(ws);
+		skippedEvents.resume(ws, ud);
 	}
 
 	/**
@@ -5309,6 +5315,8 @@ export async function createTestServer(input = {}) {
 			}
 		},
 
+		dropped(ws) { skippedEvents.lost(ws, openUserData(ws)); },
+
 		drain(ws) {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
@@ -5331,6 +5339,7 @@ export async function createTestServer(input = {}) {
 			firstMessage?.cancel(ws);
 			clearPendingClose(ws);
 			deliveryAuthorization.closed(ws);
+			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
 			const failedOpen = failedOpenConnections.has(ws);
 			releaseFailedOpenTeardown(ws);

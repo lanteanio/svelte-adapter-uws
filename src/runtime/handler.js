@@ -51,11 +51,11 @@ import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CAC
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
-import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
+import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed } from './utils/socket-receiver.js';
+import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
@@ -680,6 +680,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
  */
 function sendLeaseGrant(ws, slot, grant) {
 	slot.regrant = sendControl(ws, leaseGrantFrame(grant.count, grant.ttlMs)) === CONTROL_REFUSED;
+	if (slot.regrant && !deliveryAuthorization.armed) skippedEvents.kept(ws);
 }
 
 // - Main request handler ----------------------------------------------------
@@ -702,6 +703,7 @@ if (WS_ENABLED) {
 		}
 		flushWireRetirements(ws, sendControl);
 		flushCoalescedFor(ws);
+		skippedEvents.resume(ws, ud);
 	}
 	/** Everything a drained connection sends, one turn after its drain event. */
 	function resumeAfterDrain(ws) {
@@ -3978,10 +3980,15 @@ if (WS_ENABLED) {
 			}
 		},
 
-		dropped: (_ws, message) => {
+		// uWS calls this while it walks the subscribers of a publish. A call into
+		// uWS from here (send, end, close, publish, subscribe, unsubscribe) changes
+		// the list under that walk: it can crash the process or mix up what the
+		// other subscribers get. Only touch our own records.
+		dropped: (ws, message) => {
 			// uWS owns `message` and guarantees it only for this callback. Retain
 			// the exact event and byte count, never the transient ArrayBuffer.
 			recordBackpressureDrop(counters, message);
+			skippedEvents.lost(ws, openUserData(ws));
 		},
 
 		drain: (ws) => {
@@ -4000,6 +4007,7 @@ if (WS_ENABLED) {
 			failedOpenPendingCloses.delete(ws);
 			noteUpgradedSocketClosed();
 			deliveryAuthorization.closed(ws);
+			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
 			if (failedOpenConnections.has(ws)) return;
 			const userData = ws.getUserData();

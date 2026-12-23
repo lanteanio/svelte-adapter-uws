@@ -2,6 +2,7 @@ import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookErro
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
+import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
@@ -987,8 +988,11 @@ export default function uws(options = {}) {
 		onIdle: (wrapped) => {
 			sendOwedLeaseV(wrapped);
 			flushCoalescedV(wrapped);
-		}
+			skippedEvents.resume(wrapped, wrapped.getUserData());
+		},
+		onDrop: (wrapped) => skippedEvents.lost(wrapped, wrapped.getUserData())
 	});
+	const skippedEvents = createSkippedEvents((wrapped, frame) => deliveryAuthorization.control(wrapped, frame));
 	/**
 	 * The raw socket of each connection whose last lease window was refused.
 	 * @type {WeakMap<object, import('ws').WebSocket>}
@@ -1013,6 +1017,7 @@ export default function uws(options = {}) {
 		sendOwedLeaseV(wrapped);
 		const pending = coalescedV.get(wrapped);
 		if (pending !== undefined && pending.awaitingDrain === true) flushCoalescedV(wrapped);
+		skippedEvents.resume(wrapped, wrapped.getUserData());
 	}
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
@@ -1066,7 +1071,10 @@ export default function uws(options = {}) {
 		return guardDevSocketReceiver({
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
-				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
+				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) {
+					skippedEvents.lost(this, userData);
+					return 2;
+				}
 				// As on uWS, the frame type follows isBinary (any truthy value is
 				// binary), not the payload's type.
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, () => afterWriteV(rawWs));
@@ -1572,6 +1580,7 @@ export default function uws(options = {}) {
 				}
 				if (result !== 2) bumpOutV(wrapped.getUserData(), payload);
 				if (result !== 1) pressured = true;
+				if (result === 2 && !deliveryAuthorization.armed) skippedEvents.kept(wrapped);
 				return result;
 			};
 			yielded = callerKey !== undefined && pending.size === 1
@@ -2926,7 +2935,10 @@ export default function uws(options = {}) {
 
 	/** As production's sendLeaseGrant: a refused window is sent again by sendOwedLeaseV. */
 	function sendLeaseGrantV(ws, frame = leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) {
-		if (sendControlV(ws, frame) === CONTROL_REFUSED_V) owedLeasesV.set(wsWrappers.get(ws), ws);
+		if (sendControlV(ws, frame) !== CONTROL_REFUSED_V) return;
+		const wrapped = wsWrappers.get(ws);
+		owedLeasesV.set(wrapped, ws);
+		if (!deliveryAuthorization.armed) skippedEvents.kept(wrapped);
 	}
 
 	function sendOwedLeaseV(wrapped) {
@@ -6746,6 +6758,7 @@ export default function uws(options = {}) {
 						reason = Buffer.from('Received invalid close payload');
 					}
 					deliveryAuthorization.closed(wsWrappers.get(ws));
+					skippedEvents.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 					const ud = /** @type {any} */ (ws).__userData || {};

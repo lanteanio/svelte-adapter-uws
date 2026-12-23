@@ -1,4 +1,4 @@
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, skippedEvents } from './delivery-authorization.js';
 import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -270,6 +270,7 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 			// value would be removed as if it had been sent.
 			if (result !== 2) bumpOutUserData(userData, payload);
 			if (result !== 1) pressured = true;
+			if (result === 2 && !deliveryAuthorization.armed) skippedEvents.kept(ws);
 			return result;
 		};
 		// The caller set its entry just before this flush, so a queue of one

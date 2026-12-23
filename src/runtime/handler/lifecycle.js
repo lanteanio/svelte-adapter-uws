@@ -27,6 +27,7 @@ import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/ope
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { runWarmup } from './warmup.js';
 import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
+import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 
 /** @type {Array<() => void>} */
 let drainResolvers = [];
@@ -997,14 +998,7 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	}
 }
 
-/**
- * The `hello` capability token that opts a connection into unsolicited
- * `__replay:{topic}` `gap` markers (PROTOCOL.md sections 5.1 and 8.1). A
- * connection that never advertised it never receives one, which is what lets
- * the marker land inside protocol revision 1: no existing peer can observe the
- * new carriage until it opts in.
- */
-export const RELAY_RESYNC_CAP = 'relay.resync:1';
+export { RELAY_RESYNC_CAP };
 
 /** Invalidate forgotten continuity without claiming proven loss.
  * @param {string} topic @param {boolean} [previouslySequenced]

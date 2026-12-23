@@ -521,6 +521,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client that stopped reading for a moment and missed events is told so once it
+  reads again, with a `__realtime.gap` notice for each of its topics. Its page
+  kept the old rows until they changed again. See
+  [slow clients](./docs/source-gaps.md#events-skipped-for-a-slow-client).
 - `platform.request` and `platform.requestTopic` wait for the answers with a
   `timeoutMs` above 2147483647 in `createTestServer` and `vite dev`. They timed
   out at once. `Infinity` now waits on the built server as well.

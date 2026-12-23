@@ -1076,9 +1076,11 @@ take their direct no-tracer branch.
 
 `platform.publish`, `platform.send`, and `platform.publishBatched` are **all volatile under backpressure**.
 
-When a specific subscriber's outbound buffer is over `maxBackpressure` (default 1 MB, configurable in `websocket.maxBackpressure`), uWS skips that subscriber for that frame while continuing to deliver to every non-backpressured subscriber. The skip is silent, per-subscriber, and does not queue for retry. There is no separate `volatile: true` flag because the volatile semantic is the default.
+When a specific subscriber's outbound buffer is over `maxBackpressure` (default 1 MB, configurable in `websocket.maxBackpressure`), uWS skips that subscriber for that frame while continuing to deliver to every non-backpressured subscriber. The skip is per-subscriber and does not queue for retry. There is no separate `volatile: true` flag because the volatile semantic is the default.
 
-This is the right behavior for transient state where stale values are worse than dropped ones - cursor positions, typing indicators, presence pings, telemetry pulses, draft auto-saves. Slow / disconnected / backgrounded subscribers fall behind silently while everyone else stays current.
+This is the right behavior for transient state where stale values are worse than dropped ones - cursor positions, typing indicators, presence pings, telemetry pulses, draft auto-saves. Slow / disconnected / backgrounded subscribers fall behind while everyone else stays current.
+
+State that is not repeated, such as the rows of a table, is wrong on such a client from then on. Once the client takes frames again, the server sends it one [`__realtime.gap` notice](./source-gaps.md#events-skipped-for-a-slow-client) for each application topic it is on. The application has to load them again: listen with `on(topic)` and check `sourceGap`. The stores of the browser client that build up state, such as `crud()`, keep what they have.
 
 ```js
 // Cursor broadcast: every reader gets the latest position they can keep up

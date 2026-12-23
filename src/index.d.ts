@@ -703,6 +703,7 @@ export interface WebSocketOptions {
 
 	/**
 	 * Max bytes of backpressure per connection before messages are dropped.
+	 * The browser client learns which topics it has to load again.
 	 * Use an integer from 1 to 2147483647 bytes.
 	 * The uWebSockets.js default is 64 KB; this adapter defaults to 1 MB to
 	 * accommodate pub/sub broadcast spikes. Lower this if you expect many

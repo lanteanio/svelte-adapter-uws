@@ -60,7 +60,7 @@ describe('exact native backpressure drop telemetry', () => {
 		const dropped = behaviorObjects[0].properties.find((property) => propertyName(property) === 'dropped');
 		expect(dropped).toBeDefined();
 		expect(dropped.value.type).toBe('ArrowFunctionExpression');
-		expect(dropped.value.params.map((param) => param.name)).toEqual(['_ws', 'message']);
+		expect(dropped.value.params.map((param) => param.name)).toEqual(['ws', 'message']);
 
 		// Only a call that IS a statement of the callback counts, and only one
 		// the callback reaches: the arrow's expression body, or an expression

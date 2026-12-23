@@ -3,6 +3,8 @@ import { createDeliveryAuthorization } from '../utils/delivery-authorization.js'
 import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { counters } from './state.js';
+import { openUserData } from '../utils/socket-receiver.js';
+import { createSkippedEvents } from '../utils/skipped-events.js';
 
 // The worker's one delivery boundary. Its pending-byte bound defaults to the
 // transport's own (maxBackpressure) and, like that bound, closes the connection
@@ -13,8 +15,13 @@ const wsOptions = typeof WS_OPTIONS === 'undefined' ? null : WS_OPTIONS;
 export const deliveryAuthorization = createDeliveryAuthorization({
 	maxPendingBytes: wsOptions?.maxBackpressure,
 	closeOnOverflow: wsOptions?.closeOnBackpressureLimit === true,
-	onDrop: (_ws, bytes) => recordBackpressureDrop(counters, { byteLength: bytes })
+	onDrop(ws, bytes) {
+		recordBackpressureDrop(counters, { byteLength: bytes });
+		skippedEvents.lost(ws, openUserData(ws));
+	}
 });
+
+export const skippedEvents = createSkippedEvents((ws, frame) => deliveryAuthorization.control(ws, frame));
 
 // Remember the transport method before the first socket reaches an app hook.
 // Instrumentation can replace it on the prototype as well as on one socket.
