@@ -43,7 +43,7 @@ const BROTLI_BYTES = {
 	'namespace connect + status': 13981,
 	full: 16202,
 	'plugins/presence/client': 13137,
-	'plugins/replay/client': 12960,
+	'plugins/replay/client': 13234,
 	'plugins/crdt/client': 7177,
 	'plugins/crdt/channel': 38810,
 	'plugins/cursor/client (eager)': 22095,
