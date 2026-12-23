@@ -2187,8 +2187,8 @@ export default function uws(options = {}) {
 					coalescedV.set(ws, pending);
 				}
 				if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-					const oldest = pending.keys().next().value;
-					pending.delete(oldest);
+					pending.delete(pending.keys().next().value);
+					skippedEvents.lost(ws, ws.getUserData());
 				}
 				const entry = { topic, event, data, prefix };
 				pending.set(key, entry);

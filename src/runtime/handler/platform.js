@@ -13,6 +13,7 @@ import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
+import { skippedEvents } from './delivery-authorization.js';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
 import { reportsClosed, MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions } from '../utils.js';
@@ -2187,14 +2188,13 @@ export const platform = {
 		}
 		assert(pending instanceof Map, 'coalesce.userdata-pending-type', null);
 		// At cap with a brand-new key: drop the oldest insertion-order
-		// entry. sendCoalesced is latest-value-wins by contract, so an
-		// evicted oldest is simply a value the caller already replaced
-		// with a fresher write under the same key (or, with unbounded
-		// distinct keys, the caller is leaking and the oldest-pending
-		// is the most stale value to lose).
+		// entry. No later value replaces it, so the client has to be told.
 		if (!pending.has(key)) {
 			detachName(key);
-			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) pending.delete(pending.keys().next().value);
+			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {
+				pending.delete(pending.keys().next().value);
+				skippedEvents.lost(ws, userData);
+			}
 		}
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);

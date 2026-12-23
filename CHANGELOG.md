@@ -186,6 +186,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at most one `message-overloaded` notice a second for each reason and scope,
   no longer one for every refused message. The rejection metric still counts
   each of them.
+- `platform.sendCoalesced` keeps up to 131,072 keys for a connection that does not
+  take them, no longer 1,000,000. Past that the value queued first is dropped, and
+  the client gets a [`__realtime.gap` notice](./docs/source-gaps.md#events-skipped-for-a-slow-client).
 - `platform.requestTopic` arms one timer for a call, no longer one more for each
   subscriber.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
