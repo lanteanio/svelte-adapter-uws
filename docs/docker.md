@@ -32,19 +32,26 @@ CMD ["node", "build"]
 With TLS:
 
 ```dockerfile
-CMD ["sh", "-c", "SSL_CERT=/certs/cert.pem SSL_KEY=/certs/key.pem node build"]
+CMD ["sh", "-c", "SSL_CERT=/certs/cert.pem SSL_KEY=/certs/key.pem exec node build"]
 ```
+
+`exec` puts the server in the place of the shell. Without it the shell keeps the stop signal,
+and the container is killed [without a shutdown](./deployment.md#start-and-stop).
 
 With environment variables:
 
 ```bash
-docker run -p 3000:3000 \
+docker run -p 3000:3000 --stop-timeout 45 \
   -e PORT=3000 \
   -e ORIGIN=https://example.com \
   -e ADDRESS_HEADER=x-forwarded-for \
   -e TRUSTED_PROXIES=172.17.0.1 \
   my-app
 ```
+
+`docker stop` kills the server after 10 seconds, but a shutdown may take 30 (`SHUTDOWN_TIMEOUT`).
+`--stop-timeout 45` gives it that time. In Compose it is `stop_grace_period: 45s`, as in the
+[example](./deployment.md#docker-compose).
 
 Set `TRUSTED_PROXIES` to the address or CIDR of the proxy container or bridge gateway that connects to the app.
 

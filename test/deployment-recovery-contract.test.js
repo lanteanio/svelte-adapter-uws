@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -52,6 +52,13 @@ describe('external recovery deployment examples', () => {
 		expect(app.healthcheck.test.join(' ')).toContain('/readyz');
 		// Compose 5 takes deploy.restart_policy in place of `restart` and warns about it.
 		expect(app.deploy).toEqual({ replicas: 4 });
+	});
+
+	it('prints no start command that keeps the stop signal in a shell', () => {
+		const pages = ['README.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((name) => name.endsWith('.md')).map((name) => 'docs/' + name)];
+		const commands = pages.flatMap((page) => read(page).split('\n').filter((line) => /\bsh"?,? "?-c\b.*\bnode build/.test(line)));
+		expect(commands).not.toHaveLength(0);
+		for (const command of commands) expect(command).toContain('exec node build');
 	});
 
 	it('ships the examples and links operators to them', () => {
