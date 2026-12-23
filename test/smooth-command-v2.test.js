@@ -30,7 +30,9 @@ import {
 	CMD_ACTION_FLAG_ID,
 	CMD_ACTION_FLAG_XY,
 	CMD_ACTION_FLAG_ANGLE,
-	CMD_ACTION_FLAG_DATA,
+	CMD_ACTION_FLAG_DATA
+} from '../src/plugins/smooth/codec.js';
+import {
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -42,7 +44,7 @@ import {
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
-} from '../src/plugins/smooth/codec.js';
+} from '../src/plugins/smooth/command-codec.js';
 import {
 	createSmoothAuthority,
 	smoothCommandV2IngressCodec,

@@ -185,6 +185,10 @@
 			"types": "./src/plugins/smooth/client.d.ts",
 			"default": "./src/plugins/smooth/client.js"
 		},
+		"./plugins/smooth/commands": {
+			"types": "./src/plugins/smooth/commands.d.ts",
+			"default": "./src/plugins/smooth/commands.js"
+		},
 		"./plugins/smooth/random": {
 			"types": "./src/plugins/smooth/random.d.ts",
 			"default": "./src/plugins/smooth/random.js"

@@ -44,6 +44,7 @@
 | `svelte-adapter-uws/plugins/crdt/channel` | Reactive CRDT channel | Browser | supported | [CRDT documents](./plugins.md#crdt-documents-replicas-sync-persistence) | none |
 | `svelte-adapter-uws/plugins/smooth` | Server prediction authority and codec | Node runtime | supported | [Smooth](./plugins.md#smooth-prediction-and-reconciliation) | none |
 | `svelte-adapter-uws/plugins/smooth/client` | Prediction and interpolation client | Browser | supported | [Smooth](./plugins.md#smooth-prediction-and-reconciliation) | none |
+| `svelte-adapter-uws/plugins/smooth/commands` | Binary command sender on its own | Browser | supported | [Binary command batches](./plugins.md#binary-command-batches) | none |
 | `svelte-adapter-uws/plugins/smooth/random` | Shared deterministic random stream | Browser/Node | supported | [Shared random](./plugins.md#deterministic-shared-random) | none |
 | `svelte-adapter-uws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | [Webhooks](./adapter-options.md#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks) | none |
 | `svelte-adapter-uws/package.json` | Package manifest and matching package versions | Universal | supported | [Package versions](./releasing.md#install-tuples) | none |

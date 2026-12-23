@@ -175,6 +175,35 @@ describe('browser client bundles', () => {
 		expect(text).not.toContain('ShapeTable');
 	});
 
+	it('loads the binary command sender late when it is imported from its own entry', () => {
+		// Vite in a process of its own, as its native bundler refuses the arrays of
+		// this realm. esbuild alone would keep the sender with the smooth client,
+		// which exports it as well.
+		const script = `
+			import { build } from 'vite';
+			const entry = "import { createSmoothChannel } from 'svelte-adapter-uws/plugins/smooth/client'; globalThis.keep = [createSmoothChannel, () => import('svelte-adapter-uws/plugins/smooth/commands')];";
+			const { output } = await build({
+				configFile: false,
+				logLevel: 'silent',
+				plugins: [{
+					name: 'entry',
+					enforce: 'pre',
+					resolveId: (id) => id.endsWith('app-entry.js') ? '\\0app-entry.js' : id.startsWith('svelte/') ? { id, external: true } : null,
+					load: (id) => id === '\\0app-entry.js' ? entry : null
+				}],
+				build: { write: false, rollupOptions: { input: 'app-entry.js' } }
+			});
+			console.log(JSON.stringify(output.filter((c) => c.type === 'chunk').map((c) => ({ file: c.fileName, imports: c.imports, modules: Object.keys(c.modules).join() }))));`;
+		const chunks = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' }));
+		const holds = (name) => chunks.filter((chunk) => chunk.modules.includes('smooth/' + name + '.js'));
+		const [sender, ...copies] = holds('commands');
+		expect(copies).toEqual([]);
+		expect(holds('command-codec')).toEqual([sender]);
+		const [client] = holds('client');
+		expect(client).not.toBe(sender);
+		expect(client.imports).not.toContain(sender.file);
+	});
+
 	it('drops plugin spelling suggestions only from production browser builds', async () => {
 		const contents = "export * from 'svelte-adapter-uws/plugins/smooth/client';";
 		for (const [name, define, hasSuggestion] of [

@@ -67,10 +67,9 @@ import {
 	SmoothEncodeDict,
 	encodeSmooth,
 	encodeSmoothInto,
-	canEncodeSmooth,
-	createCommandV2DecoderState,
-	decodeSmoothCommandV2
+	canEncodeSmooth
 } from './codec.js';
+import { createCommandV2DecoderState, decodeSmoothCommandV2 } from './command-codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
@@ -162,7 +161,9 @@ export {
 	CMD_ACTION_FLAG_ID,
 	CMD_ACTION_FLAG_XY,
 	CMD_ACTION_FLAG_ANGLE,
-	CMD_ACTION_FLAG_DATA,
+	CMD_ACTION_FLAG_DATA
+} from './codec.js';
+export {
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -174,7 +175,7 @@ export {
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
-} from './codec.js';
+} from './command-codec.js';
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
 /** Feature flags exposed through a namespace import. */
