@@ -130,6 +130,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `messageText(context)` in `svelte-adapter-uws/connection` gives a library the text
+  of a message on adapters whose runtime receives strings, without the way through
+  bytes. See [message text](./docs/platform-contract.md#message-text).
 - The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
   JSON text of the published data. A bus can relay it without serializing the
   data a second time.
