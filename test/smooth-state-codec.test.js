@@ -40,9 +40,10 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 	const dec = new SmoothDecodeDict();
 	const custom = { toJSON(key) { return 'key-' + key; } };
 	const inherited = Object.assign(Object.create(custom), { x: 1, y: 2 });
+	const shadowed = { x: 1, toJSON: Object.assign(function (key) { return key + this.x; }, { call: null }) };
 	const time = new Date(2100);
 	const states = [
-		{ steps: 1 }, time, custom, inherited, { time, custom }, [custom, time],
+		{ steps: 1 }, time, custom, inherited, shadowed, { time, custom, shadowed }, [custom, time],
 		{ nested: [{ when: time }, custom] }, Object(7), { steps: 2 }
 	];
 	for (const state of states) {

@@ -177,7 +177,7 @@ class Serialized {
 export function readStateItem(value, key, values, index, row) {
 	if (value === null || (typeof value !== 'object' && typeof value !== 'function') || isBytes(value) || !stateNeedsJSON(value)) return value;
 	const toJSON = value.toJSON;
-	if (typeof toJSON === 'function') value = toJSON.call(value, key);
+	if (typeof toJSON === 'function') value = Reflect.apply(toJSON, value, [key]);
 	if (value !== null && typeof value === 'object' && stateNeedsJSON(value)) {
 		const tag = Object.prototype.toString.call(value);
 		if (tag === '[object Number]') value = Number(value);
