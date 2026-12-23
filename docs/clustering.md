@@ -111,13 +111,16 @@ affected connection misses that frame with `wire.json-fallback.unserializable`.
 Local delivery reports the same event if JSON becomes necessary after
 stamping the sequence.
 
-Per-worker limitations (acceptable for most apps):
+What each worker has for itself:
 
 - `platform.connections` - returns the count for the local worker only
 - `platform.subscribers(topic)` - returns the count for the local worker only
 - `platform.sendTo(filter, ...)` - iterates the local worker's connections only, no cross-worker relay
 - `platform.closedWsAborts` - per-worker counter; sum across workers for cluster total
 - `platform.assertions` - per-worker counter Map
+- `upgradeRateLimit`, `authPathRateLimit` and the `upgradeAdmission` limits - each worker counts for itself, so four workers together let through up to four times as much
+
+The [plugins](./plugins.md) that keep their state in memory have one per worker as well: session, lock, dedup, queue, rate limiting, throttle and debounce, groups, presence, revocation and CRDT documents. What one worker knows, the others do not. Two workers that store the same document overwrite each other's edits. A login is unknown when another worker gets the next request, and `revoke()` closes only the connections of the worker that calls it. [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) has versions of most of them that share their state through Redis. The in-memory replay refuses to start with several workers.
 
 ## Shared memory across workers, and compute workers
 
@@ -274,52 +277,9 @@ Unlike the state-divergence reporter, the auditor runs in single-process **and**
 
 On Linux, `SO_REUSEPORT` is set on every `app.listen()` call - including single-process mode. This means multiple independent `node build` processes can bind to the same port without any adapter-level clustering. The kernel distributes connections across them.
 
-If you already have external pub/sub (Redis, Postgres LISTEN/NOTIFY) handling cross-process messaging, you do not need `CLUSTER_WORKERS` at all. Just run multiple replicas and let your infrastructure handle the rest:
+If you already have external pub/sub (Redis, Postgres LISTEN/NOTIFY) handling cross-process messaging, you do not need `CLUSTER_WORKERS` at all. Run several replicas behind a [proxy that knows when each is ready](./proxies.md#several-servers). [Docker Compose](./deployment.md#docker-compose) has an example with four.
 
-The container policy must name the same three boundaries as the systemd unit: process restart, `/readyz` routing health, and enough `SIGTERM` grace for the routing delay plus shutdown budget.
-
-This example covers Docker Compose (`restart`) and Swarm (`deploy.restart_policy`); the scheduler or load balancer must remove an unhealthy replica from routing, because a Compose health check labels readiness but does not itself restart a live unhealthy process:
-
-```yaml
-services:
-  app:
-    image: ghcr.io/your-org/your-app:latest
-    init: true
-    restart: unless-stopped
-    stop_signal: SIGTERM
-    stop_grace_period: 45s
-    environment:
-      NODE_ENV: production
-      HOST: 0.0.0.0
-      PORT: 3000
-      SHUTDOWN_DELAY_MS: 5000
-      SHUTDOWN_TIMEOUT: 30
-    expose:
-      - "3000"
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - >-
-          fetch('http://127.0.0.1:3000/readyz')
-          .then((response) => { if (!response.ok) process.exit(1); })
-          .catch(() => process.exit(1))
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 30s
-    deploy:
-      replicas: 4
-      restart_policy:
-        condition: any
-        delay: 2s
-      update_config:
-        order: start-first
-        monitor: 45s
-```
-
-Each replica is a plain single-process `node build`. No coordinator thread, no built-in relay. The explicit supervisor policy restores a process after a fatal exit or `SIGKILL`; Redis or Postgres handles cross-process messaging. A health-aware ingress must route only to replicas whose `/readyz` check passes. `init: true` puts an init process in front of node, which can then [end itself](#diagnose-worker-startup) with `SIGKILL`. The complete copyable file is [`examples/deployment/compose.yaml`](../examples/deployment/compose.yaml).
+Each replica is a plain single-process `node build`. No coordinator thread, no built-in relay. Redis or Postgres handles cross-process messaging.
 
 If you instead use `network_mode: host`, containers share the host network stack directly - no port mapping needed, and services like Postgres and Redis are reachable via `127.0.0.1`. This avoids Docker bridge DNS and gives the best network performance.
 
@@ -327,5 +287,5 @@ Every app process uses `SO_REUSEPORT`, but a container-local `/readyz` check is 
 
 **When to use what:**
 
-- **`CLUSTER_WORKERS`** - single-machine deployments without Docker/k8s/systemd managing processes for you
+- **`CLUSTER_WORKERS`** - one server on one machine that should use all cores
 - **Docker replicas** - production deployments where your infrastructure already handles process management and you have external pub/sub for cross-process messaging

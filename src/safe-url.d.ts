@@ -33,7 +33,7 @@
  * IPv4).
  *
  * The IPv4-embedding transition mechanisms are covered the same way: NAT64
- * across the whole of `64:ff9b::/32` (the span holding the well-known
+ * across all of `64:ff9b::/32` (the span holding the well-known
  * `64:ff9b::/96` from RFC 6052 and the local-use `64:ff9b:1::/48` from RFC
  * 8215, read at all six prefix lengths RFC 6052 defines, since the address text
  * does not record which one produced it - covering the whole `/32` is a

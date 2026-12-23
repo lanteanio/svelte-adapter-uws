@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import YAML from 'yaml';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { EVAL_TIME_ENV, freePort, hasUWS } from './helpers/real-runtime.js';
+import { FIXTURE_VARIANTS, variantOut } from './fixture/variants.js';
 
 const read = (relative) => readFileSync(fileURLToPath(new URL('../' + relative, import.meta.url)), 'utf8');
 const unit = read('examples/deployment/svelte-adapter-uws.service');
@@ -23,24 +29,94 @@ describe('external recovery deployment examples', () => {
 		expect(unit).toMatch(/^TimeoutStopSec=45s$/m);
 	});
 
+	it('runs the app without root rights under systemd, and the page creates the user', () => {
+		const user = unit.match(/^User=(.+)$/m)[1];
+		expect(user).not.toBe('root');
+		expect(read('docs/deployment.md')).toMatch(new RegExp(`^useradd .* ${user}$`, 'm'));
+	});
+
+	it('opens one port for each container, to the machine itself only, and trusts the address it arrives from', () => {
+		const [port, ...others] = compose.services.app.ports;
+		expect(others).toEqual([]);
+		expect(port.host_ip).toBe('127.0.0.1');
+		const [first, last] = port.published.split('-').map(Number);
+		expect(last - first + 1).toBe(compose.services.app.deploy.replicas);
+		expect(compose.services.app.environment.TRUSTED_PROXIES).toBe('${TRUSTED_PROXIES:-' + compose.networks.default.ipam.config[0].gateway + '}');
+	});
+
 	it('makes restart, readiness, and termination grace explicit for containers', () => {
 		const app = compose.services.app;
 		expect(app.restart).toBe('unless-stopped');
 		expect(app.stop_signal).toBe('SIGTERM');
 		expect(app.stop_grace_period).toBe('45s');
 		expect(app.healthcheck.test.join(' ')).toContain('/readyz');
-		expect(app.deploy.restart_policy).toEqual({ condition: 'any', delay: '2s' });
-		expect(app.deploy.update_config.order).toBe('start-first');
+		// Compose 5 takes deploy.restart_policy in place of `restart` and warns about it.
+		expect(app.deploy).toEqual({ replicas: 4 });
+	});
+
+	it('prints no start command that keeps the stop signal in a shell', () => {
+		const pages = ['README.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((name) => name.endsWith('.md')).map((name) => 'docs/' + name)];
+		const commands = pages.flatMap((page) => read(page).split('\n').filter((line) => /\bsh"?,? "?-c\b.*\bnode build/.test(line)));
+		expect(commands).not.toHaveLength(0);
+		for (const command of commands) expect(command).toContain('exec node build');
 	});
 
 	it('ships the examples and links operators to them', () => {
 		expect(pkg.files).toContain('examples');
-		// The README links the compose example; the systemd unit is linked from the adapter
-		// options guide, which the README links in turn.
-		expect(readme).toContain('(./examples/deployment/compose.yaml)');
-		expect(readme).toContain('(./docs/adapter-options.md)');
-		expect(read('docs/adapter-options.md')).toContain('(../examples/deployment/svelte-adapter-uws.service)');
+		expect(readme).toContain('(./docs/deployment.md)');
+		const guide = read('docs/deployment.md');
+		expect(guide).toContain('(../examples/deployment/compose.yaml)');
+		expect(guide).toContain('(../examples/deployment/svelte-adapter-uws.service)');
 	});
+});
+
+(hasUWS ? describe : describe.skip)('the settings of the deployment examples', () => {
+	// An app without an `upgrade` hook: it needs a fixed address to start at all.
+	const variant = 'hookcrashpin';
+	const prefix = FIXTURE_VARIANTS[variant].envPrefix;
+	beforeAll(() => { expect(buildFixtureOnce(variant)).toBe(true); }, 400000);
+
+	const examples = {
+		systemd: Object.fromEntries([...unit.matchAll(/^Environment=([A-Z_]+)=(.*)$/gm)].map((match) => [match[1], match[2]])),
+		compose: Object.fromEntries(Object.entries(compose.services.app.environment).map(([name, value]) =>
+			[name, String(value).startsWith('${') ? { ORIGIN: 'https://example.com', TRUSTED_PROXIES: '127.0.0.1' }[name] : String(value)]))
+	};
+
+	it.each(Object.keys(examples))('%s: the app gets ready and takes a form and a WebSocket from the proxy', async (name) => {
+		const port = await freePort();
+		const env = { ...process.env };
+		for (const key of Object.keys(env)) if (key.startsWith(prefix) || EVAL_TIME_ENV.includes(key)) delete env[key];
+		for (const [key, value] of Object.entries(examples[name])) env[key === 'NODE_ENV' ? key : prefix + key] = value;
+		env[prefix + 'PORT'] = String(port);
+		const app = spawn(process.execPath, [fileURLToPath(new URL(`./fixture/${variantOut(variant)}/index.js`, import.meta.url))], { env, windowsHide: true });
+		try {
+			let output = '';
+			app.stdout.on('data', (chunk) => { output += chunk; });
+			app.stderr.on('data', (chunk) => { output += chunk; });
+			await vi.waitFor(async () => {
+				expect(app.exitCode, output).toBe(null);
+				expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(200);
+			}, { timeout: 30000, interval: 100 });
+
+			const post = (origin) => new Promise((resolve, reject) => {
+				http.request({ port, host: '127.0.0.1', path: '/ssr-echo', method: 'POST',
+					headers: { host: 'example.com', origin, 'x-forwarded-for': '203.0.113.7', 'content-type': 'application/x-www-form-urlencoded' }
+				}, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end('name=value');
+			});
+			const socket = (origin) => new Promise((resolve, reject) => {
+				const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin, headers: { host: 'example.com' } });
+				ws.on('open', () => { ws.terminate(); resolve('open'); });
+				ws.on('unexpected-response', (_, res) => { ws.terminate(); resolve(res.statusCode); });
+				ws.on('error', reject);
+			});
+			expect([await post('https://example.com'), await socket('https://example.com')]).toEqual([200, 'open']);
+			expect([await post('https://other.example'), await socket('https://other.example')]).toEqual([403, 403]);
+			const address = await fetch(`http://127.0.0.1:${port}/client-address`, { headers: { 'x-forwarded-for': '203.0.113.7' } });
+			expect(await address.json()).toEqual({ address: '203.0.113.7' });
+		} finally {
+			app.kill('SIGKILL');
+		}
+	}, 60000);
 });
 
 describe('Linux external-respawner drill wiring', () => {

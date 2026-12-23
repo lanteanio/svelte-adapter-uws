@@ -52,7 +52,7 @@ result, a missing number or a result outside the finite number range gives
 | `TRUSTED_PROXIES` | - | Comma-separated proxy IPs/CIDRs; when set, PROXY protocol is honored only from a listed peer, `ADDRESS_HEADER` only when the peer, the PROXY-protocol source and each `X-Forwarded-For` entry `XFF_DEPTH` skips are listed, and `HOST_HEADER`, `PROTOCOL_HEADER` and `PORT_HEADER` only when the peer and the PROXY-protocol source are listed. A nonempty value naming no proxy stops startup |
 | `PROXY_PROTOCOL` | - | `1` accepts a PROXY protocol v2 preamble as the client address (combine with `TRUSTED_PROXIES`) |
 | `BODY_SIZE_LIMIT` | `512K` | Max request body size in bytes. Supports `B`, `K`/`KB`, `M`/`MB`, and `G`/`GB` with powers of 1024 for the larger units. A complete numeric literal takes precedence, so `0xBB` is 187 bytes. |
-| `SHUTDOWN_DELAY_MS` | `0` | Milliseconds to keep serving after readiness flips to 503, so a load balancer can deregister this instance before its sockets close. Only applies to `SIGTERM` / `SIGINT` (in cluster mode the primary waits it once for the whole fleet). `0` is correct outside Kubernetes-style rolling deploys |
+| `SHUTDOWN_DELAY_MS` | `0` | Milliseconds to keep serving after readiness flips to 503, so a load balancer can deregister this instance before its sockets close. Only applies to `SIGTERM` / `SIGINT` (in cluster mode the primary waits it once for the whole fleet). `0` is right for a single server. [Several servers behind a proxy](./proxies.md#several-servers) need more |
 | `SHUTDOWN_TIMEOUT` | `30` | Seconds the whole shutdown sequence may take, measured from the end of `SHUTDOWN_DELAY_MS`: the `shutdown` hook, the in-flight request drain, the `dispose` hook with the `close` hooks it waits for, and the `sveltekit:shutdown` listeners share this one budget. When it expires the close path continues, the phase that ran out is named in the log, and the process exits. `0` means no budget at all - every phase is awaited for as long as it takes, so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Graceful-shutdown reconnect dispersal window (ms); `0` disables the advisory |
 | `CLUSTER_WORKERS` | - | Number of worker threads (or `auto` for CPU count) |
@@ -97,6 +97,9 @@ may exhaust it while the worker is still draining.
 
 Readiness, liveness and accepting new connections are three separate things, and the shutdown sequence moves them at three different moments.
 
+The signal has to reach the server, and whoever sends it has to wait long enough. `npm start`
+and PM2 often fail one of the two, see [Start and stop](./deployment.md#start-and-stop).
+
 On `SIGTERM` or `SIGINT`, the server:
 
 1. Reports **not ready** - `readinessCheckPath` (default `/readyz`) answers `503` with the body `draining`, so a load balancer stops routing new work here. The server keeps accepting and serving; liveness (`healthCheckPath`, default `/healthz`) keeps answering `200`, so a liveness probe never restarts an instance that is shutting down on purpose.
@@ -111,7 +114,7 @@ Steps 3 to 6 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which st
 
 The hook and the listeners receive an `AbortSignal` and the deadline, and each request still open has its own `request.signal` aborted, so all of them can give up cleanly on their own terms.
 
-Set `SHUTDOWN_TIMEOUT=0` to remove the automatic deadline: all three phases are awaited to completion, and the hook receives `signal: null, deadline: null`. A hook that never settles holds the process until an operator forces it to exit, so the server logs that it is running without a budget.
+Set `SHUTDOWN_TIMEOUT=0` to remove the automatic deadline: every phase is awaited to completion, and the hook receives `signal: null, deadline: null`. A hook that never settles holds the process until an operator forces it to exit, so the server logs that it is running without a budget.
 
 A second `SIGTERM` or `SIGINT` forces shutdown, including during initialization or the load-balancer delay. It aborts outstanding request signals, bypasses unfinished hooks and cleanup, and exits with status 1. In a cluster, workers first close their own native handles; a worker that cannot respond reaches the existing five-second `SIGKILL` fallback. The first signal retains the normal graceful shutdown behavior.
 

@@ -2,7 +2,7 @@
 // client address: the WebSocket upgrade and the auth preflight endpoint.
 //
 // One definition rather than one per door. The upgrade limiter accumulated
-// several decisions that are not obvious and are individually load-bearing -
+// several decisions that are not obvious and all needed -
 // evict rather than refuse at the entry cap, sample rather than scan, bound the
 // key length as well as the entry count - and a second door written by hand
 // would have reproduced the shape while missing at least one of them.

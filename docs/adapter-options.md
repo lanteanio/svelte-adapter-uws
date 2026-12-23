@@ -46,7 +46,7 @@ The two probes answer different questions, and wiring them the other way round i
   **Boot warmup** renders `/` through the real SSR engine by default so the first routed request avoids a cold render. Every serving worker warms before reporting ready. Compute workers skip warmup. Set `warmup: { paths: ['/', '/dashboard'] }` to warm more routes or `warmup: false` to disable it. A warmup render runs your `hooks.server.js`. Call `platform.isWarmupRequest(event.request)` in the handle hook to skip per-visit side effects. If a render throws, the adapter logs the error and continues startup.
 
 - Both answer `GET` and `HEAD` with `Cache-Control: no-store`, so no cache in between replays an old state.
-- Accepting connections is neither: the socket stays open through the drain delay, which is what makes a rolling restart lossless.
+- Accepting connections is neither: the socket stays open through the drain delay, so that the proxy can move on first. [Several servers](./proxies.md#several-servers) has the whole setup.
 - Both probes, like every path the adapter answers ahead of your routes - the auth path, the waiting-room pages, the WebSocket path while an admission ceiling answers its GETs - are matched on the target **as sent**. A target that resolves or decodes onto one of them without being spelled as it, such as `/x/../healthz` or `/%68ealthz`, or that SvelteKit answers as a data or route-resolution request for one of them, such as `/healthz/__data.json`, is refused with `400` rather than handed to your router. So is any request target carrying a byte outside visible ASCII or a `#`, which RFC 9112 does not allow in a request line: send such characters percent-encoded, as browsers and HTTP libraries do.
 - Application routing accepts origin-form targets such as `/app?view=full`. Other forms never reach the application router. The Vite plugin returns `400` for standard HTTP requests it receives with an asterisk-form or absolute-form target. The native parser can refuse a request before the adapter receives it.
 - Because a mount is matched as sent, every mounted path (`healthCheckPath`, `readinessCheckPath`, `websocket.path`, `websocket.authPath`, `websocket.adminPath`, `waitingRoom.path` and `waitingRoom.admitCheckPath`) must be spelled the way a client sends it: the WHATWG URL spelling browsers, fetch and the `ws` client produce, with uppercase escapes. Write `/gesundheit-pr%C3%BCfung` rather than `/gesundheit-prüfung`, `/a%20b` rather than `/a b`, and a literal `%` as `%25`; a raw character clients encode, an escape in lowercase hex, an escape of a character clients send as it is (`%70`, `%2F`), a `%` that starts no escape, a tab, line feed or carriage return (which the URL parser drops, so no spelling can carry one), a `.` or `..` segment or a `\` fails the build with an error naming the option and the spelling to use. A segment may not start with `:` or `*`, which the router reads as a parameter and a wildcard; inside a segment both are plain characters (`/v1/items:get`). `websocket.adminPath` takes no escapes at all, because the guard that keeps encoded spellings out of the admin prefix reads ASCII escapes only: spell it with letters, digits and `- . _ ~ ! $ & ' ( ) * + , ; = : @ | [ ]`. Two exact mounts may not share a spelling and no mount may sit at or under `websocket.adminPath`, which answers every path beneath it; exact mounts may nest, and `/healthz` and `/healthz/` are two routes. A mount that is not in use - the WebSocket paths with `websocket: false`, the admin prefix when disabled, the waiting-room pages without an admission ceiling, a `healthCheckPath` of `false`, `null` or `''` - is not checked for overlaps. `createTestServer` applies the same rule to its own path options.
@@ -179,9 +179,9 @@ These options control how the server handles misbehaving or slow WebSocket clien
 
 **`compression`** (default: `false`) - per-message deflate for outbound frames. The default is byte-identical to no compression. Set `true` for `SHARED_COMPRESSOR` (one shared sliding window across all sockets), or pass a uWS constant like `uWS.DEDICATED_COMPRESSOR_4KB` (a per-socket window whose memory grows with connection count). When a compressor is configured, compression is applied **per frame, not blanket**: text frames (`publish` / `send`) compress by default, binary codec frames (`publishWire` / `sendWire`) are opt-in, the **cursor** plugin stays uncompressed (its 60 Hz hot path), and the **presence** plugin opts in (low-frequency). This split matters because permessage-deflate CPU scales **per subscriber** - uWS does not compress-once-and-fan-out, even for `SHARED_COMPRESSOR`. Measure your own subscriber count and payload with `node bench/ws-compression-cpu.mjs`; for a high-frequency, high-fan-out **text** topic, pass `{ compress: false }` to `publish` / `send` to opt it out. None of this applies until you enable compression.
 
-**`upgradeRateLimit`** (default: 10 per 10s window) - sliding-window rate limit on WebSocket upgrade requests per client IP. Clients exceeding the limit get a `429 Too Many Requests` response. The IP rate map is capped at 10,000 entries, enforced when an entry is inserted rather than only by the 60s sweep, so a flood of rotating client identities cannot grow it unbounded in between. At the cap the least active entry in a rotating sample is evicted and the new client is admitted, rather than the new client being refused - refusing would let one host rotating `X-Forwarded-For` fill the map and lock every other client out until the next sweep. Keys are truncated to 128 characters, matching the accepted single-address-header ceiling, so the entry cap bounds memory rather than only entry count while accepted identities remain distinct; longer `X-Forwarded-For` chains sharing that prefix share a limiter bucket. Set to `0` to disable.
+**`upgradeRateLimit`** (default: 10 per 10s window) - sliding-window rate limit on WebSocket upgrade requests per client IP and worker. Clients exceeding the limit get a `429 Too Many Requests` response. The IP rate map is capped at 10,000 entries, enforced when an entry is inserted rather than only by the 60s sweep, so a flood of rotating client identities cannot grow it unbounded in between. At the cap the least active entry in a rotating sample is evicted and the new client is admitted, rather than the new client being refused - refusing would let one host rotating `X-Forwarded-For` fill the map and lock every other client out until the next sweep. Keys are truncated to 128 characters, matching the accepted single-address-header ceiling, so the entry cap bounds memory rather than only entry count while accepted identities remain distinct; longer `X-Forwarded-For` chains sharing that prefix share a limiter bucket. Set to `0` to disable.
 
-**`authPathRateLimit`** (default: 30 per 10s window) - the same sliding-window limit on the auth preflight endpoint, the request `connect({ auth: true })` clients POST before upgrading. Over the limit they get `429 Too Many Requests` with a `Retry-After` of about one window, jittered, and your `authenticate` hook is never called, so a credential check against a database cannot be driven at full server speed from one address. The default is higher than `upgradeRateLimit` on purpose: every reconnect that preflights also upgrades, so this door sees at least as much traffic during a reconnect wave, and matching them would make the preflight refuse traffic the upgrade limit would have admitted. `authPathRateLimitWindow` sets the window; a fractional window is rounded up to whole seconds before adding `Retry-After` jitter. `authPathRateLimit: 0` disables the limit. Same client-address resolution as `upgradeRateLimit`, so the same proxy caveat applies.
+**`authPathRateLimit`** (default: 30 per 10s window) - the same sliding-window limit, also per worker, on the auth preflight endpoint, the request `connect({ auth: true })` clients POST before upgrading. Over the limit they get `429 Too Many Requests` with a `Retry-After` of about one window, jittered, and your `authenticate` hook is never called, so a credential check against a database cannot be driven at full server speed from one address. The default is higher than `upgradeRateLimit` on purpose: every reconnect that preflights also upgrades, so this door sees at least as much traffic during a reconnect wave, and matching them would make the preflight refuse traffic the upgrade limit would have admitted. `authPathRateLimitWindow` sets the window; a fractional window is rounded up to whole seconds before adding `Retry-After` jitter. `authPathRateLimit: 0` disables the limit. Same client-address resolution as `upgradeRateLimit`, so the same proxy caveat applies.
 
 > **Behind a proxy?** The limit is keyed on the client IP, which is the socket peer address unless you set `ADDRESS_HEADER`. Every spelling of one address shares a key: an IPv4 client of a dual-stack listener counts as its IPv4 address, every spelling of an IPv6 address counts as that address, and a port is never part of the key. If the server sits behind a reverse proxy, an L4 load balancer, or docker's `userland-proxy` (its default) that rewrites the source address, **every client arrives as the same gateway IP** and the "per-IP" limit silently collapses into a single **global** cap - 10 new connections per 10s for the entire site, trivially tripped by normal traffic or a crawler. The runtime emits a one-time warning the first time it rejects an upgrade keyed on a private/loopback address while `ADDRESS_HEADER` is unset. To restore real per-IP limiting, set `ADDRESS_HEADER=x-forwarded-for` (with [`XFF_DEPTH`](./environment.md#environment-variables) for the trusted-proxy hop count) so the limiter sees the real client, set docker `userland-proxy: false` so iptables DNAT preserves the source IP, or set `upgradeRateLimit: 0` if you rate-limit upstream. For every `X-Forwarded-For` entry (with or without `TRUSTED_PROXIES`), the resolver strips any trailing `:port` on IPv4 and brackets/optional `:port` on IPv6, keeping non-address tokens such as `unknown` trimmed verbatim. Match `XFF_DEPTH` to the number of hops that actually append: without `TRUSTED_PROXIES`, a value larger than the real chain falls back to the effective transport address, which can resolve every client to the gateway again - the exact collapse this callout is about. With `TRUSTED_PROXIES` set, list every proxy whose address the counted part of the chain carries: the resolver walks present entries from the right up to `XFF_DEPTH` to return the first unlisted entry (treating non-address tokens as unlisted) even on a shorter chain, and falls back to the effective transport address only when every entry in a short chain is listed. The same applies to SSR `getClientAddress()` and the per-message [`plugins/ratelimit`](https://github.com/lanteanio/svelte-adapter-uws-extensions), which key on the same resolved address.
 
@@ -315,32 +315,7 @@ Consumers connect to the unix socket (or a `\\.\pipe\...` named pipe on Windows)
 
 **systemd integration** (automatic under a `Type=notify` unit, a no-op everywhere else) - the runtime detects `NOTIFY_SOCKET` and sends `READY` once the service actually accepts traffic (after the app's `init` hook resolves in single-process mode; on first listen in clustered modes), `STOPPING` when a graceful shutdown begins, and - when `WatchdogSec=` is set - a `WATCHDOG` ping at half the timeout from a main-loop timer. `Type=notify` is the startup/readiness gate: systemd does not consider the unit started before `READY=1`. A frozen event loop stops watchdog pings. The messages go through the `systemd-notify` helper, which on systemd 246 and later waits until the manager has processed each one before it exits; an older manager may fail to attribute a datagram whose sender has already exited and silently drop it, so below systemd 246 run the unit as `Type=simple` without `WatchdogSec=`.
 
-The restart policy is not optional. Fatal primary paths and the last-resort recovery for a worker whose event loop is too wedged to close its uWS App deliberately terminate the process (including with `SIGKILL`); without an external supervisor that is a permanent outage. Notifications go through the `systemd-notify` helper, so use `NotifyAccess=all` and pair the watchdog with an explicit restart and stop budget:
-
-```ini
-[Unit]
-Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=60s
-StartLimitBurst=10
-
-[Service]
-Type=notify
-NotifyAccess=all
-WorkingDirectory=/srv/app
-Environment=NODE_ENV=production
-Environment=SHUTDOWN_DELAY_MS=5000
-Environment=SHUTDOWN_TIMEOUT=30
-ExecStart=/usr/bin/node build/index.js
-TimeoutStartSec=90s
-WatchdogSec=30s
-Restart=on-failure
-RestartSec=2s
-KillSignal=SIGTERM
-TimeoutStopSec=45s
-```
-
-`TimeoutStopSec` is deliberately longer than the routing delay plus shutdown budget. The complete installable unit is [`examples/deployment/svelte-adapter-uws.service`](../examples/deployment/svelte-adapter-uws.service); adjust its user, paths, environment, and start-limit policy for the host.
+The restart policy is not optional. Fatal primary paths and the last-resort recovery for a worker whose event loop is too wedged to close its uWS App deliberately terminate the process (including with `SIGKILL`); without an external supervisor that is a permanent outage. Notifications go through the `systemd-notify` helper, so use `NotifyAccess=all` and pair the watchdog with an explicit restart and stop budget. The unit [`examples/deployment/svelte-adapter-uws.service`](../examples/deployment/svelte-adapter-uws.service) has all of it. [Put the app into production](./deployment.md#systemd) says what to change in it.
 
 **`metrics`** (default: built-in lazy registry) - an optional **module path** whose default export (or a named `metrics` / `registry` export) is a Prometheus-style registry that makes the whole admission stack chartable. When left unset, `platform.metrics` and `platform.metricsSnapshot()` lazily activate the adapter's own built-in Prometheus-compatible registry on first use, so a `/metrics` scrape route and custom counters in `init()` work with zero configuration while applications that never touch metrics pay nothing:
 
@@ -924,11 +899,28 @@ It returns a boolean and never throws, including when `options` is omitted entir
 > body-only signature: accepting that legacy entry would keep captured
 > deliveries replayable forever while making the migration look secure.
 
-Freshness bounds replay; it does not make a request single-use inside the
-five-minute window. After successful verification, deduplicate on the
-authenticated `x-webhook-signature` value or on a unique event identifier
-inside the signed body. Do not rely on the mutable `idempotency-key` header
-alone as a security replay token: that header is not part of the HMAC.
+Within the five minutes a copy of a delivery still verifies. To handle each event
+once, remember an event ID from inside the signed body. If there is none, remember
+a hash of what was signed. Two events with the same body in the same second then count
+as one:
+
+```js
+import { createHash } from "node:crypto";
+
+// The same for every copy of a delivery. Call it after the verification.
+export function deliveryId(headers, rawBody) {
+  // A header that came twice can be an array. The verification reads the first entry.
+  const [timestamp] = [headers["x-webhook-timestamp"]].flat();
+  return createHash("sha256")
+    .update(timestamp + ".")
+    .update(rawBody instanceof ArrayBuffer ? Buffer.from(rawBody) : rawBody)
+    .digest("hex");
+}
+```
+
+Do not remember the `x-webhook-signature` header. It is a list and is accepted when
+one entry fits, so a copy with another entry added verifies and looks new. The
+`idempotency-key` header is not signed.
 
 **Guarantee:** Verification covers the received timestamp and exact body bytes,
 uses constant-time digest comparison, rejects stale or malformed inputs, and

@@ -471,7 +471,7 @@ describe('safe-url: classifyAddress / isAddressSafe (bare-IP companion)', () => 
 	});
 
 	it('SECURITY: a DNS-name string is never null - it maps to a non-null reason', () => {
-		// The whole point: `null` must mean "a real public IP literal", so a
+		// `null` must mean "a real public IP literal", so a
 		// hostname handed to the address classifier can never pass as safe.
 		expect(classifyAddress('example.com')).toBe('not-an-ip');
 		expect(classifyAddress('hooks.partner.com')).toBe('not-an-ip');
@@ -1026,7 +1026,7 @@ describe('NAT64 reading coverage', () => {
 		);
 		// ... while the declaration that really does contain it reads /40 and lets
 		// the public destination through. Same address, same length, different
-		// masked byte - which is the whole of what the mask decides.
+		// masked byte - the only thing the mask decides.
 		expect(classifyAddress('64:ff9b:7f08:101::', { nat64Prefix: '64:ff9b:7f00::/40' })).toBeNull();
 	});
 

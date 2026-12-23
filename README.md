@@ -117,10 +117,10 @@ to the Vite plugins and export a named hook such as `message` from
 - [Environment variables](./docs/environment.md) configure the server and graceful shutdown.
 - [Clustering](./docs/clustering.md) spreads connections across CPU cores.
 - [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.
+- [Deployment](./docs/deployment.md) runs the built app with systemd, Docker Compose, PM2 or on a hosting platform.
 - [Docker](./docs/docker.md) packages the built app with its native dependencies.
 - [Capacity planning](./docs/capacity/v1/README.md) helps you measure how many users your server can handle.
 - [Development](./docs/development.md) explains what runs in Vite, preview and production.
-- [Docker Compose example](./examples/deployment/compose.yaml) configures health checks and graceful shutdown.
 - [Testing](./docs/testing.md) covers real WebSocket connections and deterministic simulation.
 
 See the [live todo example](./docs/todo.md), browse [all imports](./docs/entry-points.md)
@@ -152,8 +152,8 @@ The [architecture guide](./docs/architecture.md) shows how the packages work tog
 
 - [svelte-realtime](https://github.com/lanteanio/svelte-realtime) adds RPC and reactive subscriptions.
 - [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) connects Redis and Postgres.
-- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`.
-- [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) runs on Bun.
+- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`. Early version, not recommended for production until it reaches 0.6.0.
+- [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) runs on Bun. Early version, not recommended for production until it reaches 0.6.0.
 
 ## License
 

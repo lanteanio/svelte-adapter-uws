@@ -1493,7 +1493,7 @@ if (is_primary) {
 
 		// Step 2: Keep accepting connections until the load balancer has
 		// had time to remove this pod from rotation (Kubernetes rolling updates).
-		// SHUTDOWN_DELAY_MS=0 (default) skips this and is correct for non-k8s deploys.
+		// SHUTDOWN_DELAY_MS=0 (default) skips this and is right for a single server.
 		if (shutdown_delay > 0) {
 			emitLifecycleEvent('cluster.shutdown.waiting', 'The primary is waiting for load balancer drain.',
 				{ delayMs: shutdown_delay },

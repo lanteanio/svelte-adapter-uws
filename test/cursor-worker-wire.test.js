@@ -212,7 +212,7 @@ describeUWS('cursor render worker against a real server', () => {
 		// frame on the real 0x03 path neither dispatches, nor kills the
 		// worker, nor poisons its per-connection dictionary - and the next
 		// genuine move converges the position THROUGH THE SAME connection,
-		// which is the self-healing the design position rests on.
+		// so the cursor corrects itself.
 		const made = await cursorServer();
 		server = made.server;
 

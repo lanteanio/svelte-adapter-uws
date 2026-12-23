@@ -81,7 +81,7 @@ function registry() {
  *   answers the client with a control frame of its own (a denial) sends it
  *   through `sendControl`, the calling surface's budgeted control sender,
  *   never through `ws.send` - a denial is an answer the client bought with a
- *   few bytes, which is exactly what the control-egress budget bounds.
+ *   few bytes, and the control-egress budget limits such answers.
  */
 export function registerIngress(kind, handler) {
 	if (typeof kind === 'string' && handler && typeof handler.decode === 'function' && typeof handler.route === 'function') {

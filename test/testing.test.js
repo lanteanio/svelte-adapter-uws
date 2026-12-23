@@ -87,7 +87,7 @@ describeUWS('createTestServer', () => {
 		// server: close() must settle it instead of letting the dial race
 		// the next test's listen.
 		const stray = new WebSocket('ws://127.0.0.1:9');
-		stray.on('error', () => {}); // the refused dial is the point
+		stray.on('error', () => {}); // the dial has to be refused
 		server.track(stray);
 		await server.close();
 		expect(stray.readyState).toBe(3); // CLOSED

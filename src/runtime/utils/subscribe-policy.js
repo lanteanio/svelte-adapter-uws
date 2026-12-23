@@ -160,7 +160,7 @@ export function deniesWireSubscribeLanding({ armed, hasUserHook, held, topic }) 
 /**
  * Whether this frame asked for a gap-fill that the server can actually serve.
  *
- * Load-bearing beyond its size: a socket that turns out to be subscribed while
+ * This decides more than it seems to: a socket that turns out to be subscribed while
  * its authorization was parked is NOT caught up, because live membership
  * carries no history. Acking such a frame early left a client believing it had
  * recovered with the tail between its last-seen seq and now missing entirely.
@@ -243,7 +243,7 @@ export function recoverRequiresRefFrame(topic) {
  * await window - the gap-fill was refused forever while the subscription was
  * acked, which is a positive ack with a silently dropped replay. Reading the
  * epoch only when the socket does NOT hold the topic makes the re-grant
- * visible, because a re-grant is exactly what puts the topic back.
+ * visible, because a re-grant puts the topic back.
  *
  * @param {object} input
  * @param {boolean} input.held - the connection holds the topic now

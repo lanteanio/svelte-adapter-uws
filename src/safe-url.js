@@ -54,7 +54,7 @@
  *   re-checked against every IPv4 rule, so `::ffff:169.254.169.254` cannot
  *   smuggle the metadata IP past an IPv4-only check
  * - IPv4-embedding transition mechanisms, unwrapped and re-checked the same
- *   way: NAT64 across the whole of `64:ff9b::/32`, read at all six prefix
+ *   way: NAT64 across all of `64:ff9b::/32`, read at all six prefix
  *   lengths RFC 6052 section 2.2 defines, since the address text does not
  *   record which one produced it; 6to4 `2002::/16`; and ISATAP (RFC 5214),
  *   which has no prefix of its own and is recognised by its `0000:5efe` /
@@ -294,7 +294,7 @@ function parseDottedQuadV6Tail(tail) {
  * IPv4 rules, so a private or metadata IPv4 cannot be smuggled through an IPv6
  * host. The IPv4-embedding transition mechanisms get the same treatment:
  *
- * - NAT64 across the whole of `64:ff9b::/32`, the span holding the well-known
+ * - NAT64 across all of `64:ff9b::/32`, the span holding the well-known
  *   `64:ff9b::/96` (RFC 6052) and the local-use `64:ff9b:1::/48` (RFC 8215).
  *   The address text does not record which prefix length produced it, so the
  *   embedded IPv4 is read at all six lengths RFC 6052 section 2.2 defines and

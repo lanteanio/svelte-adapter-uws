@@ -17,7 +17,7 @@ import { describeValue } from './runtime/utils/option-values.js';
  * none.
  *
  * It existed as three separate `1024 * 1024` literals - the build-time adapter,
- * the dev plugin, and the test double - which is precisely what let them
+ * the dev plugin, and the test double - so they could
  * disagree. The guard that VALIDATES this option was already shared; the value
  * it falls back to was not.
  *

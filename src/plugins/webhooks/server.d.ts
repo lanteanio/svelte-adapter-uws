@@ -30,7 +30,7 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 * far side verifies it loosely:
 	 *
 	 * 1. Read `x-webhook-timestamp`. Reject unless it matches `/^\d+$/`. This
-	 *    check is load-bearing, not hygiene: it is what makes the `.`
+	 *    check is required for security: it is what makes the `.`
 	 *    delimiter unambiguous, so a body containing a dot cannot be re-split
 	 *    into a different timestamp/body pair that signs identically.
 	 * 2. Reject if it is more than 300 seconds (5 minutes) from your own
@@ -45,10 +45,11 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 *    rotation, and both sign the same timestamped material.
 	 *
 	 * Freshness bounds replay; it does not make a request single-use inside the
-	 * five-minute window. After successful verification, deduplicate on the
-	 * authenticated signature header (or a unique event id inside the signed
-	 * body). Do not use the mutable `idempotency-key` header by itself as a
-	 * security replay token: that header is not part of the signed material.
+	 * five-minute window. After successful verification, deduplicate on a
+	 * unique event id inside the signed body, or on a hash of the timestamp and
+	 * the raw body. Not on the signature header: a copy with another entry added
+	 * to it still verifies. Not on the `idempotency-key` header either, which is
+	 * not part of the signed material.
 	 *
 	 * BREAKING vs the pre-timestamp contract: a receiver verifying
 	 * `HMAC(secret, body)` rejects every delivery from a sender on this

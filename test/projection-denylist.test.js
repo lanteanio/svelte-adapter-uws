@@ -176,7 +176,7 @@ describe('structural key names keep riding a roster', () => {
 
 describe('a sensitive token inside a longer word is not a match', () => {
 	// The substring rule dropped every one of these. On a huddle or voice
-	// surface the mic-state field is exactly what a presence roster carries.
+	// surface a presence roster carries the mic-state field.
 	const ordinary = [
 		'microphone', 'microphoneOn', 'microphoneEnabled', 'headphones',
 		'phonetic', 'phoneticName', 'spinner', 'pinned', 'account', 'success',
