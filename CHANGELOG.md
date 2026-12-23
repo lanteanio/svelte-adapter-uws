@@ -526,6 +526,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
 - The answer to a request with `Connection: close` now carries that header too.
   Clients that pool connections used to put the closed one back and lose the
   next request.
