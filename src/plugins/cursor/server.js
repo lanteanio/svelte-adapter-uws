@@ -76,6 +76,8 @@ const CURSOR_OPTION_KEYS = new Set([
  * room from multiplying without bound; 64 positions is still one compact frame.
  */
 const DEFAULT_MAX_MOVERS = 64;
+/** A viewer gets the positions it missed at most this often, in ms. */
+const OWED_MS = 100;
 
 /** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
 let maxMoversInertWarned = false;
@@ -330,10 +332,10 @@ export function createCursor(options = {}) {
 	// Backpressure-aware per-subscriber drop (opt-in). When enabled, a topic's
 	// flush switches from the shared-frame fan-out to a per-subscriber walk that
 	// skips any subscriber whose queued bytes exceed `maxBufferedBytes` for the
-	// current flush. Cursors are latest-value, so a skipped subscriber catches up
-	// on the next flush with the latest coalesced positions - it renders one
-	// cadence later, never accumulating a backlog. A stalled consumer's write
-	// queue can therefore never exceed the cap plus one flush of cursor bytes.
+	// current flush. Cursors are latest-value, so a skipped subscriber gets the
+	// last position of everybody who moved meanwhile, once, when its queue is
+	// short again. A stalled consumer's write queue can therefore never exceed
+	// the cap plus one such frame.
 	// Off by default: the zero-config path keeps the shared-frame fan-out and
 	// pays nothing.
 	// `viewport: true` / `backpressure: true` are shorthand for `{ enabled: true }`
@@ -347,13 +349,15 @@ export function createCursor(options = {}) {
 	const bpMaxBufferedBytes = bp.maxBufferedBytes ?? 1024 * 1024;
 
 	// Viewport culling (opt-in). When enabled, the per-subscriber walk sends each
-	// reporting subscriber only the moving cursors inside its last reported
-	// viewport rect (plus a padding overscan). A subscriber that never reports a
-	// rect is treated as whole-board and is never culled - the per-subscriber
-	// opt-in that makes culling safe by construction. The reported rect is in the
-	// board's own coordinate space (the client reports the visible board region),
-	// so its width/height bound the visible area directly; only the overscan is
-	// widened by 1/zoom when zoomed out so it stays roughly constant on screen.
+	// reporting subscriber only the cursors that move inside its last reported
+	// viewport rect (plus a padding overscan), and the first position of one that
+	// leaves it. After a new rect it gets what it missed. A subscriber that never
+	// reports a rect is treated as whole-board and is never culled - the
+	// per-subscriber opt-in that makes culling safe by construction. The reported
+	// rect is in the board's own coordinate space (the client reports the visible
+	// board region), so its width/height bound the visible area directly; only the
+	// overscan is widened by 1/zoom when zoomed out so it stays roughly constant on
+	// screen.
 	const viewportEnabled = vp.enabled === true;
 	const viewportPadding = vp.padding ?? 256;
 	const viewportCell = vp.cell ?? 256;
@@ -375,7 +379,7 @@ export function createCursor(options = {}) {
 	// the cull path applies to a custom extractor (the default extractor already
 	// guards finiteness); a non-finite or unextractable coordinate yields null,
 	// which the jitter filter treats as "always deliver" rather than letting a NaN
-	// comparison silently fail open. Only called when minMove > 0.
+	// comparison silently fail open. A buggy extractor must not crash a flush.
 	const finitePosition = (data) => {
 		let p = null;
 		try { p = position(data); } catch { p = null; }
@@ -526,7 +530,13 @@ export function createCursor(options = {}) {
 	 * Capped at `maxConnections` - oldest insertion-order entry evicted
 	 * on new insert at cap. Eviction is rare in practice because user
 	 * code is expected to call `remove(ws)` on disconnect.
-	 * @type {Map<any, { key: string, user: any, topics: Set<string> }>}
+	 *
+	 * `views` holds the viewport rect it last reported for each topic, from the
+	 * inbound `cursor-viewport` frame. A subscriber without one is treated as
+	 * whole-board and never culled. Released per topic on tap or base
+	 * unsubscribe, `detach()` or eviction at `maxTopics` rects, and in full on
+	 * `remove()`, connection eviction, socket close or `clear()`.
+	 * @type {Map<any, { key: string, user: any, topics: Set<string>, views: Map<string, { x: number, y: number, w: number, h: number, zoom: number, seen: number, at: number }> | null, stopViewportWatch?: () => void }>}
 	 */
 	const wsState = new Map();
 
@@ -535,7 +545,7 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settleTimer?: any }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
 	 */
 	const topics = new Map();
 
@@ -619,56 +629,136 @@ export function createCursor(options = {}) {
 	 */
 	const dirtyTopics = new Set();
 
-	/**
-	 * Per-(subscriber, topic) viewport rect, recorded from the inbound
-	 * `cursor-viewport` frame. Outer key is the subscriber's `wsState` key;
-	 * inner key is the topic. Read by per-subscriber viewport culling, which
-	 * never culls a subscriber that has not reported a rect (a non-reporter is
-	 * treated as whole-board). Released per topic on tap or base unsubscribe,
-	 * `detach()`, or per-subscriber `maxTopics` eviction, and cleared in full
-	 * on `remove()`, connection eviction, socket close, or `clear()`.
-	 * @type {Map<string, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
-	 */
-	const subViewport = new Map();
+	/** Subscribers with at least one viewport rect. */
+	let viewportsReported = 0;
 
 	/**
-	 * Count of distinct subscribers currently reporting a viewport per topic.
-	 * Lets a viewport-enabled topic with zero reporters keep the shared-frame
-	 * fan-out instead of paying the O(connections) per-subscriber walk for the
-	 * same bytes - so enabling culling globally costs nothing on topics whose
-	 * clients have not (or never) reported. Maintained alongside `subViewport`:
-	 * incremented when a `(subscriber, topic)` rect is first recorded, decremented
-	 * when that rectangle is released (tap or base unsubscribe, `detach()`,
-	 * per-subscriber `maxTopics` or connection eviction, `remove()`, or socket
-	 * close), and cleared in `clear()`.
-	 * @type {Map<string, number>}
+	 * Rooms where some viewer may lack positions: `reporters` counts the viewers
+	 * with a visible part, `owed` holds those that get the positions they missed.
+	 * Only such a room walks its viewers and notes on each cursor what went out
+	 * last (`entry.out`); without one it stays on the shared frame and pays nothing.
+	 * A note belongs to the feed it was made for, so none outlives it.
+	 * @type {Map<string, { reporters: number, owed: Map<any, { seen: number, at: number }> }>}
 	 */
-	const topicReporters = new Map();
+	const feeds = new Map();
+	/** Topics whose feed owes somebody positions. @type {Set<string>} */
+	const owing = new Set();
+	/** Number of the last flush of a walk. A view has everything up to its `seen`. */
+	let walkSeq = 0;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let oweTimer = null;
+	/**
+	 * What went out last of each cursor of a room, newest first, while answers go
+	 * out. Null when a note or a removal since has made it wrong.
+	 * @type {Array<{ seq: number, item: { key: string, data: any } }> | null}
+	 */
+	let newest = null;
 
-	/** Record that a subscriber started reporting a viewport for a topic. */
-	function addReporter(topic) {
-		topicReporters.set(topic, (topicReporters.get(topic) || 0) + 1);
+	function openFeed(topic) {
+		let feed = feeds.get(topic);
+		if (!feed) feeds.set(topic, feed = { reporters: 0, owed: new Map() });
+		return feed;
 	}
-	/** Record that a subscriber stopped reporting a viewport for a topic. */
+	function closeIdleFeed(topic, feed) {
+		if (feed.reporters === 0 && feed.owed.size === 0) feeds.delete(topic);
+	}
+
+	/** Record that a subscriber stopped reporting a viewport. Counted with culling on only. */
 	function dropReporter(topic) {
-		const n = topicReporters.get(topic);
-		if (n === undefined) return;
-		if (n <= 1) topicReporters.delete(topic);
-		else topicReporters.set(topic, n - 1);
+		if (!viewportEnabled) return;
+		const feed = feeds.get(topic);
+		feed.reporters--;
+		closeIdleFeed(topic, feed);
 	}
+
+	/**
+	 * Send `ws` what it missed: at once when its visible part has changed, and
+	 * otherwise when its buffer is free, for which there is no event.
+	 */
+	function owe(topic, ws, view, delay = view.at + OWED_MS - monotonicNow()) {
+		openFeed(topic).owed.set(ws, view);
+		owing.add(topic);
+		armOwed(delay);
+	}
+	function armOwed(delay) {
+		if (oweTimer !== null) return;
+		oweTimer = setTimer(sendOwed, Math.max(0, delay));
+		oweTimer?.unref?.();
+	}
+
+	/** Every noted cursor that moved after flush `seen`. */
+	function missedSince(topic, feed, seen) {
+		if (newest === null) {
+			newest = [];
+			for (const [key, { out }] of topics.get(topic) ?? []) {
+				if (out?.feed === feed) newest.push({ seq: out.seq, item: { key, data: out.data } });
+			}
+			newest.sort((a, b) => b.seq - a.seq);
+		}
+		const missed = [];
+		for (const { seq, item } of newest) {
+			if (seq <= seen) break;
+			missed.push(item);
+		}
+		return missed;
+	}
+
+	function sendOwed() {
+		oweTimer = null;
+		const now = monotonicNow();
+		let wait = Infinity;
+		for (const topic of owing) {
+			const feed = feeds.get(topic);
+			if (!feed) { owing.delete(topic); continue; }
+			const tap = TOPIC_PREFIX + topic;
+			const platform = roomPlatforms.get(topic);
+			newest = null;
+			for (const [ws, view] of feed.owed) {
+				let subscribed = false;
+				try { subscribed = ws.isSubscribed(tap); } catch { /* closed */ }
+				if (platform && subscribed) {
+					const due = view.at + OWED_MS - now;
+					if (due > 0 || (bpEnabled && platform.bufferedAmount(ws) > bpMaxBufferedBytes)) {
+						wait = Math.min(wait, due > 0 ? due : OWED_MS / 2);
+						continue;
+					}
+					// All that moved, also what is out of sight now: the viewer may
+					// still have it where it was before.
+					const missed = missedSince(topic, feed, view.seen);
+					view.at = now;
+					view.seen = walkSeq;
+					// Before the send, a delivery callback can make a new debt.
+					feed.owed.delete(ws);
+					// Held back before, but not saved.
+					if (lookupViewport(ws, topic) !== null) culledEntriesDropped -= missed.length;
+					try { emitPositions(ws, tap, missed, platform); }
+					catch { /* A failed ephemeral frame must not terminate the process. */ }
+				} else feed.owed.delete(ws);
+			}
+			// A callback may have ended this feed and begun another.
+			if (feed.owed.size === 0 && feeds.get(topic) === feed) {
+				owing.delete(topic);
+				closeIdleFeed(topic, feed);
+			}
+		}
+		newest = null;
+		if (wait < Infinity) armOwed(wait);
+	}
+
 	// Registry removal also runs when a base-topic withdrawal removes only its
 	// derived tap, before the application unsubscribe hook would run.
 	function releaseViewport(state, topic) {
-		const byTopic = subViewport.get(state?.key);
-		if (!byTopic) return;
+		const views = state?.views;
+		if (!views) return;
 		if (topic === null) {
-			for (const held of byTopic.keys()) dropReporter(held);
+			for (const held of views.keys()) dropReporter(held);
 		} else {
-			if (!byTopic.delete(topic)) return;
+			if (!views.delete(topic)) return;
 			dropReporter(topic);
-			if (byTopic.size) return;
+			if (views.size) return;
 		}
-		subViewport.delete(state.key);
+		state.views = null;
+		viewportsReported--;
 		state.stopViewportWatch?.();
 		state.stopViewportWatch = undefined;
 	}
@@ -676,11 +766,11 @@ export function createCursor(options = {}) {
 	/**
 	 * Whether a flush for `topic` must take the per-subscriber walk: always when
 	 * backpressure is on (it needs per-socket queue checks), and when culling is
-	 * on only once at least one subscriber has reported a viewport for the topic.
+	 * on only while a viewer reports a visible part or is owed positions.
 	 * @param {string} topic
 	 */
 	function topicNeedsWalk(topic) {
-		return bpEnabled || topicReporters.get(topic) > 0;
+		return bpEnabled || feeds.has(topic);
 	}
 
 	/**
@@ -729,7 +819,7 @@ export function createCursor(options = {}) {
 	 */
 	const {
 		flushItems,
-		flushPos,
+		flushAt,
 		alwaysVisible,
 		buildFlushCells,
 		releaseFlushCells,
@@ -737,6 +827,8 @@ export function createCursor(options = {}) {
 		cullIndexed,
 		clearScratch
 	} = createViewportCuller(viewportCell, viewportPadding);
+	/** @type {any[]} */
+	const flushEntries = [];
 	let inDeliver = false;
 
 	/**
@@ -764,7 +856,8 @@ export function createCursor(options = {}) {
 				// the negotiated cursor dictionary reuse this opaque 96-bit key.
 				key: Buffer.from(runtimeRandomBytes(12)).toString('base64url'),
 				user: select(userData),
-				topics: new Set()
+				topics: new Set(),
+				views: null
 			};
 			wsState.set(ws, state);
 		}
@@ -891,8 +984,8 @@ export function createCursor(options = {}) {
 	}
 
 	/**
-	 * Per-subscriber flush walk. Used when a per-subscriber reducer (backpressure)
-	 * is enabled. Materializes the flush's entries once into shared scratch, then
+	 * Per-subscriber flush walk. Used when a per-subscriber reducer (backpressure,
+	 * culling) is enabled. Materializes the flush's entries once into shared scratch, then
 	 * walks the topic's subscribers via `platform.forEachSubscriber`, skipping any
 	 * whose queued bytes exceed the backpressure cap, and sends each survivor the
 	 * frame via the per-target `emitTo` (which keeps the binary-wire / JSON split
@@ -907,21 +1000,27 @@ export function createCursor(options = {}) {
 		// Re-entrancy guard: a nested delivery would corrupt the shared scratch.
 		if (inDeliver) { legacyEmit(topic, dirty, platform); return; }
 		inDeliver = true;
+		const seq = ++walkSeq;
+		const feed = feeds.get(topic);
+		const entries = topics.get(topic);
+		let sent = false;
 		try {
-			flushItems.length = 0;
-			if (viewportEnabled) { flushPos.length = 0; alwaysVisible.length = 0; }
+			flushItems.length = flushEntries.length = 0;
+			if (viewportEnabled) flushAt.length = alwaysVisible.length = 0;
 			for (const [k, v] of dirty) {
 				flushItems.push({ key: k, data: v.data });
+				const entry = entries?.get(k);
+				flushEntries.push(entry);
 				if (viewportEnabled) {
-					let pos = null;
-					// A buggy or slow app extractor must not crash the flush.
-					try { pos = position(v.data); } catch { pos = null; }
-					if (pos && (typeof pos.x !== 'number' || typeof pos.y !== 'number'
-						|| !Number.isFinite(pos.x) || !Number.isFinite(pos.y))) {
-						pos = null;
-					}
-					flushPos.push(pos);
-					if (pos === null) alwaysVisible.push(flushItems.length - 1);
+					const pos = finitePosition(v.data);
+					const x = pos ? pos.x : NaN;
+					const y = pos ? pos.y : NaN;
+					const out = feed !== undefined && entry?.out?.feed === feed ? entry.out : null;
+					// Before its first flush nobody has it anywhere else.
+					const wasX = out === null ? NaN : out.seq > 0 ? out.x : x;
+					const wasY = out === null ? NaN : out.seq > 0 ? out.y : y;
+					flushAt.push(x, y, wasX, wasY);
+					if (x !== x || wasX !== wasX) alwaysVisible.push(flushItems.length - 1);
 				}
 			}
 			const n = flushItems.length;
@@ -932,6 +1031,9 @@ export function createCursor(options = {}) {
 			platform.forEachSubscriber(fullTopic, (ws) => {
 				if (bpEnabled && platform.bufferedAmount(ws) > bpMaxBufferedBytes) {
 					bpSkips++;
+					if (!feeds.get(topic)?.owed.has(ws)) {
+						owe(topic, ws, lookupViewport(ws, topic) ?? { seen: seq - 1, at: -Infinity }, OWED_MS / 2);
+					}
 					return;
 				}
 				let slice = flushItems;
@@ -944,18 +1046,42 @@ export function createCursor(options = {}) {
 				// Count entries withheld by the cull, including when the whole
 				// slice is culled away (an empty frame is not sent at all).
 				if (slice !== flushItems) culledEntriesDropped += n - len;
-				if (len === 0) return; // nothing visible to this subscriber this flush
-				if (len === 1) {
-					emitTo(ws, fullTopic, EVENTS.UPDATE, slice[0], platform);
-				} else {
-					emitTo(ws, fullTopic, EVENTS.BULK, slice, platform);
-				}
+				emitPositions(ws, fullTopic, slice, platform);
 			});
 			perSubscriberFlushes++;
 			if (indexed) releaseFlushCells();
+			sent = true;
 		} finally {
 			inDeliver = false;
+			// Read again, a viewer over the limit may just have opened it.
+			const open = feeds.get(topic);
+			if (open) {
+				newest = null;
+				// After a failed walk nobody knows who has the position.
+				const placed = sent && viewportEnabled;
+				for (let i = 0; i < flushEntries.length; i++) {
+					if (flushEntries[i]) noteSent(flushEntries[i], open, seq, flushItems[i].data, placed ? flushAt[4 * i] : NaN, placed ? flushAt[4 * i + 1] : NaN);
+				}
+			}
 		}
+	}
+
+	/** Send positions to one viewer: one as `update`, several as `bulk`, none as nothing. */
+	function emitPositions(ws, tap, list, platform) {
+		if (list.length === 0) return;
+		if (list.length === 1) emitTo(ws, tap, EVENTS.UPDATE, list[0], platform);
+		else emitTo(ws, tap, EVENTS.BULK, list, platform);
+	}
+
+	/** Note what of a cursor went out last. With NaN as its place it may be on any screen. */
+	function noteSent(entry, feed, seq, data, x, y) {
+		const { out } = entry;
+		if (!out) { entry.out = { feed, seq, data, x, y }; return; }
+		out.feed = feed;
+		out.seq = seq;
+		out.data = data;
+		out.x = x;
+		out.y = y;
 	}
 
 	/**
@@ -964,13 +1090,10 @@ export function createCursor(options = {}) {
 	 * Does not create `wsState`.
 	 * @param {any} ws
 	 * @param {string} topic
-	 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}
+	 * @returns {{ x: number, y: number, w: number, h: number, zoom: number, seen: number, at: number } | null}
 	 */
 	function lookupViewport(ws, topic) {
-		const state = wsState.get(ws);
-		if (!state) return null;
-		const byTopic = subViewport.get(state.key);
-		return byTopic ? (byTopic.get(topic) ?? null) : null;
+		return wsState.get(ws)?.views?.get(topic) ?? null;
 	}
 
 	/**
@@ -1240,13 +1363,25 @@ export function createCursor(options = {}) {
 		// broadcasts.
 		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
 		const topicMap = topics.get(topic);
+		// A host that cannot walk its viewers keeps no notes.
+		const feed = typeof platform.forEachSubscriber === 'function' ? feeds.get(topic) : undefined;
 		const catalog = [];
 		const positions = [];
 		if (topicMap) {
 			for (const [key, entry] of topicMap) {
 				catalog.push({ key, user: entry.user, renew: true });
-				positions.push({ key, data: entry.data });
+				// As everybody else has it, so that culling knows where this viewer has
+				// it too. A newer position follows with its flush.
+				const { out } = entry;
+				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: entry.data });
+				else if (out.seq > 0) positions.push({ key, data: out.data });
 			}
+		}
+		if (feed) {
+			const view = lookupViewport(ws, topic);
+			if (view) view.seen = walkSeq;
+			feed.owed.delete(ws);
+			closeIdleFeed(topic, feed);
 		}
 		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.CATALOG, catalog, platform);
 		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.BULK, positions, platform);
@@ -1273,6 +1408,7 @@ export function createCursor(options = {}) {
 
 	function forgetRoom(topic) {
 		topics.delete(topic);
+		newest = null;
 		roomPlatforms.delete(topic);
 		clearTopicFlush(topic);
 		if (!topics.size) {
@@ -1395,6 +1531,7 @@ export function createCursor(options = {}) {
 				if (entry.timer) { trailingQueue.cancel(entry); entry.timer = null; }
 				if (entry.settleTimer) { settleQueue?.cancel(entry); entry.settleTimer = null; }
 				topicMap.delete(state.key);
+				newest = null;
 				if (topicMap.size === 0) {
 					forgetRoom(topic);
 				} else {
@@ -1475,7 +1612,12 @@ export function createCursor(options = {}) {
 				emitJoin(topic, state.key, state.user, platform);
 
 
-				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false };
+				const feed = feeds.get(topic);
+				entry = {
+					user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false,
+					// Number 0: nobody has it on screen yet.
+					out: feed ? { feed, seq: 0, data: undefined, x: NaN, y: NaN } : null
+				};
 				topicMap.set(state.key, entry);
 			}
 			const now = monotonicNow();
@@ -1619,26 +1761,43 @@ export function createCursor(options = {}) {
 			if (w <= 0 || h <= 0 || zoom <= 0) return;
 			if (isSubscriptionSettled(ws)) return;
 			const state = getWsState(ws);
-			let byTopic = subViewport.get(state.key);
-			if (!byTopic) {
-				byTopic = new Map();
-				subViewport.set(state.key, byTopic);
+			let { views } = state;
+			if (!views) {
+				views = state.views = new Map();
+				viewportsReported++;
 				state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {
 					if (removed === null) releaseViewport(state, null);
 					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
 				});
 			}
-			if (!byTopic.has(topic)) {
+			const view = views.get(topic);
+			if (view) {
+				if (view.x === x && view.y === y && view.w === w && view.h === h && view.zoom === zoom) return;
+				Object.assign(view, { x, y, w, h, zoom });
+				if (viewportEnabled) owe(topic, ws, view);
+			} else {
 				// Direct server-side reports can precede a subscription. Bound
 				// these rectangles even when the caller never withdraws the topic.
-				if (byTopic.size >= maxTopics) {
-					const oldest = byTopic.keys().next().value;
-					byTopic.delete(oldest);
+				if (views.size >= maxTopics) {
+					const [oldest, held] = views.entries().next().value;
+					views.delete(oldest);
+					if (viewportEnabled) owe(oldest, ws, held);
 					dropReporter(oldest);
 				}
-				addReporter(topic);
+				// A delivery callback comes here before this viewer has got that flush.
+				const first = { x, y, w, h, zoom, seen: inDeliver ? walkSeq - 1 : walkSeq, at: -Infinity };
+				views.set(topic, first);
+				if (viewportEnabled) {
+					const feed = openFeed(topic);
+					feed.reporters++;
+					// Until now it got everything, except what its full buffer kept away.
+					const late = feed.owed.get(ws);
+					if (late) {
+						first.seen = late.seen;
+						feed.owed.set(ws, first);
+					}
+				}
 			}
-			byTopic.set(topic, { x, y, w, h, zoom });
 		},
 
 		/**
@@ -1653,7 +1812,8 @@ export function createCursor(options = {}) {
 		 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}
 		 */
 		viewportFor(ws, topic) {
-			return lookupViewport(ws, topic);
+			const view = lookupViewport(ws, topic);
+			return view && { x: view.x, y: view.y, w: view.w, h: view.h, zoom: view.zoom };
 		},
 
 		clear() {
@@ -1668,13 +1828,16 @@ export function createCursor(options = {}) {
 			topics.clear();
 			topicFlush.clear();
 			for (const state of wsState.values()) state.stopViewportWatch?.();
-			subViewport.clear();
-			topicReporters.clear();
+			viewportsReported = 0;
+			feeds.clear();
+			owing.clear();
+			if (oweTimer !== null) { clearTimer(oweTimer); oweTimer = null; }
 			wsState.clear();
 			// Release per-flush scratch so a reset reclaims the last flush's
 			// references (the lifetime stats counters are intentionally left
 			// alone, matching `flushCount`).
 			clearScratch();
+			flushEntries.length = 0;
 			inDeliver = false;
 		},
 
@@ -1703,7 +1866,7 @@ export function createCursor(options = {}) {
 				driftMaxMs: driftMax,
 				dirtyTopicsCurrent: dirtyTopics.size,
 				activeTopicsTotal: topics.size,
-				viewportsReported: subViewport.size,
+				viewportsReported,
 				perSubscriberFlushes,
 				bpSkips,
 				culledEntriesDropped,

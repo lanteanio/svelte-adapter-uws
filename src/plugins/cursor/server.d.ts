@@ -163,10 +163,11 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * Backpressure-aware per-subscriber drop (opt-in). When enabled, a topic's
 	 * flush switches from the shared-frame fan-out to a per-subscriber walk that
 	 * skips any subscriber whose queued bytes exceed `maxBufferedBytes` for the
-	 * current flush. Cursors are latest-value, so a skipped subscriber catches up
-	 * on the next flush with the latest coalesced positions - it renders one
-	 * cadence later, never accumulating a backlog, and a stalled consumer's write
-	 * queue can never exceed the cap plus one flush of cursor bytes.
+	 * current flush. Cursors are latest-value, so a skipped subscriber gets the
+	 * last position of everybody who moved meanwhile within 100 ms after its queue
+	 * is short again, also when nobody moves any more. It never gets a backlog, and
+	 * a stalled consumer's write queue can never exceed the cap plus one frame with
+	 * all cursors of the room.
 	 *
 	 * The walk is `O(connections)` per flush, so enable it on high-fan-out topics
 	 * rather than on every tracker. Independent of viewport culling: an app can
@@ -221,11 +222,13 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 
 	/**
 	 * Viewport culling (opt-in). When enabled, the per-subscriber walk sends each
-	 * reporting subscriber only the moving cursors inside its last reported
-	 * viewport rect (plus a padding overscan). A subscriber that never reports a
-	 * rect (see {@link CursorTracker.viewport}) is treated as whole-board and is
-	 * never culled - the per-subscriber opt-in that makes culling safe by
-	 * construction.
+	 * reporting subscriber only the cursors that move inside its last reported
+	 * viewport rect (plus a padding overscan), and the first position of one that
+	 * leaves it. When the rect changes, the subscriber gets the last position of
+	 * every cursor that moved since it last did, at most ten times a second. A
+	 * subscriber that never reports a rect (see {@link CursorTracker.viewport}) is
+	 * treated as whole-board and is never culled - the per-subscriber opt-in that
+	 * makes culling safe by construction.
 	 *
 	 * Like `backpressure`, the walk engages per topic only once a subscriber on
 	 * that topic has reported a viewport, so enabling it costs nothing on topics
@@ -434,8 +437,10 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * - `perSubscriberFlushes`: flushes that took the per-subscriber walk rather
 	 *   than the shared frame (non-zero only when a per-subscriber reducer is on).
 	 * - `bpSkips`: cumulative subscribers skipped by the backpressure cap.
-	 * - `culledEntriesDropped`: cumulative entries withheld by viewport culling;
+	 * - `culledEntriesDropped`: cumulative entries saved by viewport culling;
 	 *   divided by `perSubscriberFlushes` it approximates entries saved per flush.
+	 *   What a subscriber gets later, after its rect has changed, is taken off
+	 *   again, so the number can go down.
 	 * - `jitterDropped`: cumulative moves the `minMove` jitter filter dropped at
 	 *   ingest. Zero unless `minMove > 0`; confirms the filter is firing.
 	 * - `moversDeferred`: cumulative mover-ticks held back because their topic

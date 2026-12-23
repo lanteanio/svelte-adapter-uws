@@ -166,13 +166,14 @@ function runCrossoverSweep() {
 	for (const M of Ms) {
 		const rand = rng(7 + M);
 		culler.flushItems.length = 0;
-		culler.flushPos.length = 0;
+		culler.flushAt.length = 0;
 		culler.alwaysVisible.length = 0;
 		const rects = [];
 		for (let i = 0; i < M; i++) {
 			const pos = { x: rand() * BOARD, y: rand() * BOARD };
 			culler.flushItems.push({ key: 'm' + i, data: pos });
-			culler.flushPos.push(pos);
+			// A step of a hand since the flush before.
+			culler.flushAt.push(pos.x, pos.y, pos.x + rand() * 20, pos.y + rand() * 20);
 		}
 		for (let s = 0; s < N; s++) {
 			rects.push({ x: rand() * (BOARD - VW), y: rand() * (BOARD - VH), w: VW, h: VH, zoom: 1 });

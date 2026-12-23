@@ -621,6 +621,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.
+- With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
+  cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
+  It gets the first position of somebody who leaves its visible part, and after
+  scrolling, or once its full buffer is free, the last positions it missed.
 - Canvas cursors are drawn on the main thread when the render worker cannot
   start, for example with the app's files on a CDN (`kit.paths.assets`) or a
   strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`

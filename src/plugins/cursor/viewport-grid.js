@@ -46,8 +46,13 @@ export function cellSpan(first, last) {
 export function createViewportCuller(viewportCell = 256, viewportPadding = 256) {
 	/** @type {Array<{ key: string, data: any }>} */
 	const flushItems = [];
-	/** @type {Array<{ x: number, y: number } | null>} */
-	const flushPos = [];
+	/**
+	 * Four numbers for each mover: x and y of the place it has now, x and y of the
+	 * one it was last sent with. NaN: not known, so every viewer gets it. Flat,
+	 * because the test below reads them for every mover and viewer.
+	 * @type {number[]}
+	 */
+	const flushAt = [];
 	/** @type {number[]} */
 	const alwaysVisible = [];
 	/** @type {Map<number, number[]>} */
@@ -66,7 +71,8 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 	}
 
 	/**
-	 * Build the transient spatial index over this flush's positioned movers.
+	 * Build the transient spatial index over this flush's positioned movers. A
+	 * mover also goes into the cell it leaves, there as `~i`.
 	 * Bucket arrays are drawn from `cellPool` and returned by
 	 * {@link releaseFlushCells} after the walk, so a dense flush recycles them.
 	 * @param {number} n - flushItems.length
@@ -74,17 +80,23 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 	function buildFlushCells(n) {
 		releaseFlushCells();
 		for (let i = 0; i < n; i++) {
-			const pos = flushPos[i];
-			if (pos === null) continue; // null-pos delivered via alwaysVisible
-			const ck = packCell(Math.floor(pos.x / viewportCell), Math.floor(pos.y / viewportCell));
-			let bucket = flushCells.get(ck);
-			if (!bucket) {
-				bucket = cellPool.pop() || [];
-				bucket.length = 0;
-				flushCells.set(ck, bucket);
-			}
-			bucket.push(i);
+			const x = flushAt[4 * i], y = flushAt[4 * i + 1], wasX = flushAt[4 * i + 2], wasY = flushAt[4 * i + 3];
+			if (x !== x || wasX !== wasX) continue; // delivered via alwaysVisible
+			putInCell(x, y, i);
+			if (x !== wasX || y !== wasY) putInCell(wasX, wasY, ~i);
 		}
+	}
+
+	/** @param {number} x @param {number} y @param {number} i */
+	function putInCell(x, y, i) {
+		const ck = packCell(Math.floor(x / viewportCell), Math.floor(y / viewportCell));
+		let bucket = flushCells.get(ck);
+		if (!bucket) {
+			bucket = cellPool.pop() || [];
+			bucket.length = 0;
+			flushCells.set(ck, bucket);
+		}
+		bucket.push(i);
 	}
 
 	/**
@@ -103,21 +115,30 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 		return bounds;
 	}
 
+	/** @param {{ minX: number, minY: number, maxX: number, maxY: number }} b @param {number} x @param {number} y */
+	function outside(b, x, y) {
+		return x < b.minX || x > b.maxX || y < b.minY || y > b.maxY;
+	}
+
 	/**
-	 * Flat bounds test over every mover this flush. Used below INDEX_CROSSOVER,
-	 * where the dirty set is small enough that building an index does not pay.
+	 * Flat bounds test over every mover this flush: it passes when it is inside
+	 * now, or was, so that a viewer also gets the first position out of sight.
+	 * Used below INDEX_CROSSOVER, where the dirty set is small enough that
+	 * building an index does not pay.
 	 * @param {{ x: number, y: number, w: number, h: number, zoom: number }} rect
 	 * @returns {Array<{ key: string, data: any }>}
 	 */
 	function cullDirect(rect) {
 		const b = rectBounds(rect);
 		cullOut.length = 0;
-		for (let i = 0; i < flushItems.length; i++) {
-			const pos = flushPos[i];
-			if (pos === null) { cullOut.push(flushItems[i]); continue; }
-			if (pos.x >= b.minX && pos.x <= b.maxX && pos.y >= b.minY && pos.y <= b.maxY) {
-				cullOut.push(flushItems[i]);
-			}
+		const { minX, minY, maxX, maxY } = b;
+		for (let i = 0, at = 0; i < flushItems.length; i++, at += 4) {
+			const x = flushAt[at], y = flushAt[at + 1], wasX = flushAt[at + 2], wasY = flushAt[at + 3];
+			// Most are on the same side of the viewport before and after.
+			if ((x < minX && wasX < minX) || (x > maxX && wasX > maxX)
+				|| (y < minY && wasY < minY) || (y > maxY && wasY > maxY)) continue;
+			if (outside(b, x, y) && outside(b, wasX, wasY)) continue;
+			cullOut.push(flushItems[i]);
 		}
 		return cullOut;
 	}
@@ -147,11 +168,12 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 				const bucket = flushCells.get(packCell(cx0 + column, cy0 + row));
 				if (!bucket) continue;
 				for (let bi = 0; bi < bucket.length; bi++) {
-					const i = bucket[bi];
-					const pos = flushPos[i];
-					if (pos.x >= b.minX && pos.x <= b.maxX && pos.y >= b.minY && pos.y <= b.maxY) {
-						cullOut.push(flushItems[i]);
-					}
+					const left = bucket[bi] < 0;
+					const i = left ? ~bucket[bi] : bucket[bi];
+					// Once at most: by its old cell only when the new place is outside.
+					if (outside(b, flushAt[4 * i], flushAt[4 * i + 1]) !== left) continue;
+					if (left && outside(b, flushAt[4 * i + 2], flushAt[4 * i + 3])) continue;
+					cullOut.push(flushItems[i]);
 				}
 			}
 		}
@@ -160,7 +182,7 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 
 	function clearScratch() {
 		flushItems.length = 0;
-		flushPos.length = 0;
+		flushAt.length = 0;
 		alwaysVisible.length = 0;
 		cullOut.length = 0;
 		cellPool.length = 0;
@@ -169,7 +191,7 @@ export function createViewportCuller(viewportCell = 256, viewportPadding = 256) 
 
 	return {
 		flushItems,
-		flushPos,
+		flushAt,
 		alwaysVisible,
 		buildFlushCells,
 		releaseFlushCells,

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
-import { cellSpan } from '../src/plugins/cursor/viewport-grid.js';
+import { cellSpan, createViewportCuller } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
@@ -1962,6 +1962,284 @@ describe('cursor plugin - viewport culling', () => {
 		vi.advanceTimersByTime(16);
 		expect(deliveredPositions(p, viewer)).toEqual(expected);
 		vi.useRealTimers();
+	});
+
+	it('finds a mover by the cell it left as well, and each one once', () => {
+		const culler = createViewportCuller(100, 50);
+		let seed = 7;
+		const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+		const place = () => Math.round(rnd() * 3000) - 500;
+		for (let round = 0; round < 60; round++) {
+			for (let i = 0; i < 700; i++) {
+				const kind = i % 10;
+				culler.flushItems[i] = { key: 'k' + i, data: i };
+				const now = kind === 0 ? [NaN, NaN] : [place(), place()];
+				// Most stay near the place they had.
+				const was = kind === 1 ? [NaN, NaN] : kind === 2 ? now : kind < 7 ? now.map((n) => n + rnd() * 60) : [place(), place()];
+				culler.flushAt.splice(4 * i, 4, ...now, ...was);
+			}
+			culler.alwaysVisible.length = 0;
+			for (let i = 0; i < 700; i++) if (i % 10 < 2) culler.alwaysVisible.push(i);
+			culler.buildFlushCells(700);
+			const rect = { x: place(), y: place(), w: 200 + rnd() * 700, h: 300, zoom: rnd() < 0.5 ? 1 : 0.5 };
+			const pad = 50 / rect.zoom;
+			const inside = (x, y) => x >= rect.x - pad && x <= rect.x + rect.w + pad && y >= rect.y - pad && y <= rect.y + rect.h + pad;
+			const want = [];
+			for (let i = 0; i < 700; i++) {
+				const [x, y, wasX, wasY] = culler.flushAt.slice(4 * i, 4 * i + 4);
+				if (i % 10 < 2 || inside(x, y) || inside(wasX, wasY)) want.push(i);
+			}
+			expect(want.length).toBeLessThan(700);
+			const sorted = (list) => list.map((item) => item.data).sort((a, b) => a - b);
+			expect(sorted(culler.cullDirect(rect))).toEqual(want);
+			expect(sorted(culler.cullIndexed(rect))).toEqual(want);
+		}
+	});
+
+	it.each([['', {}], [' with a bound on movers and minMove', { maxMovers: 3, minMove: 3, throttle: 30 }], [' without a tick', { topicThrottle: 0 }]])('leaves every viewer who scrolls or falls behind with the true picture%s', async (_, extra) => {
+		vi.useFakeTimers();
+		try {
+			for (let seed = 1; seed <= 12; seed++) {
+				let state = seed * 7919;
+				const rnd = (n) => (state = (state * 48271) % 2147483647) % n;
+				const c = viewportTracker({ topicThrottle: 16, backpressure: { enabled: true, maxBufferedBytes: 10 }, ...extra });
+				const p = mockWalkPlatform();
+				p.checkSubscribe = async () => null;
+				const pictures = new Map();
+				const send = p.send;
+				p.send = (ws, topic, event, data) => {
+					const seen = pictures.get(ws);
+					if (seen && event === 'update') seen.set(data.key, data.data);
+					if (seen && event === 'bulk') for (const e of data) seen.set(e.key, e.data);
+					return send(ws, topic, event, data);
+				};
+				p.publish = (topic, event, data) => {
+					for (const seen of pictures.values()) {
+						if (event === 'remove') seen.delete(data.key);
+						if (event === 'update') seen.set(data.key, data.data);
+						if (event === 'bulk') for (const e of data) seen.set(e.key, e.data);
+					}
+					return true;
+				};
+				const join = async () => {
+					const ws = mockWs({ id: 'V' });
+					pictures.set(ws, new Map());
+					p.addSubscriber(ws, CURSOR);
+					await c.snapshot(ws, 'board', p);
+					return ws;
+				};
+				const look = (ws) => c.viewport(ws, 'board', { x: rnd(5000), y: 0, w: 1000, h: 500, zoom: 1 });
+				const viewers = [await join(), await join(), await join(), await join()];
+				const movers = Array.from({ length: 12 }, (_, i) => mockWs({ id: i }));
+				const at = new Map();
+				for (let round = 0; round < 12; round++) {
+					for (let step = 0; step < 40; step++) {
+						const mover = rnd(movers.length);
+						const what = rnd(40);
+						if (what === 0) {
+							c.remove(movers[mover], p);
+							movers[mover] = mockWs({ id: mover });
+							at.delete(mover);
+						} else {
+							const x = at.has(mover) && what < 30 ? at.get(mover) + rnd(300) - 150 : rnd(6000);
+							at.set(mover, x);
+							c.update(movers[mover], 'board', { x, y: rnd(500) }, p);
+						}
+						if (step % 5 === 0) look(viewers[rnd(3)]);
+						const slow = viewers[rnd(4)];
+						p.setBuffered(slow, rnd(3) ? 100 : 0);
+						if (rnd(30) === 0) await c.snapshot(viewers[rnd(4)], 'board', p);
+						if (rnd(100) === 0) {
+							const i = rnd(4);
+							p.removeSubscriber(viewers[i], CURSOR);
+							c.remove(viewers[i], p);
+							pictures.delete(viewers[i]);
+							viewers[i] = await join();
+						}
+						await vi.advanceTimersByTimeAsync(rnd(20));
+					}
+					for (const ws of viewers) p.setBuffered(ws, 0);
+					await vi.advanceTimersByTimeAsync(400);
+					const list = c.list('board');
+					for (const ws of viewers) {
+						const rect = c.viewportFor(ws, 'board');
+						const inside = (e) => !rect || (e.data.x >= rect.x && e.data.x <= rect.x + rect.w);
+						const rows = (from) => from.filter(inside).map((e) => e.key + ' ' + e.data.x).sort();
+						const seen = rows([...pictures.get(ws)].map(([key, data]) => ({ key, data })));
+						expect(seen, 'seed ' + seed + ' round ' + round).toEqual(rows(list));
+					}
+				}
+				look(viewers[0]);
+				c.clear();
+				p.reset();
+				await vi.advanceTimersByTimeAsync(400);
+				expect(p.sent).toEqual([]);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('answers viewers who scroll from one look at the room, and counts what was not sent', () => {
+		vi.useFakeTimers();
+		const read = vi.spyOn(Map.prototype, Symbol.iterator);
+		try {
+			let flushed = 0;
+			const c = viewportTracker({ topicThrottle: 16, position: (d) => { flushed++; return d; } });
+			const p = mockWalkPlatform();
+			const viewers = Array.from({ length: 20 }, (_, i) => mockWs({ id: 'V' + i }));
+			const movers = Array.from({ length: 40 }, (_, i) => mockWs({ id: i }));
+			const look = (x) => viewers.forEach((ws, i) => c.viewport(ws, 'board', { x: x + 300 * i, y: 0, w: 1000, h: 500 }));
+			for (const ws of viewers) p.addSubscriber(ws, CURSOR);
+			look(0);
+			for (let round = 0; round < 30; round++) {
+				movers.forEach((ws, i) => c.update(ws, 'board', { x: 150 * i + round, y: 0 }, p));
+				look(round);
+				vi.advanceTimersByTime(16);
+			}
+			vi.advanceTimersByTime(200);
+			let sent = 0;
+			for (const ws of viewers) sent += deliveredPositions(p, ws).length;
+			expect(c.stats().culledEntriesDropped).toBe(flushed * viewers.length - sent);
+
+			// All of them owe the same few moves.
+			c.update(movers[0], 'board', { x: 1, y: 1 }, p);
+			vi.advanceTimersByTime(200);
+			read.mockClear();
+			p.sent.length = 0;
+			look(5);
+			vi.advanceTimersByTime(20);
+			expect(p.sent.map((e) => e.data.data)).toEqual(viewers.map(() => ({ x: 1, y: 1 })));
+			expect(read.mock.contexts.filter((map) => map.size === movers.length).length).toBeLessThanOrEqual(1);
+			c.clear();
+		} finally {
+			read.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		['somebody who leaves', (c, p, who) => c.remove(who, p), undefined],
+		['a move', (c, p, who) => c.update(who, 'board', { x: 5200, y: 0 }, p), 5200]
+	])('knows %s while the answers go out', (_, act, place) => {
+		vi.useFakeTimers();
+		try {
+			const c = viewportTracker();
+			const p = mockWalkPlatform();
+			const viewers = [mockWs({ id: 'V' }), mockWs({ id: 'W' })];
+			const [other, mover] = [mockWs({ id: 'O' }), mockWs({ id: 'M' })];
+			for (const ws of viewers) {
+				p.addSubscriber(ws, CURSOR);
+				c.viewport(ws, 'board', { x: 0, y: 0, w: 1000, h: 500 });
+			}
+			c.update(other, 'board', { x: 5000, y: 0 }, p);
+			c.update(mover, 'board', { x: 5100, y: 0 }, p);
+			const { key } = c.list('board')[1];
+			const picture = new Map();
+			let acted = false;
+			const { send, publish } = p;
+			p.publish = (topic, event, data) => {
+				if (event === 'remove') picture.delete(data.key);
+				return publish(topic, event, data);
+			};
+			p.send = (ws, topic, event, data) => {
+				if (ws === viewers[1]) for (const e of [data].flat()) picture.set(e.key, e.data.x);
+				if (!acted) { acted = true; act(c, p, mover); }
+				return send(ws, topic, event, data);
+			};
+			for (const ws of viewers) c.viewport(ws, 'board', { x: 4600, y: 0, w: 1000, h: 500 });
+			vi.advanceTimersByTime(10);
+			expect(picture.size).toBe(place ? 2 : 1);
+			expect(picture.get(key)).toBe(place);
+			c.clear();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('knows what a viewer lacks whose first visible part comes from a delivery callback', () => {
+		vi.useFakeTimers();
+		try {
+			const c = viewportTracker();
+			const p = mockWalkPlatform();
+			const [near, late, mover] = [mockWs({ id: 'N' }), mockWs({ id: 'L' }), mockWs({ id: 'M' })];
+			p.addSubscriber(near, CURSOR);
+			p.addSubscriber(late, CURSOR);
+			const look = (ws, x) => c.viewport(ws, 'board', { x, y: 0, w: 1000, h: 500 });
+			look(near, 5000);
+			c.update(mover, 'board', { x: 5000, y: 0 }, p);
+			const { send } = p;
+			p.send = (ws, ...rest) => {
+				if (ws === near) look(late, 0);
+				return send(ws, ...rest);
+			};
+			c.update(mover, 'board', { x: 6000, y: 0 }, p);
+			expect(deliveredPositions(p, late)).toEqual(['5000,0']);
+			look(late, 5500);
+			vi.advanceTimersByTime(10);
+			expect(deliveredPositions(p, late)).toEqual(['5000,0', '6000,0']);
+			c.clear();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('takes a cursor off the screen when the flush on the way to a viewer has failed', () => {
+		vi.useFakeTimers();
+		try {
+			const c = viewportTracker({ topicThrottle: 16 });
+			const p = mockWalkPlatform();
+			const viewer = mockWs({ id: 'V' });
+			const mover = mockWs({ id: 'M' });
+			p.addSubscriber(viewer, CURSOR);
+			c.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			c.update(mover, 'board', { x: 500, y: 0 }, p);
+			vi.advanceTimersByTime(20);
+			c.update(mover, 'board', { x: 5000, y: 0 }, p);
+			const broken = mockWs({ id: 'B' });
+			p.removeSubscriber(viewer, CURSOR);
+			p.addSubscriber(broken, CURSOR);
+			p.addSubscriber(viewer, CURSOR);
+			const send = p.send;
+			p.send = (ws, ...rest) => {
+				if (ws === broken) throw new Error('encode fixture');
+				return send(ws, ...rest);
+			};
+			vi.advanceTimersByTime(20);
+			p.removeSubscriber(broken, CURSOR);
+			c.update(mover, 'board', { x: 6000, y: 0 }, p);
+			vi.advanceTimersByTime(20);
+			expect(p.sentTo(viewer).at(-1)).toMatchObject({ event: 'update', data: { data: { x: 6000 } } });
+			c.clear();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('sends a viewer what it missed when another topic pushes its visible part out', () => {
+		vi.useFakeTimers();
+		try {
+			const c = viewportTracker({ topicThrottle: 16, maxTopics: 1 });
+			const p = mockWalkPlatform();
+			const viewer = mockWs({ id: 'V' });
+			const mover = mockWs({ id: 'M' });
+			p.addSubscriber(viewer, CURSOR);
+			const xs = () => p.sentTo(viewer).map((e) => e.data.data.x);
+			c.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			c.update(mover, 'board', { x: 500, y: 0 }, p);
+			vi.advanceTimersByTime(20);
+			c.viewport(viewer, 'board', { x: 40_000, y: 0, w: 1000, h: 1000 });
+			vi.advanceTimersByTime(200);
+			c.update(mover, 'board', { x: 5000, y: 0 }, p);
+			vi.advanceTimersByTime(20);
+			expect(xs().at(-1)).toBe(500);
+			c.viewport(viewer, 'other', { x: 0, y: 0, w: 1000, h: 1000 });
+			vi.advanceTimersByTime(200);
+			expect(xs().at(-1)).toBe(5000);
+			c.clear();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('bounds a tick at 64 movers by default', () => {
