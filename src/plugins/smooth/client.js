@@ -49,7 +49,7 @@ import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { followStore } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
-import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay } from '../../client-runtime.js';
+import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, microtask } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
@@ -85,7 +85,7 @@ import {
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = /* @__PURE__ */ new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'decodeBinary', 'resolveEntityKey'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire', 'mode', 'requestFrame', 'decodeBinary', 'resolveEntityKey'
 ]);
 const NULL_STATE_KEYS = /* @__PURE__ */ new Set(['initial']);
 const WIRE_OPTION_KEYS = /* @__PURE__ */ new Set(['state', 'command']);
@@ -270,10 +270,38 @@ function scheduleFrame(cb) {
 	return setTimer(cb, 16);
 }
 
-function cancelFrame(handle) {
-	if (handle == null) return;
-	if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
-	else clearTimer(handle);
+// Svelte renders the page after every frame callback, so the channels that ask
+// for frames the same way share one.
+/** @type {Map<(run: () => void) => unknown, Set<() => void>>} */
+const frameGroups = new Map();
+
+/** Run `loop` in every frame until the returned function is called. */
+function joinFrames(request, loop) {
+	let loops = frameGroups.get(request);
+	if (!loops) {
+		loops = new Set();
+		const ask = () => {
+			let due = true;
+			request(() => {
+				// A second call for the same frame does nothing.
+				if (!due || !loops.size) return;
+				due = false;
+				ask();
+				// A copy: a channel created in here starts with the next frame.
+				for (const each of [...loops]) {
+					try { each(); } catch (error) { microtask(() => { throw error; }); }
+				}
+			});
+		};
+		ask();
+		// After ask(): when that throws, the next onFrame() tries again.
+		frameGroups.set(request, loops);
+	}
+	loops.add(loop);
+	return () => {
+		loops.delete(loop);
+		if (!loops.size) frameGroups.delete(request);
+	};
 }
 
 function smoothError(msg) {
@@ -342,7 +370,8 @@ function checkIntRange(v, label, min, max) {
  *     state?: { pack: (state: any) => any, unpack: (packed: any) => any },
  *     command?: { pack: (cmd: any) => any, unpack: (packed: any) => any }
  *   },
- *   mode?: 'push' | 'pull'
+ *   mode?: 'push' | 'pull',
+ *   requestFrame?: (run: () => void) => unknown
  * }} options
  *
  * `wire` declares the topic's wire views - app-owned codec pairs applied at
@@ -404,11 +433,8 @@ export function createSmoothChannel(options) {
 	if (options.mode !== undefined && options.mode !== 'push' && options.mode !== 'pull') {
 		throw smoothError("mode must be 'push' or 'pull'");
 	}
-	if (options.decodeBinary !== undefined && typeof options.decodeBinary !== 'function') {
-		throw smoothError('decodeBinary must be a function');
-	}
-	if (options.resolveEntityKey !== undefined && typeof options.resolveEntityKey !== 'function') {
-		throw smoothError('resolveEntityKey must be a function');
+	for (const name of ['requestFrame', 'decodeBinary', 'resolveEntityKey']) {
+		if (options[name] !== undefined && typeof options[name] !== 'function') throw smoothError(name + ' must be a function');
 	}
 	const decodeBinary = options.decodeBinary ?? null;
 	const resolveEntityKey = options.resolveEntityKey ?? null;
@@ -521,7 +547,8 @@ export function createSmoothChannel(options) {
 	// socket survived a background pause) takes the light resume path instead of a
 	// full clear+refetch. Null before the first status delivery.
 	let prevStatus = null;
-	let raf = null;
+	/** @type {(() => void) | null} */
+	let leaveFrames = null;
 
 	const localPoint = { x: 0, y: 0 };
 	const samplePoint = { x: 0, y: 0, fresh: 0 };
@@ -954,7 +981,7 @@ export function createSmoothChannel(options) {
 	}
 
 	function scheduleFlush() {
-		if (pullMode || raf !== null || flushTimer !== null || destroyed || prevStatus !== 'open') return;
+		if (pullMode || leaveFrames !== null || flushTimer !== null || destroyed || prevStatus !== 'open') return;
 		const wait = synced ? Math.max(minFlushMs, 16) : syncRetryAt - monotonicNow();
 		if (wait === Infinity) return;
 		flushTimer = setTimer(() => {
@@ -1026,7 +1053,6 @@ export function createSmoothChannel(options) {
 
 	function loop() {
 		if (destroyed) return;
-		raf = scheduleFrame(loop);
 		if (!stepFrame(monotonicNow()) || frameCb === null) return;
 
 		const predicted = predictor.predicted;
@@ -1187,7 +1213,7 @@ export function createSmoothChannel(options) {
 			}
 			frameCb = cb;
 			revision++;
-			if (raf === null && !destroyed) raf = scheduleFrame(loop);
+			if (!destroyed) leaveFrames ??= joinFrames(options.requestFrame ?? scheduleFrame, loop);
 		},
 
 		/**
@@ -1404,8 +1430,8 @@ export function createSmoothChannel(options) {
 			if (tapUnsub !== null) tapUnsub();
 			clockSyncUnsub();
 			statusUnsub();
-			cancelFrame(raf);
-			raf = null;
+			leaveFrames?.();
+			leaveFrames = null;
 			if (flushTimer !== null) {
 				clearTimer(flushTimer);
 				flushTimer = null;

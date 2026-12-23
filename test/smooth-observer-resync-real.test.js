@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { lateErrors } from './helpers/late-errors.js';
 import { WebSocketServer } from 'ws';
 import { encodeCell, CELL_SCHEMA_VERSION } from '../src/plugins/smooth/cell-codec.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
@@ -536,7 +537,10 @@ describe('smooth observer clock isolation and interrupted fresh resyncs over liv
 				seen.push(remote.get('other').x);
 			});
 
-			expect(() => stepAllFrames()).toThrow('render boom');
+			const errors = lateErrors();
+			stepAllFrames();
+			await waitFor(() => errors.length === 1);
+			expect(errors[0].message).toBe('render boom');
 			expect(ch.clockOffset).toBe(40_000);
 			// rAF remained scheduled despite the throw on frame 1.
 			expect(rafs.size).toBe(1);

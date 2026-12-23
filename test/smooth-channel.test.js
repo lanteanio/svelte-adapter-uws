@@ -7,6 +7,7 @@
 // harness shape as cursor-handle.test.js.
 
 import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
+import { lateErrors } from './helpers/late-errors.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 class MockWebSocket {
@@ -1108,6 +1109,105 @@ describe('foreign watermark isolation', () => {
 		expect(ch.windowSize).toBe(1);
 		expect(ch.predicted).toEqual({ x: 2, y: 0 });
 		ch.destroy();
+	});
+});
+
+describe('one frame callback for all channels', () => {
+	/** Frames that the test runs by hand. */
+	function frames() {
+		const waiting = [];
+		return {
+			request: (run) => { waiting.push(run); },
+			get waiting() { return waiting.length; },
+			next() {
+				const runs = waiting.splice(0);
+				for (const run of runs) run();
+				return runs.length;
+			}
+		};
+	}
+	/** Channels that note their name for every painted frame. A command makes the next frame a changed one. */
+	function painted(names, options) {
+		const drawn = [];
+		const channels = names.map((name) => {
+			const ch = makeChannel(makeTransport(), options);
+			onTestFinished(() => ch.destroy());
+			ch.onFrame(() => { drawn.push(name); });
+			return ch;
+		});
+		return { channels, step(page) { drawn.length = 0; for (const ch of channels) ch.command({ dx: 1 }); expect(page.next()).toBe(1); return drawn; } };
+	}
+
+	it('runs them in order, and ends with the last channel', () => {
+		const page = frames();
+		vi.stubGlobal('requestAnimationFrame', page.request);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const { channels, step } = painted(['a', 'b', 'c']);
+		expect(step(page)).toEqual(['a', 'b', 'c']);
+		channels[1].destroy();
+		expect(step(page)).toEqual(['a', 'c']);
+		expect(page.waiting).toBe(1);
+		channels[0].destroy();
+		channels[2].destroy();
+		page.next();
+		expect(page.waiting).toBe(0);
+		expect(painted(['d']).step(page)).toEqual(['d']);
+	});
+
+	it('goes on past a channel that throws, and reports its error', async () => {
+		const page = frames();
+		vi.stubGlobal('requestAnimationFrame', page.request);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const errors = lateErrors();
+		const { channels, step } = painted(['a', 'b', 'c']);
+		channels[0].onFrame(() => { throw new Error('paint failed'); });
+		expect(step(page)).toEqual(['b', 'c']);
+		expect(step(page)).toEqual(['b', 'c']);
+		await flush(2);
+		expect(errors.map((error) => error.message)).toEqual(['paint failed', 'paint failed']);
+	});
+
+	it('uses requestFrame of the page instead of a frame of its own', () => {
+		const page = frames();
+		const own = vi.fn();
+		vi.stubGlobal('requestAnimationFrame', own);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const { channels, step } = painted(['a', 'b'], { requestFrame: page.request });
+		expect(step(page)).toEqual(['a', 'b']);
+		for (const ch of channels) ch.destroy();
+		page.next();
+		expect(page.waiting).toBe(0);
+		expect(own).not.toHaveBeenCalled();
+		expect(() => makeChannel(makeTransport(), { requestFrame: 16 })).toThrow('requestFrame must be a function');
+	});
+
+	it('runs once per frame when requestFrame calls back twice', () => {
+		const page = frames();
+		const timers = [];
+		// The animation frame, and a slower timer for a hidden tab.
+		const { step } = painted(['a', 'b'], { requestFrame: (run) => { page.request(run); timers.push(run); } });
+		for (let i = 0; i < 5; i++) {
+			expect(step(page)).toEqual(['a', 'b']);
+			timers.shift()();
+			expect(page.waiting).toBe(1);
+		}
+	});
+
+	it('starts when requestFrame works again after it threw', () => {
+		const page = frames();
+		let ready = false;
+		const requestFrame = (run) => {
+			if (!ready) throw new Error('not ready');
+			page.request(run);
+		};
+		const ch = makeChannel(makeTransport(), { requestFrame });
+		onTestFinished(() => ch.destroy());
+		const cb = vi.fn();
+		expect(() => ch.onFrame(cb)).toThrow('not ready');
+		ready = true;
+		ch.onFrame(cb);
+		expect(painted(['b'], { requestFrame }).step(page)).toEqual(['b']);
+		expect(cb).toHaveBeenCalledTimes(1);
 	});
 });
 

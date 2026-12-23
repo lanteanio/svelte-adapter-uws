@@ -10,6 +10,7 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
+import { lateErrors } from './helpers/late-errors.js';
 import { get } from 'svelte/store';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 
@@ -114,17 +115,6 @@ beforeEach(async () => {
 	await flush(2);
 	clientModule.connect();
 });
-
-/** Collect what the client throws from a microtask, for the rest of the test. */
-function lateErrors() {
-	const errors = [];
-	const queue = globalThis.queueMicrotask;
-	globalThis.queueMicrotask = (fn) => queue(() => {
-		try { fn(); } catch (error) { errors.push(error); }
-	});
-	onTestFinished(() => { globalThis.queueMicrotask = queue; });
-	return errors;
-}
 
 /** Another user's cursor, sent over the main connection. */
 function peerMoves(topic, x, y, key = 'u1') {
