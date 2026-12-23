@@ -504,7 +504,7 @@ export function serializeWsOptions(websocket, adminPath) {
 	};
 }
 
-const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root and its parents.";
+const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root, its parents and its source, .git and node_modules folders.";
 
 /** @param {string} directory @param {string} root */
 function assertSeparateOutput(directory, root) {
@@ -554,24 +554,41 @@ function outputDirectory(value) {
 }
 
 /**
+ * The path a directory really has, in the case it really has.
+ * @param {string} directory
+ */
+function realDirectory(directory) {
+	try {
+		return realpathSync.native(directory);
+	} catch (error) {
+		// Some Windows drives, RAM disks for one, do not support the native call.
+		if (error.code !== 'EISDIR') throw error;
+		return realpathSync(directory);
+	}
+}
+
+/**
  * Relative output follows the process working directory, even if Vite was
  * started from a workspace root. An existing directory is removed first, so
  * its real path must not hold the project either, however it was spelled or
  * linked. A link in its place is only unlinked, which leaves its target alone.
  * @param {string} root
  * @param {string} directory
+ * @param {string[]} sources files and folders of the project that must survive, from its root
  */
-function resolveOutputDirectory(root, directory) {
+function resolveOutputDirectory(root, directory, sources) {
 	const out = path.resolve(directory);
 	assertSeparateOutput(out, root);
+	for (const source of sources) assertSeparateOutput(out, path.resolve(root, source));
 	const entry = lstatSync(out, { throwIfNoEntry: false });
 	if (entry && !entry.isSymbolicLink()) {
-		// The native call also gives the case a directory really has.
-		const target = realpathSync.native(out);
-		for (const used of [realpathSync.native(process.cwd()), realpathSync.native(root)]) {
+		const target = realDirectory(out);
+		const project = realDirectory(root);
+		for (const used of [realDirectory(process.cwd()), project]) {
 			assertSeparateOutput(target, used);
 			assertDifferentDirectory(out, used);
 		}
+		for (const source of sources) assertSeparateOutput(target, path.resolve(project, path.relative(root, path.resolve(root, source))));
 	}
 	return out;
 }
@@ -874,7 +891,9 @@ export default function (opts = {}) {
 
 			const tmp = builder.getBuildDirectory('adapter-uws');
 
-			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory);
+			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory, [
+				'.git', 'node_modules', kitConfig.outDir, ...Object.values(kitConfig.files ?? {}), ...Object.values(kitConfig.files?.hooks ?? {})
+			].filter(source => typeof source === 'string'));
 			builder.rimraf(out);
 			builder.rimraf(tmp);
 			builder.mkdirp(tmp);

@@ -569,6 +569,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
+  `.svelte-kit` instead of clearing them. On a Windows drive without a native
+  `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.
 - A `hooks.ws` file bundled without the Vite plugin gets the names from `$env/*`
   that a route gets when `kit.env.privatePrefix` is set. It got every other name
   as well.
