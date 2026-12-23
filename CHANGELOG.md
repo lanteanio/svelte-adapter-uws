@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `platform.requestTopic` arms one timer for a call, no longer one more for each
+  subscriber.
 - A connection that keeps sending messages over a `messageAdmission` limit gets
   at most one `message-overloaded` notice a second for each reason and scope,
   no longer one for every refused message. The rejection metric still counts
