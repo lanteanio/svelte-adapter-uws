@@ -52,6 +52,17 @@ describe('bounded upgrade deferral', () => {
 		expect(runtime.scheduled).toBe(1);
 	});
 
+	it('tells the callback whether it was deferred', () => {
+		const runtime = controlledRuntime();
+		const deferred = [];
+		const admission = createUpgradeAdmission({ perTickBudget: 1, maxDeferred: 1 });
+		admission.admit((late) => deferred.push(late));
+		admission.admit((late) => deferred.push(late));
+		runtime.runImmediate();
+		createUpgradeAdmission().admit((late) => deferred.push(late));
+		expect(deferred).toEqual([false, true, false]);
+	});
+
 	it('reports live oldest age and clears it when the queue drains', () => {
 		const runtime = controlledRuntime();
 		const admission = createUpgradeAdmission({ perTickBudget: 1, maxDeferred: 1 });

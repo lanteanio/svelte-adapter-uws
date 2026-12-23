@@ -57,7 +57,7 @@ import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, 
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
 import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -2418,7 +2418,6 @@ if (WS_ENABLED) {
 				// on a connection the client already closed. Only relevant when
 				// the per-tick budget pushes the call onto setImmediate.
 				let fastPathAborted = false;
-				let fastPathDeferred = false;
 				if (ADMISSION_PER_TICK_BUDGET > 0) {
 					res.onAborted(() => {
 						fastPathAborted = true;
@@ -2426,7 +2425,7 @@ if (WS_ENABLED) {
 						releaseInFlight();
 					});
 				}
-				const pacingOutcome = admission.admit(() => {
+				const pacingOutcome = admission.admit((deferred) => {
 					if (fastPathAborted) return;
 					try {
 						const acceptUpgrade = () => {
@@ -2435,12 +2434,12 @@ if (WS_ENABLED) {
 							const carry = {
 								requestId: wsRequestId,
 								traceContext: connectionTraceContext,
-								upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: fastPathDeferred } : undefined,
+								upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred } : undefined,
 								startedAt,
 								requireGrants: false,
 								permit: false
 							};
-							res.cork(() => {
+							corkUpgrade(res, deferred, () => {
 								upgradeWithConnectionPermit(fastUserData, carry);
 							});
 						};
@@ -2460,7 +2459,6 @@ if (WS_ENABLED) {
 					}
 				});
 				if (pacingOutcome === null) rejectDeferredOverflow(headers, wsRequestId, clientIp);
-				else if (pacingOutcome === false) fastPathDeferred = true;
 				return;
 			}
 
@@ -2542,8 +2540,9 @@ if (WS_ENABLED) {
 			// within this upgrade's own callback turn completes here as before;
 			// any later one waits for the check phase, outside every uWS callback.
 			let upgradeTurnOpen = true;
+			let answeredInTurn = true;
 			Promise.resolve(upgradeHookResult)
-				.then((result) => upgradeTurnOpen
+				.then((result) => (answeredInTurn = upgradeTurnOpen)
 					? result
 					: new Promise((resolve) => setImmediateTimer(resolve, result)))
 				.then((result) => {
@@ -2621,13 +2620,13 @@ if (WS_ENABLED) {
 					// validated.
 					const safeHeaders = snapshotUpgradeHeaders(responseHeaders);
 					if (safeHeaders) warnSetCookieOnUpgradeOnce(safeHeaders);
-					const pacingOutcome = admission.admit(() => {
+					const pacingOutcome = admission.admit((deferred) => {
 						// Recheck after possible setImmediate defer: the client
 						// may have hung up between admission and execution.
 						if (aborted || timedOut || responseStarted) { releaseInFlight(); return; }
 						try {
 							responseStarted = true;
-							res.cork(() => {
+							corkUpgrade(res, deferred || !answeredInTurn, () => {
 								if (safeHeaders) {
 									// Write the switching-protocols status line BEFORE any
 									// header. uWS emits an implicit "200 OK" on the first
@@ -2649,7 +2648,7 @@ if (WS_ENABLED) {
 								const carry = {
 									requestId: wsRequestId,
 									traceContext: connectionTraceContext,
-									upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred: hookStage === 'deferred' } : undefined,
+									upgradeDebug: wsDebug ? { scope: debugClientScope(clientIp), deferred } : undefined,
 									startedAt,
 									requireGrants: !wsOptions.wireSubscribeStated,
 									permit: false
@@ -2803,7 +2802,10 @@ if (WS_ENABLED) {
 				return;
 			}
 			firstMessage?.schedule(ws, null);
-			if (wsModule.open) runOpenHook(wsModule, ws, openContext);
+			if (wsModule.open) {
+				beforeOpenHook(ws);
+				runOpenHook(wsModule, ws, openContext);
+			}
 		},
 
 		message: (ws, message, isBinary) => {

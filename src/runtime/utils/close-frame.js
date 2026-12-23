@@ -165,8 +165,13 @@ function blockedClosingSubscribe() {
 }
 Object.defineProperty(blockedClosingSubscribe, CLOSE_PENDING_SUBSCRIBE, { value: true });
 
-/** Non-enumerable `close` installed while a socket is pending-close: cancels the deadline timer and closes natively. */
+/**
+ * Non-enumerable `close` installed while a socket is pending-close: cancels the
+ * deadline timer and closes natively. A close that waits only for the cork of the
+ * upgrade is as good as sent, so its frame still goes out.
+ */
 function guardedClosingClose() {
+	if (this === upgraded && pendingCloses.get(this)?.neededBytes === 0) return;
 	clearPendingClose(this);
 	const proto = Object.getPrototypeOf(this);
 	if (proto !== null && typeof proto.close === 'function') return proto.close.call(this);
@@ -317,6 +322,37 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 	}
 }
 
+let upgrading = false;
+/** The socket whose open hook runs inside the cork of a late upgrade. @type {object | null} */
+let upgraded = null;
+
+/** Called before the open hook of the application. @param {object} ws */
+export function beforeOpenHook(ws) {
+	if (upgrading) upgraded = ws;
+}
+
+/**
+ * Run `upgrade`, which calls `res.upgrade`, inside `res.cork`. `late` says that
+ * the request handler has returned. uWS then does not end a TCP connection that
+ * was shut down inside the cork, so the client would see a close only with the
+ * next timeout: when the open hook ends the connection, the close frame goes out
+ * after the cork.
+ *
+ * @param {{ cork(callback: () => void): unknown }} res
+ * @param {boolean} late
+ * @param {() => void} upgrade
+ */
+export function corkUpgrade(res, late, upgrade) {
+	upgrading = late;
+	try { res.cork(upgrade); }
+	finally {
+		const ws = upgraded;
+		upgrading = false;
+		upgraded = null;
+		if (ws !== null) flushPendingClose(ws);
+	}
+}
+
 /**
  * The `end` a guarded socket answers with. The transport's own `end` is the
  * one on the socket's prototype, which the guard shadows and never changes.
@@ -358,6 +394,10 @@ function guardedEnd(code, reason) {
 			}
 		}
 	}
+	if (this === upgraded && Object.isExtensible(this)) {
+		deferClose(this, proto, cfg ?? {}, normalizedCode, sent, 0);
+		return;
+	}
 	return invokeNativeEnd(this, nativeEnd, normalizedCode, sent);
 }
 
@@ -398,9 +438,7 @@ export function guardCloseFrames(ws, config) {
 	if (hasOwnEnd && guardConfigs.has(ws)) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
-	if (config !== undefined && config !== null && config.maxBackpressure > 0) {
-		guardConfigs.set(ws, config);
-	}
+	if (config != null) guardConfigs.set(ws, config);
 	if (hasOwnEnd) return;
 	Object.defineProperty(ws, 'end', GUARDED_END);
 }

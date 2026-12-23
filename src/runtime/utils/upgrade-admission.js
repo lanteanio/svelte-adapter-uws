@@ -145,7 +145,7 @@ export function createUpgradeAdmission(opts) {
 	let cursorInFlight = 0;
 	let connectionPermits = 0;
 	let perTickCount = 0;
-	/** @type {Array<{ fn: () => void, enqueuedAt: number } | undefined>} */
+	/** @type {Array<{ fn: (deferred: boolean) => void, enqueuedAt: number } | undefined>} */
 	const deferred = [];
 	let deferredHead = 0;
 	let deferredTail = 0;
@@ -177,7 +177,7 @@ export function createUpgradeAdmission(opts) {
 	}
 
 	function dequeue() {
-		const entry = /** @type {{ fn: () => void, enqueuedAt: number }} */ (deferred[deferredHead]);
+		const entry = /** @type {{ fn: (deferred: boolean) => void, enqueuedAt: number }} */ (deferred[deferredHead]);
 		deferred[deferredHead] = undefined;
 		deferredHead = deferredHead + 1 === maxDeferred ? 0 : deferredHead + 1;
 		deferredDepth--;
@@ -194,7 +194,7 @@ export function createUpgradeAdmission(opts) {
 		while (perTickCount < perTickBudget && deferredDepth > 0) {
 			const entry = dequeue();
 			perTickCount++;
-			try { entry.fn(); } catch (err) { reportDeferredUpgradeError(err); }
+			try { entry.fn(true); } catch (err) { reportDeferredUpgradeError(err); }
 		}
 		notifyDeferredObserver();
 		// A drain that ran callbacks consumed this tick's budget. Schedule one
@@ -353,18 +353,19 @@ export function createUpgradeAdmission(opts) {
 		 * Run `fn` (the actual `res.upgrade()` call) under the per-tick
 		 * budget. Returns `true` if `fn` ran synchronously, `false` if
 		 * deferred to a later tick, or `null` when the finite queue is full.
+		 * `fn` receives whether it was deferred.
 		 *
-		 * @param {() => void} fn
+		 * @param {(deferred: boolean) => void} fn
 		 * @returns {boolean | null}
 		 */
 		admit(fn) {
-			if (perTickBudget <= 0) { fn(); return true; }
+			if (perTickBudget <= 0) { fn(false); return true; }
 			if (perTickCount < perTickBudget) {
 				perTickCount++;
 				// Reset on the next turn even when no request exceeds the budget;
 				// otherwise a quiet request much later is mistaken for this tick.
 				scheduleDrain();
-				fn();
+				fn(false);
 				return true;
 			}
 			if (deferredDepth >= maxDeferred) {

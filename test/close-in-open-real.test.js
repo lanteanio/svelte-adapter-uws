@@ -1,0 +1,62 @@
+// A connection that the open hook ends: the client reads the close frame and
+// then the end of the TCP connection, also when the upgrade hook waited.
+
+import { connect } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as hooks from './fixture/src/hooks.ws.close-in-open.js';
+import { connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
+
+/** Upgrade over plain TCP: no client library that ends the connection itself. */
+function upgradeRaw(wsUrl, query) {
+	const { hostname, port, pathname } = new URL(wsUrl);
+	return new Promise((resolve, reject) => {
+		const chunks = [];
+		let heard = performance.now();
+		const socket = connect({ host: hostname, port: Number(port), allowHalfOpen: true }, () => socket.write(
+			`GET ${pathname}${query} HTTP/1.1\r\nHost: ${hostname}:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+		));
+		socket.on('data', (chunk) => { heard = performance.now(); chunks.push(chunk); });
+		socket.on('end', () => { socket.destroy(); resolve({ received: Buffer.concat(chunks), silence: performance.now() - heard }); });
+		socket.on('error', reject);
+	});
+}
+
+// The dev server's socket library waits for the close frame of the client.
+describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a connection ended in open on %s', (_surface, boot) => {
+	let server;
+	beforeAll(async () => { server = await boot(hooks, 'closeinopen'); }, REAL_BOOT_BUDGET_MS);
+	afterAll(() => server?.stop());
+
+	const GOODBYE = Buffer.concat([Buffer.from([0x88, 13, 4403 >> 8, 4403 & 255]), Buffer.from('user_banned')]);
+	const HELLO = Buffer.from([0x81, 5, ...Buffer.from('hello')]);
+
+	describe.each([['at once', 0], ['after it waited', 20]])('when the upgrade hook answers %s', (_name, wait) => {
+		it.each([
+			['end', GOODBYE],
+			['end,again,send,subscribe', GOODBYE],
+			['end,close', GOODBYE],
+			['send,subscribe,end,close,end', Buffer.concat([HELLO, GOODBYE])],
+			['cork,close', Buffer.concat([HELLO, GOODBYE])],
+			['close,end', null]
+		])('%s', async (steps, expected) => {
+			const id = steps + wait;
+			const { received, silence } = await upgradeRaw(server.wsUrl, `?id=${id}&steps=${steps}&wait=${wait}`);
+			if (expected === null) expect(received).toHaveLength(0); // dropped with the cork
+			else {
+				expect(received.toString('latin1')).toMatch(/^HTTP\/1\.1 101 .*x-bye: yes\r\n.*\r\n\r\n/is);
+				const welcome = '"maxPayloadLength":1048576}';
+				expect(received.subarray(received.indexOf(welcome) + welcome.length)).toEqual(expected);
+			}
+			// uWS needs a timeout of at least two seconds to notice by itself.
+			expect(silence).toBeLessThan(1000);
+
+			const observer = await connectRealClient(server.wsUrl);
+			observer.send({ id });
+			const { parsed } = await observer.waitFor((frame) => frame?.event === 'calls', 3000);
+			expect(parsed.data).toEqual(['open', expected === null ? 'close 1006 ' : 'close 4403 user_banned']);
+			observer.close();
+		});
+	});
+});

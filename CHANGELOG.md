@@ -538,6 +538,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client learns at once that the `open` hook ended its connection, with code and
+  reason. After an `upgrade` hook that waited for something, browsers heard of it
+  two seconds late. The `close` hook then runs after the `open` hook.
 - A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
   restarted when a worker hangs or has used up its restarts. The server could not
   kill itself there and went on with connections that hang. See
