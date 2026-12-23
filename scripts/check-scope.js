@@ -202,7 +202,7 @@ export function analyze(source, file = '<source>') {
 				// `typeof x` on an undeclared binding is the ONE identifier read
 				// in JavaScript that does not throw, and it is the whole
 				// feature-detection idiom (`typeof Deno !== 'undefined'`). Naming
-				// something that may not exist is the point, so reporting it
+				// something that may not exist is its purpose, so reporting it
 				// would make the gate refuse the correct way to write this.
 				if (node.operator === 'typeof' && node.argument.type === 'Identifier') return;
 				walk(node.argument, scope);
@@ -314,7 +314,7 @@ function main() {
 	// only tracked files, so a source a contributor had just written was never
 	// checked until `git add` - while the script still printed that everything
 	// resolved. A brand-new file is exactly where "an import that was never
-	// added" lives, so that was the one place the gate was blind.
+	// added" lives, and the gate did not see it.
 	const files = execFileSync(
 		'git',
 		['ls-files', '--cached', '--others', '--exclude-standard', '*.js', '*.mjs'],

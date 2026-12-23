@@ -232,7 +232,7 @@ export function validateErrorRegistry(entries) {
 		}
 		if (entry.help !== 'docs/errors.md#' + entry.anchor) errors.push(label + ': help route does not match anchor');
 		// `link` is displayed by the runtime itself (the See: suffix on adapter
-		// error messages), so its characters are load-bearing operator output:
+		// error messages), so an operator reads and follows it:
 		// only the registered shortlink domain is acceptable, and the value is
 		// also checked against the operator reference.
 		if (entry.link !== undefined && entry.link !== null &&

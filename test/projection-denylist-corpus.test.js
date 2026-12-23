@@ -121,7 +121,7 @@ describe('personal data never rides a broadcast projection', () => {
 		];
 		for (const name of cases) {
 			expect(dropped(name), name).toBe(true);
-			// The camelCase twin must agree - that is the whole point.
+			// The camelCase twin must get the same answer.
 			expect(dropped(name.replace(/^(user|customer|cust|temp|primary|old|encrypted)/, (m) => m + '_')), name).toBe(true);
 		}
 	});

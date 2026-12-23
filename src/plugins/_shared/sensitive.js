@@ -16,7 +16,7 @@
  * This is the WORD half of the rule; SENSITIVE_SUBSTRINGS is the other half,
  * and both are needed. Word matching is what stops `phone` dropping
  * `microphone`, `microphoneOn` and `headphones` - on a huddle or voice surface
- * the mic-state field is precisely what a roster carries - and what keeps `cc`
+ * the mic-state field belongs in a roster - and what keeps `cc`
  * out of `account` and `pin` out of `spinner`. It is NOT sufficient on its own,
  * because a flat lowercase name is a single word: `apikey` and `sessionid`
  * match nothing here, which is why the substring pass exists beside it.
@@ -675,7 +675,7 @@ export function isSensitiveFieldName(name) {
  * called from `presence.join()` and from the cursor's ws-state creation, and
  * measuring the object walk shows 200 joins produce 200 walks while updates,
  * flushes and `list()` produce none. So this memo serves a per-connection path.
- * It still earns its place - word matching answers a name with two
+ * It is still worth keeping - word matching answers a name with two
  * tokenizations, a joined normalization and several set lookups, which is
  * roughly 900ns against 4ns for a hit - but it is not sitting on a fan-out hot
  * path, and it must not be tuned as though a miss were catastrophic.

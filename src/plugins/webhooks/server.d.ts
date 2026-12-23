@@ -30,7 +30,7 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 * far side verifies it loosely:
 	 *
 	 * 1. Read `x-webhook-timestamp`. Reject unless it matches `/^\d+$/`. This
-	 *    check is load-bearing, not hygiene: it is what makes the `.`
+	 *    check is required for security: it is what makes the `.`
 	 *    delimiter unambiguous, so a body containing a dot cannot be re-split
 	 *    into a different timestamp/body pair that signs identically.
 	 * 2. Reject if it is more than 300 seconds (5 minutes) from your own

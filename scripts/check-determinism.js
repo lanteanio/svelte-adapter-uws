@@ -15,8 +15,8 @@
  *     (exit 1). Enforcement is a subtree prefix (see ENFORCE_EXCEPT), so a
  *     relocated or newly added module is covered automatically - a ratchet that
  *     cannot regress.
- *   - `--strict`: treat every finding as an error (the end state, once the whole
- *     surface is migrated).
+ *   - `--strict`: treat every finding as an error, also in the files that
+ *     are only counted otherwise.
  *   - `--verbose`: list every finding, not just per-file counts.
  *
  * A single line may opt out with a trailing `// determinism-allow: <reason>`

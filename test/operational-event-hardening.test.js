@@ -126,7 +126,7 @@ describe('operational event hardening', () => {
 	});
 
 	it('cannot be driven into a render collapse by any record the runtime accepts', () => {
-		// This is the property the entry above rests on, and the reason its
+		// The entry above depends on this property. Because of it the
 		// guidance sends an operator at the process rather than at the emitter.
 		// The retry strips the attributes, and everything createDiagnostic leaves
 		// behind is a bounded string or number it produced itself - the message is
@@ -169,7 +169,7 @@ describe('operational event hardening', () => {
 			seen = record;
 			// Both of these would produce the collapse if they landed: severity
 			// makes the rebuild fail validation, message makes it unserializable.
-			try { record.severity = 'not-a-severity'; } catch { /* refused, which is the point */ }
+			try { record.severity = 'not-a-severity'; } catch { /* refused, as it should be */ }
 			try { record.message = BigInt(7); } catch { /* refused */ }
 			throw new Error('sink down');
 		});

@@ -41,7 +41,7 @@ const NOOP = () => {};
  * Reclaim slots in a capped map, taking ONLY entries that carry no enforcement
  * state - entries indistinguishable from one that was never created.
  *
- * This is the whole point of the helper. Evicting an entry that IS holding
+ * The helper exists for this. Evicting an entry that IS holding
  * something down hands that state back: the drained bucket or the open circuit
  * disappears and the next access recreates it full and healthy. Anything that
  * can push entries out of the map therefore clears its own enforcement record

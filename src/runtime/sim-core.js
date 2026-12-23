@@ -101,12 +101,12 @@ const realSetImmediate =
 		: (cb) => setTimeout(cb, 0); // determinism-allow: setImmediate fallback for the drain primitive
 
 /**
- * A virtual-clock scheduler that models the load-bearing event-loop phase
- * boundary: per round it (1) drains all microtasks, (2) fires one timers-phase
+ * A virtual-clock scheduler that models the event-loop phase boundary the
+ * runtime depends on: per round it (1) drains all microtasks, (2) fires one timers-phase
  * batch, (3) fires one check-phase (setImmediate) batch, then repeats. A
  * `setTimeout(0)` routed through this scheduler lands in a LATER timers phase,
- * never collapsed into the microtask drain - which is exactly what lets the
- * relay / cursor / presence coalescers batch a synchronous burst into one frame.
+ * never collapsed into the microtask drain - so that the
+ * relay / cursor / presence coalescers can batch a synchronous burst into one frame.
  * Collapsing the phases would change observable batching and break replay.
  *
  * @param {{ startEpoch?: number, tz?: string }} [opts]

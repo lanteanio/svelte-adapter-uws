@@ -458,7 +458,7 @@ describe('field-delta state', () => {
 		let state = { x: 0, y: 0, vx: 0, vy: 0, hp: 100, weapon: 'knife', ammo: 0 };
 		for (let i = 0; i < 40; i++) {
 			// Functional updates: a changed field is a new value (new reference for
-			// the nested object), the contract the delta rests on.
+			// the nested object), which the delta depends on.
 			state = { ...state, x: i, y: i * 2 };
 			if (i % 5 === 0) state = { ...state, hp: state.hp - 1 };
 			if (i % 7 === 0) state = { ...state, weapon: i % 14 === 0 ? 'rifle' : 'pistol', ammo: i };

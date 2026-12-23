@@ -299,7 +299,7 @@ export function createPosture(cfg) {
  * `deliveriesPerSec` is additive: entries whose stats never carried the
  * egress deliveries dimension read `0`, `messagesPerSec` and `bytesPerSec`
  * keep their meanings, and no threshold reads the new dimension - the
- * over-threshold set is exactly what it was.
+ * over-threshold set does not change.
  *
  * @param {Map<string, { m: number, b: number, d?: number }>} stats
  * @param {number} intervalSec

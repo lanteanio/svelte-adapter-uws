@@ -385,7 +385,7 @@ describe('cursor plugin - server', () => {
 			for (let i = 0; i < COUNT; i++) {
 				c.update(mockWs({ id: 'c' + i }), 'canvas', { x: i }, p);
 				// Cross a microtask boundary between each broadcast -
-				// this is exactly what uWS does between socket dispatches.
+				// uWS does the same between socket dispatches.
 				await Promise.resolve();
 			}
 

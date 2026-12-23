@@ -881,7 +881,7 @@ describe('ratelimit plugin', () => {
 			expect(rl.consume(mockWs({ ip: 'a' })).resetMs).toBe(30_000);
 		});
 
-		it('does not let identity churn that earns its own bans clear an older ban', () => {
+		it('does not let churning identities that get banned themselves clear an older ban', () => {
 			// A cap below the default evictionSample of 16, so the sampling loop
 			// wraps and every eviction sees the whole map: the exhaustive regime,
 			// where sample-max and map-max are the same entry. The sampled regime
