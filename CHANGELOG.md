@@ -526,6 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With Vite 8, a file saved while only an HTTP route was importing it no longer
+  leaves the WebSocket handler on the old revision under `vite dev`.
 - A room revoked at the moment its presence or cursor snapshot request was allowed no
   longer leaves the presence channel open, nor sends the cursor list.
 - A client no longer misses events after a reconnect when two replay buffers of one
