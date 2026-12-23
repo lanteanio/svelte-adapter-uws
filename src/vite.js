@@ -4929,6 +4929,12 @@ export default function uws(options = {}) {
 					`websocket.authorizeWireSubscribe: ${JSON.stringify(builtPolicy)} on the dev server only. ` +
 					'Remove the plugin option to develop with the policy the build enforces.'
 				);
+			} else if (builtPolicy === undefined && ownPolicy && adapterOption.configName !== null) {
+				server.config.logger.warn(
+					`[svelte-adapter-uws] uws({ authorizeWireSubscribe: ${JSON.stringify(ownPolicy)} }) applies to the dev server only. ` +
+					'The adapter sets no websocket.authorizeWireSubscribe, so the build uses its default. ' +
+					'Set the option on the adapter, the dev server reads it from there.'
+				);
 			}
 
 			// Vite installs CORS before configureServer. Insert a refusal-only
