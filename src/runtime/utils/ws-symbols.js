@@ -1340,6 +1340,31 @@ export function releaseSubscription(ws, topic) {
 	return removed;
 }
 
+/**
+ * Subscribe a member of a plugin to its tap. The client may have a subscribe of
+ * its own for the tap waiting for a hook: when that is refused, the member keeps
+ * the tap. Undo it with {@link releaseMemberTap}.
+ * @param {any} ws
+ * @param {string} tap
+ * @returns {boolean}
+ */
+export function subscribeMemberTap(ws, tap) {
+	if (!trackedSubscribe(ws, tap)) return false;
+	const waiting = ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(tap);
+	if (waiting) waiting.granted = true;
+	return true;
+}
+
+/**
+ * Take the tap from a former member. Unlike {@link trackedUnsubscribe} it is no
+ * revocation: a subscribe of the client's own that still waits can land.
+ * @param {any} ws
+ * @param {string} tap
+ */
+export function releaseMemberTap(ws, tap) {
+	try { releaseMembership(ws, ws.getUserData(), tap); } catch { /* socket closed */ }
+}
+
 /** @param {any} ws @param {any} ud @param {string} topic */
 function releaseMembership(ws, ud, topic) {
 	// Withdraw completed authority without changing the epoch that an

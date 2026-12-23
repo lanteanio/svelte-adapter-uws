@@ -42,7 +42,7 @@ import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, subscribeMemberTap, releaseMemberTap, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
@@ -1051,7 +1051,7 @@ export function createPresence(options = {}) {
 		// co-resident observer role (whose roster would then freeze). The observer
 		// is released on socket close (see leave()).
 		if (!syncObservers.get(ws)?.has(topic)) {
-			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			releaseMemberTap(ws, TOPIC_PREFIX + topic);
 		}
 	}
 
@@ -1264,6 +1264,36 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * Subscribe a member to the presence channel of its topic and send it the roster.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {Map<string, any>} connTopics
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function openMemberTap(ws, topic, connTopics, platform) {
+		// Subscribe this ws to the presence channel (server-side, idempotent,
+		// registry-tracked so the binary publishWire walk delivers to it).
+		// `platform.send` is closed-ws-safe on the adapter side; the direct
+		// socket access is not - the tracked subscribe guards it.
+		//
+		// On failure (closed socket, or the connection is at its
+		// subscription cap) roll the join back rather than returning
+		// half-done: the roster entry and the join diff are staged already,
+		// so bailing here would leave the user visible to every peer on a
+		// channel they will never receive.
+		if (!subscribeMemberTap(ws, TOPIC_PREFIX + topic)) {
+			leaveTopic(ws, topic, connTopics, platform);
+			return;
+		}
+
+		// Send the full current snapshot to this connection. The joining
+		// user sees the complete state (including themselves) immediately;
+		// any pending diff fan-out reaches them too but is idempotent on
+		// the client (joins[key] = data is a no-op if already set).
+		emitTo(ws, TOPIC_PREFIX + topic, 'state', snapshotState(topicPresence.get(topic)), platform);
+	}
+
+	/**
 	 * Install the observer tap for `topic` and send its snapshot. Resolves to
 	 * null once the socket holds `__presence:{topic}`, or to the reason it was
 	 * refused, so the wire subscribe hook can deny the tap with it.
@@ -1327,7 +1357,14 @@ export function createPresence(options = {}) {
 
 			// Idempotent: skip if this ws is already on this topic
 			let connTopics = wsTopics.get(ws);
-			if (connTopics && connTopics.has(topic)) return;
+			if (connTopics && connTopics.has(topic)) {
+				// platform.unsubscribe takes the tap of a member whose subscribe
+				// has not landed yet, and this plugin is not told.
+				try { if (typeof ws.isSubscribed !== 'function' || ws.isSubscribed(TOPIC_PREFIX + topic)) return; }
+				catch { return; }
+				openMemberTap(ws, topic, connTopics, platform);
+				return;
+			}
 			// A per-entry byte budget is not an aggregate bound while one socket
 			// may join up to the global million-topic registry limit. Cap the
 			// multiplier before select(), topic state, or a wire subscription is
@@ -1422,7 +1459,6 @@ export function createPresence(options = {}) {
 				topicPresence.set(topic, users);
 			}
 
-			const presenceTopic = TOPIC_PREFIX + topic;
 			const existing = users.get(key);
 			if (existing) {
 				// Same user, additional connection (another tab) - bump count.
@@ -1446,26 +1482,7 @@ export function createPresence(options = {}) {
 				bufferDiff(topic, 'join', key, data, platform);
 			}
 
-			// Subscribe this ws to the presence channel (server-side, idempotent,
-			// registry-tracked so the binary publishWire walk delivers to it).
-			// `platform.send` is closed-ws-safe on the adapter side; the direct
-			// socket access is not - trackedSubscribe guards it.
-			//
-			// On failure (closed socket, or the connection is at its
-			// subscription cap) roll the join back rather than returning
-			// half-done: the roster entry and the join diff are already
-			// staged above, so bailing here would leave the user visible to
-			// every peer on a channel they will never receive.
-			if (!trackedSubscribe(ws, presenceTopic)) {
-				leaveTopic(ws, topic, connTopics, platform);
-				return;
-			}
-
-			// Send the full current snapshot to this connection. The joining
-			// user sees the complete state (including themselves) immediately;
-			// any pending diff fan-out reaches them too but is idempotent on
-			// the client (joins[key] = data is a no-op if already set).
-			emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
+			openMemberTap(ws, topic, connTopics, platform);
 		},
 
 		leave(ws, platform) {

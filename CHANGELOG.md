@@ -530,6 +530,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A presence member keeps receiving joins and leaves when its own subscribe to
+  `__presence:{topic}` is refused, and gets them back with its next subscribe after
+  `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
+  that is let into that channel just after it left presence is no longer refused.
 - A room revoked at the moment its presence or cursor snapshot request was allowed no
   longer leaves the presence channel open, nor sends the cursor list.
 - A caret stored with `anchorRange(5, 5)` of a collaborative text stays a caret when others
