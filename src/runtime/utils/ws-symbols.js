@@ -571,9 +571,11 @@ export const WS_REVOKED_UNSUBSCRIBE = Symbol.for('adapter-uws.platform.revoked-u
  * pass `platform.checkSubscribe` with `requireGrant`): a completed allow for
  * a held topic marks its membership as live authority for sibling landings,
  * which is only sound when the allow really is the app's decision.
- * @returns {Promise<boolean>} true when the caller may install its tap
+ * @param {() => boolean} [install] - installs the tap in the step that confirms
+ * the grant, so no revocation can fall in between; answers whether it could
+ * @returns {Promise<boolean>} true when the caller may install its tap, or `install` did
  */
-export async function authorizeDerivedSubscribe(ws, topic, authorize) {
+export async function authorizeDerivedSubscribe(ws, topic, authorize, install) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -593,7 +595,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	} catch {
 		denied = true;
 	}
-	return closeEnrolment(ws, ud, topic, token, !denied, false);
+	return closeEnrolment(ws, ud, topic, token, !denied, false) && (install === undefined || install());
 }
 
 /**

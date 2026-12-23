@@ -530,6 +530,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A room revoked at the moment its presence or cursor snapshot request was allowed no
+  longer leaves the presence channel open, nor sends the cursor list.
 - A caret stored with `anchorRange(5, 5)` of a collaborative text stays a caret when others
   type there. It came back as a selection of their text. Offsets given backwards resolve
   like the same range forwards.

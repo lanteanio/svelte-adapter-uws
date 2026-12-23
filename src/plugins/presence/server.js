@@ -1292,25 +1292,26 @@ export function createPresence(options = {}) {
 			if (wait && !await wait) return 'RATE_LIMITED';
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
+		}, () => {
+			// Record the observer interest BEFORE subscribing so leaveTopic knows
+			// the socket still wants the channel even after its participant role
+			// (if any) leaves.
+			let observed = syncObservers.get(ws);
+			if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
+			observed.add(topic);
+			if (!trackedSubscribe(ws, TOPIC_PREFIX + topic)) {
+				observed.delete(topic);
+				if (observed.size === 0) syncObservers.delete(ws);
+				// Closed, or at the per-connection subscription cap.
+				reason = 'RATE_LIMITED';
+				return false;
+			}
+			emitTo(ws, TOPIC_PREFIX + topic, 'state', snapshotState(topicPresence.get(topic)), platform);
+			return true;
 		});
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
-		const users = topicPresence.get(topic);
-		const presenceTopic = TOPIC_PREFIX + topic;
-		// Record the observer interest BEFORE subscribing so leaveTopic knows
-		// the socket still wants the channel even after its participant role
-		// (if any) leaves.
-		let observed = syncObservers.get(ws);
-		if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
-		observed.add(topic);
-		if (!trackedSubscribe(ws, presenceTopic)) {
-			observed.delete(topic);
-			if (observed.size === 0) syncObservers.delete(ws);
-			// Closed, or at the per-connection subscription cap.
-			return 'RATE_LIMITED';
-		}
-		emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
 		return null;
 	}
 
