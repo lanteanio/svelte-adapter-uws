@@ -371,6 +371,66 @@ describe('ratelimit plugin', () => {
 		});
 	});
 
+	describe('windows on a stored clock that steps every 999 ms', () => {
+		let exact = 0;
+		let exactReads = 0;
+		beforeEach(() => {
+			exactReads = 0;
+			setRuntimeEnv({
+				clock: {
+					now: () => Math.floor(exact / 999) * 999,
+					monotonic: () => exact,
+					wallEpoch: () => { exactReads++; return exact; }
+				}
+			});
+		});
+
+		/** Send a message every `gap` ms and return the results. */
+		function send(options, gap, ms) {
+			const rl = createRateLimit(options);
+			const ws = mockWs({ ip: '1.2.3.4' });
+			const results = [];
+			const start = 1_000_500;
+			for (exact = start; exact < start + ms; exact += gap) results.push(rl.consume(ws));
+			return results;
+		}
+
+		it.each([
+			[{ points: 10, interval: 1000, blockDuration: 30_000 }, 8],
+			[{ points: 5, interval: 500 }, 8],
+			[{ points: 5, interval: 500, blockDuration: 30_000 }, 8],
+			[{ points: 10, interval: 1500 }, 6]
+		])('%o never refuses %i messages per second', (options, rate) => {
+			expect(send(options, 1000 / rate, 60_000).filter((r) => !r.allowed)).toEqual([]);
+		});
+
+		it.each([
+			[{ points: 10, interval: 1000 }, 300],
+			[{ points: 5, interval: 500 }, 300],
+			[{ points: 20, interval: 5000 }, 120]
+		])('%o lets a flood have its points per interval, with resetMs inside the interval', (options, allowed) => {
+			const results = send(options, 1, 30_000);
+			expect(results.filter((r) => r.allowed)).toHaveLength(allowed);
+			expect(results.filter((r) => !(r.resetMs > 0 && r.resetMs <= options.interval))).toEqual([]);
+		});
+
+		it('reads the exact clock when a window starts and for a refusal near its end, not otherwise', () => {
+			const rl = createRateLimit({ points: 2, interval: 10_000 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			const reads = (at) => {
+				exact = at;
+				exactReads = 0;
+				const { allowed, resetMs } = rl.consume(ws);
+				return [allowed, resetMs, exactReads];
+			};
+			expect(reads(999_500)).toEqual([true, 10_000, 1]);
+			expect(reads(1_000_100)).toEqual([true, 9_501, 0]);
+			expect(reads(1_001_000)).toEqual([false, 8_502, 0]);
+			expect(reads(1_009_400)).toEqual([false, 100, 1]);
+			expect(reads(1_009_500)).toEqual([true, 10_000, 1]);
+		});
+	});
+
 	describe('consume - auto-ban', () => {
 		it('bans when points exhausted and blockDuration set', () => {
 			const rl = createRateLimit({ points: 2, interval: 1000, blockDuration: 5000 });

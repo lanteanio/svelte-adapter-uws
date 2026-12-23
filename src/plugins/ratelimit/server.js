@@ -13,20 +13,21 @@
  * If burst smoothness matters, prefer a smaller `points` / `interval`
  * pair with the same average rate.
  *
- * Two clocks, on purpose. Window refills read the runtime's cached wall
- * clock, which steps about once a second: that is one variable read per
- * message, and a window boundary that lands up to a second off does not
- * change the long-run rate a window allows. A ban is different - it is a
- * promise of exactly `blockDuration` ms of refusal - so placing a ban and
- * deciding whether one has ended read the exact wall clock. A call that
- * meets a ban reads the exact clock only in the ban's last two seconds,
- * where the cached clock's lag could decide the answer; further out the
- * cached clock alone refuses it, so a client flooding while banned costs
- * one compare per message. `resetMs` is therefore exact within the last two
- * seconds of a ban and may be overstated by the cached lag before that.
- * After an event-loop stall longer than two seconds, or a backward step of
- * the wall clock, a ban can end late or early by that much, until the
- * cached clock next refreshes.
+ * Two clocks, on purpose. The runtime's cached wall clock steps about once a
+ * second and costs one variable read. It decides every message that is allowed
+ * inside a running window. The exact wall clock sets the end of a window and
+ * of a ban, and decides whether they have ended before a message is refused:
+ * the cached one would stretch a window of one second to two. A refusal reads
+ * the exact clock only in the last two seconds of the window or ban, where the
+ * cached clock's lag could decide the answer; further out the cached clock
+ * alone refuses it, so a client flooding while banned costs one compare per
+ * message. `resetMs` of a refusal is therefore exact within those last two
+ * seconds and may be overstated by the cached lag before that, but outside a
+ * ban it is never more than `interval`.
+ * After an event-loop stall longer than two seconds, a window or ban that is
+ * over can still refuse until the cached clock next refreshes. Both end at a
+ * time of the wall clock: when that is set back by a minute, an exhausted or
+ * banned client waits a minute longer, and set forward, a minute less.
  *
  * Zero impact on the adapter core - this is a standalone module
  * that you call from your `message` hook to decide whether to
@@ -43,10 +44,10 @@ import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
 /**
- * How close to its end a ban must be, by the cached clock, before a call
- * reads the exact clock to decide it: one cached-clock step plus slack.
+ * How close to its end a window or a ban must be, by the cached clock, before a
+ * refusal reads the exact clock to decide it: one cached-clock step plus slack.
  */
-const BAN_EXACT_WINDOW_MS = 2000;
+const EXACT_WINDOW_MS = 2000;
 
 /** The keys createRateLimit reads; anything else draws one unknown-key warning. */
 const RATELIMIT_OPTION_KEYS = new Set([
@@ -758,7 +759,7 @@ export function createRateLimit(options) {
 				// ban for as long as it has anything else to take.
 				if (buckets.size >= maxBuckets) cleanup(t, true);
 				if (buckets.size >= maxBuckets) evicted = evictOne(t);
-				bucket = { points, resetAt: t + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
+				bucket = { points, resetAt: wallEpoch() + interval, bannedUntil: 0, prev: 0, banSeq: 0 };
 				detachName(key);
 				buckets.set(key, bucket);
 			}
@@ -768,14 +769,14 @@ export function createRateLimit(options) {
 
 			decide: {
 				// Check ban. The cached clock lags the exact one by at most about
-				// a second, so a ban it sees ending more than BAN_EXACT_WINDOW_MS
+				// a second, so a ban it sees ending more than EXACT_WINDOW_MS
 				// out is still in force and is refused on that alone; a ban it
 				// already sees as over is over. Only the last stretch pays for the
 				// exact read, and the unbanned path is the single compare it
 				// always was.
 				if (bucket.bannedUntil > t) {
 					const banLeft = bucket.bannedUntil - t;
-					if (banLeft > BAN_EXACT_WINDOW_MS) {
+					if (banLeft > EXACT_WINDOW_MS) {
 						result = { allowed: false, remaining: 0, resetMs: banLeft };
 						break decide;
 					}
@@ -788,11 +789,19 @@ export function createRateLimit(options) {
 				// Refill if interval elapsed. The window that just ended becomes
 				// `prev` so the activity score spans two windows; a window that
 				// elapsed with a whole empty one behind it leaves nothing behind.
-				if (bucket.resetAt <= t) {
-					bucket.prev = bucket.resetAt + interval > t ? points - bucket.points : 0;
-					bucket.points = points;
-					bucket.resetAt = t + interval;
+				// A refusal near the end asks the exact clock first, or a window
+				// that is over would go on until the cached clock's next step.
+				let resetMs = bucket.resetAt - t;
+				if (resetMs <= 0 || (bucket.points < cost && resetMs <= EXACT_WINDOW_MS)) {
+					const te = wallEpoch();
+					if (bucket.resetAt <= te) {
+						bucket.prev = bucket.resetAt + interval > te ? points - bucket.points : 0;
+						bucket.points = points;
+						bucket.resetAt = te + interval;
+					}
+					resetMs = bucket.resetAt - te;
 				}
+				if (resetMs > interval) resetMs = interval;
 
 				// Try to consume
 				if (bucket.points >= cost) {
@@ -800,7 +809,7 @@ export function createRateLimit(options) {
 					result = {
 						allowed: true,
 						remaining: bucket.points,
-						resetMs: bucket.resetAt - t
+						resetMs
 					};
 				} else if (blockDuration > 0) {
 					// Exhausted - auto-ban if configured
@@ -811,7 +820,7 @@ export function createRateLimit(options) {
 					result = {
 						allowed: false,
 						remaining: Math.max(0, bucket.points),
-						resetMs: bucket.resetAt - t
+						resetMs
 					};
 				}
 			}

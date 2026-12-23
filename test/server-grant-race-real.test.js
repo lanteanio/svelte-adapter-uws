@@ -95,6 +95,29 @@ describe.skipIf(!hasUWS).each(Object.keys(boot))('a client request during a serv
 		expect(types.slice(32).every((type) => type === 'subscribed')).toBe(true);
 	}, 400000);
 
+	it.each([
+		['presence', false], ['presence', true], ['cursor', false], ['cursor', true], ['cursor', false, false], ['cursor', true, false]
+	])('drops a waiting %s snapshot request when the page leaves, asked again: %s, with the feed: %s', async (plugin, again, feed = true) => {
+		const server = await boot[surface](grantHandler);
+		open.push(server);
+		const client = await connect(server);
+		const ask = { type: plugin + '-snapshot', topic: 'delayed-room', feed };
+		const tap = '__' + plugin + (feed ? ':' : ':__move:') + 'delayed-room';
+		client.send({ type: 'start-delayed-grant', topic: 'delayed-room' });
+		await probe(client, 'hook-entered');
+		client.send(ask);
+		client.send({ type: 'unsubscribe', topic: tap });
+		if (again) client.send(ask);
+		client.send({ type: 'release-delayed' });
+		await probe(client, 'delayed-result');
+		client.send({ type: 'holds', topic: tap });
+		expect((await probe(client, 'holds')).parsed.data.held).toBe(again);
+		// A cursor snapshot is several frames, each with an event of its own.
+		const events = client.frames.map((raw) => JSON.parse(raw)).filter((f) => f.topic === '__' + plugin + ':delayed-room').map((f) => f.event);
+		expect(events.length > 0).toBe(again);
+		expect(new Set(events).size).toBe(events.length);
+	}, 400000);
+
 	it('is refused when the topic is revoked meanwhile, and a closed socket leaves nothing behind', async () => {
 		const server = await boot[surface](grantHandler);
 		open.push(server);

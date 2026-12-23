@@ -1219,15 +1219,16 @@ export function createReplay(options = {}) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
+		// The next ring of any topic would start on our own vacant epoch. A row
+		// may be out under it, even when another writer has overtaken this one.
+		if (previous === vacantEpoch) nextVacantEpoch(previous);
 		if (vacant) {
 			rememberDelivery(state, state.seq, platform);
 			if (!reservation.superseded) {
-				const nextEpoch = previous === vacantEpoch || state.authority === null
-					? nextVacantEpoch(previous) : freshEpoch(previous);
 				// A standalone retry must not pick up the same worker stamp again.
 				if (state.authority === null) observedAuthority = null;
-				state.epoch = nextEpoch;
-				syncPlatformEpoch(platform, state.topic, nextEpoch, undefined, reservation);
+				state.epoch = freshEpoch(previous);
+				syncPlatformEpoch(platform, state.topic, state.epoch, undefined, reservation);
 			}
 			releaseStateDelivery(state, platform);
 			return;

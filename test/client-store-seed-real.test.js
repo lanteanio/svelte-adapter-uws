@@ -75,6 +75,7 @@ describe.runIf(hasUWS)('stores that start while the topic is already read', () =
 		await publish('created', row(2));
 		expect(list.value).toEqual([row(1, 'fresh'), row(2)]);
 		expect(map.value).toEqual({ 1: row(1, 'fresh'), 2: row(2) });
+		expect(read(client.crud('todos', [], options)).value).toEqual([row(2)]);
 	});
 
 	it('a list filled by the subscribe hook holds each row once after a reconnect', async () => {

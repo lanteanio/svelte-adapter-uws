@@ -391,11 +391,18 @@ function withoutArrayId(list, id, keyOf) {
 	return list.filter((item) => keyOf(item) !== id);
 }
 
+// A plain loop without a callback: every created row walks the whole list, and
+// Array.some() costs several times as much until the page is warm.
+function holdsKey(list, key, id) {
+	for (let i = 0; i < list.length; i++) if (list[i][key] === id) return true;
+	return false;
+}
+
 const arrayCrudStorage = {
 	create(list, item, options) {
-		const { keyOf, prepend, known } = options;
+		const { keyOf, key, prepend, known } = options;
 		const id = keyOf(item);
-		if (id != null && (!known || known.has(id)) && list.some((x) => keyOf(x) === id)) return arrayCrudStorage.update(list, item, options);
+		if (id != null && (known ? known.has(id) && list.some((x) => keyOf(x) === id) : holdsKey(list, key, id))) return arrayCrudStorage.update(list, item, options);
 		return prepend ? [item, ...list] : [...list, item];
 	},
 	update(list, item, { keyOf }) {
@@ -448,7 +455,7 @@ const recordCrudStorage = {
  * @param {string} event
  * @param {unknown} data
  * @param {{ create: Function, update: Function, delete: Function }} storage
- * @param {{ keyOf: (item: any) => unknown, prepend?: boolean }} options
+ * @param {{ keyOf: (item: any) => unknown, key?: string, prepend?: boolean }} options
  * @returns {S}
  */
 function applyCrudReducer(state, event, data, storage, options) {
@@ -561,7 +568,7 @@ export function crud(topic, initial = [], options = {}) {
 	const source = seededTopic(topic, () => initial.length > 0);
 
 	if (maxAge == null || maxAge <= 0) {
-		const opts = { keyOf: (/** @type {any} */ x) => x[key], prepend };
+		const opts = { keyOf: (/** @type {any} */ x) => x[key], key, prepend };
 		return source.scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
 			applyCrudReducer(list, event, data, arrayCrudStorage, opts)
 		);

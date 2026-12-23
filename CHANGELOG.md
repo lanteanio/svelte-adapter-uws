@@ -172,6 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
+  loaded with `import()` by apps that decide at run time whether they send binary commands.
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
   sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
@@ -230,9 +232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
-- `afterServerGrant(ws, topic, serve)` from `svelte-adapter-uws/subscriptions` answers
-  a client request once a `platform.subscribe` that is still running for the topic has
-  its outcome, and drops it when the socket closes. For plugins that keep their own store.
+- `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-uws/subscriptions`
+  answers a client request once a `platform.subscribe` that is still running for the topic
+  has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
+  For plugins that keep their own store.
 - Upgrade metrics now include live handshake counts, configured limits
   and recovery after a capacity refusal on the server and in tests.
 - `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and
@@ -634,6 +637,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A replay buffer whose first row was sent before the publish threw no longer gives a later
+  row the same epoch and number, when another row was published during that call. A client
+  with the first row was told that it had everything.
+- `createRateLimit` no longer refuses or bans clients that stay below the limit. Short
+  windows could last up to a second too long: 10 messages per second banned a client that
+  sent 8. Outside a ban `resetMs` is never above `interval`.
+- Smoothed entities and cursors are no longer drawn later after a pause in which nobody
+  moved. The pause used to count as an interval between two updates.
 - A smooth channel draws the others as late for a user who moves as for one who only
   watches: twice the interval between position updates. Acknowledgements of the user's own
   commands used to count as well and shortened the delay to 32 ms, which made the others

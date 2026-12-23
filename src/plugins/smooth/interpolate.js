@@ -112,6 +112,16 @@ const RETURN_MS = 150;
  */
 const JUMP_FACTOR = 8;
 
+/**
+ * A server that sends only changes goes silent while nobody moves. An interval
+ * over `PAUSE_MS` and over `PAUSE_FACTOR` times the measured one is taken for
+ * such a silence when the updates before it kept coming for `STEADY_MS`.
+ * Otherwise the server is slow, or sends in groups, and the interval counts.
+ */
+const PAUSE_MS = 150;
+const PAUSE_FACTOR = 2.5;
+const STEADY_MS = 250;
+
 /** `JUMP_FACTOR` squared: the comparisons work on squared speeds so the frame
  * path never takes a square root. */
 const JUMP_FACTOR_SQ = 64;
@@ -544,6 +554,9 @@ export function createSmoother(options) {
 	// these measure the interval: acknowledgements can come more often.
 	let lastPositionT = -1;
 	let tickT = -1;
+	// How long updates have kept coming since the last long interval, up to
+	// STEADY_MS.
+	let steadyMs = STEADY_MS;
 	// The delay actually applied, slewed toward the target so the render time
 	// axis never jumps when the measured interval shifts.
 	let appliedDelay = -1;
@@ -568,7 +581,12 @@ export function createSmoother(options) {
 			clock.sample(t, recvMono);
 			if (lastPositionT < 0 || t - lastPositionT > sameTickMs) {
 				const d = t - tickT;
-				if (tickT >= 0 && d < 2000) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+				if (tickT >= 0 && d < 2000) {
+					const long = d > PAUSE_MS && d > PAUSE_FACTOR * ewmaIntervalMs;
+					if (!long || steadyMs < STEADY_MS) ewmaIntervalMs += 0.08 * (d - ewmaIntervalMs);
+					if (long) steadyMs = 0;
+					else if (steadyMs < STEADY_MS) steadyMs += d;
+				}
 				tickT = t;
 			}
 			if (t > lastPositionT) lastPositionT = t;
@@ -871,6 +889,7 @@ export function createSmoother(options) {
 			clock.reset();
 			ewmaIntervalMs = 50;
 			lastStampT = lastPositionT = tickT = -1;
+			steadyMs = STEADY_MS;
 			appliedDelay = -1;
 			lastFrameMono = -1;
 			motion = false;
