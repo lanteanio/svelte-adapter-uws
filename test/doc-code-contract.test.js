@@ -224,7 +224,10 @@ describe('README code-block contract', () => {
 			if (process.platform === 'win32') return;
 			child.kill('SIGTERM');
 			expect(await exited, output).toBe(0);
-			expect(Number(readFileSync(join(dir, 'ticks.txt'), 'utf8'))).toBeGreaterThan(1);
+			const ticks = readFileSync(join(dir, 'ticks.txt'), 'utf8');
+			expect(ticks).toMatch(/^\d+$/);
+			// Every worker writes the file, and the last one may have started later.
+			if (!env.CLUSTER_WORKERS) expect(Number(ticks)).toBeGreaterThan(1);
 		} finally {
 			client?.close();
 			child.kill('SIGKILL');
