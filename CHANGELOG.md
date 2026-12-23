@@ -583,6 +583,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops its waiting request at once instead of letting it use up the next slot.
 - Sent cursor positions are freed by the next small garbage collection. A topic
   with few movers used to keep nearly all of them until a major one.
+- With `viewport` or `backpressure`, somebody who leaves while positions are being
+  sent, for example because a delivery callback ends the connection, no longer
+  stays on the screen of some viewers. With `topicThrottle: 0`, a move that such a
+  callback makes goes through viewport culling and the buffer limit too, after the
+  move that caused it. It used to go to everybody at once.
 - `driftMeanMs` and `driftMaxMs` of `cursors.stats()` say how late the flush timer
   runs. They used to count every pause between two moves as well, so a quiet
   board looked like an overloaded server.

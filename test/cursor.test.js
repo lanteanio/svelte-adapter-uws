@@ -2243,6 +2243,88 @@ describe('cursor plugin - viewport culling', () => {
 		}
 	});
 
+	describe('what a delivery callback does during a walk', () => {
+		let c, p, wire, mover, near, far, onSend;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			c = viewportTracker();
+			p = mockWalkPlatform();
+			wire = [];
+			onSend = () => {};
+			// Everything that far, the last one in the walk, is sent.
+			const note = (event, data) => wire.push(event === 'update' ? data.data.x : event);
+			const { send } = p;
+			p.publish = (_topic, event, data) => { note(event, data); return true; };
+			p.send = (ws, topic, event, data) => {
+				if (ws === far) note(event, data);
+				if (event === 'update') onSend(ws, data.data.x);
+				return send(ws, topic, event, data);
+			};
+			[mover, near, far] = [mockWs({ id: 'M' }), mockWs({ id: 'N' }), mockWs({ id: 'F' })];
+			p.addSubscriber(near, CURSOR);
+			p.addSubscriber(far, CURSOR);
+			c.viewport(near, 'board', { x: 0, y: 0, w: 100, h: 100 });
+			c.update(mover, 'board', { x: 0, y: 0 }, p);
+			wire.length = 0;
+		});
+		afterEach(() => {
+			c.clear();
+			vi.useRealTimers();
+		});
+		const to = (x, who = mover) => c.update(who, 'board', { x, y: 0 }, p);
+		/** Run `act` when near gets the cursor at `x`, before far has got it. */
+		const when = (x, act) => { onSend = (ws, at) => { if (ws === near && at === x) act(); }; };
+
+		it('keeps the order of moves, also of moves they cause', () => {
+			onSend = (ws, x) => { if (ws === near && x < 4) to(x + 1); };
+			to(1);
+			vi.advanceTimersByTime(10);
+			expect(wire).toEqual([1, 2, 3, 4]);
+		});
+
+		it('sends no move of somebody who has left, and the removal last', () => {
+			when(1, () => { to(2); c.remove(mover, p); });
+			to(1);
+			expect(wire).toEqual([1, 'remove']);
+			expect(c.list('board')).toEqual([]);
+		});
+
+		it('sends a rejoin and its move after the removal', () => {
+			when(1, () => { to(2); c.remove(mover, p); to(3); });
+			to(1);
+			expect(wire).toEqual([1, 'remove', 'join', 3]);
+		});
+
+		it('sends the removals of clear(), and works on', () => {
+			when(1, () => { to(2); c.clear(); });
+			to(1);
+			expect(wire).toEqual(['remove']);
+			to(5);
+			expect(wire).toEqual(['remove', 'join', 5]);
+		});
+
+		it('sends the moves behind one that fails', () => {
+			onSend = (ws, x) => {
+				if (ws !== near) return;
+				if (x === 1) { to(2); to(3); throw new Error('first'); }
+				if (x === 2) throw new Error('second');
+			};
+			expect(() => to(1)).toThrow('first');
+			expect(wire).toEqual([3]);
+			expect(p.sentTo(near).at(-1).data.data.x).toBe(3);
+		});
+
+		it('leaves the event loop alone when every delivery causes a move', () => {
+			let x = 0;
+			onSend = (ws) => { if (ws === near && x < 1000) to(++x % 100); };
+			to(1);
+			expect(wire.length).toBeLessThan(5);
+			vi.advanceTimersByTime(1100);
+			expect(wire.length).toBe(1001);
+		});
+	});
+
 	it('bounds a tick at 64 movers by default', () => {
 		vi.useFakeTimers();
 		const c = createCursor({ throttle: 0, select: (ud) => ({ id: ud.id }) });

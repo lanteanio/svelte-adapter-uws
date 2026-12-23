@@ -202,6 +202,28 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		await expect.poll(() => viewer.at.get(second.key)).toBe(5300);
 	}, 15_000);
 
+	it('asks the visible part and the buffer limit for a move that a delivery callback makes', async () => {
+		await start({ topicThrottle: 0, viewport: { enabled: true, padding: 0 }, backpressure: { enabled: true, maxBufferedBytes: 64 } });
+		const [mover, away, slow, all] = [await join(), await join(), await join(), await join()];
+		away.look(4000);
+		await viewportOf(4000);
+		const { platform } = server;
+		const held = Promise.withResolvers();
+		let moves = 1;
+		platform.authorizeDelivery((ws, { event }) => {
+			if (event === 'hold') return held.promise;
+			if (ws === peers[0] && event === 'update' && moves < 4) cursors.update(peers[0], room, { x: ++moves, y: 1 }, platform);
+			return true;
+		});
+		platform.send(peers[2], 'hold', 'hold', 'a'.repeat(200));
+		cursors.update(peers[0], room, { x: 1, y: 1 }, platform);
+		await expect.poll(() => all.frames).toEqual([[1], [2], [3], [4]]);
+		expect(cursors.stats()).toMatchObject({ bpSkips: 4, culledEntriesDropped: 4 });
+		held.resolve(true);
+		await expect.poll(() => slow.frames).toEqual([[4]]);
+		expect(away.frames).toEqual([]);
+	});
+
 	it('sends a viewer what it missed while its buffer was full, also when nobody moves any more', async () => {
 		await start({ backpressure: { enabled: true, maxBufferedBytes: 1024 } });
 		const [mover, slow, all] = [await join(), await join(), await join()];

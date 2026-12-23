@@ -842,6 +842,21 @@ export function createCursor(options = {}) {
 	/** @type {any[]} */
 	const flushEntries = [];
 	let inDeliver = false;
+	/**
+	 * What a delivery callback caused while a walk was sending, in order: a move
+	 * needs the walk of its own, and everything else must not overtake it.
+	 * @type {Array<() => void>}
+	 */
+	const afterWalk = [];
+	function runAfterWalk() {
+		// One round at a time: a callback that moves a cursor on each delivery
+		// must not hold the event loop.
+		for (const run of afterWalk.splice(0)) {
+			try { run(); } catch { /* A failed ephemeral frame must not stop the others. */ }
+		}
+		if (afterWalk.length > 0) setTimer(runAfterWalk, 0);
+		else inDeliver = false;
+	}
 
 	/**
 	 * Get or create ws state and return the connection key + user data.
@@ -899,6 +914,10 @@ export function createCursor(options = {}) {
 	 * @param {import('../../index.js').Platform} platform
 	 */
 	function emit(fullTopic, event, data, platform) {
+		if (inDeliver) afterWalk.push(() => emitNow(fullTopic, event, data, platform));
+		else emitNow(fullTopic, event, data, platform);
+	}
+	function emitNow(fullTopic, event, data, platform) {
 		// `seq: false` declares this lane's ordering contract to the cluster
 		// sequence guard: cursor frames are ephemeral last-write-wins state
 		// re-established by snapshot on (re)connect, so they make no monotonic
@@ -1009,9 +1028,20 @@ export function createCursor(options = {}) {
 	 * @param {import('../../index.js').Platform} platform
 	 */
 	function deliverFlush(topic, dirty, platform) {
-		// Re-entrancy guard: a nested delivery would corrupt the shared scratch.
-		if (inDeliver) { legacyEmit(topic, dirty, platform); return; }
+		// The walks share their scratch, so only one runs at a time.
+		if (inDeliver) {
+			afterWalk.push(() => {
+				try { walk(topic, dirty, platform); } catch { forgetPositions(topic, dirty); }
+			});
+			return;
+		}
 		inDeliver = true;
+		try { walk(topic, dirty, platform); }
+		finally { runAfterWalk(); }
+	}
+
+	/** @param {string} topic @param {Map<string, { data: any, platform: any }>} dirty @param {any} platform */
+	function walk(topic, dirty, platform) {
 		const seq = ++walkSeq;
 		const feed = feeds.get(topic);
 		const entries = topics.get(topic);
@@ -1020,14 +1050,15 @@ export function createCursor(options = {}) {
 			flushItems.length = flushEntries.length = 0;
 			if (viewportEnabled) flushAt.length = alwaysVisible.length = 0;
 			for (const [k, v] of dirty) {
-				flushItems.push({ key: k, data: v.data });
 				const entry = entries?.get(k);
+				if (!entry) continue; // left before a queued walk came to it
+				flushItems.push({ key: k, data: v.data });
 				flushEntries.push(entry);
 				if (viewportEnabled) {
 					const pos = finitePosition(v.data);
 					const x = pos ? pos.x : NaN;
 					const y = pos ? pos.y : NaN;
-					const out = feed !== undefined && entry?.out?.feed === feed ? entry.out : null;
+					const out = feed !== undefined && entry.out?.feed === feed ? entry.out : null;
 					// Before its first flush nobody has it anywhere else.
 					const wasX = out === null ? NaN : out.seq > 0 ? out.x : x;
 					const wasY = out === null ? NaN : out.seq > 0 ? out.y : y;
@@ -1064,7 +1095,6 @@ export function createCursor(options = {}) {
 			if (indexed) releaseFlushCells();
 			sent = true;
 		} finally {
-			inDeliver = false;
 			// Read again, a viewer over the limit may just have opened it.
 			const open = feeds.get(topic);
 			if (open) {
@@ -1072,7 +1102,7 @@ export function createCursor(options = {}) {
 				// After a failed walk nobody knows who has the position.
 				const placed = sent && viewportEnabled;
 				for (let i = 0; i < flushEntries.length; i++) {
-					if (flushEntries[i]) noteSent(flushEntries[i], open, seq, flushItems[i].data, placed ? flushAt[4 * i] : NaN, placed ? flushAt[4 * i + 1] : NaN);
+					noteSent(flushEntries[i], open, seq, flushItems[i].data, placed ? flushAt[4 * i] : NaN, placed ? flushAt[4 * i + 1] : NaN);
 				}
 			}
 		}
@@ -1131,13 +1161,15 @@ export function createCursor(options = {}) {
 	/** A failed ephemeral frame must not stop other topics or the timer. */
 	function flushMovers(topic, batch) {
 		try { flushDirty(topic, batch); }
-		catch {
-			// Nobody saw these positions, so minMove must not measure from them.
-			const entries = topics.get(topic);
-			for (const key of batch.keys()) {
-				const entry = entries?.get(key);
-				if (entry) entry.lastSentPos = undefined;
-			}
+		catch { forgetPositions(topic, batch); }
+	}
+
+	/** Nobody saw these positions, so minMove must not measure from them. */
+	function forgetPositions(topic, batch) {
+		const entries = topics.get(topic);
+		for (const key of batch.keys()) {
+			const entry = entries?.get(key);
+			if (entry) entry.lastSentPos = undefined;
 		}
 	}
 
@@ -1864,7 +1896,6 @@ export function createCursor(options = {}) {
 			// alone, matching `flushCount`).
 			clearScratch();
 			flushEntries.length = 0;
-			inDeliver = false;
 		},
 
 		/**
