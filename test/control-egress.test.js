@@ -74,7 +74,7 @@ describe('the byte budget', () => {
 /** One request with the target written verbatim into the request line. */
 function connect(url) {
 	const ws = new WebSocket(url);
-	const state = { bytes: 0, frames: 0, closeCode: null, closeReason: '', last: [] };
+	const state = { openedAt: performance.now(), bytes: 0, frames: 0, closeCode: null, closeReason: '', last: [] };
 	ws.on('message', (data) => {
 		state.bytes += data.length ?? data.byteLength;
 		state.frames++;
@@ -97,6 +97,11 @@ const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 const awaitCut = async (state) => {
 	for (let i = 0; i < 400 && state.closeCode === null; i++) await settle(50);
 };
+
+// One allowance per window. A flood that a loaded machine works off slowly can
+// spend one in each window it takes, so the ceiling follows the time.
+const expectNearBudget = (state) => expect(state.bytes, 'the cut must land near the budget, not far past it')
+	.toBeLessThan(MAX_CONTROL_EGRESS_BYTES * (2 + Math.floor((performance.now() - state.openedAt) / 10_000)));
 
 describeUWS('the control-egress budget against the real runtime', () => {
 	/** @type {Awaited<ReturnType<typeof startRealRuntime>> | null} */
@@ -153,8 +158,7 @@ describeUWS('the control-egress budget against the real runtime', () => {
 		// the operator is told on the diagnostic channel instead. This pins that
 		// choice: a later "helpful" frame here is a wire change.
 		expect(state.last.join(' ')).not.toContain('CONTROL_EGRESS_EXHAUSTED');
-		expect(state.bytes, 'the cut must land near the budget, not far past it')
-			.toBeLessThan(MAX_CONTROL_EGRESS_BYTES * 2);
+		expectNearBudget(state);
 		if (loggerThrows) {
 			expect(warning.mock.calls.some(call => String(call[0]).includes('control-egress.exhausted'))).toBe(true);
 			expect(error).toHaveBeenCalled();
@@ -204,8 +208,7 @@ describeUWS('the control-egress budget against the real runtime', () => {
 		expect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);
 		expect(state.frames, 'the denials flowed before the cut, so the lane was the one answering')
 			.toBeGreaterThan(1000);
-		expect(state.bytes, 'the cut must land near the budget, not far past it')
-			.toBeLessThan(MAX_CONTROL_EGRESS_BYTES * 2);
+		expectNearBudget(state);
 	}, 60000);
 });
 
@@ -246,7 +249,7 @@ describeUWS('the control-egress budget on the published test server', () => {
 			await denialFlood(ws, state);
 			expect(state.closeCode).toBe(CONTROL_FLOOD_CLOSE_CODE);
 			expect(state.frames).toBeGreaterThan(1000);
-			expect(state.bytes).toBeLessThan(MAX_CONTROL_EGRESS_BYTES * 2);
+			expectNearBudget(state);
 		} finally {
 			await server.close();
 		}
@@ -399,6 +402,6 @@ describe('the control-egress budget on the dev plugin', () => {
 		expect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);
 		expect(state.frames, 'the denials flowed before the cut').toBeGreaterThan(1000);
 		expect(state.last.join(' ')).toContain('game-denied');
-		expect(state.bytes).toBeLessThan(MAX_CONTROL_EGRESS_BYTES * 2);
+		expectNearBudget(state);
 	}, 60000);
 });

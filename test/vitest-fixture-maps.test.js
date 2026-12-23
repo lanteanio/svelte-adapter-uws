@@ -13,8 +13,8 @@ describe('Vitest fixture maps', () => {
 		plugin.configureVitest({ vitest: { config: { watch, coverage: { enabled: coverage } } } });
 	}
 
-	it('keeps generated fixture code without an inlined map in ordinary runs', () => {
-		configure(false, false);
+	it.each([false, true])('keeps generated fixture code without an inlined map when coverage is %s', (coverage) => {
+		configure(false, coverage);
 		expect(plugin.transform(code, generated)).toEqual({ code, map: { mappings: '' } });
 		expect(plugin.transform(code, variant)).toEqual({ code, map: { mappings: '' } });
 		expect(plugin.transform(code, fixtureRoot + 'src/handler.js')).toBeUndefined();
@@ -28,9 +28,13 @@ describe('Vitest fixture maps', () => {
 		expect(plugin.transform(code, fixtureRoot + 'build/data.json?filename=handler.js')).toBeUndefined();
 	});
 
-	it.each([[true, false], [false, true]])('keeps maps in watch=%s and coverage=%s runs', (watch, coverage) => {
-		configure(watch, coverage);
+	it('keeps maps in watch runs', () => {
+		configure(true, false);
 		expect(plugin.transform(code, generated)).toBeUndefined();
 		expect(plugin.transform(code, variant)).toBeUndefined();
+	});
+
+	it('leaves the built fixtures out of coverage reports', () => {
+		expect(config.test.coverage.exclude).toEqual(['test/fixture/build*/**']);
 	});
 });

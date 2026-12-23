@@ -24,7 +24,9 @@ const run = (cmd, env = {}) => execSync(cmd, {
 });
 
 console.log('\n--- Unit tests (vitest) ---\n');
-run('npx vitest run --coverage');
+// Counting calls makes V8 run a parser about ten times slower, so tests that
+// read many files need more than the ordinary time limit.
+run('npx vitest run --coverage --testTimeout=30000');
 
 console.log('\n--- E2E tests (playwright) ---\n');
 run(
