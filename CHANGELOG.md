@@ -578,6 +578,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
   too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
   keeps the client address under `vite dev`.
+- A runtime set with `setRuntimeEnv` also drives the chaos mode, the warmup deadline
+  and the animation frames of the cursor and smooth clients.
 - `vite dev` and `createTestServer` print the error a WebSocket hook threw, with its
   stack, after the error ID. A failed delayed publish of `throttle()` or
   `debounce()` gives a sink the name, code and message of the error.

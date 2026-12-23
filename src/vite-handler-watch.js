@@ -295,7 +295,7 @@ export function watchHandlerFiles(watcher, snapshots, deferred) {
 		close() {
 			if (closed) return;
 			closed = true;
-			clearImmediate(pending);
+			clearImmediate(pending); // determinism-allow: release the development watcher's native immediate.
 			clearTimeout(settling); // determinism-allow: release the development watcher's native timer.
 			for (const subscription of parents.values()) subscription.close();
 			parents.clear();

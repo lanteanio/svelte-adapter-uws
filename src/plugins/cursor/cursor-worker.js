@@ -53,7 +53,7 @@
  * @module svelte-adapter-uws/plugins/cursor/cursor-worker
  */
 
-import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
+import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
@@ -80,19 +80,6 @@ const WELCOME_GRACE_MS = 1000;
 const SERVER_TIMEOUT_MS = 150000;
 const VIEWPORT_WIRE_MIN_INTERVAL_MS = 100;
 const MAX_FRAME_BYTES = 1048576;
-
-// requestAnimationFrame resolved at call time (worker scopes expose it when
-// an OffscreenCanvas is in play; a test harness substitutes it; otherwise a
-// 16ms timer approximates the cadence through the runtime seam).
-function scheduleFrame(cb) {
-	if (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);
-	return setTimer(cb, 16);
-}
-function cancelFrame(handle) {
-	if (handle == null) return;
-	if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
-	else clearTimer(handle);
-}
 
 /**
  * Wire the cursor worker onto a worker-like scope. Returns the controller so
