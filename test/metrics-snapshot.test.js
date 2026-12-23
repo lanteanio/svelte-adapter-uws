@@ -762,7 +762,48 @@ describe('primary-side collection bookkeeping', () => {
 		c.note('b', 2, [{ name: 'relay_gap_frames_total', labels: {}, value: 4 }]);
 		c.take();
 		c.retire(2);
-		expect(c.retiredReport()?.samples).toEqual([{ name: 'relay_gap_frames_total', labels: {}, value: 7 }]);
+		expect(c.retiredReport()?.samples).toEqual([{ name: 'relay_gap_frames_total', labels: {}, value: 7, rest: 0 }]);
+	});
+
+	// Fractions whose plain sum depends on the order, and one so large that the
+	// others are rounded away beside it.
+	const fractions = [0.1, 0.2, 0.3, 0.0588, 1e-9, 2 ** 40, 0.7];
+	const families = ['# TYPE upgrade_duration_seconds histogram', 'upgrade_duration_seconds_sum{', 'app_seconds_sum ', 'app_spent_total '];
+	const fractionReports = () => {
+		const buckets = SIGNALS.find((signal) => signal.name === 'upgrade_duration_seconds').buckets.slice();
+		return fractions.map((value, i) => ({ worker: i + 1, samples: [
+			{ name: 'upgrade_duration_seconds', labels: { outcome: 'admitted' }, histogram: { buckets, counts: buckets.map(() => 0), count: 1, sum: value } },
+			{ name: 'app_seconds', custom: true, type: 'histogram', help: '', labels: {}, histogram: { buckets: [1], counts: [0], count: 1, sum: value } },
+			{ name: 'app_spent_total', custom: true, type: 'counter', help: '', labels: {}, value }
+		] }));
+	};
+	const document = (reports) => mergeSamples(reports, { expected: fractions.length });
+
+	it('gives the same sums for the reports in every order', () => {
+		const reports = fractionReports();
+		const expected = document(reports);
+		for (const family of families) expect(expected).toContain(family);
+		for (let shift = 0; shift < reports.length; shift++) {
+			const turned = [...reports.slice(shift), ...reports.slice(0, shift)];
+			for (const order of [turned, [...turned].reverse(), [...turned].sort((a, b) => a.worker % 3 - b.worker % 3)]) expect(document(order)).toBe(expected);
+		}
+	});
+
+	it('keeps every sum when workers end one after another', () => {
+		const totals = (text) => text.split('\n').filter((line) => /_sum|_count|_total/.test(line) && !line.startsWith('#'));
+		for (const order of [[1, 2, 3, 4, 5, 6, 7], [6, 1, 2, 3, 5, 4, 7], [7, 5, 3, 6, 1, 2, 4]]) {
+			const c = createMetricsCollections();
+			const reports = fractionReports();
+			const expected = totals(document(reports));
+			c.begin('r', 'a', reports.map((report) => report.worker));
+			for (const { worker, samples } of reports) c.note('a', worker, samples);
+			c.take();
+			for (const [ended, worker] of order.entries()) {
+				c.retire(worker);
+				const live = reports.filter((report) => !order.slice(0, ended + 1).includes(report.worker));
+				expect(totals(document([...live, c.retiredReport()]))).toEqual(expected);
+			}
+		}
 	});
 
 	it('has nothing to carry before any worker has exited', () => {

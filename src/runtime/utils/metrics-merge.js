@@ -225,6 +225,31 @@ function renderHistogram(out, name, labels, buckets, counts, count, sum) {
 	out.push(`${name}_count${renderLabels(labels)} ${formatValue(count)}`);
 }
 
+/** What the addition `a + b` rounds away. @param {number} a @param {number} b */
+export function roundedAway(a, b) {
+	const sum = a + b;
+	return Math.abs(a) >= Math.abs(b) ? (a - sum) + b : (b - sum) + a;
+}
+
+/**
+ * Add numbers, or histograms by their `sum`, and round once at the end. Workers
+ * report in any order, and a plain sum of fractions depends on it: it could fall
+ * by the last digit from one scrape to the next, which Prometheus reads as a
+ * counter that started again.
+ *
+ * @param {Array<number | { sum: number, rest: number }>} values
+ */
+function exactSum(values) {
+	let sum = 0, rest = 0;
+	for (const entry of values) {
+		const value = typeof entry === 'number' ? entry : entry.sum;
+		if (typeof entry !== 'number') rest += entry.rest;
+		rest += roundedAway(sum, value);
+		sum += value;
+	}
+	return Number.isFinite(rest) ? sum + rest : sum;
+}
+
 /**
  * Combine values under one aggregation law, ignoring NaN contributions unless
  * every contribution is NaN.
@@ -236,7 +261,7 @@ function renderHistogram(out, name, labels, buckets, counts, count, sum) {
 function combine(values, law) {
 	const real = values.filter((v) => !Number.isNaN(v));
 	if (real.length === 0) return NaN;
-	if (law === 'sum') return real.reduce((a, b) => a + b, 0);
+	if (law === 'sum') return exactSum(real);
 	if (law === 'max') return real.reduce((a, b) => (b > a ? b : a));
 	return real.reduce((a, b) => (b < a ? b : a));
 }
@@ -268,7 +293,7 @@ export function mergeSamples(reports, context) {
 	const collected = new Map();
 	/** @type {Map<string, Map<string, {
 	 *   labels: Record<string, string>,
-	 *   values: Array<{ buckets: number[], counts: number[], count: number, sum: number }>
+	 *   values: Array<{ buckets: number[], counts: number[], count: number, sum: number, rest: number }>
 	 * }>>} */
 	const histogramCollected = new Map();
 	/** @type {Map<string, {
@@ -344,7 +369,8 @@ export function mergeSamples(reports, context) {
 						buckets: histogram.buckets,
 						counts: histogram.counts,
 						count: histogram.count,
-						sum: histogram.sum
+						sum: histogram.sum,
+						rest: histogram.rest ?? 0
 					};
 					if (existing === undefined) {
 						if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
@@ -356,14 +382,15 @@ export function mergeSamples(reports, context) {
 					continue;
 				}
 				const value = typeof sample.value === 'number' ? sample.value : NaN;
+				const parts = sample.rest ? [value, sample.rest] : [value];
 				const key = seriesKey(labels);
 				const existing = family.series.get(key);
 				if (existing === undefined) {
 					if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
 					seatedSeries++;
-					family.series.set(key, { labels, values: [value] });
+					family.series.set(key, { labels, values: parts });
 				} else {
-					existing.values.push(value);
+					existing.values.push(...parts);
 				}
 				continue;
 			}
@@ -390,7 +417,8 @@ export function mergeSamples(reports, context) {
 					buckets: histogram.buckets,
 					counts: histogram.counts,
 					count: histogram.count,
-					sum: histogram.sum
+					sum: histogram.sum,
+					rest: histogram.rest ?? 0
 				};
 				if (existing === undefined) {
 					if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
@@ -402,6 +430,7 @@ export function mergeSamples(reports, context) {
 				continue;
 			}
 			const value = typeof sample.value === 'number' ? sample.value : NaN;
+			const parts = sample.rest ? [value, sample.rest] : [value];
 			let series = collected.get(sample.name);
 			if (series === undefined) collected.set(sample.name, (series = new Map()));
 			const key = seriesKey(labels);
@@ -409,9 +438,9 @@ export function mergeSamples(reports, context) {
 			if (existing === undefined) {
 				if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
 				seatedSeries++;
-				series.set(key, { labels, values: [value] });
+				series.set(key, { labels, values: parts });
 			} else {
-				existing.values.push(value);
+				existing.values.push(...parts);
 			}
 		}
 	}
@@ -474,7 +503,7 @@ export function mergeSamples(reports, context) {
 					entry.values.reduce((total, value) => total + value.counts[index], 0)
 				);
 				const count = entry.values.reduce((total, value) => total + value.count, 0);
-				const sum = entry.values.reduce((total, value) => total + value.sum, 0);
+				const sum = exactSum(entry.values);
 				renderHistogram(out, signal.name, entry.labels, signal.buckets, counts, count, sum);
 			}
 			continue;
@@ -517,7 +546,7 @@ export function mergeSamples(reports, context) {
 					entry.values.reduce((total, value) => total + value.counts[index], 0)
 				);
 				const count = entry.values.reduce((total, value) => total + value.count, 0);
-				const sum = entry.values.reduce((total, value) => total + value.sum, 0);
+				const sum = exactSum(entry.values);
 				renderHistogram(out, name, entry.labels, family.buckets, counts, count, sum);
 			}
 			continue;

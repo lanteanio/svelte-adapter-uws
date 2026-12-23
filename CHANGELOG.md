@@ -538,6 +538,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With three or more workers, or after a worker has ended, the `_sum` values and
+  fractional counters of `platform.metricsSnapshot()` no longer fall by a rounding
+  error, which Prometheus read as a restart and showed as a peak.
 - A page that catches up through the `resume` hook no longer gets the same messages
   again at the next interruption, and no longer loses messages later on. The client
   counts replayed messages once the server has answered. A `subscribed` answer may

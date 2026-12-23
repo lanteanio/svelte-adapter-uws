@@ -1132,6 +1132,14 @@ export const FIXTURE_VARIANTS = {
 		websocket: { allowedOrigins: '*', compression: false }
 	},
 
+	// A cluster whose document is read over a WebSocket, with a message that ends
+	// one worker by a fatal assertion.
+	clustermetrics: {
+		out: 'build-cluster-metrics',
+		handler: './src/hooks.ws.cluster-metrics.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 0 }
+	},
+
 	admissionmetrics: {
 		out: 'build-admission-metrics',
 		handler: './src/hooks.ws.runtime-metrics.js',

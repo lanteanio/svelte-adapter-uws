@@ -19,6 +19,7 @@
 // consistent than collecting twice.
 
 import { SIGNALS_BY_NAME } from './observability-manifest.js';
+import { roundedAway } from './utils/metrics-merge.js';
 
 /**
  * @typedef {object} Collection
@@ -272,6 +273,8 @@ export function createMetricsCollections() {
 			}
 			const samples = lastByThread.get(threadId);
 			if (samples === undefined) return;
+			// `rest` keeps what each addition rounds away. The merge adds it back, so
+			// that a total is the same before and after its worker has ended.
 			lastByThread.delete(threadId);
 			for (const sample of cumulativeSamplesOf(samples)) {
 				const key = keyOf(sample.name, sample.labels);
@@ -286,9 +289,11 @@ export function createMetricsCollections() {
 							existing.histogram.counts[i] += sample.histogram.counts[i];
 						}
 						existing.histogram.count += sample.histogram.count;
+						existing.histogram.rest = (existing.histogram.rest ?? 0) + roundedAway(existing.histogram.sum, sample.histogram.sum);
 						existing.histogram.sum += sample.histogram.sum;
 					}
 				} else if (typeof existing.value === 'number' && typeof sample.value === 'number') {
+					existing.rest = (existing.rest ?? 0) + roundedAway(existing.value, sample.value);
 					existing.value += sample.value;
 				}
 			}
