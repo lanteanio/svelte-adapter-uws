@@ -530,6 +530,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The client guide shows how to type a topic, as in `on<Todo>('todos')`. Two of its first
+  examples fail in a strict TypeScript component.
 - A presence member keeps receiving joins and leaves when its own subscribe to
   `__presence:{topic}` is refused, and gets them back with its next subscribe after
   `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page

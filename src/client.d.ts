@@ -358,6 +358,17 @@ export interface TopicStore<T> extends Readable<T | null> {
  *   });
  * </script>
  * ```
+ *
+ * @example With TypeScript, name the type of the data. It is your own statement
+ * about what the server publishes; nothing checks it in the browser:
+ * ```ts
+ * type Todo = { id: string; text: string };
+ *
+ * const newTodo = on<Todo>('todos', 'created');
+ * const todos = on<Todo>('todos').scan<Todo[]>([], (list, { event, data }) =>
+ *   event === 'created' ? [...list, data] : list
+ * );
+ * ```
  */
 export function on<T = unknown>(topic: string): TopicStore<WSEvent<T>>;
 export function on<T = unknown>(topic: string, event: string): TopicStore<{ data: T; sourceGap?: true }>;

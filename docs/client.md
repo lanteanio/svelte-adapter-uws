@@ -69,6 +69,29 @@ Like `Array.reduce` but reactive. Each new event feeds through the reducer:
 
 A [source-gap notice](./source-gaps.md) never reaches the reducer of a whole topic, and `latest()` and `once(topic)` pass it over as well. Read it from `on(topic)` or `on(topic, '__realtime.gap')`.
 
+### With TypeScript
+
+Name the type of the data. Without it `data` is `unknown`, and an empty starting list has no element type.
+
+<!-- doc-code: no-run reason="external-service: reads events from a live adapter server" -->
+```ts
+import { latest, on, once } from 'svelte-adapter-uws/client';
+
+type Todo = { id: string; text: string };
+
+const newTodo = on<Todo>('todos', 'created');
+const todos = on<Todo>('todos').scan<Todo[]>([], (list, { event, data }) => {
+  if (event === 'created') return [...list, data];
+  if (event === 'updated') return list.map((t) => (t.id === data.id ? data : t));
+  if (event === 'deleted') return list.filter((t) => t.id !== data.id);
+  return list;
+});
+const recent = latest<Todo>('todos', 100);
+const next = once<Todo>('todos', 'created');
+```
+
+`crud()` and `lookup()` read the type from typed starting data, or take it the same way: `crud<Todo>('todos')`. The type is your own statement about what the server publishes. Nothing checks the data against it in the browser.
+
 ### The topic's last event
 
 While anything on the page reads a whole topic, the client keeps the topic's last event and hands it to every new reader. A `.scan()` store applies it like a new event, but never the same event twice. The stores below that start from data of their own treat that data as newer:
