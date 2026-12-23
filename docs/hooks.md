@@ -467,6 +467,7 @@ The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js 
 - `ws.getUserData()` - returns whatever `upgrade` returned
 - `ws.subscribe(topic)` - subscribe to a topic for `app.publish()`
 - `ws.unsubscribe(topic)` - unsubscribe from a topic
+- `ws.publish(topic, data)` - send to every other subscriber of the topic. It does nothing for a connection that has never subscribed to a topic; use `platform.publish()` there
 - `ws.send(data)` - send a message to this connection
 - `ws.end(code?, reason?)` - close with a close frame the client reads: `code` must be 1000-1003, 1007-1014 or 3000-4999 (anything else throws a `TypeError`, as does a reason without a code), and a reason over 123 UTF-8 bytes is shortened at a character boundary. `ws.close()` drops the connection with no close frame, so the client reads 1006 and reconnects
 

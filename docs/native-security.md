@@ -347,7 +347,7 @@ frames yet; that result does not change later. Issue it outside the policy when
 the assigned sequence is needed.
 
 After a connection's close event, adapter sends to it fail exactly as sends to the
-closed socket do (the native socket throws; the Vite plugin's socket answers 0),
+closed socket do (the native socket and the Vite plugin's socket throw),
 publishes skip it, and nothing is held for it.
 
 Adapter-initiated closes (drain advisories, shutdown, resync and incomplete

@@ -634,6 +634,12 @@ import { describeValue } from './runtime/utils/option-values.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { now, monotonicNow, processMonotonicNow, wallEpoch, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
+/** The topics of a dev socket, and whether it ever held one. */
+class SocketTopics extends Set {
+	joined = false;
+	add(topic) { this.joined = true; return super.add(topic); }
+}
+
 /**
  * Vite plugin that provides WebSocket support during development.
  *
@@ -978,6 +984,8 @@ export default function uws(options = {}) {
 	const wsWrappers = new Map();
 	/** @type {WeakSet<import('ws').WebSocket>} */
 	const locallyClosing = new WeakSet();
+	/** Sockets this side ended without a code, which the close hook reads as 0. */
+	const endedWithoutCode = new WeakSet();
 	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
 	const deliveryAuthorization = createDeliveryAuthorization({
@@ -1051,7 +1059,10 @@ export default function uws(options = {}) {
 	 * @param {string | Buffer | undefined} [reason]
 	 */
 	function endDevSocket(ws, code, reason) {
-		if (ws.readyState === 1) locallyClosing.add(ws);
+		if (ws.readyState === 1) {
+			locallyClosing.add(ws);
+			if (code === undefined) endedWithoutCode.add(ws);
+		}
 		ws.close(code, reason);
 	}
 
@@ -1061,7 +1072,11 @@ export default function uws(options = {}) {
 	 * @param {unknown} userData
 	 */
 	function wrapWebSocket(rawWs, userData) {
-		const topics = subscriptions.get(rawWs) || new Set();
+		const topics = subscriptions.get(rawWs) || new SocketTopics();
+		// These methods of a closed native socket throw, in the close hook too.
+		const assertOpen = () => {
+			if (rawWs.readyState > 1) throw new Error('Cannot use a closed WebSocket');
+		};
 		return guardDevSocketReceiver({
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
@@ -1089,37 +1104,42 @@ export default function uws(options = {}) {
 					: Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength);
 				endDevSocket(rawWs, code, wireReason);
 			},
-			// As on a closed native socket, subscribing a closing or closed
-			// connection throws instead of recording a topic nothing will read.
 			subscribe(topic) {
 				assertSubscriptionTopic(topic);
-				if (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');
+				assertOpen();
 				topics.add(topic);
 				return true;
 			},
-			unsubscribe(topic) { topics.delete(topic); return true; },
+			unsubscribe(topic) { assertOpen(); return topics.delete(topic); },
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
+				assertOpen();
+				// The native socket publishes only once it has subscribed to any
+				// topic, whether it still holds one or not.
+				if (!topics.joined) return false;
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
 				const opts = { binary: !!isBinary };
+				let sent = false;
 				// A raw socket publish, like the native one, is outside the
 				// delivery policy: only adapter platform methods pass it.
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
 						// The write callback hands on anything the policy held behind it.
 						ws.send(msg, opts, () => afterWriteV(ws));
+						sent = true;
 					}
 				}
-				return true;
+				return sent;
 			},
-			isSubscribed(topic) { return rawWs.readyState === 1 && topics.has(topic); },
-			getTopics() { return [...topics]; },
+			isSubscribed(topic) { assertOpen(); return topics.has(topic); },
+			getTopics() { assertOpen(); return [...topics]; },
 			getUserData() { return userData; },
 			getBufferedAmount() {
-				if (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');
+				assertOpen();
 				return rawWs.bufferedAmount || 0;
 			},
 			getRemoteAddress() {
+				assertOpen();
 				// uWS returns raw binary bytes (4 for IPv4, 16 for IPv6).
 				const ip = rawWs._socket?.remoteAddress || '127.0.0.1';
 				const v4 = ip.replace(/^::ffff:/, '');
@@ -1139,9 +1159,10 @@ export default function uws(options = {}) {
 				return buf.buffer;
 			},
 			getRemoteAddressAsText() {
+				assertOpen();
 				return new TextEncoder().encode(rawWs._socket?.remoteAddress || '127.0.0.1').buffer;
 			},
-			cork(fn) { fn(); }
+			cork(fn) { assertOpen(); fn(); return this; }
 		});
 	}
 
@@ -2482,7 +2503,7 @@ export default function uws(options = {}) {
 				// truthfully even when no established membership was present - the
 				// same contract production reports.
 				if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
-				ws.unsubscribe(topic);
+				try { ws.unsubscribe(topic); } catch { closedWsAbortsV++; return false; }
 				removeLogicalSubscription(subs, topic);
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				return true;
@@ -2568,8 +2589,10 @@ export default function uws(options = {}) {
 			},
 			subscribers(topic) {
 				let count = 0;
-				for (const [, topics] of subscriptions) {
-					if (topics.has(topic)) count++;
+				// In the close hook the leaving connection is still in this map, for
+				// forEachSubscriber(), but production no longer counts it.
+				for (const [ws, topics] of subscriptions) {
+					if (topics.has(topic) && ws.readyState === 1) count++;
 				}
 				return count;
 			},
@@ -5861,7 +5884,7 @@ export default function uws(options = {}) {
 				// listener is registered further down, so neither app hook runs.
 				try {
 					connections.add(ws);
-					subscriptions.set(ws, new Set());
+					subscriptions.set(ws, new SocketTopics());
 					// Same decision as the production handler and the test harness:
 					// claim the slots as own properties before anything writes one,
 					// so an accessor on the prototype chain cannot swallow the write.
@@ -6767,6 +6790,7 @@ export default function uws(options = {}) {
 						code = 1006;
 						reason = Buffer.from('Received invalid close payload');
 					}
+					if (endedWithoutCode.has(ws)) code = 0;
 					deliveryAuthorization.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);

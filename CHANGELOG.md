@@ -569,6 +569,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
   and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
+- Under `vite dev` the socket in a hook and `platform.subscribers()` answer as in
+  production. In the `close` hook the leaving connection is no longer counted,
+  `ws.publish()` does nothing before the first subscription, and the methods of a
+  closed socket throw.
 - `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
   `.svelte-kit` instead of clearing them. On a Windows drive without a native
   `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.

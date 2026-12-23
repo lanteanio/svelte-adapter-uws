@@ -164,6 +164,11 @@ export const FIXTURE_VARIANTS = {
 	},
 	// One upgrade per tick, so two hooks settling together defer the second,
 	// and a one-second upgrade timeout for the lane whose hook never settles.
+	surfaceparity: {
+		out: 'build-surface-parity',
+		handler: './src/hooks.ws.surface-parity.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	clientaddress: {
 		out: 'build-client-address',
 		handler: './src/hooks.ws.client-address.js',
