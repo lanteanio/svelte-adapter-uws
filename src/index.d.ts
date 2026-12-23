@@ -87,6 +87,26 @@ export interface BodyLimitRule {
 	bytes: number;
 }
 
+/** One event about to go out to a topic's subscribers on this worker, as `observeDelivery` sees it. */
+export interface LocalDelivery {
+	topic: string;
+	event: string;
+	/** The published value. In a batch, and from another worker, parsed from its JSON form. */
+	data: unknown;
+	/** Connections on this worker that are to get the event, without a socket `excludeWs` leaves out. */
+	recipients: number;
+}
+
+/**
+ * Decides about one event on this worker, synchronously. `false` refuses it,
+ * nothing or `true` lets it go out. A function also lets it go out and is then
+ * called exactly once, before the publishing call returns: with `true` when the
+ * transport or an `authorizeDelivery` queue took the event for at least one
+ * connection, else with `false`. After a plain `publish` that means only that the
+ * topic had a subscriber. The function may be async, a rejection is reported.
+ */
+export type DeliveryObserver = (delivery: LocalDelivery) => boolean | void | ((accepted: boolean) => void | Promise<void>);
+
 /**
  * One logical message of an outbound frame, as `authorizeDelivery` sees it.
  * A batch frame is checked once per event. The object is frozen (its `data`
@@ -4678,6 +4698,24 @@ export interface Platform {
 		authorize: (ws: WebSocket<unknown>, delivery: DeliveryAuthorizationContext) => boolean | PromiseLike<boolean>,
 		options?: DeliveryAuthorizationOptions
 	): void;
+
+	/**
+	 * Opt-in: ask `observer` once about every event published to a topic, before
+	 * this worker sends it to the topic's subscribers. For metering application
+	 * data. It covers `publish`, `batch`, `publishBatched`, `publishWire`,
+	 * `publishWireBatch`, `publishGame`, `deliverReceived`,
+	 * `deliverReceivedBatch` and events relayed from other workers, but not what
+	 * is addressed to a connection, nor replay. An event without a subscriber on
+	 * this worker is not asked about.
+	 *
+	 * A refused event is treated like one that nobody here is subscribed to: it
+	 * is still relayed, and every worker asks its own observer. An observer that
+	 * throws or returns anything else, such as a promise, refuses the event.
+	 *
+	 * Throws while another observer is installed. The returned function removes
+	 * this one; deliveries it has already allowed are still settled.
+	 */
+	observeDelivery(observer: DeliveryObserver): () => void;
 
 	/**
 	 * Unsubscribe a connection from a topic from server-side code.

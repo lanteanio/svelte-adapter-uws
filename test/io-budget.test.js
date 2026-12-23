@@ -3252,8 +3252,8 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const alteredSend = FANOUT_SOURCE.replace(fanoutImport, "import { deliveryAuthorization } from './elsewhere.js';");
 		expect(() => assertSendCopyAuthority(alteredSend)).toThrow('uncounted call boundary');
 		const otherGate = PLATFORM_SOURCE.replace(
-			'deliveryAuthorization.send(ws, frame, true, compress, topic, null, null, topic); } catch { counters.closedWsAborts++; }',
-			'deliveryAuthorization.stash(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }');
+			'deliveryAuthorization.send(ws, frame, true, compress, topic, null, null, topic) !== 2) accepted = true; } catch { counters.closedWsAborts++; }',
+			'deliveryAuthorization.stash(ws, frame, true, compress, topic) !== 2) accepted = true; } catch { counters.closedWsAborts++; }');
 		expect(otherGate).not.toBe(PLATFORM_SOURCE);
 		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire')).toThrow('uncounted consumer');
 		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE.replace(
@@ -3350,7 +3350,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('forbids backing-buffer copies while delivering a shared frame', () => {
 		expect(() => assertFanoutCopyAuthority(FANOUT_SOURCE, 'deliverStatelessWireFanout')).not.toThrow();
-		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }';
+		const deliveryMarker = '\t\tif ((status = send(io, ws, frame, true)) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; if (status !== 2) accepted = true; }';
 		for (const bypass of [
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
 			'const payloadBox = { value: payload }; structuredClone(payloadBox.value);',
@@ -3468,7 +3468,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\tcloneDefault();');
 		expect(() => assertFanoutCopyAuthority(platformClean, 'publishWire')).not.toThrow();
 
-		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }';
+		const fanoutMarker = '\t\tif ((status = send(io, ws, frame, true)) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; if (status !== 2) accepted = true; }';
 		const fanoutClean = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), fanoutMarker,
 			'\t\t{ const payload = 1; const [...scalarCopy] = [payload]; void scalarCopy; }\n' +
 			'\t\tconst frameView = frame.subarray(0); void frameView;\n' +

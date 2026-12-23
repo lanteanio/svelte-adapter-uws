@@ -359,6 +359,51 @@ accepted by the transport are outside the policy.
 See [authorization before application delivery](./native-security.md#authorization-before-application-delivery)
 for ordering, accounting and diagnostics.
 
+## `platform.observeDelivery(observer)`
+
+Opt-in metering of the application data a worker sends out. The observer is
+asked once per event, before the event goes to the topic's subscribers on this
+worker, and can refuse it.
+
+```js
+// src/hooks.ws.js
+import { reserve } from "#lib/server/budget.js";
+export function init({ platform }) {
+  platform.observeDelivery(({ topic, event, data, recipients }) => {
+    const booking = reserve(topic, Buffer.byteLength(JSON.stringify(data ?? null)) * recipients);
+    if (!booking) return false; // over budget: not sent to the subscribers on this worker
+    return (accepted) => (accepted ? booking.commit() : booking.release());
+  });
+}
+```
+
+- Return `false` to refuse the event, nothing or `true` to let it go out, or a
+  function to be told the outcome. That function is called exactly once, before
+  the publishing call returns: with `true` once the event has been handed to the
+  transport for at least one connection, else with `false`. It may be async; a
+  failure is reported and changes nothing for the event.
+- For accounting, `true` is an upper bound. A plain `publish` counts as handed
+  over as soon as the topic has a subscriber, even when uWS drops the event for
+  every one of them because they read too slowly. An event that waits for
+  `authorizeDelivery` counts as well.
+- It is asked about everything published to a topic, also by plugins and in a
+  batch (once per event), and about events from other workers and from
+  `deliverReceived`. It is not asked about messages to a single connection
+  (`send`, `sendTo`, `sendCoalesced`, `request`, `requestTopic`), about what a
+  client catches up on through replay or resume, or when `recipients` would be 0.
+- A refused event behaves like one without a subscriber here. `publish` still
+  stamps and relays it, and each worker asks its own observer. A game input is
+  not stamped.
+- A [replay buffer](./plugins.md#replay-ssr-gap) keeps a refused event too. A
+  client that resumes later gets it, and the observer is not asked.
+- An observer that throws, or answers with anything else such as a promise,
+  refuses the event and is [reported](./errors.md#adapter-err-delivery-observer-failed).
+- One observer can be installed at a time. `observeDelivery` returns a function
+  that removes it. What the observer publishes is asked about as well.
+
+This counts application data, not bytes on the wire. For those use the
+[egress ceilings](./tenancy.md#the-egress-charge-law).
+
 ## `platform.assertions`
 
 Per-category counter of framework invariant violations. The adapter ships internal hard-asserts at ~30 invariant sites (envelope build, WebSocket lifecycle, subscription bookkeeping, cross-worker IPC payloads, server-initiated request entry shape, sendCoalesced state, a rejection that escapes an SSR, authenticate or admin request, which also closes that request's connection).

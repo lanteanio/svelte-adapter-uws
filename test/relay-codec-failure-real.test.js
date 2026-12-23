@@ -100,6 +100,45 @@ describeUWS('codec failure containment between real workers', () => {
 		const late = updates(receiver, 'ticks').map(frame => frame.at - frame.value.data.sent).sort((a, b) => a - b);
 		expect(late[2], 'ms late: ' + late).toBeLessThan(100);
 	}, 60000);
+	for (const ring of [true, false]) it('asks the delivery observer of each worker about what goes out there over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		const capability = 'relay.stateless.throw:1';
+		for (const client of [origin, receiver]) {
+			expect((await command(client, 'join', 'joined', { topic: 'metered' })).denial).toBeNull();
+			await command(client, 'observe', 'observing');
+		}
+		receiver.ws.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+		const wire = (options) => command(origin, 'publish', 'published', { topic: 'metered', marker: 4, capability, ...options });
+		// What each worker was asked about, and the outcome where it had let the event go out.
+		const asked = async (client, count) => {
+			const log = [];
+			await until(async () => { log.push(...(await command(client, 'observed', 'observed')).log); return log.length >= count; }, 'observed deliveries');
+			return log.map(entry => typeof entry === 'boolean' ? entry : [entry.topic, entry.event, entry.data.marker, entry.recipients]);
+		};
+		const entry = (marker) => ['metered', 'update', marker, 1];
+		const told = (...markers) => markers.flatMap(marker => [entry(marker), true]);
+
+		for (const call of ['publish', 'batch', 'relayCoalesced']) await command(origin, 'mixed', 'mixed', { topic: 'metered', call });
+		await wire();
+		// relayCoalesced leaves the sockets of its own worker to the caller.
+		expect(await asked(origin, 14)).toEqual(told(1, 2, 3, 1, 2, 3, 2, 4));
+		expect(await asked(receiver, 20)).toEqual(told(1, 2, 3, 1, 2, 3, 1, 2, 3, 4));
+		await until(() => updates(receiver, 'metered').length === 10, 'relayed updates');
+
+		// A refusal is one worker's own. The other one still delivers.
+		for (const client of [origin, receiver]) {
+			const other = client === origin ? receiver : origin;
+			for (const { frames } of [origin, receiver]) frames.length = 0;
+			await command(origin, 'mixed', 'mixed', { topic: 'metered', call: 'publish', refusedBy: client.thread });
+			await wire({ refusedBy: client.thread });
+			expect(await asked(client, 4)).toEqual([1, 2, 3, 4].map(entry));
+			expect(await asked(other, 8)).toEqual(told(1, 2, 3, 4));
+			await until(() => updates(other, 'metered').length === 4, 'updates of the other worker');
+			expect(updates(client, 'metered')).toEqual([]);
+		}
+	}, 60000);
 	for (const ring of [true, false]) it('shows server code on the other worker what is published on a topic it watches over ' + (ring ? 'rings' : 'postMessage'), async () => {
 		const { port, output } = await boot(ring);
 		const origin = await connect(port);

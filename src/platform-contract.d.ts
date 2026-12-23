@@ -32,6 +32,7 @@ export declare const PLATFORM_MEMBERS: readonly [
 	"metricsSnapshot",
 	"monotonic",
 	"now",
+	"observeDelivery",
 	"onPressure",
 	"onPublishRate",
 	"pressure",

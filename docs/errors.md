@@ -58,6 +58,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
+| [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed) | `ws.delivery-observer.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook) | `subscribe.batch-hook-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-hook-failed severity=error] The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result) | `subscribe.batch-result-read-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] A subscribeBatch answer could not be read; every topic it decides was denied INTERNAL_ERROR.` |
@@ -168,6 +169,7 @@ Indexed events:
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
+- `ws.delivery-observer.failed` - [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
 - `subscribe.batch-hook-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook)
 - `subscribe.batch-result-read-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result)
@@ -781,6 +783,18 @@ searchable log prefix is:
 - **Next action:** For error, fix the callback or the dependency it reads; resolve authorization from state the worker already holds where possible and keep remote lookups for misses. For invalid-result, return a boolean. For timeout, make the decision faster or raise timeoutMs within 2147483647. For unattributed, report it: every adapter frame can be described. For reset, install the policy once and let initialization finish.
 - **Runtime help:** `docs/errors.md#adapter-err-delivery-authorization-failed`
 - **Runtime sources:** [src/runtime/utils/delivery-authorization.js](../src/runtime/utils/delivery-authorization.js)
+
+<a id="adapter-err-delivery-observer-failed"></a>
+## `ADAPTER-ERR-DELIVERY-OBSERVER-FAILED`
+
+- **Code/event:** `ws.delivery-observer.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.`
+- **Cause:** The attribute phase says where. decision: the observer threw, or returned something other than a boolean, a function or nothing, such as the promise of an async function. settlement: the function it had returned threw when it was told the outcome, or its promise rejected.
+- **Consequence:** decision: the event did not go out to the subscribers on this worker. settlement: the event is not affected, but the accounting of the application can lack it. Reported at most once in ten seconds per phase; the attribute repeated counts the failures left out since the last report.
+- **Automatic recovery:** The next event is asked about as usual.
+- **Next action:** Read the error attribute and fix the callback. It has to answer synchronously from state the worker already holds.
+- **Runtime help:** `docs/errors.md#adapter-err-delivery-observer-failed`
+- **Runtime sources:** [src/runtime/utils/delivery-observer.js](../src/runtime/utils/delivery-observer.js)
 
 <a id="adapter-err-attribution"></a>
 ## `ADAPTER-ERR-ATTRIBUTION`

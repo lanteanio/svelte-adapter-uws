@@ -75,6 +75,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
+	DELIVERY_OBSERVER_FAILED: 'ADAPTER-ERR-DELIVERY-OBSERVER-FAILED',
 	CLUSTER_CONFIG_WORKERS: 'ADAPTER-ERR-CLUSTER-CONFIG-WORKERS',
 	CLUSTER_CONFIG_COMPUTE: 'ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE',
 	CLUSTER_CONFIG_MODE: 'ADAPTER-ERR-CLUSTER-CONFIG-MODE',
@@ -887,6 +888,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/delivery-authorization.js']),
 		anchor: 'adapter-err-delivery-authorization-failed',
 		help: 'docs/errors.md#adapter-err-delivery-authorization-failed'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.DELIVERY_OBSERVER_FAILED,
+		code: null,
+		event: 'ws.delivery-observer.failed',
+		component: 'runtime.websocket',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'The platform.observeDelivery callback failed.',
+		messagePrefix: direct('runtime.websocket', 'ws.delivery-observer.failed', 'error', 'The platform.observeDelivery callback failed.'),
+		cause: 'The attribute phase says where. decision: the observer threw, or returned something other than a boolean, a function or nothing, such as the promise of an async function. settlement: the function it had returned threw when it was told the outcome, or its promise rejected.',
+		consequence: 'decision: the event did not go out to the subscribers on this worker. settlement: the event is not affected, but the accounting of the application can lack it. Reported at most once in ten seconds per phase; the attribute repeated counts the failures left out since the last report.',
+		automaticRecovery: 'The next event is asked about as usual.',
+		nextAction: 'Read the error attribute and fix the callback. It has to answer synchronously from state the worker already holds.',
+		sources: Object.freeze(['src/runtime/utils/delivery-observer.js']),
+		anchor: 'adapter-err-delivery-observer-failed',
+		help: 'docs/errors.md#adapter-err-delivery-observer-failed'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.ATTRIBUTION_HOOK,

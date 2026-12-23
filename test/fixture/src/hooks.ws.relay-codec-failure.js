@@ -35,7 +35,7 @@ export async function message(ws, { data, platform }) {
 		ws.getUserData().healthy = msg.healthy;
 		reply('joined', { denial: await platform.subscribe(ws, msg.topic) });
 	} else if (msg.type === 'publish') {
-		platform.publishWire(msg.topic, 'update', { marker: msg.marker, fault: msg.fault, origin: threadId }, codecs.get(msg.capability), { seq: false });
+		platform.publishWire(msg.topic, 'update', { marker: msg.marker, fault: msg.fault, origin: threadId, refusedBy: msg.refusedBy }, codecs.get(msg.capability), { seq: false });
 		reply('published');
 	} else if (msg.type === 'watch') {
 		const watch = platform[Symbol.for('adapter-uws.platform.relay-watch')];
@@ -51,6 +51,17 @@ export async function message(ws, { data, platform }) {
 		reply('unwatched');
 	} else if (msg.type === 'seen') {
 		reply('seen', { seen: seen.splice(0), restarts });
+	} else if (msg.type === 'observe') {
+		const log = [];
+		platform.observeDelivery((delivery) => {
+			log.push(delivery);
+			if (delivery.data.refusedBy === threadId) return false;
+			return (accepted) => { log.push(accepted); };
+		});
+		ws.getUserData().observed = log;
+		reply('observing');
+	} else if (msg.type === 'observed') {
+		reply('observed', { log: ws.getUserData().observed.splice(0) });
 	} else if (msg.type === 'tick') {
 		// The interval drifts against the timers the server itself runs each second.
 		const timer = setInterval(() => {
@@ -59,14 +70,14 @@ export async function message(ws, { data, platform }) {
 		}, 730);
 		reply('ticking');
 	} else if (msg.type === 'mixed') {
-		const { topic } = msg;
+		const { topic, refusedBy } = msg;
 		const single = {
-			publish: (marker) => platform.publish(topic, 'update', { marker }, { seq: false }),
-			batch: (marker) => platform.batch([{ topic, event: 'update', data: { marker }, options: { seq: false } }]),
-			relayCoalesced: (marker) => platform.relayCoalesced(topic, 'update', { marker }, String(marker))
+			publish: (marker) => platform.publish(topic, 'update', { marker, refusedBy }, { seq: false }),
+			batch: (marker) => platform.batch([{ topic, event: 'update', data: { marker, refusedBy }, options: { seq: false } }]),
+			relayCoalesced: (marker) => platform.relayCoalesced(topic, 'update', { marker, refusedBy }, String(marker))
 		}[msg.call];
 		single(1);
-		platform.publishBatched([{ topic, event: 'update', data: { marker: 2 }, options: { seq: false } }]);
+		platform.publishBatched([{ topic, event: 'update', data: { marker: 2, refusedBy }, options: { seq: false } }]);
 		single(3);
 		reply('mixed');
 	}

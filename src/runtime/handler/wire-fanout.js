@@ -182,7 +182,8 @@ export function createWireWalkJsonCheck({ connections, members, capCounts, share
  *   buildGenerationFrame?: typeof buildBinaryGenerationFrame,
  *   epoch?: number | null,
  *   cache?: object | null,
- *   charge?: (binaryBytes: number, jsonReaders: number) => void
+ *   charge?: (binaryBytes: number, jsonReaders: number) => void,
+ *   accepted?: boolean - set for the caller: whether any send was not dropped
  * }} io
  */
 export function deliverStatelessWireFanout(wire, payload, io) {
@@ -195,6 +196,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	let delivered = false;
 	let binaryBytes = 0;
 	let jsonReaders = 0;
+	let status;
+	let accepted = false;
 	for (const ws of io.connections) {
 		if (ws === io.excludeWs) continue;
 		let ud;
@@ -208,7 +211,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) { delivered = true; jsonReaders++; }
+			if ((status = send(io, ws, envelope, false, io.cache)) !== SEND_THROWN) { delivered = true; jsonReaders++; if (status !== 2) accepted = true; }
 			continue;
 		}
 
@@ -219,7 +222,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) { delivered = true; jsonReaders++; }
+			if ((status = send(io, ws, envelope, false, io.cache)) !== SEND_THROWN) { delivered = true; jsonReaders++; if (status !== 2) accepted = true; }
 			continue;
 		}
 
@@ -234,9 +237,10 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				: buildFrame(io.schemaVersion, id, io.seq, payload, undefined, noSeq);
 			frames.set(key, frame);
 		}
-		if (send(io, ws, frame, true) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; }
+		if ((status = send(io, ws, frame, true)) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; if (status !== 2) accepted = true; }
 	}
 	io.charge?.(binaryBytes, jsonReaders);
+	io.accepted = accepted;
 	return delivered;
 }
 

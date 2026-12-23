@@ -32,6 +32,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"metricsSnapshot",
 	"monotonic",
 	"now",
+	"observeDelivery",
 	"onPressure",
 	"onPublishRate",
 	"pressure",

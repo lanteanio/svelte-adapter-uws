@@ -4,6 +4,7 @@ import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
+import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
@@ -982,6 +983,7 @@ export default function uws(options = {}) {
 	const locallyClosing = new WeakSet();
 	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
+	const deliveryObserver = createDeliveryObserver();
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
 		closeOnOverflow: false,
@@ -1192,6 +1194,8 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
 			return countEgressRecipientsV(topic, excludeWs) > 0;
 		}
+		let settlement = null;
+		let accepted = false;
 		const operation = deliveryAuthorization.begin();
 		try {
 			const epoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
@@ -1207,9 +1211,10 @@ export default function uws(options = {}) {
 			// mirrors delegate here). Recipients are counted before the first
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
 			// envelope ahead of the decision moves nothing authoritative.
+			const recipients = egressAccountV.enabled || deliveryObserver.armed ? countEgressRecipientsV(topic, excludeWs) : 0;
+			let egressTenant = null;
 			if (egressAccountV.enabled) {
-				const recipients = countEgressRecipientsV(topic, excludeWs);
-				const egressTenant = egressTenantForV(topic);
+				egressTenant = egressTenantForV(topic);
 				// The admitted marker names an event whose call already decided for the
 				// whole batch (publishBatched's slow path below). It still charges -
 				// every event is its own logical publish in the ledger - but
@@ -1220,15 +1225,20 @@ export default function uws(options = {}) {
 				// the per-event charges then cross mid-batch.
 				if (!admittedByBatch(options) &&
 					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
-				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, null, excludeWs);
+			settlement = deliveryObserver.ask(topic, event, data, recipients);
+			const local = settlement === false ? [] : subscriptions;
+			if (egressAccountV.enabled) {
+				const reached = settlement === false ? 0 : recipients;
+				egressAccountV.charge(topic, egressTenant, 1, reached, chargeableBytesV(envelope, reached));
+			}
+			if (resumeBuffersV.size > 0 && settlement !== false) captureResumeFrameV(topic, envelope, null, null, excludeWs);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
-			for (const [ws, topics] of subscriptions) {
+			for (const [ws, topics] of local) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic);
+					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
@@ -1236,6 +1246,7 @@ export default function uws(options = {}) {
 			return sent;
 
 		} finally {
+			if (settlement) deliveryObserver.settle(topic, settlement, accepted);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1299,8 +1310,12 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => deliverReceived(topic, event, data, captured));
 			return countEgressRecipientsV(topic, null) > 0;
 		}
+		let settlement = null;
+		let accepted = false;
 		const operation = deliveryAuthorization.begin();
 		try {
+			if (deliveryObserver.armed) settlement = deliveryObserver.ask(topic, event, data, countEgressRecipientsV(topic));
+			if (settlement === false) return false;
 			const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			const jitter = wireOption != null ? null : jitterOption;
@@ -1310,12 +1325,13 @@ export default function uws(options = {}) {
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic);
+					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
 			return sent;
 		} finally {
+			if (settlement) deliveryObserver.settle(topic, settlement, accepted);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1327,6 +1343,8 @@ export default function uws(options = {}) {
 	 * subscriber.
 	 */
 	const batchDelivery = deliveryAuthorization.batchDelivery({
+		observer: deliveryObserver,
+		recipients: (topic) => countEgressRecipientsV(topic),
 		capture({ topic, seq, env, epoch }) {
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch);
 		},
@@ -1366,6 +1384,7 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => publishBatched(captured, deferredOpts));
 			return;
 		}
+		let events = null;
 		const operation = deliveryAuthorization.begin();
 		try {
 			const firstTopic = messages[0].topic;
@@ -1427,7 +1446,7 @@ export default function uws(options = {}) {
 				return;
 			}
 			// Fast path: build envelopes and a shared batch frame.
-			const events = new Array(messages.length);
+			events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
 				const m = prepared[i];
 				events[i] = {
@@ -1435,18 +1454,19 @@ export default function uws(options = {}) {
 					env: completeSerializedEnvelope(m.body, null, snapshots[i]?.jitterMs)
 				};
 			}
+			batchDelivery.ask(events);
 			// Memberships can change while a payload is serialized.
 			if (egressAccountV.enabled) {
 				const shared = allSameTopic ? countEgressRecipientsV(firstTopic) : null;
 				for (let i = 0; i < events.length; i++) {
-					const recipients = shared ?? countEgressRecipientsV(events[i].topic);
+					const recipients = events[i].settlement === false ? 0 : shared ?? countEgressRecipientsV(events[i].topic);
 					egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
 						chargeableBytesV(events[i].env, recipients));
 				}
 			}
 			// A caps-less resuming connection receives these as per-event JSON.
 			if (resumeBuffersV.size > 0) {
-				for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
+				for (let i = 0; i < events.length; i++) if (events[i].settlement !== false) captureResumeFrameV(events[i].topic, events[i].env);
 			}
 			batchDelivery.publish(events);
 			/** @type {unknown[] | null} */
@@ -1466,6 +1486,7 @@ export default function uws(options = {}) {
 			throwCommitErrors(commitErrors);
 
 		} finally {
+			if (events !== null) batchDelivery.settle(events);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1849,6 +1870,16 @@ export default function uws(options = {}) {
 			return reg;
 		};
 		const getHandlers = () => epoch.handlers;
+		// This lane never leaves the worker, so a refused input is not stamped either.
+		function publishObservedGame(senderWs, topic, event, data, id, captured) {
+			const recipients = deliveryObserver.armed ? countEgressRecipientsV(topic, senderWs) : 0;
+			const settlement = deliveryObserver.ask(topic, event, data, recipients);
+			let sent = { seq: null, delivered: 0 };
+			if (settlement === false) return sent;
+			try { return sent = publishGameToRoom(senderWs, topic, event, data, id, captured); }
+			finally { deliveryObserver.settle(topic, settlement, sent.delivered > 0); }
+		}
+
 		// A queued game drains here after its public call captured the bytes.
 		function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 			// Stamp the per-room game seq and fan the game envelope out to the
@@ -1901,6 +1932,10 @@ export default function uws(options = {}) {
 			authorizeDelivery(callback, options) {
 				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
 				deliveryAuthorization.configure(callback, options);
+			},
+			observeDelivery(observer) {
+				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
+				return deliveryObserver.observe(observer);
 			},
 			// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 			// app's unsubscribe hook through this slot - the shared primitive has
@@ -2525,10 +2560,10 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					const captured = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
 					captured.epoch = readPublishEpoch(this, topic, topicEpochValue);
-					deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
+					deliveryAuthorization.deferOperation(() => publishObservedGame(senderWs, topic, event, data, id, captured));
 					return { seq: null, delivered: 0 };
 				}
-				return publishGameToRoom(senderWs, topic, event, data, id, null);
+				return publishObservedGame(senderWs, topic, event, data, id, null);
 			},
 			get assertions() {
 				// Dev never tracks invariant violations; production exposes a
@@ -2747,6 +2782,7 @@ export default function uws(options = {}) {
 		detachPluginMetricMirror(platformEpoch.metrics, platformEpoch.mirror);
 		epoch.handlers = retiredHandlers;
 		deliveryAuthorization.reset();
+		deliveryObserver.reset();
 		resetWirePolicy();
 		platformEpoch = epoch;
 		platform = epoch.platform;
