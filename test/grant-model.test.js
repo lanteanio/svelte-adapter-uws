@@ -301,10 +301,12 @@ describe('grant-model wiring - source guards', () => {
 		const presenceTap = [
 			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {',
 			"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;",
+			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
 			'}, presenceTopic, () => {'
 		];
+		expectStatement(presenceSrc, 'if (!allowed && passed) snapshots?.unserved(ws, topic);', 'a refused request starts no cooldown');
 		expectStatement(presenceSrc, "if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';", 'presence acts on the answer');
 		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
 		// Cursor shares one admission between the observer lane and the trusted
@@ -313,7 +315,8 @@ describe('grant-model wiring - source guards', () => {
 		const cursorTap = [
 			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (limited && snapshots && (reason = await snapshots.request(ws, tap.slice(TOPIC_PREFIX.length))) !== null) return reason;",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, request)) !== null) return reason;",
+			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, check);',
 			'return reason;',
 			'});',
@@ -322,6 +325,8 @@ describe('grant-model wiring - source guards', () => {
 		];
 		expectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');
 		expectStatement(cursorSrc, 'if (allowed && live) return null;', 'only a live allowed enrollment succeeds');
+		expectStatement(cursorSrc, 'const request = tap.slice(TOPIC_PREFIX.length);', 'the two kinds of cursor request have their own limit');
+		expectStatement(cursorSrc, 'if (passed) snapshots?.unserved(ws, request);', 'a refused request starts no cooldown');
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');

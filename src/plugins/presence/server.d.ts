@@ -331,13 +331,15 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * application authorization hook or armed wire authorization, grant the
 	 * base topic before requesting the snapshot.
 	 *
+	 * This server call runs immediately. Route client `presence-snapshot`
+	 * requests through `hooks.message` to apply `snapshotRateLimit`.
+	 *
 	 * @example
 	 * ```js
-	 * export function message(ws, { data, platform }) {
-	 *   const msg = JSON.parse(Buffer.from(data).toString());
-	 *   if (msg.type === 'observe-presence') {
-	 *     presence.sync(ws, msg.topic, platform);
-	 *   }
+	 * export async function open(ws, { platform }) {
+	 *   if (!ws.getUserData().admin) return;
+	 *   await platform.subscribe(ws, 'lobby');
+	 *   presence.sync(ws, 'lobby', platform);
 	 * }
 	 * ```
 	 */

@@ -70,7 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the URL or in a redirect `Location` is refused before URL parsing drops it.
 - Presence and cursor now pace client snapshot requests per socket. A
   remounted store receives one fresh snapshot after the topic cooldown.
-  Configure `snapshotRateLimit` on either plugin to tune or disable it.
+  Configure `snapshotRateLimit` on either plugin to tune or disable it. A
+  refused request does not hold back the next one. Frames handed to
+  `hooks.message` and wire subscribes to a tap are paced, so replace a message
+  handler that answers such a frame with `presence.sync()` or `cursors.snapshot()`.
 - Presence now ignores snapshot requests for topics over 256 UTF-16 code
   units before they can consume a burst token or delay a valid refresh.
   The limit matches wire subscriptions and needs no configuration.
@@ -183,6 +186,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
   glide between two updates like `x` and `y`. An angle takes the short way round. See
   [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).
+- `platform.pressure.topPublishRates(limit)` lists more than the five topics of
+  `topPublishers` and gives the highest rate among the topics it leaves out, so the
+  lists of several instances can be [added up](./docs/adapter-options.md#per-topic-publish-rate-pressurepublishratefor).
 - The server says once per process why a page with `presence()` or `cursor()` alone stays
   empty: its connection asked for the snapshot of a topic it does not hold. The
   [upgrade guide](./docs/migrations/0.5-to-0.6.md#hold-the-topic-on-a-page-that-only-watches-a-room)

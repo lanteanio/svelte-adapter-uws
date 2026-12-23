@@ -11,7 +11,7 @@ import { KNOWN_CAPABILITIES } from '../utils/hello-caps.js';
 import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
-import { assertPublishRateTopic } from '../utils/pressure.js';
+import { assertPublishRateTopic, topPublishRates } from '../utils/pressure.js';
 import { detachName } from '../utils/topic.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
@@ -1017,16 +1017,16 @@ export const pressureSnapshot = {
 export const publishRateWindow = { rates: null, fallback: null };
 
 // Non-enumerable, so the snapshot's data shape - what spreads, key walks and
-// serialisers see - is unchanged. A lookup only: no allocation per call.
-Object.defineProperty(pressureSnapshot, 'publishRateFor', {
-	value: function publishRateFor(topic) {
-		assertPublishRateTopic(topic);
-		if (publishRateWindow.rates === null) return null;
-		return publishRateWindow.rates.get(topic) ?? publishRateWindow.fallback;
+// serialisers see - is unchanged. publishRateFor allocates nothing per call.
+Object.defineProperties(pressureSnapshot, {
+	publishRateFor: {
+		value: function publishRateFor(topic) {
+			assertPublishRateTopic(topic);
+			if (publishRateWindow.rates === null) return null;
+			return publishRateWindow.rates.get(topic) ?? publishRateWindow.fallback;
+		}
 	},
-	enumerable: false,
-	writable: false,
-	configurable: false
+	topPublishRates: { value: (limit) => topPublishRates(publishRateWindow, limit) }
 });
 
 /**

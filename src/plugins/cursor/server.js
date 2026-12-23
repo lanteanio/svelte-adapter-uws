@@ -1215,14 +1215,17 @@ export function createCursor(options = {}) {
 		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
 		let reason = null;
 		let refusedInstall = false;
+		// Named after the tap, so the two kinds do not replace each other in the queue.
+		const request = tap.slice(TOPIC_PREFIX.length);
+		let passed = false;
 		// The tap's own pending lane, with the install inside it: a detach
 		// (trackedUnsubscribe of the tap) or a revocation of the base topic at
 		// any point before the lane closes cancels the attach, and the lane
 		// releases a tap it already installed.
 		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
-				// Named after the tap, so the two kinds do not replace each other in the queue.
-				if (limited && snapshots && (reason = await snapshots.request(ws, tap.slice(TOPIC_PREFIX.length))) !== null) return reason;
+				if (limited && snapshots && (reason = await snapshots.request(ws, request)) !== null) return reason;
+				passed = limited;
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
 			});
@@ -1243,6 +1246,7 @@ export function createCursor(options = {}) {
 			return false;
 		});
 		if (allowed && live) return null;
+		if (passed) snapshots?.unserved(ws, request);
 		const closed = () => {
 			if (typeof ws.getBufferedAmount !== 'function') return false;
 			try { ws.getBufferedAmount(); return false; } catch { return true; }

@@ -9,7 +9,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as handler from './fixture/src/hooks.ws.platform-contract.js';
 import { platformContractHooks } from './fixture/src/platform-contract-hooks.js';
-import { buildPublishRateTable, EXACT_ZERO_PUBLISH_RATE, PUBLISH_RATE_TABLE_CAP } from '../src/runtime/utils/pressure.js';
+import { buildPublishRateTable, topPublishRates, EXACT_ZERO_PUBLISH_RATE, PUBLISH_RATE_TABLE_CAP } from '../src/runtime/utils/pressure.js';
 
 for (const surface of ['built', 'testing', 'vite']) {
 	(hasUWS || surface === 'vite' ? describe : describe.skip)('publishRateFor on ' + surface, () => {
@@ -39,12 +39,14 @@ for (const surface of ['built', 'testing', 'vite']) {
 				expect(report.initialRate, 'nothing to answer from before the first window').toBeNull();
 				expect(report.invalid).toBe('TypeError');
 				expect(report.enumerable).toBe(false);
+				expect(report.invalidLimits).toEqual([]);
 				// Real deliveries: the probing socket holds all 100 topics.
 				const delivered = client.frames.filter(raw => raw.includes('"topic":"rate:')).length;
 				expect(delivered).toBeGreaterThan(100);
 				if (!sampled) {
 					expect(report.rates.every(rate => rate === null)).toBe(true);
 					expect(report.cold).toBeNull();
+					expect(report.top).toBeNull();
 					return;
 				}
 				expect(report.sampled).toBe(true);
@@ -63,6 +65,13 @@ for (const surface of ['built', 'testing', 'vite']) {
 				}
 				expect(report.rates.filter(rate => rate.messagesPerSec >= 100), 'a per-topic threshold of 100 rejects none').toEqual([]);
 				expect(report.topPublishers).toBe(5);
+				const { exact, ...each } = report.rates[0];
+				expect(report.top.topics).toHaveLength(20);
+				expect(report.top.topics[0]).toEqual({ topic: 'rate:0', ...each });
+				// The envelopes of rate:20 and later are longer than that of rate:0.
+				expect(report.top.omittedMax).toEqual({ ...each, bytesPerSec: Math.max(...report.rates.slice(20).map(rate => rate.bytesPerSec)) });
+				expect(report.every.topics).toHaveLength(100);
+				expect(report.every.omittedMax, 'nothing is left out').toEqual({ messagesPerSec: 0, bytesPerSec: 0, deliveriesPerSec: 0 });
 				expect(report.cold, 'a topic absent from a window that omitted none').toEqual({ messagesPerSec: 0, bytesPerSec: 0, deliveriesPerSec: 0, exact: true });
 				expect(report.frozen).toBe(true);
 				const quiet = (await client.waitFor(frame => frame?.event === 'rate-quiet' && frame.data.ref === surface, 10000))?.parsed.data;
@@ -94,6 +103,19 @@ describe('the per-window rate table', () => {
 			expect(fallback.deliveriesPerSec).toBeGreaterThanOrEqual(omitted.deliveriesPerSec);
 		}
 		expect(Object.isFrozen(fallback) && Object.isFrozen(table.get('t0'))).toBe(true);
+	});
+
+	it('ranks as many topics as asked for and bounds each figure of the rest', () => {
+		const window = buildPublishRateTable([rate('a', 9, 10, 1), rate('b', 8, 10, 1), rate('c', 7, 90, 1), rate('d', 6, 20, 50), rate('e', 5, 95, 2)], 4);
+		expect(topPublishRates(window, 2)).toEqual({
+			topics: [rate('a', 9, 10, 1), rate('b', 8, 10, 1)],
+			omittedMax: { messagesPerSec: 7, bytesPerSec: 95, deliveriesPerSec: 50 }
+		});
+		// 'e' is beyond the table, so it is never listed and always bounded.
+		const all = topPublishRates(window, 1000);
+		expect(all.topics.map(entry => entry.topic)).toEqual(['a', 'b', 'c', 'd']);
+		expect(all.omittedMax).toEqual({ messagesPerSec: 5, bytesPerSec: 95, deliveriesPerSec: 2 });
+		expect(topPublishRates(buildPublishRateTable([]), 5)).toEqual({ topics: [], omittedMax: { messagesPerSec: 0, bytesPerSec: 0, deliveriesPerSec: 0 } });
 	});
 
 	it('answers exact zero for an absent topic only when nothing was omitted', () => {

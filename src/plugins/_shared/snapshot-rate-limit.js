@@ -132,6 +132,15 @@ export function createSnapshotRateLimit(label, option, second) {
 		cancel(ws, topic) {
 			cancelTopic(sockets.get(ws), topic);
 		},
+		/**
+		 * A request that was let through ended without a snapshot, so its topic
+		 * has nothing to cool down from: a store asks before its room is granted
+		 * and again after it. The token stays spent, which bounds refused requests.
+		 */
+		unserved(ws, topic) {
+			const bucket = sockets.get(ws);
+			if (bucket?.topics.delete(topic) && bucket.waiting?.has(topic)) schedule(bucket, monotonicNow(), 0);
+		},
 		close(ws) {
 			cancel(sockets.get(ws));
 			sockets.delete(ws);

@@ -1407,8 +1407,10 @@ export function createPresence(options = {}) {
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		const presenceTopic = TOPIC_PREFIX + topic;
 		let reason = null;
+		let passed = false;
 		const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {
 			if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;
+			passed = limited;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
 		}, presenceTopic, () => {
@@ -1436,6 +1438,7 @@ export function createPresence(options = {}) {
 			emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
 			return true;
 		});
+		if (!allowed && passed) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';

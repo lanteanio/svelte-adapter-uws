@@ -770,6 +770,8 @@ function publishUnlessHot(platform, topic, event, data) {
 }
 ```
 
+`platform.pressure.topPublishRates(limit)` lists the `limit` busiest topics of the same window, up to those 4096, as `{ topics, omittedMax }`. `topics` has the entries of [`topPublishers`](./platform.md#per-topic-publish-rate-detection), which stops at five. `omittedMax` holds the highest `messagesPerSec`, `bytesPerSec` and `deliveriesPerSec` among the topics left out, and zeros when none was. Each worker lists only its own publishes. Add both up over all workers of all servers to rank topics across a cluster: a topic that a worker does not list published at most `omittedMax` there. It returns `null` where `publishRateFor` does and throws `TypeError` unless `limit` is a positive integer. Every call goes through the table of the window, so call it once per sample, not per message.
+
 ### Security configuration
 
 Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe values; flip them only after the documented audit step.
