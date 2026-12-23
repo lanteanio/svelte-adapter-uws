@@ -1607,7 +1607,9 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** After a brief reconnect or manual `resync()`, each entity eases from its last drawn position into the rebuilt basis over `resumeEaseMs` (default 150; `0` snaps). A blackout longer than `snapGapMs` snaps, while a surviving socket's refocus reconciles the catalog in place. A manual or overflow resync always finishes as a full rebuild that drops entities missing from the reply, even when the page is hidden and shown before the reply arrives.
 
-**Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'` or `'UNAUTHENTICATED'` is final until the next connection or an explicit `resync()`.
+**Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'`, `'UNAUTHENTICATED'` or `'OUTDATED'` is final until the next connection or an explicit `resync()`.
+
+**Required action:** Show `channel.refused` to the user, or observe it with `channel.onRefused(cb)`. It is `{ code, message }` as soon as the server refuses a `sync()`, for example because the room is full, and `null` again after the next one that works. Refuse with `OUTDATED` when the page was built with another `apply` than the server runs, and ask the user to reload. A `sync()` that got no answer is no refusal: reject it without a `code` or with `TIMEOUT`, `DISCONNECTED` or `CONNECTION_CLOSED`.
 
 **Required action:** Keep `snapSpeedPerSec: 'auto'` unless the application can supply a safe absolute movement ceiling. Use a numeric world-units-per-second ceiling to add that limit, or `0` for pure interpolation.
 

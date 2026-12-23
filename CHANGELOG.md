@@ -124,6 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A smooth channel says why the server refused its `sync()`, in `channel.refused` and
+  `channel.onRefused(cb)`. A refusal with the code `OUTDATED` is
+  [final until the next connection](./docs/plugins.md#smooth-prediction-and-reconciliation).
 - `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
   glide between two updates like `x` and `y`. An angle takes the short way round. See
   [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).

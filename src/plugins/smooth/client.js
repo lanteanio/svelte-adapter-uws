@@ -125,6 +125,11 @@ export const SMOOTH_FRESHNESS = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.s
 // Indexed by the numeric FRESH_* the smoother writes into the sample scratch.
 const FRESHNESS_LABEL = ['live', 'coasting', 'stale'];
 
+// Refusals that a repetition on the same connection cannot change.
+const FINAL_REFUSALS = ['FORBIDDEN', 'UNAUTHENTICATED', 'OUTDATED'];
+// Codes of a sync that got no answer, which is no refusal.
+const UNANSWERED = ['TIMEOUT', 'DISCONNECTED', 'CONNECTION_CLOSED'];
+
 // Commit connection-wide dictionary changes before calling application code.
 // A late frame for a detached channel or a failed application decoder must
 // not corrupt the next topic's key or timestamp baseline.
@@ -518,6 +523,10 @@ export function createSmoothChannel(options) {
 	let eventCb = null;
 	/** @type {((stalled: boolean) => void) | null} */
 	let stallCb = null;
+	/** @type {((refused: { code: string, message: string } | null) => void) | null} */
+	let refusedCb = null;
+	/** @type {{ code: string, message: string } | null} */
+	let refused = null;
 	// Frame-arrival stall: the monotonic time of the last inbound authority
 	// position frame (update/remove/catalog), -1 before the first. The loop
 	// compares against it to raise `stalled` when the remote world goes quiet
@@ -786,6 +795,13 @@ export function createSmoothChannel(options) {
 		if (overflowCb) overflowCb(state);
 	}
 
+	/** Keep what the server answered to the last sync, once per change. */
+	function setRefused(code, message) {
+		if (code === null ? refused === null : refused !== null && refused.code === code && refused.message === message) return;
+		refused = code === null ? null : { code, message };
+		if (refusedCb) refusedCb(refused);
+	}
+
 	function detachCells() {
 		if (smoothName !== null && _cellChannels.get(smoothName)?.ingest === ingestCell) {
 			_cellChannels.delete(smoothName);
@@ -872,6 +888,8 @@ export function createSmoothChannel(options) {
 		syncInFlight = true;
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
+		/** @type {any} */
+		let refusal = null;
 		Promise.resolve()
 			.then(() => !destroyed && current === binding ? transport.sync() : null)
 			.then((reply) => {
@@ -942,16 +960,21 @@ export function createSmoothChannel(options) {
 				synced = current === binding;
 				if (synced) hasRoster = true;
 				syncFailures = 0;
+				setRefused(null);
 			})
 			.catch((error) => {
 				// A failed sync leaves the channel on its current basis.
-				if (destroyed || current !== binding || error?.code === 'FORBIDDEN' || error?.code === 'UNAUTHENTICATED') return;
-				syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
+				if (destroyed || current !== binding) return;
+				const code = error?.code;
+				if (!FINAL_REFUSALS.includes(code)) syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
+				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
 				if (destroyed || current !== binding) return;
 				syncInFlight = false;
 				if (outQueue.length > 0 || !synced) scheduleFlush();
+				// Last, because the callback may call resync() at once.
+				if (refusal !== null) setRefused(refusal.code, String(refusal.message ?? ''));
 			});
 	}
 
@@ -1316,6 +1339,16 @@ export function createSmoothChannel(options) {
 		},
 
 		/**
+		 * Observe refusals: `{ code, message }` when the server refuses the sync,
+		 * `null` after the next one that works. A repeated refusal is reported once.
+		 * One consumer per channel.
+		 * @param {(refused: { code: string, message: string } | null) => void} cb
+		 */
+		onRefused(cb) {
+			refusedCb = cb ? containSubscriber(cb) : null;
+		},
+
+		/**
 		 * Attach the discrete-event consumer for `ctx.emitEvent` fires. Each
 		 * `command` delivers the events its `apply` emitted with `origin:'local'`
 		 * (the optimistic copy, drawn the frame the command was issued); the
@@ -1382,6 +1415,11 @@ export function createSmoothChannel(options) {
 		 * frames resume; also delivered as transitions through `onStall`. */
 		get stalled() {
 			return stalled;
+		},
+
+		/** Why the server refused the last sync, or `null`. */
+		get refused() {
+			return refused;
 		},
 
 		/** The applied interpolation delay (ms) - diagnostics. */
@@ -1451,7 +1489,7 @@ export function createSmoothChannel(options) {
 			frameCb = null;
 			overflowCb = null;
 			eventCb = null;
-			stallCb = null;
+			stallCb = refusedCb = null;
 			hasSampled = false;
 			clearFrameView();
 			outQueue = [];

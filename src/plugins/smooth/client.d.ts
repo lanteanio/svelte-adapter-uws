@@ -145,8 +145,11 @@ export interface SmoothChannelTransport<Command = any> {
 	 * time stamp (the clock seed), the caller's own entity key, its ack
 	 * watermark, and every entity's state. Runs on every connection 'open'
 	 * and once per overflow recovery. A failed request is repeated with growing
-	 * pauses, except after a rejection whose `code` is `'FORBIDDEN'` or
-	 * `'UNAUTHENTICATED'`. `lc` advertises that the topic runs lag
+	 * pauses, except after a rejection whose `code` is `'FORBIDDEN'`,
+	 * `'UNAUTHENTICATED'` or `'OUTDATED'`. A rejection with a `code` is the
+	 * server's refusal and reaches {@link SmoothChannel.refused}, unless the code
+	 * says that no answer came: `'TIMEOUT'`, `'DISCONNECTED'` or
+	 * `'CONNECTION_CLOSED'`. `lc` advertises that the topic runs lag
 	 * compensation (its `hitTest`), the cue for `shoot` to stamp its render-time.
 	 */
 	sync(): Promise<{
@@ -289,6 +292,12 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	resolveEntityKey?: (entityId: number) => string | null | undefined;
 }
 
+/** Why the server refused a sync: the `code` and `message` of its answer. */
+export interface SmoothRefusal {
+	readonly code: string;
+	readonly message: string;
+}
+
 export interface SmoothChannelEvent<Data = any> {
 	/** The event type passed to `ctx.emitEvent(type, ...)`. */
 	type: string;
@@ -374,6 +383,10 @@ export interface SmoothChannel<State = any, Command = any, Glide = SmoothGlideVa
 	 * local command window), `false` when frames resume. One consumer per channel.
 	 */
 	onStall(cb: (stalled: boolean) => void): void;
+	/** Observe refusals: the reason when the server refuses the sync, `null` after
+	 * the next one that works. A repeated refusal is reported once. One consumer
+	 * per channel. */
+	onRefused(cb: (refused: SmoothRefusal | null) => void): void;
 	/** Attach the discrete-event consumer for `ctx.emitEvent` fires. `command`
 	 * delivers the events its `apply` emitted with `origin:'local'` (the
 	 * optimistic copy, drawn the frame it was issued); the authority's
@@ -400,6 +413,10 @@ export interface SmoothChannel<State = any, Command = any, Glide = SmoothGlideVa
 	 * longer than `stallMs` while a remote entity was moving. Clears when frames
 	 * resume; also delivered as transitions through `onStall`. */
 	readonly stalled: boolean;
+	/** Why the server refused the last sync, for example `FORBIDDEN`, `OUTDATED` or
+	 * a code of the application. `null` before that and after the next sync that
+	 * works. Also delivered through `onRefused`. */
+	readonly refused: SmoothRefusal | null;
 	/** The applied interpolation delay (ms) - diagnostics. */
 	readonly delay: number;
 	/** The applied clock offset (ms), or null until a painted frame applies
