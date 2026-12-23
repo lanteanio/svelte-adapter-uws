@@ -207,8 +207,8 @@ jobs:
   #
   # Scoped to the suites that load the browser client (the only code in this
   # package importing a peer at runtime), so the lane stays a few minutes rather
-  # than a second full matrix leg. `test/ci-workflows.test.js` fails if a suite
-  # that loads the client is not covered by the filters.
+  # than a second full matrix leg. `scripts/test-floor.js` finds them by their
+  # imports.
   #
   # Selected client tests include a real production server. Its independent
   # fixture install supplies the backend, while the client imports the root's

@@ -69,7 +69,7 @@ describeUWS.each([
 		});
 		ws.once('upgrade', (response) => response.socket.pause());
 		await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-		ws.pause();
+		ws._socket.pause();
 		teardown.push(() => ws.terminate());
 
 		ws.send(JSON.stringify({ type: 'hello', caps: ['lease'] }));
@@ -77,7 +77,7 @@ describeUWS.each([
 		// The spent-window replenish, answered while the buffer is past the limit.
 		ws.send(JSON.stringify({ type: 'request-n', n: 256, queued: 1 }));
 		await new Promise((r) => setTimeout(r, 300));
-		ws.resume();
+		ws._socket.resume();
 
 		const grants = () => received.filter((f) => f.type === 'lease').length;
 		expect(await until(() => grants() >= 2), 'a second window arrives after the drain').toBe(true);
@@ -119,7 +119,7 @@ describeUWS.each([
 		// Stop reading and push the server past maxBackpressure, then spend the
 		// window one flow-controlled send at a time: the low-water replenish is
 		// answered while the buffer is full, and the last send has to queue.
-		socket.pause();
+		socket._socket.pause();
 		socket.send(JSON.stringify({ type: 'fill-buffer' }));
 		await new Promise((r) => setTimeout(r, 100));
 		const unsubscribe = [];
@@ -131,7 +131,7 @@ describeUWS.each([
 			await new Promise((r) => setTimeout(r, 1));
 		}
 		teardown.push(() => { for (const u of unsubscribe) u(); });
-		socket.resume();
+		socket._socket.resume();
 		const last = topics[topics.length - 1];
 		expect(await until(() => raw.some((f) => f.includes('"subscribed"') && f.includes('"' + last + '"')), 10000),
 			'the queued subscribe goes out once the re-sent window arrives').toBe(true);
