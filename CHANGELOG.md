@@ -524,6 +524,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `SSL_CERT`, an endpoint that answers while a large upload still arrives, such
+  as `new Response(request.body)`, no longer breaks nearly every connection. See
+  [HTTPS](./docs/http.md#quick-start-https) for when to use a proxy.
 - A replayed run of messages, the cursor snapshot and a `sendWireBatch()` that
   falls back to JSON reach the client in far fewer socket writes when they are
   sent after an `await`, for example once an asynchronous `subscribe` hook has

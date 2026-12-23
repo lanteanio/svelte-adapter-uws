@@ -96,7 +96,8 @@ Native HTTPS requires both `SSL_CERT` and `SSL_KEY`; with them set,
 uWebSockets.js terminates TLS directly and a reverse proxy is optional.
 
 For heavy WebSocket traffic, and when clients send a lot at once (queues of large
-messages, uploads over the socket), terminate TLS at a
+messages, uploads over the socket) or an endpoint answers while a large upload
+still arrives, terminate TLS at a
 [reverse proxy](./proxies.md). Set `websocket.maxBackpressure` high enough
 to hold your largest snapshot plus the steady stream of updates that can
 arrive while the snapshot is being sent.

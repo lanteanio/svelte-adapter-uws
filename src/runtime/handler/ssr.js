@@ -24,7 +24,7 @@ import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBody
 import { WRITABLE_LIMIT_MS, onWritable } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
-import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
+import { is_tls, origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
@@ -309,6 +309,7 @@ class RequestBody {
 		this.polled = false;     // a pause limit ran out: poll once more before pausing
 		this.pauseTask = null;
 		this.pauseTimer = null;
+		this.held = null;        // over TLS: what the read under way has brought
 		this.stream = new ReadableStream(this, BODY_STRATEGY);
 	}
 
@@ -324,7 +325,38 @@ class RequestBody {
 		this.state.body = this;
 		// Install synchronously: native chunks arriving while the route is
 		// awaiting authentication must never be lost before the first pull.
-		this.res.onData((chunk, isLast) => this.onData(chunk, isLast));
+		this.res.onData(is_tls
+			? (chunk, isLast) => this.afterRead(chunk, isLast)
+			: (chunk, isLast) => this.onData(chunk, isLast));
+	}
+
+	// uWS hands out a large TLS read in parts, and a write on any connection in
+	// between makes it drop the parts still to come. So the app, which may answer
+	// a chunk at once, sees the body after the read. Chunks the app does not get
+	// and a small body that arrived whole need no wait.
+	afterRead(chunk, isLast) {
+		const length = chunk.byteLength;
+		if (this.held === null) {
+			if (this.settled || this.refused || length > this.limit - this.size || (isLast && this.size === 0 && length <= SMALL_BODY_THRESHOLD)) {
+				this.onData(chunk, isLast);
+				return;
+			}
+			this.held = { bytes: 0, chunks: [] };
+			setImmediateTimer(() => this.flushHeld());
+		} else if (length > this.limit - this.size - this.held.bytes) {
+			this.flushHeld();
+			this.onData(chunk, isLast);
+			return;
+		}
+		this.held.bytes += length;
+		this.held.chunks.push([chunk.slice(0), isLast]);
+	}
+
+	flushHeld() {
+		if (this.held === null) return;
+		const { chunks } = this.held;
+		this.held = null;
+		for (const [chunk, isLast] of chunks) this.onData(chunk, isLast, true);
 	}
 
 	pull() { this.resume(); }
@@ -357,7 +389,8 @@ class RequestBody {
 		});
 	}
 
-	onData(chunk, isLast) {
+	// `owned`: the chunk is a copy already, not memory uWS takes back.
+	onData(chunk, isLast, owned = false) {
 		const length = chunk.byteLength;
 		if (this.refused) {
 			if (this.refusal === 1) this.drain(length, isLast);
@@ -400,7 +433,7 @@ class RequestBody {
 			return;
 		}
 		if (buf !== null) buf.set(new Uint8Array(chunk), this.size - length);
-		else if (length !== 0) this.controller.enqueue(Buffer.from(new Uint8Array(chunk)));
+		else if (length !== 0) this.controller.enqueue(owned ? Buffer.from(chunk) : Buffer.from(new Uint8Array(chunk)));
 		if (isLast) {
 			if (buf !== null) this.controller.enqueue(buf.subarray(0, this.size));
 			this.controller.close();
@@ -538,6 +571,7 @@ class RequestBody {
 	}
 
 	fail() {
+		this.flushHeld();
 		this.detach();
 		this.settle(new Error('Request aborted'));
 		if (this.waiting !== null) this.endWait(null);
@@ -732,6 +766,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				contentLengthHint = cl;
 			}
 			body = readBody(res, bodyLimit, state, contentLengthHint);
+			// The read that brought the head may hold more of the body, so the app
+			// starts after it (see afterRead).
+			if (is_tls && !(contentLengthHint <= SMALL_BODY_THRESHOLD)) await new Promise((resolve) => setImmediateTimer(resolve));
 		} else if (method !== 'GET' && method !== 'HEAD') {
 			// A form post without fields has all of its body already: a
 			// disconnect from here on leaves its signal alone, as it does once
