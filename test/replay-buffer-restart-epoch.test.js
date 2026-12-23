@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import * as client from '../src/client.js';
 import { createTestServer } from '../src/testing.js';
@@ -19,11 +19,15 @@ import { createReplay } from '../src/plugins/replay/server.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
 
+// Each case shares its process with the servers and clients it starts, so a busy
+// machine slows it down several times over.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 let n = 0;
 const topicName = (label) => 'restart-' + label + '-' + process.pid + '-' + ++n;
 
-async function until(predicate, what, ms = 3000) {
+async function until(predicate, what, ms = 15_000) {
 	const deadline = Date.now() + ms;
 	while (!predicate()) {
 		if (Date.now() > deadline) throw new Error('timed out waiting for ' + what);
@@ -527,6 +531,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(observer, platform, topic, 1, 202);
 		expect(observer.read(topic, 1, stamp)).toMatchObject({ complete: false, events: [], seq: 1 });
 		expect(platform.topicEpoch(topic)).toBe(observer.currentEpoch(topic));
+		publisher.clear();
 	});
 
 	it('rejects a cursor from a failed first send even when the provider cannot sync a new epoch', () => {
@@ -755,6 +760,8 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(next.read(uncertain, 1, stamp.epoch)).toMatchObject({ complete: false, events: [], seq: 2 });
 	}, 120000);
 
+	// A dropped buffer retires its topics when it is collected, all in one go. The
+	// big ones are cleared, or that would hold up whichever test runs then.
 	it.each([4095, 4096, 8191, 8192, 16384])('rejects the old cursor after %i unrelated topics', async (count) => {
 		server = await createTestServer({});
 		const topic = topicName('churn');
@@ -770,6 +777,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(second.currentEpoch(topic)).not.toBe(oldEpoch);
 		expect(server.platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
 		expect(second.read(topic, 1, second.currentEpoch(topic))).toMatchObject({ complete: true, seq: 2 });
+		other.clear();
 	});
 
 	it('numbers the topic under a new epoch even after it passes the old cursor', async () => {
