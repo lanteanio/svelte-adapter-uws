@@ -16,6 +16,7 @@ export const createWorkerClass = workers => class {
 		this.port = { onmessage: null, postMessage: data => queueMicrotask(() => this.onmessage?.({ data })) };
 		this.runtime = attachCursorWorker(this.port);
 		workers.push(this);
+		this.port.postMessage({ type: 'ready' });
 	}
 	postMessage(data) { queueMicrotask(() => this.port.onmessage({ data })); }
 	terminate() { this.runtime.handleMessage({ type: 'destroy' }); }
