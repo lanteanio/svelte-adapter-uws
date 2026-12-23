@@ -3502,10 +3502,10 @@ export default function uws(options = {}) {
 			if (state.startupUpdate) await state.startupUpdate.ready;
 			if (!isCurrent(state, generation)) return;
 			state.activeLoad = activeLoad;
-			// Transforms started in the same millisecond as module invalidation are
-			// not cached by Vite (`timestamp > mod.lastInvalidationTimestamp`), in
-			// both legacy ssrLoadModule and Vite 6/7/8 environment-runner reloads,
-			// leaving `transformResult` null and splitting the HTTP and WS graphs.
+			// Vite 5 and 6 do not cache a transform started in the millisecond its
+			// module was invalidated in (`timestamp > mod.lastInvalidationTimestamp`),
+			// which leaves `transformResult` null and splits the HTTP and WS graphs.
+			// Later majors never give two events one timestamp.
 			// Wait for `Date.now()` to advance past `invalidatedAt` before importing.
 			const invalidatedAt = Date.now();
 			do { await new Promise(resolve => setTimeout(resolve, 1)); }
