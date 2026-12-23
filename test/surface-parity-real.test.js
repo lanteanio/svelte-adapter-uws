@@ -14,8 +14,12 @@ function burst(client, ...frames) {
 	socket.uncork();
 }
 
+// Counts on over all surfaces: createTestServer and the dev server share one
+// hooks module, which records closed connections by name.
+let connections = 0;
+
 describe.each(serverSurfaces)('%s', (surface, boot) => {
-	let server, connections = 0;
+	let server;
 	beforeAll(async () => { server = await boot({ ...hooks }, 'surfaceparity'); }, 400_000);
 	afterAll(async () => { await server?.stop(); });
 

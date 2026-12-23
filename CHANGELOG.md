@@ -913,7 +913,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Under `vite dev` the socket in a hook and `platform.subscribers()` answer as in
   production. In the `close` hook the leaving connection is no longer counted,
   `ws.publish()` does nothing before the first subscription, and the methods of a
-  closed socket throw.
+  closed socket throw, except `end()` and `close()`.
 - Under `vite dev` a message that arrives together with a `subscribe` no longer
   runs its hook before the subscription exists.
 - The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`

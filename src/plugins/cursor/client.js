@@ -211,7 +211,6 @@ function cursorOnCanvas(topic, options) {
 	const cached = host.handles.get(topic);
 	if (cached) {
 		if (options.viewport) cached.viewport(options.viewport);
-		if (project) cached._setProject(project);
 		cached._change(set, options);
 		return cached;
 	}
@@ -815,14 +814,15 @@ function cursorOnCanvas(topic, options) {
 			host.handles.delete(topic);
 		},
 
-		/** @internal A later call for the same canvas brings its own camera. */
-		_setProject(next) {
-			project = next;
-		},
-
 		/** @internal Take over what a later `cursor()` call for this handle asks for. */
 		_change(next, named) {
 			const kept = [];
+			// A camera takes the place of another one at once. The first one needs
+			// the main thread from the start, and a canvas no worker has drawn.
+			if (named.project) {
+				if (project || !(refCount > 0 || host.off)) project = named.project;
+				else kept.push('project');
+			}
 			for (const name in next) {
 				if (named[name] === undefined || JSON.stringify(next[name]) === JSON.stringify(set[name])) continue;
 				if (refCount > 0 || (host.used && (name === 'gpu' || name === 'rendering'))) {
@@ -835,7 +835,7 @@ function cursorOnCanvas(topic, options) {
 			if (kept.length && !warned) {
 				warned = true;
 				console.warn('[svelte-adapter-uws] cursor ' + JSON.stringify(topic) + ' keeps its ' + kept +
-					' while mounted. Another gpu or rendering needs a new canvas element.');
+					' while mounted. Another gpu or rendering needs a new canvas element, and so does a first project after a worker has drawn.');
 			}
 			expose();
 		}

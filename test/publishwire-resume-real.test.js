@@ -129,24 +129,26 @@ describe.each([
 
 	it.runIf(enabled).each([
 		['single', 'joins it during the recovery'], ['batch', 'joins them during the recovery'],
-		['single', 'held it before'], ['batch', 'held them before']
+		['single', 'held it before'], ['batch', 'held them before'],
+		['single', 'joined it with ws.subscribe'], ['batch', 'joined them with ws.subscribe']
 	])('delivers each event of the window once on a %s subscribe when the connection %s', async (kind, how) => {
 		const url = await boot();
 		const topics = kind === 'single' ? ['capture:one'] : ['capture:one', 'capture:two'];
-		const held = how.includes('held');
+		const held = how.includes('held'), direct = how.includes('ws.subscribe');
 		const app = await client(url), peer = await client(url);
 		const acks = (ref) => peer.frames.filter((f) => f.type === 'subscribed' && f.ref === ref).length;
 		if (held) {
 			peer.send({ type: 'subscribe-batch', topics, ref: 1 });
 			await until(() => acks(1) === topics.length, 'first subscribe');
 		}
+		if (direct) await peer.ask('direct-subscribe', 'direct-subscribed', { topics });
 		await app.ask('hold-resume', 'held');
 		peer.send(kind === 'single'
 			? { type: 'subscribe', topic: topics[0], ref: 2, recover: { offset: 0 } }
 			: { type: 'subscribe-batch', topics, ref: 2, recover: Object.fromEntries(topics.map(topic => [topic, { offset: 0 }])) });
 		await until(() => peer.frames.some((f) => f.event === 'resume-entered'), 'recover hook entered');
 		await app.ask('publish', 'published', { topics, marker: 1 });
-		if (!held) await app.ask('server-subscribe', 'server-subscribed', { topics });
+		if (!held && !direct) await app.ask('server-subscribe', 'server-subscribed', { topics });
 		await app.ask('publish', 'published', { topics, marker: 2 });
 		await app.ask('release-resume', 'released');
 		await until(() => acks(2) === topics.length, 'subscribed');

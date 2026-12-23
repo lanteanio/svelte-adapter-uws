@@ -143,9 +143,10 @@ export interface CursorSpacePosition {
 /**
  * Options accepted when a `canvas` is supplied. A later call for the same
  * canvas and topic returns the same handle; the options it names apply from
- * the next `mount()` on, `viewport` and `project` at once. While the handle is
- * mounted the others are not taken over, and `gpu` and `rendering` stay with a
- * canvas that was used. Both warn once.
+ * the next `mount()` on, `viewport` and a `project` that replaces another one
+ * at once. While the handle is mounted the others are not taken over, `gpu` and
+ * `rendering` stay with a canvas that was used, and a canvas that a worker has
+ * drawn takes no first `project`. Each handle warns once.
  */
 export interface CursorCanvasOptions extends CursorStoreOptions {
 	/** Render target. Its drawing surface is transferred to a dedicated

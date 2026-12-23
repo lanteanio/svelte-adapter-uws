@@ -51,6 +51,9 @@ export async function message(ws, { data, platform }) {
 	} else if (msg.type === 'server-subscribe') {
 		for (const topic of msg.topics) await platform.subscribe(holds.at(-1).peers[0], topic);
 		platform.send(ws, 'probe', 'server-subscribed', { nonce: msg.nonce });
+	} else if (msg.type === 'direct-subscribe') {
+		for (const topic of msg.topics) ws.subscribe(topic);
+		platform.send(ws, 'probe', 'direct-subscribed', { nonce: msg.nonce });
 	} else if (msg.type === 'publish') {
 		for (const topic of msg.topics) platform.publish(topic, 'update', { marker: msg.marker });
 		platform.send(ws, 'probe', 'published', { nonce: msg.nonce });

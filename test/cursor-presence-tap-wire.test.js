@@ -16,6 +16,7 @@ import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { WS_PENDING_SUBSCRIBES_TOTAL } from '../src/runtime/utils.js';
+import { trackedUnsubscribe } from '../src/subscriptions.js';
 
 let uWS;
 try {
@@ -364,7 +365,11 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 			['cursor-snapshot', () => c.send({ type: 'unsubscribe', topic: '__cursor:room' })],
 			['cursor-snapshot', () => c.send({ type: 'unsubscribe', topic: 'room' }), { feed: false }],
 			['cursor-snapshot', () => server.platform.unsubscribe(sockets[0], '__cursor:__move:room'), { feed: false }],
-			['presence-snapshot', () => c.send({ type: 'unsubscribe', topic: '__presence:room' })]
+			['presence-snapshot', () => c.send({ type: 'unsubscribe', topic: '__presence:room' })],
+			// A plugin that takes the room away leaves the taps to their own plugins.
+			['presence-snapshot', () => trackedUnsubscribe(sockets[0], 'room')],
+			['cursor-snapshot', () => trackedUnsubscribe(sockets[0], 'room')],
+			['cursor-snapshot', () => trackedUnsubscribe(sockets[0], 'room'), { feed: false }]
 		];
 		for (const [type, cancel, kind] of cancels) {
 			await hold('kept');

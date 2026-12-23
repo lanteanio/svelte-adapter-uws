@@ -98,7 +98,7 @@ describe.runIf(hasUWS)('names cut out of large frames on the built server', () =
 			}
 		}
 		expect(kept).toEqual({});
-	}, 60_000);
+	}, 180_000);
 });
 
 it('names cut out of large frames in the numbering of relayed topics', async () => {

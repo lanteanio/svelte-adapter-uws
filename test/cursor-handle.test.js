@@ -1196,6 +1196,42 @@ describe('main-thread fallback', () => {
 		teardown();
 	});
 
+	it('a first project that comes too late is left out and warned about once', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		onTestFinished(() => warn.mockRestore());
+		const project = vi.fn(() => null);
+		for (const rendering of ['auto', 'main']) {
+			warn.mockClear();
+			const canvas = makeCanvas();
+			const topic = freshTopic();
+			const handle = cursorClient.cursor(topic, { canvas, rendering });
+			let teardown = handle.mount();
+			await flush();
+			cursorClient.cursor(topic, { canvas, project });
+			teardown();
+			// The worker has the canvas for good, the main thread can start over with it.
+			if (rendering === 'auto') cursorClient.cursor(topic, { canvas, project });
+			teardown = handle.mount();
+			await flush();
+			expect(warn).toHaveBeenCalledOnce();
+			expect(warn.mock.calls[0][0]).toMatch(/keeps its project while mounted.*first project after a worker has drawn/);
+			peerMoves(topic, 1, 1);
+			await flush(30);
+			expect(project).not.toHaveBeenCalled();
+			teardown();
+			if (rendering === 'auto') {
+				expect(initsOf(MockWorker.instances.at(-1))).toHaveLength(2);
+				continue;
+			}
+			cursorClient.cursor(topic, { canvas, project });
+			teardown = handle.mount();
+			await flush();
+			peerMoves(topic, 1, 1);
+			await expect.poll(() => project.mock.calls.length).toBeGreaterThan(0);
+			teardown();
+		}
+	});
+
 	it('project refuses what it cannot be combined with', () => {
 		const make = (options) => () => cursorClient.cursor(freshTopic(), { canvas: makeCanvas(), ...options });
 		expect(make({ project: 'flat' })).toThrow(/project must be a function/);
