@@ -578,6 +578,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
   too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
   keeps the client address under `vite dev`.
+- With Vite 8, a file saved while only an HTTP route was importing it no longer
+  leaves the WebSocket handler on the old revision under `vite dev`.
 - On SvelteKit 2, a WebSocket handler that is deleted and created again under
   `vite dev` no longer comes back with its old code when HMR is off or a plugin
   has a slow `hotUpdate` hook.

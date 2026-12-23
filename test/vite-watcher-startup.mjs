@@ -634,6 +634,8 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 	if (mode === 'runner') for (const startup of ['during-import-dependency', 'during-import-joined-dependency', 'during-import-joined-dependency-reject', 'during-import-dependency-native']) it('keeps the shared dependency current during its first transform: ' + startup, async () => {
 		const f = await fixture({ mode, startup, dropBackend: false });
 		try {
+			// An HTTP request imports the dependency as well while it is held.
+			if (startup.includes('-joined')) void f.http().catch(() => {});
 			const current = await f.connect();
 			assert.equal(current.state.revision, 2);
 			assert.deepEqual(current.state, await f.http(), 'HTTP and WebSocket share the dependency namespace');

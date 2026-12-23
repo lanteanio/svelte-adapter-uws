@@ -3221,17 +3221,14 @@ export default function uws(options = {}) {
 	// concurrentModuleNodePromises and receive stale dependency namespaces;
 	// rebuilding once after they settle converges HTTP and WebSocket onto one
 	// fresh graph without matching only by entry namespace identity.
-	// When `evaluatedOnly` is true (an unrelated full-reload that still clears
-	// runner.evaluatedModules), only capture fetches whose URL already exists
-	// in evaluatedModules so unrelated first-time transforms stay untouched.
-	function markSupersededFetches(state, runner, evaluatedOnly = false) {
+	// `only` picks fetches by their URL, all of them when it is left out.
+	function markSupersededFetches(state, runner, only) {
 		const fetches = runner?.concurrentModuleNodePromises;
 		if (!(fetches instanceof Map) || fetches.size === 0) return false;
-		const evaluated = evaluatedOnly ? runner?.evaluatedModules : null;
 		const superseded = state.supersededFetches ??= new Set();
 		let marked = false;
 		for (const [url, promise] of fetches.entries()) {
-			if (evaluatedOnly && !evaluated?.getModuleByUrl?.(url) && !evaluated?.getModuleById?.(url)) continue;
+			if (only && !only(url)) continue;
 			marked = true;
 			if (superseded.has(promise)) continue;
 			superseded.add(promise);
@@ -4155,6 +4152,12 @@ export default function uws(options = {}) {
 				environment.hot.send({ type: 'full-reload' });
 				return [];
 			}
+			if (!state.active && fetches?.size) {
+				// Only an HTTP request is importing the edited file so far. The first
+				// load of the handler may still join that import, and is then rebuilt.
+				const names = new Set([...environment.moduleGraph.getModulesByFile(file) ?? []].flatMap(node => [node.url, node.id]));
+				markSupersededFetches(state, environment.runner, url => names.has(url));
+			}
 			return;
 		}
 		const discovered = state.path || (await state.discover())?.path;
@@ -4542,7 +4545,10 @@ export default function uws(options = {}) {
 					if (!payload.triggeredBy || affectsLegacyHandler(server, state, payload.triggeredBy)) {
 						markSupersededFetches(state, environment.runner);
 					} else {
-						markSupersededFetches(state, environment.runner, true);
+						// The reload clears every evaluated module. Leave a fetch alone
+						// whose module was never evaluated.
+						const evaluated = environment.runner?.evaluatedModules;
+						markSupersededFetches(state, environment.runner, url => evaluated?.getModuleByUrl?.(url) || evaluated?.getModuleById?.(url));
 					}
 				}
 				id = ++token;
