@@ -8,7 +8,8 @@ After [installation](./installation.md), replace the adapter and build
 the app. This works with SvelteKit 2 and 3.
 
 The server caches static files in memory at startup (up to 4 MiB per file and
-64 MiB total, streaming larger or overflow files directly from disk) and serves
+64 MiB total, streaming larger or overflow files directly from disk; the workers
+of a cluster share one copy) and serves
 precompressed Brotli, zstd and gzip variants. Hashed files under `/_app/immutable/` carry
 no validator but still answer a plain byte range with 206; a range sent with `If-Range`
 gets the full file. See [static file behavior](./adapter-options.md#static-file-behavior).

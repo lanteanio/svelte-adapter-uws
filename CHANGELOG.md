@@ -184,6 +184,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of 4, which takes less CPU for slightly more bytes. Larger ones, and
   gzip above 8 KiB, are compressed on Node's thread pool, so they no longer
   hold up other requests and WebSocket messages.
+- The workers of a cluster share one copy of the static files held in memory. Each
+  used to hold its own, up to 64 MiB.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on

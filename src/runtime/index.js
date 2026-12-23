@@ -4,7 +4,8 @@
 /* global EXTRA_ENTRIES */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { env, readBootSettings } from 'ENV';
 import { checkTlsPair, parseTlsCipherPolicy, tlsOptions } from './utils/tls-policy.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
@@ -18,6 +19,7 @@ import { createMetricsCollections } from './metrics-collector.js';
 import { recordWorkerMessage, resolveBootTimeout, routeWorkerMessage, sweepWorkerHealth } from './worker-watchdog.js';
 import { createPostureAggregator } from './posture-collector.js';
 import { startPostureExport } from './utils/posture-export.js';
+import { shareStaticFiles } from './handler/static-files.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/operational-diagnostic.js';
@@ -382,6 +384,9 @@ if (is_primary) {
 			`(${io_count} io${compute_count ? `, ${compute_count} compute` : ''}, ${cluster_mode} mode)...`
 		));
 
+	const runtime_dir = dirname(fileURLToPath(import.meta.url));
+	const static_files = num > 1 ? shareStaticFiles([join(runtime_dir, 'client'), join(runtime_dir, 'prerendered')]) : null;
+
 	/**
 	 * Per-worker metadata. `role` is the worker's assigned role ('io' | 'compute')
 	 * and `slot` is its stable `{ role, index }` identity, both retained so a
@@ -744,6 +749,7 @@ if (is_primary) {
 				totalWorkers: num,
 				ioWorkers: io_count,
 				app: app_worker_data,
+				staticFiles: static_files,
 				relayRing: relay_ring,
 				// Threaded rather than re-read from env in the worker: the
 				// sender-side ceiling is derived from the primary's spill budget,

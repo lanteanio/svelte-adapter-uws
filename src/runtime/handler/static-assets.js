@@ -1,13 +1,11 @@
 // Substituted by the adapter's build step; free identifiers until then.
 /* global PRECOMPRESS */
-/* global STATIC_DOTFILES */
 /* global STATIC_LAST_MODIFIED */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appPath, prerendered, base } from '../manifest-bridge.js';
-import { excludedDotPath } from '../utils/dot-path.js';
 import { mimeLookup, mergeStaticHeaders, resolveStaticCacheControl, contentDispositionValue } from '../utils.js';
 import { parseRange } from '../utils/byte-range.js';
 import { parseHttpDate } from '../utils/http-date.js';
@@ -19,6 +17,7 @@ import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
 import { onHttpAborted, send400 } from './http-helpers.js';
 import { onWritable } from '../utils/writable-wait.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
+import { MAX_STATIC_MEMORY_FILE_BYTES, MAX_STATIC_MEMORY_TOTAL_BYTES, readStaticFile, resolveConfinedFile, walk } from './static-files.js';
 
 // File extensions that browsers cannot render inline. Serving these with
 // Content-Disposition: attachment prompts a download dialog instead of
@@ -36,12 +35,6 @@ const DOWNLOAD_EXTENSIONS = new Set([
 const VARY_ON = 'Accept-Encoding';
 
 const NON_ASCII = /[^\x00-\x7f]/;
-
-/** Per-file RAM ceiling for in-memory static caching (4 MiB). Larger assets stream from disk. */
-export const MAX_STATIC_MEMORY_FILE_BYTES = 4 * 1024 * 1024;
-
-/** Total RAM ceiling for in-memory static caching per worker (64 MiB). Overflow assets stream from disk. */
-export const MAX_STATIC_MEMORY_TOTAL_BYTES = 64 * 1024 * 1024;
 
 let cachedMemoryBytes = 0;
 
@@ -113,173 +106,6 @@ function hashFileSync(filePath) {
 // the client/ and prerendered/ asset directories the build emits live at that
 // root next to the entry, so resolve up one level from this file's own location.
 const __dirname = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/**
- * Normalize a canonical directory path for `visitedDirs` membership checks.
- * Windows filesystems are case-insensitive, so junctions pointing at the same
- * directory with different drive or segment casing collapse to one key.
- * @param {string} p
- * @returns {string}
- */
-function dirVisitKey(p) {
-	return process.platform === 'win32' ? p.toLowerCase() : p;
-}
-
-/**
- * Return the POSIX-style relative path of `targetReal` within `rootReal` when
- * `targetReal` is confined to `rootReal` and allowed under `STATIC_DOTFILES`,
- * or `null` if it escapes `rootReal` or targets a dot-excluded path.
- * @param {string} rootReal
- * @param {string} targetReal
- * @returns {string | null}
- */
-function confinedRelative(rootReal, targetReal) {
-	const rel = path.relative(rootReal, targetReal);
-	if (rel !== '' && (rel === '..' || rel.startsWith('..' + path.sep) || rel.startsWith('../') || path.isAbsolute(rel))) {
-		return null;
-	}
-	const posixRel = rel.replace(/\\/g, '/');
-	if (!STATIC_DOTFILES && posixRel !== '' && excludedDotPath(posixRel)) {
-		return null;
-	}
-	return posixRel;
-}
-
-/**
- * Resolve `filePath` to a regular file confined within `rootReal`, or null if
- * missing, a directory/non-file, a broken symlink, pointing outside `rootReal`,
- * or targeting a dot-excluded path when `STATIC_DOTFILES` is disabled.
- * @param {string} filePath
- * @param {string} rootReal
- * @returns {string | null}
- */
-function resolveConfinedFile(filePath, rootReal) {
-	let lstat;
-	try {
-		lstat = fs.lstatSync(filePath);
-	} catch {
-		return null;
-	}
-	if (lstat.isSymbolicLink()) {
-		let targetReal;
-		try {
-			targetReal = fs.realpathSync(filePath);
-		} catch {
-			return null;
-		}
-		if (confinedRelative(rootReal, targetReal) === null) return null;
-		try {
-			return fs.statSync(targetReal).isFile() ? targetReal : null;
-		} catch {
-			return null;
-		}
-	}
-	return lstat.isFile() ? filePath : null;
-}
-
-/**
- * Recursively walk a directory and call fn for each confined regular file.
- * Resolves the root once, skips broken, out-of-root, or dot-excluded symlink
- * targets, and tracks every visited real directory globally so symlink cycles,
- * dense cliques, and diamond DAGs run in O(V + E). Real directories are always
- * walked before deferred symlinked directories so a symlink cannot shadow a
- * canonical directory path.
- * @param {string} rootDir
- * @param {(relPath: string, absPath: string, rootReal: string, resolvedPath: string, stat: import('node:fs').Stats) => void} fn
- */
-function walk(rootDir, fn) {
-	let rootReal;
-	try {
-		rootReal = fs.realpathSync(rootDir);
-	} catch {
-		return;
-	}
-	let rootStat;
-	try {
-		rootStat = fs.statSync(rootReal);
-	} catch {
-		return;
-	}
-	if (!rootStat.isDirectory()) return;
-
-	/** @type {Set<string>} */
-	const visitedDirs = new Set([dirVisitKey(rootReal)]);
-	/** @type {{ targetReal: string, rel: string }[]} */
-	const deferredSymlinkDirs = [];
-
-	/**
-	 * @param {string} dir
-	 * @param {string} prefix
-	 */
-	function visit(dir, prefix) {
-		let entries;
-		try {
-			entries = fs.readdirSync(dir);
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			const rel = prefix ? `${prefix}/${entry}` : entry;
-			// Dot-segment paths never enter the index, so the request path has
-			// nothing to bypass - the cache simply has no entry, and an encoded
-			// traversal decodes to a key that is not there. A refused directory is
-			// not descended into either, so an unpacked .git is never even read.
-			// `.well-known` stays served; excludedDotPath carries the exact rule,
-			// and the build warns about every path this skips.
-			if (!STATIC_DOTFILES && excludedDotPath(rel)) continue;
-			const abs = path.join(dir, entry);
-			let lstat;
-			try {
-				lstat = fs.lstatSync(abs);
-			} catch {
-				continue;
-			}
-			if (lstat.isSymbolicLink()) {
-				let targetReal;
-				try {
-					targetReal = fs.realpathSync(abs);
-				} catch {
-					continue;
-				}
-				if (confinedRelative(rootReal, targetReal) === null) continue;
-				let targetStat;
-				try {
-					targetStat = fs.statSync(targetReal);
-				} catch {
-					continue;
-				}
-				if (targetStat.isDirectory()) {
-					deferredSymlinkDirs.push({ targetReal, rel });
-				} else if (targetStat.isFile()) {
-					fn(rel, abs, rootReal, targetReal, targetStat);
-				}
-			} else if (lstat.isDirectory()) {
-				let dirReal;
-				try {
-					dirReal = fs.realpathSync(abs);
-				} catch {
-					continue;
-				}
-				if (confinedRelative(rootReal, dirReal) === null) continue;
-				const key = dirVisitKey(dirReal);
-				if (visitedDirs.has(key)) continue;
-				visitedDirs.add(key);
-				visit(dirReal, rel);
-			} else if (lstat.isFile()) {
-				fn(rel, abs, rootReal, abs, lstat);
-			}
-		}
-	}
-
-	visit(rootReal, '');
-	for (let i = 0; i < deferredSymlinkDirs.length; i++) {
-		const { targetReal, rel } = deferredSymlinkDirs[i];
-		const key = dirVisitKey(targetReal);
-		if (visitedDirs.has(key)) continue;
-		visitedDirs.add(key);
-		visit(targetReal, rel);
-	}
-}
 
 /**
  * The validator for one content-coding of an asset.
@@ -436,7 +262,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		const contentType = mimeLookup(relPath);
 		const fitsMemory = stat.size <= maxFileBytes && cachedMemoryBytes + stat.size <= maxTotalBytes;
 		/** @type {Buffer | null} */
-		const buffer = fitsMemory ? fs.readFileSync(resolvedPath) : null;
+		const buffer = fitsMemory ? readStaticFile(resolvedPath, stat) : null;
 		const byteLength = buffer !== null ? buffer.byteLength : stat.size;
 		if (buffer !== null) cachedMemoryBytes += buffer.byteLength;
 
@@ -495,10 +321,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
 			const zstPath = resolveConfinedFile(absPath + '.zst', rootReal);
 			if (brPath !== null) {
-				const brSize = fs.statSync(brPath).size;
+				const brStat = fs.statSync(brPath);
+				const brSize = brStat.size;
 				if (brSize < byteLength) {
 					if (brSize <= maxFileBytes && cachedMemoryBytes + brSize <= maxTotalBytes) {
-						const brBuf = fs.readFileSync(brPath);
+						const brBuf = readStaticFile(brPath, brStat);
 						if (brBuf.byteLength < byteLength) {
 							entry.brBuffer = brBuf;
 							cachedMemoryBytes += brBuf.byteLength;
@@ -510,10 +337,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 				}
 			}
 			if (gzPath !== null) {
-				const gzSize = fs.statSync(gzPath).size;
+				const gzStat = fs.statSync(gzPath);
+				const gzSize = gzStat.size;
 				if (gzSize < byteLength) {
 					if (gzSize <= maxFileBytes && cachedMemoryBytes + gzSize <= maxTotalBytes) {
-						const gzBuf = fs.readFileSync(gzPath);
+						const gzBuf = readStaticFile(gzPath, gzStat);
 						if (gzBuf.byteLength < byteLength) {
 							entry.gzBuffer = gzBuf;
 							cachedMemoryBytes += gzBuf.byteLength;
@@ -525,10 +353,11 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 				}
 			}
 			if (zstPath !== null) {
-				const zstSize = fs.statSync(zstPath).size;
+				const zstStat = fs.statSync(zstPath);
+				const zstSize = zstStat.size;
 				if (zstSize < byteLength) {
 					if (zstSize <= maxFileBytes && cachedMemoryBytes + zstSize <= maxTotalBytes) {
-						const zstBuf = fs.readFileSync(zstPath);
+						const zstBuf = readStaticFile(zstPath, zstStat);
 						if (zstBuf.byteLength < byteLength) {
 							entry.zstBuffer = zstBuf;
 							cachedMemoryBytes += zstBuf.byteLength;
