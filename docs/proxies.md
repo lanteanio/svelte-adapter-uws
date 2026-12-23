@@ -30,6 +30,11 @@ server's ping, which comes after about two minutes with the default
 that gives up after 60 seconds closes it first, so the blocks allow more time.
 Responses that stream need a proxy that passes each piece on at once.
 
+The app closes a connection that was idle for about 10 seconds. The blocks let the
+proxy give up such a connection after 4 seconds. Otherwise the app can close it just
+when the proxy sends the next request on it. That happens when the app hangs for some
+seconds, and a form sent at that moment is answered with 502.
+
 ## nginx
 
 ```nginx
@@ -61,12 +66,24 @@ server {
 
         # Streamed responses
         proxy_buffering off;
+
+        # Room for long response headers
+        proxy_buffer_size 16k;
+        proxy_buffers 8 16k;
     }
 }
 ```
 
 `proxy_http_version 1.1` is required. nginx before 1.29.7 speaks HTTP/1.0 to the
 app otherwise, and the app refuses every request.
+
+The two buffer lines make room for the `Link` header, in which SvelteKit 2 names the
+scripts and styles of a page. By default nginx takes 4 KB of headers, about 50 files,
+and answers 502 for more. The lines cost memory only for WebSockets with large messages,
+about 18 KB for each one. A site with many thousands of them can give `/ws` a
+`location` of its own without the two lines.
+
+An `upstream` block also needs `keepalive_timeout 4s;`.
 
 If one app serves multiple public host names, set `HOST_HEADER=x-forwarded-host`
 and `PROTOCOL_HEADER=x-forwarded-proto` instead of `ORIGIN`. In each HTTPS
@@ -96,6 +113,9 @@ Put the block in its own file under `/etc/nginx/conf.d/`.
 example.com {
 	reverse_proxy 127.0.0.1:3000 {
 		flush_interval -1
+		transport http {
+			keepalive 4s
+		}
 	}
 }
 ```
@@ -120,12 +140,14 @@ enabled. On Debian and Ubuntu that is `a2enmod ssl proxy proxy_http`.
     SSLCertificateKeyFile /etc/ssl/example.com/key.pem
 
     ProxyPreserveHost On
-    ProxyPass / http://127.0.0.1:3000/ upgrade=websocket timeout=3600 flushpackets=on
+    ProxyPass / http://127.0.0.1:3000/ upgrade=websocket timeout=3600 flushpackets=on ttl=4 responsefieldsize=16384
 </VirtualHost>
 ```
 
 `upgrade=websocket` forwards WebSockets over the same line as everything else.
 Apache adds the visitor's address to `X-Forwarded-For` itself.
+`responsefieldsize` makes room for a long `Link` header, in which SvelteKit 2 names the
+scripts and styles of a page. The default is 8 KB, and Apache answers 502 for more.
 
 ## HAProxy
 
@@ -144,6 +166,8 @@ frontend web
     default_backend app
 
 backend app
+    # A new connection for every request. A shorter idle time is not enough.
+    option http-server-close
     server app 127.0.0.1:3000
 ```
 
@@ -155,6 +179,10 @@ If you enable active health checks (`option httpchk`), send HTTP/1.1 with a
 `http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`).
 HAProxy's bare `option httpchk` defaults to HTTP/1.0, which uWebSockets.js
 20.72 refuses with `400`.
+
+`option http-server-close` costs time. One core of HAProxy passed on 5,200 pages a second
+instead of 6,200, and 15,000 of the smallest answers instead of 49,000. Leave it out if you
+need more than that. A form sent while the app hangs can then be lost.
 
 `timeout server` also limits how long a streamed response may stay silent.
 
@@ -171,6 +199,10 @@ entryPoints:
       respondingTimeouts:
         # Time for a whole upload. The default is 60 seconds.
         readTimeout: 10m
+
+serversTransport:
+  forwardingTimeouts:
+    idleConnTimeout: 4s
 
 providers:
   file:

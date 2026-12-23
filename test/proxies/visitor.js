@@ -127,6 +127,24 @@ const checks = {
 		quiet.ws.close();
 		sender.ws.close();
 	},
+	async 'a page with a 12 KB Link header arrives'() {
+		const { status, headers } = await request('/hold?link=12000');
+		expect(status === 200 && headers.link?.length === 12000, `status ${status}, ${headers.link?.length} characters`);
+	},
+	async 'forms sent while the app hangs are answered'() {
+		const post = () => request('/hold?wait=500', { method: 'POST', headers: { origin: ORIGIN, 'content-length': 0 } }).then(({ status }) => status, (error) => error.code ?? error.message);
+		const posts = () => Promise.all(Array.from({ length: 20 }, post));
+		// Twenty connections from the proxy to the app, idle until the app has
+		// hung long enough to find all of them past its own limit of 10 seconds.
+		await posts();
+		await sleep(7000);
+		await ask('hang-app');
+		await sleep(3500);
+		const start = Date.now();
+		const answers = await posts();
+		expect(Date.now() - start > 1000, 'the app did not hang');
+		expect(answers.every((status) => status === 200), answers.join(' '));
+	},
 	async 'clients come back after a reload of the proxy and a restart of the app'() {
 		// The client of the package, on a socket that names the site as its
 		// origin the way a browser does.
@@ -185,10 +203,10 @@ const run = async (name, fn) => {
 };
 await run('the proxy starts and reaches the app', ready);
 if (!failed) {
-	// The restart comes last: it would disturb every other check.
+	// The last two hold up or restart the app, which would disturb the others.
 	const names = Object.keys(checks);
-	const last = names.pop();
+	const alone = names.splice(-2);
 	await Promise.all(names.map((name) => run(name, checks[name])));
-	await run(last, checks[last]);
+	for (const name of alone) await run(name, checks[name]);
 }
 process.exit(failed ? 1 : 0);

@@ -88,7 +88,7 @@ traffic still crosses.
 
 uWebSockets.js manages connection lifecycle at the C++ level. These are its built-in behaviors:
 
-**HTTP keepalive:** uWS closes idle HTTP connections after 10 seconds of inactivity. This is compiled into the C++ layer and is not configurable from JavaScript. Behind a reverse proxy (nginx, Caddy, Cloudflare), the proxy manages keepalive for external clients; uWS handles only the proxy-to-app leg.
+**HTTP keepalive:** uWS closes idle HTTP connections after 10 seconds of inactivity. This is compiled into the C++ layer and is not configurable from JavaScript. Behind a reverse proxy (nginx, Caddy, Cloudflare), the proxy manages keepalive for external clients; uWS handles only the proxy-to-app leg. The proxy should give up an idle connection first, as the [proxy configurations](./proxies.md) do.
 
 **Slow downloads:** uWS closes a response about 10 seconds after a write that did not fit into the socket. On a slow line the next write can take longer than that, so the adapter keeps such a response open. It gives up once the socket has not taken anything for 60 seconds, so that a visitor who is gone does not hold the response. There is no limit on the whole download. A shutdown waits for these responses within `SHUTDOWN_TIMEOUT`.
 

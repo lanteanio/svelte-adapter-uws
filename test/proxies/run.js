@@ -173,7 +173,8 @@ async function testProxy(name, certs) {
 			else if (typeof proxy.reload === 'string') docker(['kill', '-s', proxy.reload, container('proxy')]);
 			else docker(['exec', container('proxy'), ...proxy.reload]);
 		},
-		'restart-app'() { docker(['restart', '-t', '15', container('app')]); }
+		'restart-app'() { docker(['restart', '-t', '15', container('app')]); },
+		'hang-app'() { docker(['exec', '-d', container('app'), 'node', '-e', "fetch('http://127.0.0.1:3000/hold?block=5000')"]); }
 	};
 
 	created.push(['rm', '-f', container('visitor')]);

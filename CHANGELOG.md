@@ -936,6 +936,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [Docker command with TLS](./docs/docker.md) passes the stop signal on to the
   server. It kept it in the shell, so every `docker stop` killed the app after ten
   seconds without its shutdown.
+- The [proxy configurations](./docs/proxies.md) keep forms that arrive while the app
+  hangs for some seconds, and nginx and Apache no longer answer 502 for a page with
+  a long `Link` header.
 
 ## [0.6.0] - Unreleased
 
