@@ -32,6 +32,7 @@ const probeHandler = {
 		const msg = JSON.parse(Buffer.from(data).toString());
 		if (msg.type === 'end-probe') {
 			const reason = Array.isArray(msg.reasonBytes) ? new Uint8Array(msg.reasonBytes) : msg.reason;
+			if (msg.transfer) structuredClone(reason.buffer, { transfer: [reason.buffer] });
 			try {
 				ws.end(msg.code, reason);
 			} catch (err) {
@@ -189,6 +190,13 @@ describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 		expect(closed, 'the connection closed').toBeTruthy();
 		expect(closed.code).toBe(4001);
 		expect(closed.reason.toString()).toBe('bin');
+	});
+
+	it('sends the code alone when the buffer of the reason was transferred away', async () => {
+		const { closed } = await closeWith(url, { code: 4001, reasonBytes: [...Buffer.from('bin')], transfer: true });
+		expect(closed, 'the connection closed').toBeTruthy();
+		expect(closed.code).toBe(4001);
+		expect(closed.reason.length).toBe(0);
 	});
 
 	it('closes with no status when no code is given', async () => {

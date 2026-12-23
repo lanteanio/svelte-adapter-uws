@@ -332,6 +332,50 @@ describe('opt-in reliable connection', () => {
 		expect(socket.onclose.mock.calls).toEqual([[{ code: reliableStream.closeRecord.laneEndedWithoutCloseReportsCode, reason: '' }]]);
 	});
 
+	it('ends the lane with a close record when welcome does not come within ten seconds', async () => {
+		setup();
+		vi.useFakeTimers();
+		const { socket, peer } = observeStream();
+		peer.push({ topic: 'board', event: 'snapshot', data: [] });
+		await vi.advanceTimersByTimeAsync(9999);
+		expect(peer.closes).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(peer.closes).toEqual([[1002, 'welcome timeout']]);
+		expect(peer.resets).toEqual([]);
+		peer.welcome();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket.onopen).not.toHaveBeenCalled();
+		peer.input.enqueue(encodeStreamClose(1002));
+		peer.input.close();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket.onclose.mock.calls).toEqual([[{ code: 1002, reason: '' }]]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('dials again when a silent server ignores the close record too', async () => {
+		setup();
+		vi.useFakeTimers();
+		connection = connectWebTransport({ url: HTTPS });
+		await vi.advanceTimersByTimeAsync(10_000);
+		const peer = TestTransport.opened[0];
+		expect(peer.closes).toEqual([[1002, 'welcome timeout']]);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(peer.sessionCloses).toBe(1);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(TestTransport.opened).toHaveLength(2);
+	});
+
+	it('stays open long after a welcome that came late', async () => {
+		setup();
+		vi.useFakeTimers();
+		const { socket, peer } = observeStream();
+		await vi.advanceTimersByTimeAsync(9999);
+		peer.welcome();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(socket.readyState).toBe(1);
+		expect(peer.closes).toEqual([]);
+	});
+
 	it('opens when the server hears of the stream only with its first data', async () => {
 		setup();
 		TestTransport.announcedByData = true;

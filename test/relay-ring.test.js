@@ -19,6 +19,7 @@ import {
 	encodePublishFrameScratch,
 	appendRelayTrace,
 	encodePublishBatchedFrame,
+	encodePublishCoalescedFrame,
 	decodeRelayFrame
 } from '../src/runtime/relay-ring.js';
 
@@ -156,6 +157,13 @@ describe('relay frame codec', () => {
 		expect(msg.topic).toBe('zimmer:übung');
 		expect(msg.envelope).toBe(envelope);
 		expect(msg.seq).toBe(7);
+	});
+
+	it('keeps a leading U+FEFF in every name, as postMessage does', () => {
+		const single = decodeRelayFrame(encodePublishFrame('\ufeffroom', '{}', false, 7, 'cap', '\ufeffmoved', 1));
+		expect([single.topic, single.event]).toEqual(['\ufeffroom', '\ufeffmoved']);
+		const coalesced = decodeRelayFrame(encodePublishCoalescedFrame('\ufeffroom', '\ufeffmoved', '\ufeffkey', '1'));
+		expect([coalesced.topic, coalesced.event, coalesced.key]).toEqual(['\ufeffroom', '\ufeffmoved', '\ufeffkey']);
 	});
 
 	it('round-trips a publish-batched frame', () => {

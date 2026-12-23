@@ -102,6 +102,29 @@ for (const [surface, available, boot] of SURFACES) {
 			} finally { sender.ws.terminate(); peer.ws.terminate(); }
 		});
 
+		it('drops a binary frame with ill-formed UTF-8 without a word and relays the next one with its U+FEFF', async () => {
+			const topic = 'arena:utf8:' + (++room);
+			const sender = await connect(server.wsUrl, server.wsOptions);
+			const peer = await connect(server.wsUrl, server.wsOptions);
+			try {
+				peer.send({ type: 'subscribe', topic, ref: 1 });
+				await peer.until(() => peer.messages.some(m => m.type === 'subscribed' && m.ref === 1), 'subscribe');
+				sender.send({ type: 'game-grant', topic });
+				await sender.until(() => sender.messages.some(m => m.event === 'game-granted'), 'grant');
+				sender.send({ type: 'hello', caps: ['wire.ingress:1'] });
+				sender.send({ type: 'ingress-bind', id: 3, kind: 'game:1' });
+				await sender.until(() => sender.messages.some(m => m.type === 'ingress-bound' && m.id === 3), 'bind');
+				const bad = encodeValue(['move', 'caf\u00e9']);
+				bad[bad.indexOf(0xc3) + 1] = 0x28;
+				sender.ws.send(buildBinaryFrame(1, 3, 1, bad));
+				sender.ws.send(buildBinaryFrame(1, 3, 2, encodeValue(['move', '\ufeffcaf\u00e9'])));
+				await peer.until(() => peer.messages.some(m => m.event === 'move'), 'move');
+				expect(peer.messages.filter(m => m.event === 'move').map(m => [m.seq, m.data])).toEqual([[1, '\ufeffcaf\u00e9']]);
+				expect(sender.messages.filter(m => m.type === 'game-denied')).toEqual([]);
+				expect(sender.closed()).toBeNull();
+			} finally { sender.ws.terminate(); peer.ws.terminate(); }
+		});
+
 		it('preserves subsequent application publication after a bounded serializer refusal', async () => {
 			const topic = 'arena:app-serialization:' + (++room);
 			const sender = await connect(server.wsUrl, server.wsOptions);

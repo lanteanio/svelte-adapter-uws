@@ -158,7 +158,7 @@ export function encodePresence(event, data) {
 /**
  * Decode a presence codec payload back into the `{ event, data }` shape the JSON
  * path would have dispatched. Returns null on an unknown opcode, an unknown
- * schema version, or a truncated / malformed frame (the frame is then dropped;
+ * schema version, or a truncated / malformed / over-long frame (the frame is then dropped;
  * presence reconciles on the next diff / heartbeat / state).
  *
  * @param {Uint8Array} payload - codec bytes (frame header already stripped)
@@ -176,13 +176,14 @@ export function decodePresence(payload, state, schemaVersion = PRESENCE_SCHEMA_V
 		const op = r.u8();
 		switch (op) {
 			case OP_STATE:
-				return { event: 'state', data: readRoster(r) };
-			case OP_HEARTBEAT:
-				return { event: 'heartbeat', data: readRoster(r) };
+			case OP_HEARTBEAT: {
+				const data = readRoster(r);
+				return r.done ? { event: op === OP_STATE ? 'state' : 'heartbeat', data } : null;
+			}
 			case OP_DIFF: {
 				const joins = readRoster(r);
 				const leaves = readRoster(r);
-				return { event: 'diff', data: { joins, leaves } };
+				return r.done ? { event: 'diff', data: { joins, leaves } } : null;
 			}
 			case OP_DIFF_UPDATES: {
 				const joins = readRoster(r);

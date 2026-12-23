@@ -104,6 +104,15 @@ describe('closeFrameReason: the reason', () => {
 		expect(() => closeFrameReason(4000, new Uint8Array([0xff, 0xfe]))).toThrow('a close reason must be UTF-8 text');
 	});
 
+	it('takes bytes whose buffer was transferred away as no reason', () => {
+		for (const shape of [(b) => b, (b) => new Uint8Array(b, 1), (b) => new DataView(b)]) {
+			const buffer = new TextEncoder().encode('bye').buffer;
+			const reason = shape(buffer);
+			structuredClone(buffer, { transfer: [buffer] });
+			expect(closeFrameReason(4000, reason)).toBeUndefined();
+		}
+	});
+
 	it('refuses a reason that is neither text nor bytes', () => {
 		expect(() => closeFrameReason(4000, 42)).toThrow('a close reason must be a string or UTF-8 bytes; got number');
 		expect(() => closeFrameReason(4000, { toString: () => 'x' })).toThrow('got object');

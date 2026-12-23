@@ -264,6 +264,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Binary WebSocket frames with ill-formed UTF-8 are dropped by the server and the
+  client, which used to replace the bad bytes with U+FFFD. The connection stays open.
+  Only a peer with its own encoder can send such bytes. See [the protocol](PROTOCOL.md#63-primitive-encodings-for-codec-authors).
 - The README shows how to replace `@sveltejs/adapter-node`, first for HTTP and then with
   WebSockets on the same port.
 - The docs, types and metric help say that `websocket.egress` limits only the
@@ -648,6 +651,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent 8. Outside a ban `resetMs` is never above `interval`.
 - Smoothed entities and cursors are no longer drawn later after a pause in which nobody
   moved. The pause used to count as an interval between two updates.
+- A WebTransport server that accepts the stream and never sends `welcome` now gets
+  a close record with code `1002` after ten seconds, and the client connects again.
+  It used to see the session end after 15 seconds, without a code.
+- `ws.end(code, reason)` with bytes whose `ArrayBuffer` was transferred away closes
+  with the code alone. It threw and left the connection open.
+- Topics, events and coalescing keys that begin with U+FEFF keep it on the way to the
+  other workers, so their subscribers there get the message.
+- Binary presence frames with bytes after the last roster are dropped, like those
+  of the other plugins.
 - A smooth channel draws the others as late for a user who moves as for one who only
   watches: twice the interval between position updates. Acknowledgements of the user's own
   commands used to count as well and shortened the delay to 32 ms, which made the others
