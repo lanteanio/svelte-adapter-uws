@@ -173,7 +173,17 @@ test('going back to the page connects it again', async ({ page }) => {
 	expect(proxy.sockets.filter((socket) => !socket.closed)).toHaveLength(1);
 });
 
-test('clicking a plain download link keeps the page live without a 3-second reconnect pause', async ({ page }) => {
+// On Windows, Edge 159 crashes about a second after a download. The download gets
+// a browser of its own, so that the crash cannot take the next test's browser.
+const downloadTest = test.extend({
+	page: async ({ playwright, browserName }, use) => {
+		const browser = await playwright[browserName].launch();
+		await use(await browser.newPage());
+		await browser.close();
+	}
+});
+
+downloadTest('clicking a plain download link keeps the page live without a 3-second reconnect pause', async ({ page }) => {
 	await page.goto(proxy.url);
 	await expectLive(page, 'before-download');
 	await page.evaluate(() => {
