@@ -526,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
+  no longer offer an install where it cannot help. An old glibc, musl, a Node
+  version or CPU without a binary, and Bun each get the step that does.
 - The guide to [omit the uWebSockets response header](./docs/http.md#omitting-the-uwebsockets-response-header)
   has a build script that works and a check for the WebSocket handshake.
 - The `message` hook in the README passes `svelte-check` in a new TypeScript app.

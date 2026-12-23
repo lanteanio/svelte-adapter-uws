@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { uwsInstallSpec, uwsLoadErrorMessage, readAdapterPackageJson } from '../src/uws-load-hint.js';
+import { readFileSync, readdirSync } from 'node:fs';
+import { nativeLoadAction, uwsInstallSpec, uwsLoadErrorMessage, readAdapterPackageJson } from '../src/uws-load-hint.js';
 
 describe('uwsLoadErrorMessage', () => {
 	it('recommends the default upstream release from the manifest', () => {
@@ -41,10 +41,53 @@ describe('uwsLoadErrorMessage', () => {
 	});
 
 	it('retains the native loader cause and the Linux libc floor', () => {
-		const cause = new Error('/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38` not found');
+		const cause = new Error('invalid ELF header');
 		const message = uwsLoadErrorMessage(readAdapterPackageJson(), cause);
 		expect(message).toContain(cause.message);
 		expect(message).toContain('glibc >= 2.38');
+	});
+
+	const upstream = 'This version of uWS.js (v20.72.0) supports only Node.js versions 22, 24 and 26 on (glibc) Linux, macOS and Windows.\n\n';
+	it.each([
+		['an old glibc', upstream + "Error: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /app/uws_linux_x64_137.node)", 'glibc 2.38 or newer'],
+		['musl', upstream + 'Error: Error loading shared library ld-linux-x86-64.so.2: No such file or directory (needed by /app/uws_linux_x64_137.node)', 'no binary for musl'],
+		['a Node ABI without a binary', upstream + "Error: Cannot find module './uws_linux_x64_131.node'\nRequire stack:\n- /app/index.js", 'no binary for Node ABI 131 on linux x64'],
+		['a CPU without a binary', upstream + "Error: Cannot find module './uws_win32_arm64_137.node'", 'no binary for Node ABI 137 on win32 arm64']
+	])('names the change that helps instead of an install for %s', (_name, text, action) => {
+		const message = uwsLoadErrorMessage(readAdapterPackageJson(), new Error(text));
+		expect(message.split('\n')[1]).toContain(action);
+		expect(message).not.toContain('npm install');
+		expect(message).toContain('svelte-adapter-uws-preflight');
+		expect(message).toContain(text);
+	});
+
+	it('shows the install of the default addon when an older one of the application has no binary', () => {
+		const pkg = readAdapterPackageJson();
+		const message = uwsLoadErrorMessage(pkg, new Error("Cannot find module './uws_linux_x64_137.node'\nRequire stack:\n- /app/index.js"));
+		expect(message).toContain('Check your chosen addon version or install the default in your application:\n  npm install ' + pkg.optionalDependencies['uWebSockets.js']);
+	});
+
+	it('knows every binary of the default addon', () => {
+		const targets = readdirSync(new URL('../node_modules/uWebSockets.js/', import.meta.url)).filter((file) => /^uws_.*\.node$/.test(file));
+		expect(targets.length).toBeGreaterThan(0);
+		const refused = [];
+		for (const platform of ['linux', 'darwin', 'win32']) for (const arch of ['x64', 'arm64']) for (const abi of [115, 127, 131, 137, 141, 147]) {
+			const file = `uws_${platform}_${arch}_${abi}.node`;
+			if (nativeLoadAction(new Error(`Cannot find module './${file}'`), undefined) === null) expect(targets).toContain(file);
+			else refused.push(file);
+		}
+		expect(targets.filter((file) => refused.includes(file))).toEqual([]);
+	});
+
+	it('sends an application on Bun to Node or the adapter for Bun', () => {
+		expect(nativeLoadAction(new Error('anything'), '1.5.0')).toMatch(/Run this with Node, or use svelte-adapter-bunserve/);
+		expect(nativeLoadAction(new Error('anything'), undefined)).toBeNull();
+	});
+
+	it('says where the dependency belongs when the addon is not found', () => {
+		const message = uwsLoadErrorMessage(readAdapterPackageJson(), new Error("Cannot find module 'uWebSockets.js'\nRequire stack:\n- /app/build/x.js"));
+		expect(message.split('\n')[1]).toContain('package.json of the application');
+		expect(message).toContain('npm install https://');
 	});
 
 	it('fails closed instead of recommending moving HEAD when the spec is absent', () => {

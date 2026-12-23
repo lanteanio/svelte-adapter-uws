@@ -19,8 +19,10 @@ overrides:
   "svelte-adapter-uws>uWebSockets.js": "-"
 ```
 
-In the root `package.json`, add this production dependency alongside the
-adapter, then run `pnpm install`.
+Add this production dependency next to the adapter, then run `pnpm install`. In
+a workspace it belongs in the `package.json` of each app that is deployed, because
+`pnpm deploy` copies only what the app declares. With `hoist: false`, add it to the
+root `package.json` as well.
 
 ```json
 {

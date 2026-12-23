@@ -39,7 +39,7 @@ scripts. The adapter loads uWebSockets.js when SvelteKit calls `adapt()`,
 and the generated server loads it again at startup on the deployment host.
 Client-only projects and builds that select another adapter need no opt-out.
 
-With pnpm 11 or 12, [pin the addon at the project root](./native-security.md#package-managers)
+With pnpm 11 or 12, [pin the addon](./native-security.md#package-managers)
 before installing. This keeps pnpm's default restrictions on transitive URL
 dependencies. The adapter requires no build script approval.
 

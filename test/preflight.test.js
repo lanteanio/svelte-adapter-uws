@@ -45,6 +45,18 @@ describe('consumer native preflight', () => {
 		expect(result.ok).toBe(false);
 		expect(errors.join('\n')).toContain(remedy);
 		expect(errors.at(-1)).toContain('platform, uWebSockets.js');
+		expect(errors.join('\n')).not.toContain('npm install');
+	});
+
+	it.each([
+		['Bun', { bun: '1.5.0' }, 'node', 'svelte-adapter-bunserve'],
+		['a Node below the floor', { nodeVersion: 'v20.19.0' }, 'node', 'supported Node release'],
+		['a Node ABI without a binary', { nodeVersion: 'v23.1.0' }, 'uWebSockets.js', 'no binary for Node ABI 131']
+	])('offers no install on %s', (_name, change, row, fix) => {
+		const nativeCause = new Error("This version of uWS.js supports only some.\n\nError: Cannot find module './uws_linux_x64_131.node'");
+		const results = evaluatePreflight({ ...good, nativeVersion: null, nativeError: 'unsupported', nativeCause, ...change });
+		expect(results.find((r) => r.name === row).fix).toContain(fix);
+		expect(JSON.stringify(results)).not.toContain('npm install');
 	});
 
 	it('accepts an application override when the addon loads', () => {
