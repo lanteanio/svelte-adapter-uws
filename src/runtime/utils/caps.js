@@ -70,8 +70,15 @@ export const MAX_PENDING_SUBSCRIBES_PER_CONNECTION = 4096;
  */
 export const MAX_PENDING_RESUMES_PER_CONNECTION = 256;
 
-/** Max distinct keys in the per-connection sendCoalesced buffer before the oldest insertion-order entry is dropped on insert. */
-export const MAX_COALESCED_KEYS_PER_CONNECTION = 1_000_000;
+/**
+ * Max distinct keys in the per-connection sendCoalesced buffer. A new key past
+ * it drops the entry that was queued first, never the new value, and the client
+ * is told that it lost something. The queue holds about 180 bytes for a key
+ * beside the application's own value. The size of the values has no bound: they
+ * are held by reference, often one object for many connections, and measuring
+ * them would mean serializing each call that only replaces a waiting value.
+ */
+export const MAX_COALESCED_KEYS_PER_CONNECTION = 131_072;
 
 /**
  * Consecutive times a sendCoalesced value may be replaced, from inside its own

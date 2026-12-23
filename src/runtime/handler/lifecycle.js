@@ -8,11 +8,13 @@ import uWS from 'svelte-adapter-uws/internal/native';
 import { workerData, threadId, parentPort } from 'node:worker_threads';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch } from '../utils.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
-import { batchDelivery, platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { batchDelivery, deliveryObserver, platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { relayWatch } from './relay.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
@@ -26,6 +28,7 @@ import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/ope
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { runWarmup } from './warmup.js';
 import { clearPendingClose, isClosePending } from '../utils/close-frame.js';
+import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 
 /** @type {Array<() => void>} */
 let drainResolvers = [];
@@ -882,16 +885,24 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	const validEpoch = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
 	const fanout = deliveryAuthorization.begin();
 	try {
-		if (capability !== undefined &&
-			relayPublishWire(topic, event, data, capability, seq, compress, validEpoch)) {
-			return;
+		if (capability === undefined ||
+			!relayPublishWire(topic, event, data, capability, seq, compress, validEpoch)) {
+			const settlement = deliveryObserver.armed ? deliveryObserver.askEnvelope(topic, envelope, topicSubscribers.count(topic)) : null;
+			let result = false;
+			try {
+				if (settlement !== false) {
+					if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
+					result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
+				}
+				counters.publishOutcomeHook?.(result);
+			} finally {
+				if (settlement) deliveryObserver.settle(topic, settlement, result);
+			}
 		}
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
-		const result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
-		counters.publishOutcomeHook?.(result);
 	} finally {
 		deliveryAuthorization.finish(fanout);
 	}
+	if (relayWatch.active) relayWatch.received(topic, envelope);
 }
 
 /**
@@ -939,19 +950,26 @@ export function relayPublishBatched(events, compress) {
 		}
 	}
 
+	/** @type {any[]} */
+	const local = events.map(({ topic, env }) => ({ topic, env, compress: compress === true }));
+	const observed = deliveryObserver.armed;
 	const operation = deliveryAuthorization.begin();
 	try {
-		const local = events.map(({ topic, env, seq, epoch }) => {
-			if (resumeBuffers.size > 0) {
+		if (observed) batchDelivery.ask(local);
+		if (resumeBuffers.size > 0) {
+			for (let i = 0; i < local.length; i++) {
+				if (local[i].settlement === false) continue;
+				const { topic, env, seq, epoch } = events[i];
 				const ep = typeof seq === 'number' && isReplayGenerationEpoch(epoch) ? epoch : null;
 				captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress === true, ep);
 			}
-			return { topic, env, compress: compress === true };
-		});
+		}
 		batchDelivery.publish(local);
 	} finally {
+		if (observed) batchDelivery.settle(local);
 		deliveryAuthorization.finish(operation);
 	}
+	if (relayWatch.active) for (const { topic, env } of events) relayWatch.received(topic, env);
 }
 
 /**
@@ -974,27 +992,26 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	fatal(typeof event === 'string' && typeof key === 'string' && typeof json === 'string', 'relay.coalesced-frame-type', {
 		event: typeof event, key: typeof key, json: typeof json
 	});
-	if (topicSubscribers.count(topic) === 0) return;
-	const data = JSON.parse(json);
-	const fullKey = topic + '\0' + key;
-	const fanout = deliveryAuthorization.begin();
-	try {
-		platform.forEachSubscriber(topic, (ws) => {
-			platform.sendCoalesced(ws, { key: fullKey, topic, event, data });
-		});
-	} finally {
-		deliveryAuthorization.finish(fanout);
+	if (topicSubscribers.count(topic) !== 0) {
+		const data = JSON.parse(json);
+		const fullKey = topic + '\0' + key;
+		const settlement = deliveryObserver.ask(topic, event, data, topicSubscribers.count(topic));
+		let reached = false;
+		const fanout = deliveryAuthorization.begin();
+		try {
+			if (settlement !== false) platform.forEachSubscriber(topic, (ws) => {
+				platform.sendCoalesced(ws, { key: fullKey, topic, event, data });
+				reached = true;
+			});
+		} finally {
+			deliveryObserver.settle(topic, settlement, reached);
+			deliveryAuthorization.finish(fanout);
+		}
 	}
+	if (relayWatch.active) relayWatch.received(topic, json, event);
 }
 
-/**
- * The `hello` capability token that opts a connection into unsolicited
- * `__replay:{topic}` `gap` markers (PROTOCOL.md sections 5.1 and 8.1). A
- * connection that never advertised it never receives one, which is what lets
- * the marker land inside protocol revision 1: no existing peer can observe the
- * new carriage until it opts in.
- */
-export const RELAY_RESYNC_CAP = 'relay.resync:1';
+export { RELAY_RESYNC_CAP };
 
 /** Invalidate forgotten continuity without claiming proven loss.
  * @param {string} topic @param {boolean} [previouslySequenced]
@@ -1097,10 +1114,9 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 		const caps = ud[WS_CAPS];
 		if (caps === undefined || !caps.has(RELAY_RESYNC_CAP)) continue;
 		const subs = ud[WS_SUBSCRIPTIONS];
-		if (!subs || subs.size === 0) continue;
 		let gone = false;
 		for (const [topic, entry] of byTopic) {
-			if (gone || !subs.has(topic)) continue;
+			if (gone || !receivesTopic(subs, topic)) continue;
 			let result;
 			// Payload-free adapter marker: the control lane, ordered behind held frames.
 			try { result = deliveryAuthorization.control(ws, entry.marker); }

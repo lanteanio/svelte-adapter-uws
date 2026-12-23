@@ -254,7 +254,7 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 			relay.setRelayFrameCeiling(192, (lane, _topic, _bytes, limit) => refusals.push([lane, limit]));
 			relay.setRelayRingWriter({ write: bytes => frames.push(decodeRelayFrame(bytes)), notify() {} });
 			// The batched refusal applies to both topics. The next accepted batch
-			// is the first frame handed to the receiver, ahead of the deferred singles.
+			// follows the single queued before it.
 			queue(10, 'first');
 			relay.relayBatched([entry(topic, 20, 'a'.repeat(193)), entry(sibling, 21)], false);
 			relay.relayBatched([entry(topic, 30), entry(sibling, 31)], false);
@@ -263,12 +263,12 @@ describeUWS('relay receive paths record every frame (built runtime)', () => {
 			queue(60, 'last');
 			await expect.poll(() => frames.length).toBe(3);
 			expect(refusals).toEqual([['batched', 192], ['publish', 192], ['publish', relay.MAX_RELAY_NAME_BYTES]]);
-			expect(frames.map(f => f.type)).toEqual(['publish-batched', 'publish', 'publish']);
-			expect(frames[0].events.map(e => [e.topic, e.ord])).toEqual([[topic, 1], [sibling, 1]]);
-			expect(frames.slice(1).map(f => f.ord)).toEqual([2, 3]);
-			const generation = frames[0].events[0].generation;
+			expect(frames.map(f => f.type)).toEqual(['publish', 'publish-batched', 'publish']);
+			expect(frames[1].events.map(e => [e.topic, e.ord])).toEqual([[topic, 2], [sibling, 1]]);
+			expect([frames[0].ord, frames[2].ord]).toEqual([1, 3]);
+			const generation = frames[1].events[0].generation;
 			expect(generation).toBeGreaterThan(0);
-			expect(frames.slice(1).map(f => f.generation)).toEqual([generation, generation]);
+			expect([frames[0].generation, frames[2].generation]).toEqual([generation, generation]);
 			for (const f of frames) {
 				if (f.type === 'publish-batched') server.handler.relayPublishBatched(f.events, f.compress);
 				else server.handler.relayPublish(f.topic, f.envelope, f.compress, f.seq, f.capability, f.event, f.data, f.origin, f.ord, f.birth, f.generation);

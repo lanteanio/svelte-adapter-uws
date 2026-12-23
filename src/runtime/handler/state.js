@@ -12,6 +12,8 @@ import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic } from '../utils/pressure.js';
+import { detachName } from '../utils/topic.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
@@ -123,6 +125,7 @@ export function recordSeen(seenMap, topic, seq, bound) {
 	foreignSeqRecorded = true;
 	const prev = seenMap.get(topic);
 	if (prev === undefined) {
+		detachName(topic);
 		seenMap.set(topic, seq);
 		// A topic new to the map - the cold path; the bound caps the
 		// observational registry the same way the counter map is capped.
@@ -848,7 +851,7 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null,
 	if (set === undefined) return;
 	for (const b of set) {
 		if (excludeWs !== null && b.ws === excludeWs) continue;
-		if (b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS]?.has(topic)) continue;
+		if (receivesTopic(b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS], topic)) continue;
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
 		b.frames.push({ seq, epoch, envelope, compress });
 	}
@@ -1095,6 +1098,9 @@ export const counters = {
 	// queue-depth sampler these are event counters and cannot miss short spikes.
 	droppedFramesWindow: 0,
 	droppedBytesWindow: 0,
+	// Close hooks on the stack: their sockets are off every topic natively, but
+	// still in the topic index.
+	closeHooks: 0,
 	// Live total subscriptions across all connections (for the subscriber-ratio pressure signal).
 	totalSubscriptions: 0,
 	// Sum across live connections of max(0, connSubs - LEASE_SUB_CONTRIBUTION_CAP),

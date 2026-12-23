@@ -307,6 +307,17 @@ platform.forEachSubscriber(`__cursor:${board}`, (ws) => {
 });
 ```
 
+When several of the picked connections get the same message, prepare it once. `platform.prepareSend(topic, event, data, wire?, options?)` returns a function that sends it to one connection, with the bytes, checks and return codes of `platform.send` (or of `platform.sendWire` when you pass a codec). The data is serialized for the first connection that needs it and not again:
+
+```js
+const sendAll = platform.prepareSend(`__cursor:${board}`, "bulk", positions);
+platform.forEachSubscriber(`__cursor:${board}`, (ws) => {
+  if (platform.bufferedAmount(ws) <= maxQueued) sendAll(ws);
+});
+```
+
+Use the function within the same synchronous step, leave `data` unchanged until the last send, and prepare again for the next flush. A codec with per-connection `state` still encodes for each connection.
+
 The walk is O(connections) and synchronous, and is paid only by the caller, so reserve it for the topics that genuinely need per-subscriber treatment; the zero-config `publish` path never calls it. Pair it with `platform.send` (closed-WS safe) and `platform.bufferedAmount` inside `fn`.
 
 In clustered mode each instance holds only its own connections, so the walk is per-instance - the same locality the Redis-backed cursor / presence variants rely on.
@@ -339,18 +350,70 @@ frame and queues later frames for that socket in order.
 
 - A refusal closes the connection with `1013`. Reconnection runs admission
   again, so unsubscribe the connection when access changes.
+- What is published to a topic goes out only while the recipient is still on it.
+  A frame held for a pending decision or a full buffer is dropped once the
+  recipient has left, and the policy is not asked about it any more. From a
+  grouped delivery (`publishBatched`, `deliverReceivedBatch`) only the events
+  of that topic are missing; the others are decided again and arrive one by one.
+  Messages addressed to the connection, such as `platform.send`, still go out,
+  and so do binary frames of a codec with per-connection state, because the
+  frames after them build on it.
 - A throw, non-boolean answer or timeout closes it with `1011`.
 - `timeoutMs` defaults to `5000` per decision. `maxPendingBytes` limits
   the queue during decisions and backpressure. Its default is
   `websocket.maxBackpressure` (1 MiB).
 
 With this policy, `publish` visits the topic's local subscribers one by one,
-costing O(subscribers) in production. A raw `ws.subscribe` outside the adapter,
-createTestServer and `vite dev` make it visit every local connection
-instead. Raw `ws.send` and `ws.publish` calls and bytes already
+costing O(subscribers) in production. createTestServer and `vite dev` visit
+every local connection instead. Raw `ws.send` and `ws.publish` calls and bytes already
 accepted by the transport are outside the policy.
 See [authorization before application delivery](./native-security.md#authorization-before-application-delivery)
 for ordering, accounting and diagnostics.
+
+## `platform.observeDelivery(observer)`
+
+Opt-in metering of the application data a worker sends out. The observer is
+asked once per event, before the event goes to the topic's subscribers on this
+worker, and can refuse it.
+
+```js
+// src/hooks.ws.js
+import { reserve } from "#lib/server/budget.js";
+export function init({ platform }) {
+  platform.observeDelivery(({ topic, event, data, recipients }) => {
+    const booking = reserve(topic, Buffer.byteLength(JSON.stringify(data ?? null)) * recipients);
+    if (!booking) return false; // over budget: not sent to the subscribers on this worker
+    return (accepted) => (accepted ? booking.commit() : booking.release());
+  });
+}
+```
+
+- Return `false` to refuse the event, nothing or `true` to let it go out, or a
+  function to be told the outcome. That function is called exactly once, before
+  the publishing call returns: with `true` once the event has been handed to the
+  transport for at least one connection, else with `false`. It may be async; a
+  failure is reported and changes nothing for the event.
+- For accounting, `true` is an upper bound. A plain `publish` counts as handed
+  over as soon as the topic has a subscriber, even when uWS drops the event for
+  every one of them because they read too slowly. An event that waits for
+  `authorizeDelivery` counts as well.
+- It is asked about everything published to a topic, also by plugins and in a
+  batch (once per event), and about events from other workers and from
+  `deliverReceived`. It is not asked about messages to a single connection
+  (`send`, `sendTo`, `sendCoalesced`, `request`, `requestTopic`), about what a
+  client catches up on through replay or resume, or when `recipients` would be 0.
+- A refused event behaves like one without a subscriber here. `publish` still
+  stamps and relays it, and each worker asks its own observer. A game input is
+  not stamped.
+- A [replay buffer](./plugins.md#replay-ssr-gap) keeps a refused event too. A
+  client that resumes later gets it, and the observer is not asked.
+- An observer that throws, or answers with anything else such as a promise,
+  refuses the event and is [reported](./errors.md#adapter-err-delivery-observer-failed).
+- One observer can be installed at a time. `observeDelivery` returns a function
+  that removes it. What the observer publishes is asked about as well.
+
+This counts application data, not bytes on the wire. For those use the
+[egress ceilings](./tenancy.md#the-egress-charge-law).
 
 ## `platform.assertions`
 
@@ -375,7 +438,7 @@ The returned `Map` is the live module-level instance - read-only, do not mutate.
 
 ## `platform.closedWsAborts`
 
-Per-worker count of best-effort uWS operations that aborted because the underlying WebSocket had already closed. Bumped every time `platform.subscribe`, `platform.unsubscribe`, `platform.send`, `platform.sendCoalesced`, `platform.sendTo`, or `platform.request` is called on a `ws` whose native handle has been freed - typically because the caller `await`-ed something (auth, loader, subscribe hook) and the client closed during the wait.
+Per-worker count of best-effort uWS operations that aborted because the underlying WebSocket had already closed. Bumped every time `platform.subscribe`, `platform.unsubscribe`, `platform.send`, `platform.sendCoalesced`, `platform.sendTo`, `platform.request`, or `platform.grantPublish` is called on a `ws` whose native handle has been freed - typically because the caller `await`-ed something (auth, loader, subscribe hook) and the client closed during the wait.
 
 These methods are _closed-WS safe_ by contract: they swallow uWS's `Invalid access of closed uWS.WebSocket` exception, return a success-shaped no-op sentinel (`null` for subscribe, `false` for unsubscribe, `2` for send, etc.), and bump this counter. Callers can fire-and-forget without a per-site try/catch.
 
@@ -624,7 +687,7 @@ The per-topic counter mutates two integer fields in place per `platform.publish(
 
 ## `platform.topic(name)` - scoped helper
 
-Reduces repetition when publishing multiple events to the same topic:
+Reduces repetition when publishing multiple events to the same topic. Each event goes through the current `platform.publish`, also when a library wraps it later:
 
 ```js
 // src/routes/todos/+page.server.js
@@ -701,7 +764,7 @@ if (reply.confirmed) {
 
 The framework picks a fresh `ref`, sends `{type:'request', ref, event, data}`, and the returned Promise resolves with whatever the client's `onRequest` handler returned.
 
-Rejects with `Error('request timed out')` after `timeoutMs` (default `5000`) and with `Error('connection closed')` if the WebSocket closes before a reply arrives - the closed rejection appends whether the frame was never sent (safe to retry after reconnect) or was handed to the transport unanswered (retry only idempotently). In production a timeout of 500 ms or more shares a 250 ms clock with the others and may end up to 250 ms late; `createTestServer` and `vite dev` end it on time.
+Rejects with `Error('request timed out')` after `timeoutMs` (default `5000`) and with `Error('connection closed')` if the WebSocket closes before a reply arrives - the closed rejection appends whether the frame was never sent (safe to retry after reconnect) or was handed to the transport unanswered (retry only idempotently). In production a timeout of 500 ms or more shares a 250 ms clock with the others and may end up to 250 ms late; `createTestServer` and `vite dev` end it on time. The longest timeout is 2147483647 ms, about 24 days; a larger value counts as that.
 
 The client side opts in by registering a single handler. Module-level `onRequest()` follows an explicit `connect()` after `close()` until its returned cleanup function is called or a newer handler replaces it:
 
@@ -1071,9 +1134,11 @@ take their direct no-tracer branch.
 
 `platform.publish`, `platform.send`, and `platform.publishBatched` are **all volatile under backpressure**.
 
-When a specific subscriber's outbound buffer is over `maxBackpressure` (default 1 MB, configurable in `websocket.maxBackpressure`), uWS skips that subscriber for that frame while continuing to deliver to every non-backpressured subscriber. The skip is silent, per-subscriber, and does not queue for retry. There is no separate `volatile: true` flag because the volatile semantic is the default.
+When a specific subscriber's outbound buffer is over `maxBackpressure` (default 1 MB, configurable in `websocket.maxBackpressure`), uWS skips that subscriber for that frame while continuing to deliver to every non-backpressured subscriber. The skip is per-subscriber and does not queue for retry. There is no separate `volatile: true` flag because the volatile semantic is the default.
 
-This is the right behavior for transient state where stale values are worse than dropped ones - cursor positions, typing indicators, presence pings, telemetry pulses, draft auto-saves. Slow / disconnected / backgrounded subscribers fall behind silently while everyone else stays current.
+This is the right behavior for transient state where stale values are worse than dropped ones - cursor positions, typing indicators, presence pings, telemetry pulses, draft auto-saves. Slow / disconnected / backgrounded subscribers fall behind while everyone else stays current.
+
+State that is not repeated, such as the rows of a table, is wrong on such a client from then on. Once the client takes frames again, the server sends it one [`__realtime.gap` notice](./source-gaps.md#events-skipped-for-a-slow-client) for each application topic it is on. The application has to load them again: listen with `on(topic)` and check `sourceGap`. The stores of the browser client that build up state, such as `crud()`, keep what they have.
 
 ```js
 // Cursor broadcast: every reader gets the latest position they can keep up

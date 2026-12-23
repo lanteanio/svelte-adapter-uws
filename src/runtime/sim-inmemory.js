@@ -8,6 +8,7 @@
 // time- or randomness-dependent.
 
 import { closeFrameReason, guardCloseFrames } from './utils/close-frame.js';
+import { topicsAfterClose } from './utils/socket-receiver.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -121,8 +122,8 @@ export function createInMemoryApp(opts) {
 			},
 			subscribe(topic) { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); topics.add(topic); return true; },
 			unsubscribe(topic) { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); return topics.delete(topic); },
-			isSubscribed(topic) { return !closed && topics.has(topic); },
-			getTopics() { return closed ? [] : [...topics]; },
+			isSubscribed(topic) { if (closed) throw topicsAfterClose('isSubscribed'); return topics.has(topic); },
+			getTopics() { if (closed) throw topicsAfterClose('getTopics'); return [...topics]; },
 			getBufferedAmount() { if (closed) throw new Error('Invalid access of closed uWS.WebSocket'); return 0; },
 			// Report the same peer the upgrade resolved (the dispatch stamps it onto
 			// userData.remoteAddress), so a live-ws read agrees with the upgrade-time

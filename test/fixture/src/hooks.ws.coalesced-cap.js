@@ -6,9 +6,6 @@ export function createCoalescedCapProbe() {
 		init({ platform }) {
 			platform.authorizeDelivery((ws, delivery) => {
 				if (delivery.event === 'cap-hold') return holds.get(ws);
-				// Hold the tail after the ordered report; there is no reason to
-				// send a million filler frames to prove the oldest-key decision.
-				if (delivery.event === 'cap-tail') return new Promise(() => {});
 				return true;
 			});
 		},

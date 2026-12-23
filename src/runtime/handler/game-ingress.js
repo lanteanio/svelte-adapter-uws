@@ -26,6 +26,7 @@ import { registerCoreGameIngress } from './ingress.js';
 import { CompactValueLimitError, decodeValueExact, encodeValue } from '../wire-value.js';
 import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS } from '../utils.js';
 import { isValidWireTopic } from '../utils/topic.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
 import { envelopeData } from '../utils/epoch.js';
 import { workerData } from 'node:worker_threads';
 
@@ -196,7 +197,7 @@ export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
 		if (ws === sender) continue;
 		let ud;
 		try { ud = ws.getUserData(); } catch { continue; }
-		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) return true;
+		if (receivesTopic(ud[WS_SUBSCRIPTIONS], topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) return true;
 	}
 	return false;
 }

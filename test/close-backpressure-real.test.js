@@ -12,7 +12,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import WebSocket from 'ws';
-import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
 import { createTestServer } from '../src/testing.js';
 import * as closeBackpressureHooks from './fixture/src/hooks.ws.close-backpressure.js';
 
@@ -181,5 +182,43 @@ describeUWS('backpressure-safe close delivery parity on createTestServer', () =>
 
 	it('delivers 4429, 4403, and 1013 to slow readers and forcefully closes never-draining peers', async () => {
 		await runBackpressureSuite(server.wsUrl);
+	}, 30000);
+});
+
+describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('memberships while a close waits for the buffer on %s', (_name, boot) => {
+	let server;
+	beforeAll(async () => {
+		server = await boot(closeBackpressureHooks, 'closebackpressure', { windowMs: 600_000, topic: { deliveries: 3 } });
+	}, REAL_BOOT_BUDGET_MS);
+	afterAll(() => server?.stop());
+
+	it('keeps the topics for the close hook and charges for the others only', async () => {
+		const reader = await connectRealClient(server.wsUrl);
+		const slow = await connectRealClient(server.wsUrl);
+		const answer = async (client, request, event) => {
+			client.send({ ...request, id: 'slow', nonce: 1 });
+			return (await client.waitFor((frame) => frame?.event === event, 5000)).parsed.data;
+		};
+		try {
+			await answer(slow, { type: 'join' }, 'joined');
+			reader.send({ type: 'subscribe', topic: 'bp:slow', ref: 1 });
+			expect(await reader.waitFor((frame) => frame?.type === 'subscribed', 5000)).not.toBeNull();
+			slow.ws.pause();
+			// Published in the same turn as the close, one more than the ceiling admits to one reader.
+			const { visited } = await answer(reader, { type: 'saturate-and-close', code: 4429, publishes: 4 }, 'closing');
+			expect(visited).toBe(1);
+			expect(reader.frames.filter((raw) => raw.includes('"post-close-publish"'))).toHaveLength(3);
+
+			const closed = new Promise((resolve) => slow.ws.once('close', resolve));
+			slow.ws.resume();
+			expect(await closed).toBe(4429);
+			await expect.poll(async () => {
+				reader.frames.length = 0;
+				return (await answer(reader, { type: 'status' }, 'status')).closed?.subscriptions;
+			}).toEqual(['bp:slow']);
+		} finally {
+			reader.close();
+			slow.ws.terminate();
+		}
 	}, 30000);
 });

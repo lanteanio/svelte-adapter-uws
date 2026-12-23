@@ -1,4 +1,4 @@
-import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet } from '../utils/subscription-topics.js';
+import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, receivedTopics, receivesTopic } from '../utils/subscription-topics.js';
 
 const SUBSCRIPTIONS_SLOT = /* @__PURE__ */ Symbol.for('adapter-uws.ws.subscriptions');
 const REGISTRY_STATES_SLOT = /* @__PURE__ */ Symbol.for('adapter-uws.subscription-registry-states');
@@ -32,8 +32,9 @@ class Room {
 const empty = /* @__PURE__ */ Object.freeze([]);
 
 /**
- * Index logical subscriptions, including tracked plugin joins made through
- * another copy of the adapter. The underlying Set is shared across copies.
+ * Index who receives each topic: logical subscriptions, including tracked
+ * plugin joins made through another copy of the adapter (the underlying Set is
+ * shared across copies), and joins made with `ws.subscribe()`.
  * @param {Set<any>} connections
  */
 export function createSubscriberIndex(connections) {
@@ -75,17 +76,27 @@ export function createSubscriberIndex(connections) {
 			const alone = subscriptions.#alone = [ws];
 			registries.set(ws, subscriptions);
 			attached++;
-			for (const topic of subscriptions) join(topic, alone);
+			for (const topic of receivedTopics(subscriptions)) join(topic, alone);
+		}
+
+		static mute(ws) {
+			const subscriptions = registries.get(ws);
+			const alone = subscriptions?.#alone;
+			if (!alone) return;
+			subscriptions.#alone = null;
+			for (const topic of Set.prototype.values.call(subscriptions)) leave(topic, alone);
+			if (subscriptions.direct) for (const topic of subscriptions.direct) leave(topic, alone);
 		}
 
 		static detach(ws) {
-			const subscriptions = registries.get(ws);
-			if (!subscriptions) return;
-			const alone = subscriptions.#alone;
-			subscriptions.#alone = null;
-			registries.delete(ws);
-			attached--;
-			for (const topic of Set.prototype.values.call(subscriptions)) leave(topic, alone);
+			Memberships.mute(ws);
+			if (registries.delete(ws)) attached--;
+		}
+
+		addDirect(topic) {
+			if (!super.addDirect(topic)) return false;
+			if (this.#alone !== null) join(topic, this.#alone);
+			return true;
 		}
 
 		add(topic) {
@@ -98,6 +109,7 @@ export function createSubscriberIndex(connections) {
 
 		[ADD_VALIDATED_TOPIC](topic) {
 			const size = this.size;
+			this.direct?.delete(topic);
 			setAdd.call(this, topic);
 			if (this.size === size) return false;
 			const alone = this.#alone;
@@ -106,10 +118,11 @@ export function createSubscriberIndex(connections) {
 		}
 
 		delete(topic) {
-			if (!setDelete.call(this, topic)) return false;
+			const direct = this.direct?.delete(topic) === true;
+			const removed = setDelete.call(this, topic);
 			const alone = this.#alone;
-			if (alone !== null) leave(topic, alone);
-			return true;
+			if ((removed || direct) && alone !== null) leave(topic, alone);
+			return removed;
 		}
 
 		clear() {
@@ -128,6 +141,9 @@ export function createSubscriberIndex(connections) {
 		// snapshot intact while making any later mutations inert for the index.
 		attach: Memberships.attach,
 		detach: Memberships.detach,
+		// An open socket that receives nothing any more, because its close waits
+		// for the send buffer: out of every topic, its own set untouched.
+		mute: Memberships.mute,
 
 		// A partial index cannot answer for foreign connection registries.
 		// Retain the full walk for hosts supplying their own socket collection.
@@ -136,60 +152,6 @@ export function createSubscriberIndex(connections) {
 			const room = rooms.get(topic);
 			if (room === undefined) return empty;
 			return Array.isArray(room) ? room : room.read();
-		},
-
-		/**
-		 * Iterable of local candidate sockets for an authorized publish on
-		 * `nativeTopic`. Iterates the room-indexed `logicalTopic` subscribers in
-		 * O(room_size) and only falls back to scanning unvisited `connections` if
-		 * fewer indexed sockets are natively subscribed than `app.numSubscribers`
-		 * reports (for example when a socket called raw `ws.subscribe`).
-		 * @param {{ numSubscribers: (topic: string) => number }} app
-		 * @param {string} nativeTopic
-		 * @param {string} [logicalTopic]
-		 */
-		candidates(app, nativeTopic, logicalTopic = nativeTopic) {
-			if (attached !== connections.size) return connections;
-			const initial = rooms.get(logicalTopic);
-			if (initial === undefined) return connections;
-			return {
-				[Symbol.iterator]() {
-					if (attached !== connections.size) return connections[Symbol.iterator]();
-					const room = rooms.get(logicalTopic);
-					if (room === undefined) return connections[Symbol.iterator]();
-					const list = Array.isArray(room) ? room : room.read();
-					const expected = app.numSubscribers(nativeTopic);
-					let index = 0;
-					let matched = 0;
-					/** @type {Set<any> | null} */
-					let visited = null;
-					/** @type {Iterator<any> | null} */
-					let fallbackIter = null;
-					return {
-						next() {
-							if (fallbackIter === null) {
-								while (index < list.length) {
-									const ws = list[index++];
-									let sub = false;
-									try { sub = ws.isSubscribed(nativeTopic); } catch {}
-									if (sub) {
-										matched++;
-										return { value: ws, done: false };
-									}
-								}
-								if (matched >= expected) return { value: undefined, done: true };
-								visited = new Set(list);
-								fallbackIter = connections[Symbol.iterator]();
-							}
-							for (;;) {
-								const step = fallbackIter.next();
-								if (step.done) return step;
-								if (!visited.has(step.value)) return step;
-							}
-						}
-					};
-				}
-			};
 		},
 
 		any(topics) {
@@ -205,10 +167,8 @@ export function createSubscriberIndex(connections) {
 		},
 
 		/**
-		 * How many sockets hold `topic` logically. This is the recipient count of
-		 * an egress charge. `app.numSubscribers` cannot serve it: the native read
-		 * aborts the process on an app without a WebSocket route, and a walk
-		 * delivers by the logical memberships counted here.
+		 * How many sockets receive `topic`. A closing socket stays counted until its
+		 * close hook has returned.
 		 * @param {string} topic
 		 */
 		count(topic) {
@@ -218,7 +178,7 @@ export function createSubscriberIndex(connections) {
 				for (const ws of connections) {
 					try {
 						const subs = ws.getUserData()?.[SUBSCRIPTIONS_SLOT];
-						if (subs && subs.has(topic) && states?.get(subs) !== REGISTRY_SETTLED_STATE) total++;
+						if (receivesTopic(subs, topic) && states?.get(subs) !== REGISTRY_SETTLED_STATE) total++;
 					} catch { /* closed */ }
 				}
 				return total;

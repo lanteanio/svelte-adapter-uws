@@ -1,6 +1,30 @@
 import { expect, it } from 'vitest';
 import { createSubscriberIndex } from '../src/runtime/handler/subscriber-index.js';
 
+it('lists a direct join once, through promotion, removal and detach', () => {
+	const a = {}, b = {};
+	const connections = new Set([a, b]);
+	const index = createSubscriberIndex(connections);
+	const first = index.createRegistry();
+	const second = index.createRegistry();
+	index.attach(a, first);
+	index.attach(b, second);
+	expect(first.addDirect('main')).toBe(true);
+	expect(first.addDirect('main')).toBe(false);
+	second.addDirect('main');
+	first.add('main');
+	expect([...index.members('main')]).toEqual([a, b]);
+	expect(index.count('main')).toBe(2);
+	expect(first.direct).toBeUndefined();
+	expect(first.delete('main')).toBe(true);
+	expect([...index.members('main')]).toEqual([b]);
+	connections.delete(b);
+	index.detach(b);
+	expect(first.addDirect('main')).toBe(true);
+	expect(first.delete('main')).toBe(false);
+	expect(index.size).toBe(0);
+});
+
 it('keeps the active walk stable across leave and rejoin without holding retired rooms', () => {
 	const a = {}, b = {};
 	const connections = new Set([a, b]);

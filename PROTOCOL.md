@@ -810,7 +810,9 @@ simulation) rather than one server-side author.
 
 When server-side established-message admission refuses an application message,
 the server sends `message-overloaded` and keeps the connection open. The refused
-message was **not** handled and is not retained for a later retry. `reason` is
+message was **not** handled and is not retained for a later retry. A connection
+gets at most one such frame per `reason` and `scope` each second, and none for
+that pair before `retryAfterMs` has passed; a refusal in between is silent. `reason` is
 one of `rate_limit`, `concurrency_limit`, or `queue_full`; `scope` identifies
 whether the connection-local or worker-global limit bound the decision.
 `retryAfterMs` is present only for `rate_limit` and is a lower bound for another
@@ -956,12 +958,19 @@ application sequence number and claims no replay offset. A refused publish
 does not establish that subscribers were notified: the producer SHOULD retry
 within its own bounded backoff policy while the source is available.
 
+A server MAY also send the notice to one connection, outside of any publish, for
+events it skipped because that connection's send buffer was full. It then names
+the source `send-buffer`, sends one notice for each application topic the
+connection is subscribed to, and sends it only to a connection that advertised
+`relay.resync:1`. It SHOULD leave at least ten seconds between two rounds of
+notices to one connection.
+
 A receiver that implements this notice MUST invalidate the affected view's
 saved resume offsets and obtain a fresh authoritative snapshot instead of
 trying to replay an unknown gap. It MAY stagger the reload using `j`. Notices
 received before that snapshot request starts MAY collapse into one request;
 a notice received after it starts requires a snapshot taken after the later
-notice. The notice is advisory, requires no capability token, and does not
+notice. The notice is advisory, requires no capability token when it is published, and does not
 itself close the connection or modify the application state. A receiver that
 does not implement it MAY ignore the event; it gains no gap-recovery guarantee.
 
@@ -1017,7 +1026,7 @@ token here.
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
-| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
+| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. Also the `__realtime.gap` notices for events skipped for this connection (section 4.1). |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
@@ -1093,7 +1102,8 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   `4294967295` (uint32).
 - `schemaVersion` - one unsigned byte. Bits 0-6 (`0x7f`) carry the 7-bit plugin
   codec schema version (`0..127`), the fine gate within a capability token
-  (section 5). A wider codec version MUST NOT reach bit 7. That bit
+  (section 5). A sender MUST refuse a version outside that range instead of
+  truncating it, which would select another schema. Bit 7
   (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
   when set, the `seq` varint is omitted from the wire header and decodes as
   `seq == 0`; when clear, the `seq` varint is present, including an explicit

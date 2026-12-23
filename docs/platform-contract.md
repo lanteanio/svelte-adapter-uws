@@ -123,6 +123,13 @@ admit a frame into spill. A closed writer, spill already above the byte ceiling
 or at its age deadline, a frame or name refusal, or a failed `postMessage`
 reports `false`. Disabled or unavailable worker relay also reports `false`.
 
+The commit of a single event (`publish`, `publishWire`, and an entry's own
+`onCommit` in `batch` and `publishBatched`) also has `json`, the JSON text of the
+data as it was published. A wrapper that relays the event as JSON puts this text
+into its envelope instead of serializing the data again. No `onCommit` runs when
+an egress ceiling refuses the publish, so a wrapper that relays it anyway makes
+the text itself then.
+
 Peer delivery happens after admission. A later spill overflow or worker exit
 can discard admitted frames before siblings receive them. Broker wrappers
 that use `platform.processId` to suppress echoes based on admission accept
@@ -198,6 +205,29 @@ The socket object a hook receives keeps the runtime's own `send`, `publish`,
 `subscribe` and fragment methods, unchecked: a text frame that is not valid
 UTF-8 never delivers a message, so an application that writes to the raw
 socket owns what it writes.
+
+## Socket methods on every adapter
+
+The `ws` object of a hook is typed as the whole `WebSocket<UserData>` of
+uWebSockets.js. The type argument is required; write `WebSocket<unknown>` for
+code that does not read the user data. These methods exist on every adapter of
+the family, and `PortableWebSocket<UserData>` is the type that has only them:
+
+`cork`, `getUserData`, `send`, `publish`, `subscribe`, `unsubscribe`,
+`isSubscribed`, `getBufferedAmount`, `end` and `close`.
+
+```ts
+import type { PortableWebSocket } from "svelte-adapter-uws";
+
+export function open(ws: PortableWebSocket<{ userId: string }>) {
+  ws.subscribe("user:" + ws.getUserData().userId);
+}
+```
+
+Everything else, such as `ping`, `getTopics`, the `getRemote*` methods and the
+fragment calls, belongs to the transport and may be missing or behave
+differently elsewhere. For [pings and fragments](./hooks.md#send-pings-and-fragments)
+uWebSockets.js has rules of its own.
 
 Extensions and realtime consumers import the same `PlatformContract` type and
 validation function. Adapter-specific absences such as batch or request/reply

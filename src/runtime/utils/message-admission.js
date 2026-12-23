@@ -6,6 +6,8 @@ import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 
 const DEFAULT_WINDOW_MS = 1000;
+/** Least time between two notices of one kind to one connection, so a flood is not answered frame by frame. */
+const NOTICE_INTERVAL_MS = 1000;
 const MESSAGE_ADMISSION_KEYS = new Set([
 	'perConnectionRate', 'globalRate',
 	'perConnectionBytesRate', 'globalBytesRate', 'rateWindowMs',
@@ -157,7 +159,7 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 	const enabled = config.perConnectionRate > 0 || config.globalRate > 0 ||
 		config.perConnectionBytesRate > 0 || config.globalBytesRate > 0 ||
 		config.perConnectionConcurrent > 0 || config.globalConcurrent > 0;
-	/** @type {WeakMap<object, { active: number, queued: number, rate: { tokens: number, updatedAt: number } | null, bytes: { tokens: number, updatedAt: number } | null, closed: boolean }>} */
+	/** @type {WeakMap<object, { active: number, queued: number, rate: { tokens: number, updatedAt: number } | null, bytes: { tokens: number, updatedAt: number } | null, notices: Map<string, number> | null, closed: boolean }>} */
 	const connections = new WeakMap();
 	/** @type {Array<{ ws: object, state: any, resolve: (value: any) => void }>} */
 	const queue = [];
@@ -170,7 +172,7 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 	const stateFor = (ws) => {
 		let state = connections.get(ws);
 		if (state === undefined) {
-			state = { active: 0, queued: 0, rate: null, bytes: null, closed: false };
+			state = { active: 0, queued: 0, rate: null, bytes: null, notices: null, closed: false };
 			connections.set(ws, state);
 		}
 		return state;
@@ -276,6 +278,20 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 			const wait = new Promise((settle) => { resolve = settle; });
 			queue.push({ ws, state, resolve });
 			return new AdmissionDecision(null, undefined, undefined, undefined, true, wait, undefined, undefined);
+		},
+		/**
+		 * The frame that tells a client about a refusal, or null when it had one
+		 * for this reason and scope and neither a second nor `retryAfterMs` is over.
+		 * @param {object} ws
+		 * @param {{ reason: string, scope: string, retryAfterMs?: number }} rejection
+		 */
+		notice(ws, rejection) {
+			const notices = stateFor(ws).notices ??= new Map();
+			const kind = rejection.reason + rejection.scope;
+			const at = clock();
+			if (at < notices.get(kind)) return null;
+			notices.set(kind, at + Math.max(NOTICE_INTERVAL_MS, rejection.retryAfterMs ?? 0));
+			return messageOverloadedFrame(rejection);
 		},
 		/** Cancel queued work when its connection closes. Active work releases normally. @param {object} ws */
 		close(ws) {

@@ -34,6 +34,7 @@
  *
  * @module svelte-adapter-uws/plugins/queue
  */
+import { detachName } from '../../runtime/utils/topic.js';
 import { readPluginOptions } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
@@ -540,6 +541,7 @@ export function createQueue(options = {}) {
 
 			if (!q) {
 				q = { items: fifoCreate(), running: 0, drains: [], lineNode: null };
+				detachName(key);
 				queues.set(key, q);
 				if (queues.size > keysPeak) keysPeak = queues.size;
 			}

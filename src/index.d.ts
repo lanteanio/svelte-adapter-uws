@@ -9,6 +9,15 @@ import type { Attribution } from './connection.js';
 export type { WebSocket } from 'uWebSockets.js';
 
 /**
+ * The connection methods every adapter of the family has. Annotate shared hook
+ * code with it to keep to them, or with `WebSocket` for all of uWebSockets.js.
+ * See [Socket methods on every adapter](../docs/platform-contract.md#socket-methods-on-every-adapter).
+ */
+export type PortableWebSocket<UserData> = Pick<WebSocket<UserData>,
+	| 'cork' | 'getUserData' | 'send' | 'publish' | 'subscribe' | 'unsubscribe'
+	| 'isSubscribed' | 'getBufferedAmount' | 'end' | 'close'>;
+
+/**
  * ## Environment variables (runtime)
  *
  * See [Environment variables](../docs/environment.md#environment-variables) in the
@@ -87,6 +96,26 @@ export interface BodyLimitRule {
 	/** Maximum received bytes, including multipart framing. A nonnegative safe integer. */
 	bytes: number;
 }
+
+/** One event about to go out to a topic's subscribers on this worker, as `observeDelivery` sees it. */
+export interface LocalDelivery {
+	topic: string;
+	event: string;
+	/** The published value. In a batch, and from another worker, parsed from its JSON form. */
+	data: unknown;
+	/** Connections on this worker that are to get the event, without a socket `excludeWs` leaves out. */
+	recipients: number;
+}
+
+/**
+ * Decides about one event on this worker, synchronously. `false` refuses it,
+ * nothing or `true` lets it go out. A function also lets it go out and is then
+ * called exactly once, before the publishing call returns: with `true` when the
+ * transport or an `authorizeDelivery` queue took the event for at least one
+ * connection, else with `false`. After a plain `publish` that means only that the
+ * topic had a subscriber. The function may be async, a rejection is reported.
+ */
+export type DeliveryObserver = (delivery: LocalDelivery) => boolean | void | ((accepted: boolean) => void | Promise<void>);
 
 /**
  * One logical message of an outbound frame, as `authorizeDelivery` sees it.
@@ -532,6 +561,13 @@ export interface PublishCommit {
 	relayed: boolean;
 	/** The sequence number stamped onto this publish, or `null` when unstamped. */
 	seq: number | null;
+	/**
+	 * The JSON text of the data as it was published, for a bus that sends it on
+	 * without serializing it again. Read it inside the callback. A `publishWire`
+	 * that needed no JSON makes it on the first read, and throws when the data has
+	 * no JSON form.
+	 */
+	readonly json: string;
 }
 
 /** Commit outcome reported to call-level `options.onCommit` on `batch()` and `publishBatched()`. */
@@ -704,6 +740,7 @@ export interface WebSocketOptions {
 
 	/**
 	 * Max bytes of backpressure per connection before messages are dropped.
+	 * The browser client learns which topics it has to load again.
 	 * Use an integer from 1 to 2147483647 bytes.
 	 * The uWebSockets.js default is 64 KB; this adapter defaults to 1 MB to
 	 * accommodate pub/sub broadcast spikes. Lower this if you expect many
@@ -879,8 +916,9 @@ export interface WebSocketOptions {
 	 * an overloaded client can still unsubscribe, replenish a lease, or recover.
 	 *
 	 * Rate overflow is shed immediately. Concurrency overflow waits only while
-	 * `maxQueue` has room; otherwise it is shed. Every shed receives a typed
-	 * `{ type: 'message-overloaded', reason, scope, retryAfterMs? }` response.
+	 * `maxQueue` has room; otherwise it is shed. The client is told with a typed
+	 * `{ type: 'message-overloaded', reason, scope, retryAfterMs? }` frame, at most
+	 * once a second for each reason and scope.
 	 * All limits are per worker and opt-in; zero or omitted means disabled.
 	 */
 	messageAdmission?: MessageAdmissionOptions;
@@ -1287,9 +1325,10 @@ export interface WebSocketOptions {
 	 *   bytes over the sampled connection set (gauge, sampled; `0` when healthy).
 	 * - `ws_backpressure_connections` - sampled connections holding a
 	 *   backpressured outbound queue (gauge, sampled; `0` when healthy).
-	 * - `ws_dropped_frames_total` - exact outbound frames uWS shed at the
-	 *   configured backpressure limit (counter).
-	 * - `ws_dropped_bytes_total` - exact payload bytes in those shed frames
+	 * - `ws_dropped_frames_total` - outbound frames uWS reported as shed at the
+	 *   configured backpressure limit (counter). A lower bound: of several small
+	 *   events skipped for a connection in one turn uWS names the first only.
+	 * - `ws_dropped_bytes_total` - payload bytes in those frames
 	 *   (counter, bytes).
 	 * - `egress_refused_total{scope}` - publishes refused pre-hoc by a
 	 *   configured `websocket.egress` ceiling (counter); nothing was
@@ -2226,7 +2265,8 @@ export interface CloseContext {
 	/**
 	 * Topics this connection was subscribed to via the client store's
 	 * subscribe/unsubscribe protocol. Does not include topics subscribed
-	 * via manual `ws.subscribe()` calls in server hooks.
+	 * via manual `ws.subscribe()` calls in server hooks. `ws.getTopics()` and
+	 * `ws.isSubscribed()` throw in this hook, as the connection has closed.
 	 */
 	subscriptions: Set<string>;
 	/**
@@ -2439,7 +2479,7 @@ type SocketHook<UserData, Context> =
  * ```js
  * // src/hooks.ws.js - auto-discovered, no config needed
  *
- * export function upgrade({ cookies }) {
+ * export async function upgrade({ cookies }) {
  *   if (!cookies.session_id) return false; // reject with 401
  *   const user = await validateSession(cookies.session_id);
  *   if (!user) return false;
@@ -2447,7 +2487,8 @@ type SocketHook<UserData, Context> =
  * }
  *
  * export function open(ws, { platform }) {
- *   ws.subscribe(`user:${ws.getUserData().userId}`);
+ *   // Clients behind an upgrade hook can join only the topics granted here
+ *   platform.subscribe(ws, `user:${ws.getUserData().userId}`);
  *   platform.topic('users').increment();
  * }
  *
@@ -3020,9 +3061,13 @@ export interface PressureSnapshot {
 	 * the same per-tick sample cap as `maxBufferedBytes`.
 	 */
 	readonly backpressuredConnections: number;
-	/** Exact frames reported by uWS as dropped during the last sample window. */
+	/**
+	 * Frames uWS reported as dropped during the last sample window. A lower
+	 * bound: of several small events skipped for a connection in one turn it
+	 * names the first only.
+	 */
 	readonly droppedFrames: number;
-	/** Exact payload bytes reported by uWS as dropped during the last sample window. */
+	/** Payload bytes of those frames. */
 	readonly droppedBytes: number;
 	/**
 	 * Worker publish-egress figures for the last sample window: local
@@ -3387,9 +3432,10 @@ export interface Platform {
 	 * single `app.publish` fan-out as `publish()`. The codec's `encode` may
 	 * return `null` for a frame it cannot represent, which transparently falls
 	 * back to JSON for that one frame.
-	 * A non-nullish codec result must be a Uint8Array; otherwise TypeError is
-	 * thrown before its wire id or frame is sent. Codec exceptions propagate;
-	 * earlier deliveries and publish bookkeeping are not rolled back.
+	 * A non-nullish codec result must be a Uint8Array. A stateless codec that
+	 * throws or returns anything else refuses the call before anything is sent.
+	 * A stateful one fails only for the connection it was encoding for, which
+	 * gets the JSON envelope and stays on JSON until it reconnects.
 	 *
 	 * `data` is serialized before the seq is stamped whenever this call needs
 	 * its JSON form, so a value with no JSON form (a BigInt, a cycle, a
@@ -3417,7 +3463,8 @@ export interface Platform {
 	 * @param event - Event name (the codec maps it to an opcode)
 	 * @param data - Payload (passed to `wire.encode`, or JSON-serialized on fallback)
 	 * @param wire - The plugin's wire codec: a negotiated `capability` token, a
-	 *   `schemaVersion` from 0 through 127, an `encode(event, data, state?)` returning the
+	 *   `schemaVersion` from 0 through 127 (another value throws a
+	 *   `RangeError`), an `encode(event, data, state?)` returning the
 	 *   payload bytes or `null` to fall back to JSON for this frame, and an
 	 *   optional `state` factory (`onAttach(ws)` / `onDetach(ws, state)`) for a
 	 *   stateful codec - the framework creates one state object per connection,
@@ -3483,7 +3530,7 @@ export interface Platform {
 			epoch?: number | null;
 			compress?: boolean;
 			/** Never delivered to this socket; exclusion is local to this instance. */
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously when this wire publish commits (including with
 			 * zero local subscribers), and NEVER on an egress refusal or error.
@@ -3492,6 +3539,25 @@ export interface Platform {
 			onCommit?: (commit: PublishCommit) => void;
 		}
 	): boolean;
+
+	/**
+	 * Prepare one message for connections you pick yourself, for example inside
+	 * `forEachSubscriber`. The function it returns sends the message to one
+	 * connection and answers like `send`, or like `sendWire` when `wire` is given:
+	 * same bytes, checks and return codes. The JSON text, and the bytes of a codec
+	 * without `state`, are made for the first connection that needs them and used
+	 * for the rest, so nothing is made when every connection is skipped.
+	 *
+	 * Use it within the same synchronous step and leave `data` unchanged until
+	 * the last send. Prepare again for the next flush. `options` are read once.
+	 */
+	prepareSend(
+		topic: string,
+		event: string,
+		data?: unknown,
+		wire?: Parameters<Platform['sendWire']>[4] | null,
+		options?: Parameters<Platform['sendWire']>[5]
+	): (ws: PortableWebSocket<any>) => number;
 
 	/**
 	 * Single-target counterpart to `publishWire()`. The connection receives a
@@ -3510,7 +3576,7 @@ export interface Platform {
 	 * thrown before its wire id or frame is sent. Codec exceptions propagate.
 	 */
 	sendWire(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		data: unknown,
@@ -3563,7 +3629,6 @@ export interface Platform {
 	 * and a dropped frame or announce poisons the capability to JSON until
 	 * reconnect. A stateless codec routes through the per-entry path unchanged.
 	 * Non-null batch and per-entry codec results must be Uint8Array values.
-	 * An invalid result throws TypeError before its wire id or frame is sent.
 	 * Both lanes serialize every entry that needs its JSON form before the
 	 * first is stamped or sent, and the stateless lane also encodes each
 	 * payload it will send first, so a value with no JSON form where one is
@@ -3573,9 +3638,9 @@ export interface Platform {
 	 * `publishWire` rules with each entry's effective exclusion. If only some
 	 * entries exclude a socket on a new shared topic, the adapter checks the
 	 * others for a valid JSON form before promotion. A stateful codec encodes
-	 * against each connection's own state during the walk, and that encode
-	 * cannot be taken back once it ran, so its exception propagates with
-	 * earlier deliveries and bookkeeping kept.
+	 * against each connection's own state during the walk. If that fails, the
+	 * connection gets the JSON form and stays on JSON for the capability until
+	 * it reconnects, and the others are served as usual.
 	 *
 	 * The whole array is read before any of it is published. The length and the
 	 * options object are pinned on entry, and every entry's `data`,
@@ -3601,7 +3666,7 @@ export interface Platform {
 	publishWireBatch(
 		topic: string,
 		event: string,
-		entries: Array<{ data: unknown; excludeWs?: WebSocket<any>; seq?: boolean | number | bigint | null }>,
+		entries: Array<{ data: unknown; excludeWs?: PortableWebSocket<any>; seq?: boolean | number | bigint | null }>,
 		wire: {
 			capability: string;
 			schemaVersion: number;
@@ -3633,7 +3698,7 @@ export interface Platform {
 			 * lanes; whether the codec has state decides framing, never who is
 			 * excluded.
 			 */
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously, in entry order, once for every entry this
 			 * call delivered, with the batch's own snapshot of it: `index` in
@@ -3679,7 +3744,7 @@ export interface Platform {
 	 * remain sent.
 	 */
 	sendWireBatch(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		entries: Array<{ data: unknown }>,
@@ -3896,7 +3961,7 @@ export interface Platform {
 	 * ```
 	 */
 	request<TReply = unknown>(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		event: string,
 		data?: unknown,
 		options?: { timeoutMs?: number }
@@ -3950,7 +4015,7 @@ export interface Platform {
 	 * }
 	 * ```
 	 */
-	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
+	send(ws: PortableWebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
 
 	/**
 	 * Send a message to a single connection with coalesce-by-key semantics.
@@ -4019,7 +4084,7 @@ export interface Platform {
 	 *   envelope fields the client store understands.
 	 */
 	sendCoalesced(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		message: { key: string; topic: string; event: string; data?: unknown }
 	): void;
 
@@ -4466,7 +4531,7 @@ export interface Platform {
 	 * platform.send(ws, topic, event, data);
 	 * ```
 	 */
-	bufferedAmount(ws: WebSocket<unknown>): number;
+	bufferedAmount(ws: PortableWebSocket<any>): number;
 
 	/**
 	 * Subscribe a connection to a topic from server-side code, running the
@@ -4534,7 +4599,7 @@ export interface Platform {
 	 * // Authorized - proceed with the loader / initial data.
 	 * ```
 	 */
-	subscribe(ws: WebSocket<unknown>, topic: string): Promise<string | null>;
+	subscribe(ws: PortableWebSocket<any>, topic: string): Promise<string | null>;
 
 	/**
 	 * Consult the user's subscribe-hook chain for a single topic without
@@ -4595,7 +4660,7 @@ export interface Platform {
 	 * ```
 	 */
 	checkSubscribe(
-		ws: WebSocket<unknown>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		options?: { requireGrant?: boolean }
 	): Promise<string | null>;
@@ -4643,8 +4708,7 @@ export interface Platform {
 	 * With a policy installed a publish no longer uses the native topic
 	 * fan-out: it walks the topic's local subscribers and sends to each one
 	 * separately, so it costs O(subscribers) per publish in production
-	 * (O(connections) after a raw `ws.subscribe` outside the adapter, and under
-	 * createTestServer and the Vite plugin). It still returns
+	 * (O(connections) under createTestServer and the Vite plugin). It still returns
 	 * true when the topic had a subscriber, whatever each send returned.
 	 *
 	 * A refusal ends the connection with 1013, a retry-class close: the bundled
@@ -4690,6 +4754,24 @@ export interface Platform {
 	): void;
 
 	/**
+	 * Opt-in: ask `observer` once about every event published to a topic, before
+	 * this worker sends it to the topic's subscribers. For metering application
+	 * data. It covers `publish`, `batch`, `publishBatched`, `publishWire`,
+	 * `publishWireBatch`, `publishGame`, `deliverReceived`,
+	 * `deliverReceivedBatch` and events relayed from other workers, but not what
+	 * is addressed to a connection, nor replay. An event without a subscriber on
+	 * this worker is not asked about.
+	 *
+	 * A refused event is treated like one that nobody here is subscribed to: it
+	 * is still relayed, and every worker asks its own observer. An observer that
+	 * throws or returns anything else, such as a promise, refuses the event.
+	 *
+	 * Throws while another observer is installed. The returned function removes
+	 * this one; deliveries it has already allowed are still settled.
+	 */
+	observeDelivery(observer: DeliveryObserver): () => void;
+
+	/**
 	 * Unsubscribe a connection from a topic from server-side code.
 	 * Symmetric counterpart to `platform.subscribe()`.
 	 *
@@ -4712,7 +4794,7 @@ export interface Platform {
 	 * Closed-WS safe: returns `false` and bumps `platform.closedWsAborts`
 	 * if the socket has already closed.
 	 */
-	unsubscribe(ws: WebSocket<unknown>, topic: string): boolean;
+	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
 
 	/**
 	 * Authorize a connection to publish to `topic` via the client-driven relay
@@ -4733,7 +4815,7 @@ export interface Platform {
 	 * sender with `{ type: 'game-denied', reason, id? }`.
 	 *
 	 * Closed-WS safe: returns `false` (and bumps `platform.closedWsAborts`) if the
-	 * socket has already closed, otherwise binds and returns `true`. A topic
+	 * socket has closed or is closing, otherwise binds and returns `true`. A topic
 	 * `platform.subscribe` would refuse as `INVALID_TOPIC` (empty, over 256
 	 * UTF-16 units, a quote, backslash, control character or unpaired
 	 * surrogate) is not granted: the call returns `false` and binds nothing.
@@ -4742,7 +4824,7 @@ export interface Platform {
 	 * worker and use the remaining workers as compute workers, or supply an
 	 * external authoritative room sequencer instead.
 	 */
-	grantPublish(ws: WebSocket<unknown>, topic: string): boolean;
+	grantPublish(ws: PortableWebSocket<any>, topic: string): boolean;
 
 	/**
 	 * Clear a connection's client-publish binding - the dual of `unsubscribe`,
@@ -4750,13 +4832,13 @@ export interface Platform {
 	 * (`game-denied` `FORBIDDEN`) until re-granted. Idempotent: returns `true` if
 	 * a binding was cleared, `false` if there was none (or the socket had closed).
 	 */
-	revokePublish(ws: WebSocket<unknown>): boolean;
+	revokePublish(ws: PortableWebSocket<any>): boolean;
 
 	/**
 	 * The topic a connection is currently bound to publish to via the `game`
 	 * lane, or `null` when it holds no grant. Read-only introspection.
 	 */
-	publishGrant(ws: WebSocket<unknown>): string | null;
+	publishGrant(ws: PortableWebSocket<any>): string | null;
 
 	/**
 	 * Relay a `game`-lane message to a topic's local subscribers from
@@ -4779,7 +4861,7 @@ export interface Platform {
 	 * is needed.
 	 */
 	publishGame(
-		senderWs: WebSocket<unknown> | null,
+		senderWs: PortableWebSocket<any> | null,
 		topic: string,
 		event: string,
 		data?: unknown,

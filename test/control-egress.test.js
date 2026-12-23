@@ -299,8 +299,9 @@ describe('every surface hands its control sender to the shared routes', () => {
 
 	it('the dev plugin refuses an overloaded message through the same sender', () => {
 		expectStatementBlock(read('../src/vite.js'), [
-			'const rejectApplicationMessageV = (wrapped, rejection) =>',
-			'sendControlWrappedV(wrapped, messageOverloadedFrame(rejection));'
+			'const rejectApplicationMessageV = (wrapped, rejection) => {',
+			'const notice = messageAdmission.notice(wrapped, rejection);',
+			'if (notice !== null) sendControlWrappedV(wrapped, notice);'
 		], 'vite.js');
 	});
 

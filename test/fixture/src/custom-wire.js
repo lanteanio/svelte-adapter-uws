@@ -6,7 +6,7 @@ export function customWire(ws, platform, topic) {
 		capability: 'custom.state:1', schemaVersion: 1, encode,
 		state: { onAttach: () => state, onDetach() {} }
 	};
-	for (const version of [undefined, 0, 1, 127, 128, 255]) {
+	for (const version of [undefined, 0, 1, 127]) {
 		const wire = { capability: 'custom:1', encode };
 		if (version !== undefined) wire.schemaVersion = version;
 		state.schemaVersion = version;

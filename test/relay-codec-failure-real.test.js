@@ -7,11 +7,12 @@ import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { EVAL_TIME_ENV, freePort, hasUWS } from './helpers/real-runtime.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 
+const FAILURES = { throw: 'encode-threw', invalid: 'invalid-payload', version: 'invalid-version' };
 let nonce = 0;
 async function until(predicate, label) {
 	const deadline = Date.now() + 10000;
 	while (Date.now() < deadline) {
-		const result = predicate();
+		const result = await predicate();
 		if (result) return result;
 		await new Promise(resolve => setTimeout(resolve, 5));
 	}
@@ -72,7 +73,7 @@ describeUWS('codec failure containment between real workers', () => {
 		const client = { ws, frames: [], thread: null };
 		clients.push(client);
 		ws.on('error', error => socketErrors.push(error));
-		ws.on('message', (data, binary) => client.frames.push({ binary, value: binary ? parseBinaryFrame(data) : JSON.parse(data.toString()) }));
+		ws.on('message', (data, binary) => client.frames.push({ binary, at: Date.now(), value: binary ? parseBinaryFrame(data) : JSON.parse(data.toString()) }));
 		await once(ws, 'open');
 		client.thread = (await command(client, 'whoami', 'whoami')).threadId;
 		return client;
@@ -89,12 +90,102 @@ describeUWS('codec failure containment between real workers', () => {
 		return client.frames.filter(frame => frame.binary || (frame.value.topic === topic && frame.value.event === 'update'));
 	}
 	function marker(frame) { return frame.binary ? frame.value.payload[0] : frame.value.data.marker; }
-	for (const ring of [true, false]) it('contains throws and invalid payloads over ' + (ring ? 'rings' : 'postMessage'), async () => {
+	for (const ring of [true, false]) it('brings a publish from a timer to the other worker at once over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		expect((await command(receiver, 'join', 'joined', { topic: 'ticks' })).denial).toBeNull();
+		await command(origin, 'tick', 'ticking', { count: 5 });
+		await until(() => updates(receiver, 'ticks').length === 5, 'ticks');
+		const late = updates(receiver, 'ticks').map(frame => frame.at - frame.value.data.sent).sort((a, b) => a - b);
+		expect(late[2], 'ms late: ' + late).toBeLessThan(100);
+	}, 60000);
+	for (const ring of [true, false]) it('asks the delivery observer of each worker about what goes out there over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		const capability = 'relay.stateless.throw:1';
+		for (const client of [origin, receiver]) {
+			expect((await command(client, 'join', 'joined', { topic: 'metered' })).denial).toBeNull();
+			await command(client, 'observe', 'observing');
+		}
+		receiver.ws.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+		const wire = (options) => command(origin, 'publish', 'published', { topic: 'metered', marker: 4, capability, ...options });
+		// What each worker was asked about, and the outcome where it had let the event go out.
+		const asked = async (client, count) => {
+			const log = [];
+			await until(async () => { log.push(...(await command(client, 'observed', 'observed')).log); return log.length >= count; }, 'observed deliveries');
+			return log.map(entry => typeof entry === 'boolean' ? entry : [entry.topic, entry.event, entry.data.marker, entry.recipients]);
+		};
+		const entry = (marker) => ['metered', 'update', marker, 1];
+		const told = (...markers) => markers.flatMap(marker => [entry(marker), true]);
+
+		for (const call of ['publish', 'batch', 'relayCoalesced']) await command(origin, 'mixed', 'mixed', { topic: 'metered', call });
+		await wire();
+		// relayCoalesced leaves the sockets of its own worker to the caller.
+		expect(await asked(origin, 14)).toEqual(told(1, 2, 3, 1, 2, 3, 2, 4));
+		expect(await asked(receiver, 20)).toEqual(told(1, 2, 3, 1, 2, 3, 1, 2, 3, 4));
+		await until(() => updates(receiver, 'metered').length === 10, 'relayed updates');
+
+		// A refusal is one worker's own. The other one still delivers.
+		for (const client of [origin, receiver]) {
+			const other = client === origin ? receiver : origin;
+			for (const { frames } of [origin, receiver]) frames.length = 0;
+			await command(origin, 'mixed', 'mixed', { topic: 'metered', call: 'publish', refusedBy: client.thread });
+			await wire({ refusedBy: client.thread });
+			expect(await asked(client, 4)).toEqual([1, 2, 3, 4].map(entry));
+			expect(await asked(other, 8)).toEqual(told(1, 2, 3, 4));
+			await until(() => updates(other, 'metered').length === 4, 'updates of the other worker');
+			expect(updates(client, 'metered')).toEqual([]);
+		}
+	}, 60000);
+	for (const ring of [true, false]) it('shows server code on the other worker what is published on a topic it watches over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port, output } = await boot(ring);
+		const origin = await connect(port);
+		const watcher = await onWorker(port, id => id !== origin.thread);
+		for (const client of [origin, watcher]) await command(client, 'watch', 'watching', { topic: 'flags' });
+		const publish = async () => {
+			for (const call of ['publish', 'batch', 'relayCoalesced']) await command(origin, 'mixed', 'mixed', { topic: 'flags', call });
+			await command(origin, 'publish', 'published', { topic: 'flags', marker: 9, capability: 'relay.stateless.throw:1' });
+			await command(origin, 'mixed', 'mixed', { topic: 'not watched', call: 'publish' });
+		};
+		await publish();
+		// No client is on the topic. The numbers are those of each publish.
+		const seen = [];
+		await until(async () => { seen.push(...(await command(watcher, 'seen', 'seen')).seen); return seen.length >= 10; }, 'relayed events');
+		expect(seen.map(({ topic, event, data }) => [topic, event, data.marker])).toEqual([1, 2, 3, 1, 2, 3, 1, 2, 3, 9].map(marker => ['flags', 'update', marker]));
+		expect((await command(watcher, 'seen', 'seen')).restarts).toBe(10);
+		expect((await command(origin, 'seen', 'seen')).seen).toEqual([]);
+		expect(output()).toContain('relay.watch.failed');
+
+		await command(watcher, 'unwatch', 'unwatched');
+		await publish();
+		// Follows all of them on the same relay.
+		expect((await command(watcher, 'join', 'joined', { topic: 'after' })).denial).toBeNull();
+		await command(origin, 'publish', 'published', { topic: 'after', marker: 1, capability: 'relay.stateless.throw:1' });
+		await until(() => updates(watcher, 'after').length === 1, 'the last publish');
+		expect((await command(watcher, 'seen', 'seen')).seen).toEqual([]);
+	}, 60000);
+	for (const ring of [true, false]) it('keeps the order of mixed publish calls on the other worker over ' + (ring ? 'rings' : 'postMessage'), async () => {
+		const { port } = await boot(ring);
+		const origin = await connect(port);
+		const receiver = await onWorker(port, id => id !== origin.thread);
+		receiver.ws.send(JSON.stringify({ type: 'hello', caps: ['batch'] }));
+		for (const call of ['publish', 'batch', 'relayCoalesced']) {
+			const topic = 'mixed:' + call;
+			const markers = () => receiver.frames.flatMap(({ value }) => value.events ?? [value]).filter(event => event.topic === topic && event.event === 'update').map(event => event.data.marker);
+			expect((await command(receiver, 'join', 'joined', { topic })).denial).toBeNull();
+			for (let i = 0; i < 5; i++) await command(origin, 'mixed', 'mixed', { topic, call });
+			await until(() => markers().length === 15, call + ' updates');
+			expect(markers(), call).toEqual([1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3]);
+		}
+	}, 60000);
+	for (const ring of [true, false]) it('contains codec failures over ' + (ring ? 'rings' : 'postMessage'), async () => {
 		const server = await boot(ring);
 		const origin = await connect(server.port);
 		const receiver = await onWorker(server.port, id => id !== origin.thread);
 		const receiverThread = receiver.thread;
-		for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid']) {
+		for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid', 'version']) {
 			const topic = 'relay-failure:' + kind + ':' + failure;
 			const capability = 'relay.' + kind + '.' + failure + ':1';
 			// Fresh peers keep poisoning and codec state independent per scenario.
@@ -144,10 +235,10 @@ describeUWS('codec failure containment between real workers', () => {
 			.filter(line => line.includes('"event":"relay.codec.failed"'))
 			.map(line => JSON.parse(line.slice(line.indexOf('{'))).attributes);
 		const expected = [];
-		for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid']) {
+		for (const kind of ['stateless', 'stateful', 'baseline', 'shared']) for (const failure of ['throw', 'invalid', 'version']) {
 			const event = {
 				errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
-				failure: failure === 'throw' ? 'encode-threw' : 'invalid-payload',
+				failure: FAILURES[failure],
 				capability: 'relay.' + kind + '.' + failure + ':1',
 				topic: expect.objectContaining({ kind: 'topic', ref: expect.any(String) }),
 				// A stateful codec fails only for the connection whose state is
@@ -176,7 +267,7 @@ describeUWS('codec failure containment on the createTestServer relay receive', (
 		}
 	});
 
-	for (const failure of ['throw', 'invalid']) it('delivers JSON when the codec ' + (failure === 'throw' ? 'throws' : 'returns an invalid payload'), async () => {
+	for (const failure of Object.keys(FAILURES)) it('delivers JSON when the codec fails with ' + FAILURES[failure], async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const { setOperationalEventSink } = await import('../src/runtime/diagnostic.js');
 		const events = [];
@@ -185,16 +276,18 @@ describeUWS('codec failure containment on the createTestServer relay receive', (
 		const capability = 'relay.sim.' + failure + ':1';
 		const server = await createTestServer();
 		teardown.push(() => server.close());
-		server.platform.registerWireCodec({
+		const codec = {
 			capability, schemaVersion: 1,
 			encode(_event, data) {
-				if (data.fault) {
+				if (failure === 'version') codec.schemaVersion = data.fault ? 128 : 1;
+				else if (data.fault) {
 					if (failure === 'throw') throw new Error('private payload must not be logged');
 					return { invalid: true };
 				}
 				return new Uint8Array([data.marker]);
 			}
-		});
+		};
+		server.platform.registerWireCodec(codec);
 		const client = new WebSocket(server.wsUrl);
 		teardown.push(() => client.terminate());
 		const frames = [];
@@ -220,7 +313,7 @@ describeUWS('codec failure containment on the createTestServer relay receive', (
 		// falls inside the first report's interval and is only counted.
 		expect(events).toEqual([expect.objectContaining({
 			errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
-			failure: failure === 'throw' ? 'encode-threw' : 'invalid-payload',
+			failure: FAILURES[failure],
 			capability,
 			connections: 1,
 			repeated: 0

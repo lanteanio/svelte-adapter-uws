@@ -51,11 +51,11 @@ import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CAC
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
-import { captureTransportSend, deliveryAuthorization } from './handler/delivery-authorization.js';
+import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { guardSocketTopics } from './utils/subscription-topics.js';
-import { guardSocketReceiver } from './utils/socket-receiver.js';
+import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
+import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
@@ -74,7 +74,7 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
-import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
 import { recordBackpressureDrop } from './utils/backpressure.js';
@@ -599,19 +599,18 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 
 
 // - Cross-worker pub/sub relay (batched) ------------------------------------
-// Batch postMessage calls within a single event-loop iteration. A SvelteKit
-// action that publishes N events sends one structured-clone across the thread
-// boundary instead of N. No-op in single-process mode (parentPort is null).
+// Batch relay sends within a single event-loop turn. A SvelteKit action that
+// publishes N events sends one batch across the thread boundary instead of N.
+// No-op in single-process mode (parentPort is null).
 //
-// Why `setTimeout(0)` and not `queueMicrotask`: uWS dispatches each WS message
+// Why `setImmediate` and not `queueMicrotask`: uWS dispatches each WS message
 // as its own JS task, and N-API drains microtasks at the C++/JS boundary
 // between tasks. A microtask-deferred flush fires BEFORE the next socket's
 // handler runs, so cross-socket coalescing is impossible at the microtask
 // level - N publishes from N socket handlers in the same iteration produce N
-// postMessage structured-clones instead of one batched. `setTimeout(0)` lands
-// in libuv's timers phase, which fires only after the poll phase has
-// dispatched every ready socket message in the current iteration. Same
-// structural choice the 0.5.6 cursor always-tick rewrite locked in.
+// batches instead of one. `setImmediate` lands in libuv's check phase, right
+// after the poll phase has dispatched every ready socket message, and does
+// not add the 1 ms minimum of a timer.
 
 
 // - Platform (exposed to SvelteKit via event.platform) ----------------------
@@ -681,6 +680,7 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
  */
 function sendLeaseGrant(ws, slot, grant) {
 	slot.regrant = sendControl(ws, leaseGrantFrame(grant.count, grant.ttlMs)) === CONTROL_REFUSED;
+	if (slot.regrant && !deliveryAuthorization.armed) skippedEvents.kept(ws);
 }
 
 // - Main request handler ----------------------------------------------------
@@ -703,6 +703,7 @@ if (WS_ENABLED) {
 		}
 		flushWireRetirements(ws, sendControl);
 		flushCoalescedFor(ws);
+		skippedEvents.resume(ws, ud);
 	}
 	/** Everything a drained connection sends, one turn after its drain event. */
 	function resumeAfterDrain(ws) {
@@ -920,7 +921,7 @@ if (WS_ENABLED) {
 		closeDrainTimeoutMs: wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
 		isTls: is_tls,
 		isRecoveryClose: (ws) => deliveryAuthorization.isRecoveryClose(ws),
-		onDeferClose: (ws) => deliveryAuthorization.cancelPending(ws)
+		onDeferClose: (ws) => { topicSubscribers.mute(ws); deliveryAuthorization.cancelPending(ws); }
 	});
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
@@ -932,7 +933,8 @@ if (WS_ENABLED) {
 	configureEgress(wsOptions.egress, wsModule.egressTenantOf);
 	const rejectApplicationMessage = (ws, rejection) => {
 		mMessageAdmissionRejected?.inc({ reason: rejection.reason, scope: rejection.scope });
-		sendControl(ws, messageOverloadedFrame(rejection));
+		const notice = messageAdmission.notice(ws, rejection);
+		if (notice !== null) sendControl(ws, notice);
 	};
 	const runIngressApplicationWork = (ws, context) =>
 		dispatchIngressFrame(ws, context.ud, context.data, context.platform, sendControl);
@@ -3171,7 +3173,7 @@ if (WS_ENABLED) {
 								sendSubscribeDenied(ws, msg.topic, ref, 'FORBIDDEN');
 								return;
 							}
-							try { ws.subscribe(msg.topic); }
+							try { subscribeRecorded(ws, subs, msg.topic); }
 							catch { counters.closedWsAborts++; return; }
 							addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
 							// Live membership is installed: flush any frames held during the resume
@@ -3243,10 +3245,10 @@ if (WS_ENABLED) {
 							// delivering private fan-out (and cursor keeps accepting writes).
 							releaseDerivedSubscriptions(ws, topic);
 							if (isBatch) {
-								try { ws.unsubscribe(topic); }
+								try { unsubscribeRecorded(ws, udSubs, topic); }
 								catch { counters.closedWsAborts++; break; }
 							} else {
-								ws.unsubscribe(topic);
+								unsubscribeRecorded(ws, udSubs, topic);
 							}
 							removeLogicalSubscription(udSubs, topic);
 							// Read and write are granted together and are dropped together,
@@ -3661,7 +3663,7 @@ if (WS_ENABLED) {
 										if (!controlGone && sendSubscribeDenied(ws, topic, ref, 'FORBIDDEN') === CONTROL_GONE) controlGone = true;
 										continue;
 									}
-									try { ws.subscribe(topic); }
+									try { subscribeRecorded(ws, subs, topic); }
 									catch { counters.closedWsAborts++; controlGone = true; continue; }
 									addWireSubscription(subs, topic, ref, subscribeAuth.enabled);
 									subscribed++;
@@ -3765,13 +3767,13 @@ if (WS_ENABLED) {
 							if (subs) {
 								if (caps.has(WIRE_ID_BATCH_CAP)) {
 									const joins = [];
-									for (const topic of subs) {
+									for (const topic of receivedTopics(subs)) {
 										const sharedEntry = sharedTopics.get(topic);
 										if (sharedEntry !== undefined) joins.push({ topic, entry: sharedEntry });
 									}
 									if (joins.length > 0) joinSharedCohortsBatch(ws, ud, joins);
 								} else {
-									for (const topic of subs) {
+									for (const topic of receivedTopics(subs)) {
 										const sharedEntry = sharedTopics.get(topic);
 										if (sharedEntry !== undefined) joinSharedCohort(ws, ud, topic, sharedEntry);
 									}
@@ -4002,10 +4004,15 @@ if (WS_ENABLED) {
 			}
 		},
 
-		dropped: (_ws, message) => {
+		// uWS calls this while it walks the subscribers of a publish. A call into
+		// uWS from here (send, end, close, publish, subscribe, unsubscribe) changes
+		// the list under that walk: it can crash the process or mix up what the
+		// other subscribers get. Only touch our own records.
+		dropped: (ws, message) => {
 			// uWS owns `message` and guarantees it only for this callback. Retain
 			// the exact event and byte count, never the transient ArrayBuffer.
 			recordBackpressureDrop(counters, message);
+			skippedEvents.lost(ws, openUserData(ws));
 		},
 
 		drain: (ws) => {
@@ -4018,11 +4025,13 @@ if (WS_ENABLED) {
 		},
 
 		close: (ws, code, message) => {
+			markSocketClosed(ws);
 			firstMessage?.cancel(ws);
 			clearPendingClose(ws);
 			failedOpenPendingCloses.delete(ws);
 			noteUpgradedSocketClosed();
 			deliveryAuthorization.closed(ws);
+			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
 			if (failedOpenConnections.has(ws)) return;
 			const userData = ws.getUserData();
@@ -4072,10 +4081,12 @@ if (WS_ENABLED) {
 				}
 				: { code: closeCode, message: closeMessage, leave: closeCode === LEAVE_CLOSE_CODE, platform: closePlatform, subscriptions };
 			if (deliveryAuthorization.isRecoveryClose(ws) || isDeferredRecoveryClose(ws)) ctx.recovery = true;
+			counters.closeHooks++;
 			try {
 				// Only a connection that reached session setup can have run open.
 				if (userData[WS_SESSION_ID] !== undefined) runCloseHook(wsModule, ws, ctx);
 			} finally {
+				counters.closeHooks--;
 				// Leave the live set FIRST, before any other release. Everything
 				// below is teardown that reads userData and touches no connection
 				// set, but it is unguarded: one throw anywhere in it used to skip
@@ -4098,7 +4109,7 @@ if (WS_ENABLED) {
 						counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - leaseSlot.saturation);
 						leaseSlot.saturation = 0;
 					}
-					userData[WS_LEASE] = undefined;
+					Reflect.set(userData, WS_LEASE, undefined);
 				}
 				gameFanoutSockets.delete(ws);
 				// Release this connection's advertised capabilities from the
@@ -4114,7 +4125,7 @@ if (WS_ENABLED) {
 				// Dispose any per-connection wire-codec state (e.g. the cursor
 				// short-id dictionary) so a long-lived server frees it promptly.
 				detachWireStates(ws, userData);
-				userData[WS_TOPIC_IDS] = undefined;
+				Reflect.set(userData, WS_TOPIC_IDS, undefined);
 				// Release each shared-topic wire-id and JSON-cohort reference this
 				// connection held so the server-wide table reclaims a topic on its
 				// last cohort leave. uWS drops the cohort subscriptions natively on close.
@@ -4130,7 +4141,7 @@ if (WS_ENABLED) {
 				}
 				if (userData[WS_ANNOUNCED_SHARED_IDS]) {
 					userData[WS_ANNOUNCED_SHARED_IDS].clear();
-					userData[WS_ANNOUNCED_SHARED_IDS] = undefined;
+					Reflect.set(userData, WS_ANNOUNCED_SHARED_IDS, undefined);
 				}
 				releaseSharedJsonCohorts(userData);
 				if (wsDebug) console.log('[ws] close code=%d connections=%d', code, wsConnections.size);

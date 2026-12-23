@@ -842,11 +842,10 @@ describe('cross-thread (real worker_threads)', () => {
 			for (const m of publishes) expect(m.origin).toBe(producerThreadId);
 
 			// Dense per topic, independent of the other topic's traffic. The batch
-			// below writes synchronously while these were deferred a tick, so it takes
-			// ordinal 1 of each topic and these take 2..5 - ordinals follow the wire.
+			// below was published after these and takes ordinal 5 of each topic.
 			for (const topic of ['room:a', 'room:b']) {
 				const ords = publishes.filter((m) => m.topic === topic).map((m) => m.ord);
-				expect(ords).toEqual([2, 3, 4, 5]);
+				expect(ords).toEqual([1, 2, 3, 4]);
 			}
 
 			// One birth per topic stream, identical on every frame of that stream and
@@ -865,11 +864,11 @@ describe('cross-thread (real worker_threads)', () => {
 
 			// Each event of the batch takes its own ordinal in ITS topic's stream -
 			// the batch is one frame but one publish per topic, so losing it must show
-			// as a hole in each. It reached the wire first, hence ordinal 1.
+			// as a hole in each. It follows the four publishes, hence ordinal 5.
 			const batched = received.find((m) => m.type === 'publish-batched');
 			for (const ev of batched.events) {
 				expect(ev.origin).toBe(producerThreadId);
-				expect(ev.ord).toBe(1);
+				expect(ev.ord).toBe(5);
 			}
 			forwarder.close();
 			producer.postMessage('stop');
@@ -946,14 +945,10 @@ describe('cross-thread (real worker_threads)', () => {
 		}
 	}, 15000);
 
-	it('end-to-end star: ordinals follow WIRE order when a batched publish overtakes a single one', async () => {
-		// batchRelay defers its flush by a timer tick while relayBatched writes
-		// synchronously, so a publishBatched issued AFTER a publish on the same topic
-		// reaches the wire FIRST. If the two numbered their frames at publish time,
-		// the overtaking batch would carry the higher ordinals and the receiver would
-		// see the earlier frame arrive last - reading as a hole that never fills, on
-		// nothing worse than a tick that mixes the two APIs. This asserts the ordering
-		// across BOTH lanes together, which the per-lane assertions above cannot see.
+	it('end-to-end star: a batched publish follows the single one before it, and the ordinals too', async () => {
+		// batchRelay waits for the end of the turn while relayBatched writes at once,
+		// so the batch has to send the queued publish first. This asserts the order
+		// across both lanes, which the per-lane assertions above cannot see.
 		const relayUrl = pathToFileURL(fileURLToPath(new URL('../src/runtime/handler/relay.js', import.meta.url))).href;
 		const ringUrl = pathToFileURL(fileURLToPath(new URL('../src/runtime/relay-ring.js', import.meta.url))).href;
 		const stateUrl = pathToFileURL(fileURLToPath(new URL('../src/runtime/handler/state.js', import.meta.url))).href;
@@ -966,13 +961,14 @@ describe('cross-thread (real worker_threads)', () => {
 			Promise.all([import(${JSON.stringify(relayUrl)}), import(${JSON.stringify(ringUrl)}), import(${JSON.stringify(stateUrl)})]).then(([relay, ring, state]) => {
 				state.streamTracking.enabled = true; // what handler.js does when the cross-worker reporter is configured
 				relay.setRelayRingWriter(new ring.RingWriter(workerData.up));
-				// One tick: a publish (deferred) then a publishBatched (synchronous),
-				// same topic. The batch is deliberately larger than the receiver's
+				// One turn: a publish, a publishBatched and a publish, same topic. The
+				// batch is deliberately larger than the receiver's
 				// pending-buffer cap, which is what used to latch the false gap.
 				relay.batchRelay('room', '{"n":"single"}', false, 1, undefined, undefined, undefined);
 				const events = [];
 				for (let i = 0; i < 80; i++) events.push({ topic: 'room', env: '{"n":' + i + '}', seq: i + 2 });
 				relay.relayBatched(events, false);
+				relay.batchRelay('room', '{"n":"last"}', false, 82, undefined, undefined, undefined);
 				const hold = setInterval(() => {}, 100);
 				parentPort.on('message', () => clearInterval(hold));
 			});
@@ -1003,7 +999,7 @@ describe('cross-thread (real worker_threads)', () => {
 			});
 			forwarder.start();
 
-			await until(() => received.length === 2, 10000);
+			await until(() => received.length === 3, 10000);
 
 			// Flatten both lanes into one arrival-ordered list of room ordinals.
 			const arrived = [];
@@ -1011,13 +1007,9 @@ describe('cross-thread (real worker_threads)', () => {
 				if (m.type === 'publish') arrived.push(m.ord);
 				else for (const ev of m.events) arrived.push(ev.ord);
 			}
-			// The batch really did overtake the single publish (otherwise this test is
-			// asserting nothing).
-			expect(received[0].type).toBe('publish-batched');
-			expect(received[1].type).toBe('publish');
-			// Ordinals are dense 1..81 IN ARRIVAL ORDER: the overtaking batch takes
-			// 1..80 and the deferred single publish takes 81.
-			expect(arrived).toEqual(Array.from({ length: 81 }, (_, i) => i + 1));
+			expect(received.map((m) => m.type)).toEqual(['publish', 'publish-batched', 'publish']);
+			// Dense in arrival order.
+			expect(arrived).toEqual(Array.from({ length: 82 }, (_, i) => i + 1));
 			forwarder.close();
 			producer.postMessage('stop');
 			consumer.postMessage('stop');

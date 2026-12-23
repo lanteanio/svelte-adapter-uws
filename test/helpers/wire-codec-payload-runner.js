@@ -79,6 +79,11 @@ const apis = [
 	'publishWire-stateful', 'publishWire-shared', 'publishWire-stateless',
 	'publishWireBatch-batch', 'publishWireBatch-entry', 'publishWireBatch-stateless'
 ];
+// While a stateful codec encodes during the walk, a failure is the connection's
+// own: it gets JSON and nothing is thrown.
+const contained = api => api.startsWith('publish') && !api.endsWith('-stateless');
+const jsonFrames = (topic, sent) => sent.map(({ data }) => ({ binary: false, value: { topic, event: 'update', data } }));
+const published = api => api.startsWith('publishWireBatch-') ? entries : entries.slice(0, 1);
 function codec(api, encode) {
 	const wire = { capability, schemaVersion: 7, state: { onAttach: () => ({ schemaVersion: 7 }) },
 		encode: (event, data, state) => api === 'publishWireBatch-entry' && event.endsWith('-batch') ? null : encode(event, data, state) };
@@ -136,11 +141,12 @@ try {
 			await connected(async ({ ws, topic, flush }) => {
 				let calls = 0;
 				const wire = codec(api, () => { calls++; return make(); });
-				assert.throws(() => invoke(api, ws, topic, wire), {
+				if (contained(api)) assert.equal(invoke(api, ws, topic, wire), true, api + ': ' + name);
+				else assert.throws(() => invoke(api, ws, topic, wire), {
 					name: 'TypeError', message: 'wire.encode must return Uint8Array or null'
 				}, api + ': ' + name);
 				assert.equal(calls, 1, 'invalid result stops the remaining encode walk');
-				assert.deepEqual(await flush(), [], 'invalid result must not announce or deliver a frame');
+				assert.deepEqual(await flush(), contained(api) ? jsonFrames(topic, published(api)) : [], 'invalid result must not announce or deliver a binary frame');
 			});
 		}
 		for (const [name, make] of valid) {
@@ -155,14 +161,15 @@ try {
 		for (const declined of [null, undefined]) {
 			await connected(async ({ ws, topic, flush }) => {
 				assert.equal(invoke(api, ws, topic, codec(api, () => declined)), api.startsWith('sendWire-') ? 1 : true);
-				const expected = api.startsWith('publishWireBatch-') ? entries : entries.slice(0, 1);
-				assert.deepEqual(await flush(), expected.map(({ data }) => ({ binary: false, value: { topic, event: 'update', data } })));
+				assert.deepEqual(await flush(), jsonFrames(topic, published(api)));
 			});
 		}
 		await connected(async ({ ws, topic, flush }) => {
 			const failure = new Error('codec failed');
-			assert.throws(() => invoke(api, ws, topic, codec(api, () => { throw failure; })), error => error === failure);
-			assert.deepEqual(await flush(), []);
+			const wire = codec(api, () => { throw failure; });
+			if (contained(api)) assert.equal(invoke(api, ws, topic, wire), true);
+			else assert.throws(() => invoke(api, ws, topic, wire), error => error === failure);
+			assert.deepEqual(await flush(), contained(api) ? jsonFrames(topic, published(api)) : []);
 		});
 	}
 	// The stateful per-entry fallback encodes against each connection's state
@@ -174,9 +181,12 @@ try {
 				calls.push(data.n);
 				return data.n === 1 ? new Uint8Array([1]) : {};
 			});
-			assert.throws(() => invoke(api, ws, topic, wire, [...entries, { data: { n: 3 } }]), TypeError);
+			const all = [...entries, { data: { n: 3 } }];
+			assert.equal(invoke(api, ws, topic, wire, all), true);
 			assert.deepEqual(calls, [1, 2]);
-			assertBinaryFrames(await flush(), topic, [new Uint8Array([1])]);
+			const delivered = await flush();
+			assertBinaryFrames(delivered.slice(0, 2), topic, [new Uint8Array([1])]);
+			assert.deepEqual(delivered.slice(2), jsonFrames(topic, all.slice(1)));
 		});
 	}
 	// The stateless lane encodes every entry before the first is stamped or
@@ -210,10 +220,10 @@ try {
 		await connected(async ({ ws, topic, flushAll }) => {
 			const wire = codec(api, (_event, _data, state) => state.first ? new Uint8Array([1]) : {});
 			wire.state.onAttach = socket => ({ schemaVersion: 7, first: socket === ws });
-			assert.throws(() => invoke(api, ws, topic, wire), TypeError);
+			assert.equal(invoke(api, ws, topic, wire), true);
 			const delivered = await flushAll();
 			assertBinaryFrames(delivered[0], topic, [new Uint8Array([1])]);
-			assert.deepEqual(delivered[1], [], 'a later subscriber receives no invalid admission');
+			assert.deepEqual(delivered[1], jsonFrames(topic, published(api)), 'a later subscriber receives no invalid admission');
 		}, 2);
 	}
 	console.log('wire-codec-payload: ' + cases + ' cases passed');

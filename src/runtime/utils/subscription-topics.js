@@ -1,5 +1,7 @@
 import { isValidWireTopic } from './topic.js';
 import { isClosePending } from './close-frame.js';
+import { joinedDirectly } from './ws-symbols.js';
+import { openUserData, withoutSocket } from './socket-receiver.js';
 
 const DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');
 const OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
@@ -71,17 +73,87 @@ export function assertPublishTopic(topic) {
 /** Internal fast-add hook for callers that already validated `topic`. */
 export const ADD_VALIDATED_TOPIC = /* @__PURE__ */ Symbol.for('adapter-uws.add-validated-topic');
 
+/**
+ * Whether a socket receives `topic`, by a subscription or by `ws.subscribe()`.
+ * @param {any} subscriptions
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function receivesTopic(subscriptions, topic) {
+	return !!subscriptions && (subscriptions.has(topic) || subscriptions.direct?.has(topic) === true);
+}
+
+/** Every topic a socket receives. @param {any} subscriptions @returns {Iterable<string>} */
+export function receivedTopics(subscriptions) {
+	return subscriptions.direct ? [...subscriptions, ...subscriptions.direct] : subscriptions;
+}
+
+/**
+ * Call the socket's `subscribe` for a membership the caller records itself. The
+ * mark names the topic and sits on the registry, so it survives an application's
+ * own wrapper around the method.
+ * @param {any} ws
+ * @param {any} subscriptions
+ * @param {string} topic
+ */
+export function subscribeRecorded(ws, subscriptions, topic) {
+	if (!subscriptions) return ws.subscribe(topic);
+	const outer = subscriptions.recording;
+	subscriptions.recording = topic;
+	try { return ws.subscribe(topic); } finally { subscriptions.recording = outer; }
+}
+
+/** The leave for {@link subscribeRecorded}. @param {any} ws @param {any} subscriptions @param {string} topic */
+export function unsubscribeRecorded(ws, subscriptions, topic) {
+	if (!subscriptions) return ws.unsubscribe(topic);
+	const outer = subscriptions.recording;
+	subscriptions.recording = topic;
+	try { return ws.unsubscribe(topic); } finally { subscriptions.recording = outer; }
+}
+
 /** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
 export class LogicalSubscriptionSet extends Set {
+	/** @type {Set<string> | undefined} */
+	#direct;
+	/** @type {string | undefined} */
+	#recording;
+
+	/**
+	 * Topics joined with `ws.subscribe()` alone. They are delivered, but they
+	 * grant nothing, count toward no cap and stay out of the close hook.
+	 * Undefined while there are none, which keeps the other joins cheap.
+	 * `Set` fills itself from an iterable before the field exists.
+	 */
+	get direct() { return #direct in this && this.#direct?.size ? this.#direct : undefined; }
+
+	/** The topic whose change {@link subscribeRecorded} is making. */
+	get recording() { return this.#recording; }
+	set recording(topic) { this.#recording = topic; }
+
+	/** @param {string} topic @returns {boolean} whether the socket did not receive the topic before */
+	addDirect(topic) {
+		if (receivesTopic(this, topic)) return false;
+		(this.#direct ??= new Set()).add(topic);
+		return true;
+	}
+
 	add(topic) {
 		assertSubscriptionTopic(topic);
+		this.direct?.delete(topic);
 		return super.add(topic);
 	}
 
 	[ADD_VALIDATED_TOPIC](topic) {
 		const size = this.size;
+		this.direct?.delete(topic);
 		super.add(topic);
 		return this.size !== size;
+	}
+
+	/** @returns {boolean} whether a logical membership went; a direct one goes as well */
+	delete(topic) {
+		this.direct?.delete(topic);
+		return super.delete(topic);
 	}
 }
 
@@ -90,20 +162,24 @@ export class LogicalSubscriptionSet extends Set {
 // instrumentation may replace the socket's public method without changing
 // transport enrollment.
 const transportSubscribe = new WeakMap();
-const guardedSockets = new WeakSet();
 
-/** @param {any} ws */
-function rawSubscribeFor(ws) {
-	const own = transportSubscribe.get(ws);
-	if (own !== undefined) return own;
-	const proto = Object.getPrototypeOf(ws);
-	return proto !== null ? transportSubscribe.get(proto) : undefined;
+/** Carries the raw method on the guarded socket itself, so a join looks nothing up. */
+class GuardedSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
+	#subscribe;
+	/** @param {any} ws @param {Function} subscribe */
+	constructor(ws, subscribe) { super(ws); this.#subscribe = subscribe; }
+	/** @param {any} ws @returns {Function | undefined} */
+	static raw(ws) { return ws != null && #subscribe in ws ? ws.#subscribe : undefined; }
 }
 
 function guardedSubscribe(topic) {
 	if (isClosePending(this)) return false;
 	assertSubscriptionTopic(topic);
-	return rawSubscribeFor(this).call(this, topic);
+	const subscribe = GuardedSocket.raw(this);
+	if (!subscribe) throw withoutSocket('subscribe');
+	const joined = subscribe.call(this, topic);
+	if (joined) joinedDirectly(this, openUserData(this), topic);
+	return joined;
 }
 
 const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
@@ -111,20 +187,18 @@ const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, confi
 /** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */
 export function guardSocketSubscribe(ws) {
 	if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return;
-	if (guardedSockets.has(ws)) return;
+	if (GuardedSocket.raw(ws)) return;
 	if (Object.hasOwn(ws, 'subscribe')) {
 		const own = ws.subscribe;
 		if (own === guardedSubscribe || typeof own !== 'function') return;
-		if (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);
-		Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
-		guardedSockets.add(ws);
-		return;
+		new GuardedSocket(ws, own);
+	} else {
+		const proto = Object.getPrototypeOf(ws);
+		if (typeof proto?.subscribe !== 'function') return;
+		if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
+		new GuardedSocket(ws, transportSubscribe.get(proto));
 	}
-	const proto = Object.getPrototypeOf(ws);
-	if (typeof proto?.subscribe !== 'function') return;
-	if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
 	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
-	guardedSockets.add(ws);
 }
 
 const transportPublish = new WeakMap();
@@ -152,6 +226,6 @@ export function guardSocketTopics(ws) {
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
 export function subscribeToCohort(ws, topic) {
 	if (isClosePending(ws)) return false;
-	const subscribe = rawSubscribeFor(ws) ?? ws.subscribe;
+	const subscribe = GuardedSocket.raw(ws) ?? ws.subscribe;
 	return subscribe.call(ws, topic);
 }

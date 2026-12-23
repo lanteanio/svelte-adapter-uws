@@ -1033,7 +1033,7 @@ export interface IngressBinding {
 	 * ingress that must not be silently dropped under backpressure), or `false`
 	 * when the binding is not currently live so the caller must use its own
 	 * fallback transport - a message is never silently lost. `schemaVersion` is
-	 * an integer from 0 through 127. A frame carries the low seven bits.
+	 * an integer from 0 through 127; another value throws a `RangeError`.
 	 */
 	send(schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }): boolean;
 	/** Whether binary sends are currently accepted. */

@@ -40,6 +40,7 @@ registerDerivedTopicPrefix(TOPIC_PREFIX);
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
 import { trackedSubscribe, trackedUnsubscribe, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
@@ -1320,6 +1321,7 @@ export function createPresence(options = {}) {
 				if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
 			});
 		}
+		detachName(topic);
 		observed.add(topic);
 		if (!trackedSubscribe(ws, presenceTopic)) {
 			forgetObserver(ws, topic);
@@ -1421,6 +1423,7 @@ export function createPresence(options = {}) {
 				connTopics = new Map();
 				wsTopics.set(ws, connTopics);
 			}
+			detachName(topic);
 			connTopics.set(topic, { key, data, matchable });
 			let sockets = topicSockets.get(topic);
 			if (!sockets) {

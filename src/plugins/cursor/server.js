@@ -61,6 +61,7 @@ import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSIO
 import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks, sendBurst } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
@@ -1496,6 +1497,7 @@ export function createCursor(options = {}) {
 
 			let entry = topicMap.get(state.key);
 			if (!entry) {
+				detachName(topic);
 				state.topics.add(topic);
 				// Tell the mover which roster key is its own BEFORE the join
 				// broadcast announces that key to everyone (the mover included),
@@ -1509,9 +1511,11 @@ export function createCursor(options = {}) {
 				emitJoin(topic, state.key, state.user, platform);
 
 
-				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
+				entry = { topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
 				topicMap.set(state.key, entry);
 			}
+			// The timers below must not keep the message this name was cut from.
+			topic = entry.topic;
 			const now = monotonicNow();
 
 			// Jitter filter: drop a sub-threshold wobble before it reaches the
@@ -1671,6 +1675,7 @@ export function createCursor(options = {}) {
 					byTopic.delete(oldest);
 					dropReporter(oldest);
 				}
+				detachName(topic);
 				addReporter(topic);
 			}
 			byTopic.set(topic, { x, y, w, h, zoom });

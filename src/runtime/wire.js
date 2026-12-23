@@ -53,6 +53,18 @@ export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
 /** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
 export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
+/**
+ * The version a frame carries for a codec; a codec without one uses zero. A
+ * version beyond seven bits would reach the decoder as another one.
+ * @param {any} version
+ * @returns {number}
+ */
+export function validateSchemaVersion(version) {
+	const carried = version & WIRE_SCHEMA_VERSION_MASK;
+	if (carried !== (version ?? 0)) throw new RangeError('schemaVersion must be an integer from 0 through 127');
+	return carried;
+}
+
 const ENC = /* @__PURE__ */ new TextEncoder();
 // A leading U+FEFF is part of a length-delimited string, including a key.
 const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
@@ -494,26 +506,27 @@ function writeVarint(frame, at, value) {
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
  * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`).
- *   OR in `WIRE_FLAG_NO_SEQ` only for a peer that negotiated `wire.noseq:1`: a
- *   zero `seq` is then omitted. Without the flag a zero `seq` is written out.
  * @param {number} topicId - per-connection (even) or shared-cohort (odd) short topic id
  * @param {number} seq - per-topic monotonic seq, or 0 for "no seq"
  * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
  * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
  *   Injectable counting boundary for deterministic I/O-budget tests. Production
  *   omits it and takes the monomorphic native allocation/copy implementation.
+ * @param {boolean} [omitZeroSeq] - only for a peer that negotiated
+ *   `wire.noseq:1`. Otherwise a zero `seq` is written out.
  * @returns {Uint8Array}
  */
-export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO) {
+export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO, omitZeroSeq = false) {
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
 	// the small header fields are written directly into the destination.
-	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
+	const version = validateSchemaVersion(schemaVersion);
+	const noSeq = seq === 0 && omitZeroSeq;
 	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
-	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
+	frame[at++] = noSeq ? version | WIRE_FLAG_NO_SEQ : version;
 	at = writeVarint(frame, at, topicId);
 	if (!noSeq) at = writeVarint(frame, at, seq);
 	io.copy(frame, payload, at);
@@ -534,11 +547,12 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
  * @returns {Uint8Array}
  */
 export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
+	const version = validateSchemaVersion(schemaVersion);
 	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_GENERATION_TAG;
-	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
+	frame[at++] = version;
 	at = writeVarint(frame, at, topicId);
 	at = writeVarint(frame, at, seq);
 	at = writeVarint(frame, at, epoch);
@@ -734,7 +748,7 @@ export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntrie
 	let retired = null;
 	for (const [topic, entry] of byName) {
 		if (byName.size <= maxEntries) break;
-		if (subs && subs.has(topic)) continue;
+		if (subs && (subs.has(topic) || subs.direct?.has(topic))) continue;
 		if (typeof entry === 'number') {
 			byName.delete(topic);
 			(retired ??= []).push(entry);

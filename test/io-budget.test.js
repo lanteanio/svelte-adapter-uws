@@ -762,7 +762,7 @@ function assertFrameBuilderAuthority(source, builderName = 'buildBinaryFrame') {
 		if (isMemberCall(node, 'io', 'allocate')) { allocations++; return; }
 		if (isMemberCall(node, 'io', 'copy')) { copies++; return; }
 		if (isMemberCall(node, 'Math', 'floor')) return;
-		if (node.callee.type === 'Identifier' && (node.callee.name === 'lengthOfVarint' || node.callee.name === 'writeVarint')) return;
+		if (node.callee.type === 'Identifier' && ['lengthOfVarint', 'writeVarint', 'validateSchemaVersion'].includes(node.callee.name)) return;
 		throw new Error('binary frame builder contains an uncounted call');
 	});
 	if (allocations !== 1 || copies !== 1) {
@@ -1558,11 +1558,11 @@ function containsDynamicProducer(node) {
 		node.callee.object?.type === 'Identifier' && node.callee.object.name === 'Reflect';
 }
 
-function isAllowedFanoutCall(node, codecVersionBinding = false) {
+function isAllowedFanoutCall(node, helpers = []) {
 	if (node.callee.type === 'Identifier') {
 		return node.callee.name === 'send' || node.callee.name === 'buildFrame' ||
 			node.callee.name === 'buildGenFrame' ||
-			(codecVersionBinding && node.callee.name === 'versionByte');
+			helpers.includes(node.callee.name);
 	}
 	if (node.callee.type !== 'MemberExpression') return false;
 	const object = node.callee.object;
@@ -1572,7 +1572,7 @@ function isAllowedFanoutCall(node, codecVersionBinding = false) {
 	if (object.name === 'subscriptions' || object.name === 'caps') return property === 'has';
 	if (object.name === 'frames') return property === 'get' || property === 'set';
 	if (object.name === 'io') {
-		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' ||
+		return property === 'isPoisoned' || property === 'ensureId' || property === 'poison' || property === 'charge' ||
 			(property === 'getEnvelope' && node.arguments.length === 0);
 	}
 	return false;
@@ -1750,48 +1750,11 @@ function assertParseBinaryFrameAuthority(source) {
 	});
 }
 
-// A native brand check reads no payload bytes. Recognize its actual ESM
-// binding, not merely its spelling: a local shadow or a different import must
-// still be treated as an unknown consumer, including mutation-test extensions.
-function hasNativeUint8ArrayBrandBinding(ast, fn) {
-	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === 'node:util/types' && node.specifiers.some(specifier =>
-			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'isUint8Array' &&
-			specifier.local.name === 'isUint8Array'));
-	if (!imported) return false;
-	const localBindings = new Set();
-	walkAst(fn, node => {
-		if (node.type === 'VariableDeclarator' || node.type === 'ClassDeclaration' || isFunctionNode(node)) {
-			collectBindingNames(node.id, localBindings);
-		}
-		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
-		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
-	});
-	return !localBindings.has('isUint8Array');
-}
-
-function hasCodecVersionBinding(ast, fn) {
-	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === '../utils/codec-version.js' && node.specifiers.some(specifier =>
-			specifier.type === 'ImportSpecifier' && specifier.imported.name === 'versionByte' &&
-			specifier.local.name === 'versionByte'));
-	if (!imported) return false;
-	const localBindings = new Set();
-	walkAst(fn, node => {
-		if (node.type === 'VariableDeclarator' || node.type === 'ClassDeclaration' || isFunctionNode(node)) {
-			collectBindingNames(node.id, localBindings);
-		}
-		if (isFunctionNode(node)) for (const param of node.params) collectBindingNames(param, localBindings);
-		if (node.type === 'CatchClause') collectBindingNames(node.param, localBindings);
-	});
-	return !localBindings.has('versionByte');
-}
-
 function assertFanoutCopyAuthority(source, functionName) {
 	const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
 	const fn = namedFunction(ast, functionName);
-	const nativeBrandBinding = hasNativeUint8ArrayBrandBinding(ast, fn);
-	const codecVersionBinding = hasCodecVersionBinding(ast, fn);
+	const helpers = [];
+	if (hasImportBinding(ast, fn, '../utils/subscription-topics.js', 'receivesTopic')) helpers.push('receivesTopic');
 	const gateBinding = hasDeliveryGateBinding(ast, fn);
 	const borrowedBinding = hasDeliveryGateBinding(ast, fn, 'sendBorrowedFrame');
 	const binaryValues = new Set(['payload', 'sharedPayload', 'frame']);
@@ -1831,7 +1794,7 @@ function assertFanoutCopyAuthority(source, functionName) {
 			throw new Error(`${functionName} invokes a dynamic producer outside its copy authority`);
 		}
 		if (functionName === 'deliverStatelessWireFanout' && node.type === 'CallExpression' &&
-			!isZeroCopyViewCall(node, flow) && !isAllowedFanoutCall(node, codecVersionBinding)) {
+			!isZeroCopyViewCall(node, flow) && !isAllowedFanoutCall(node, helpers)) {
 			throw new Error(`${functionName} contains a call outside its frame-delivery allowlist`);
 		}
 		if (node.type === 'CallExpression' &&
@@ -1841,8 +1804,6 @@ function assertFanoutCopyAuthority(source, functionName) {
 		if (node.type !== 'CallExpression' || !node.arguments.some((arg) => expressionCarriesBinary(arg, flow))) return;
 		if (node.callee.type === 'Identifier' && allowedConsumers.has(node.callee.name)) return;
 		if (borrowedBinding && node.callee.type === 'Identifier' && node.callee.name === 'sendBorrowedFrame') return;
-		if (nativeBrandBinding && node.callee.type === 'Identifier' &&
-			node.callee.name === 'isUint8Array' && node.arguments.length === 1) return;
 		if (node.callee.type === 'MemberExpression') {
 			const object = node.callee.object;
 			const property = memberName(node.callee);
@@ -1860,8 +1821,12 @@ function assertFanoutCopyAuthority(source, functionName) {
 // The delivery boundary is a counted consumer only under the name its module
 // imports: a local rebinding could route the bytes anywhere.
 function hasDeliveryGateBinding(ast, fn, name = 'deliveryAuthorization') {
+	return hasImportBinding(ast, fn, './delivery-authorization.js', name);
+}
+
+function hasImportBinding(ast, fn, source, name) {
 	const imported = ast.body.some(node => node.type === 'ImportDeclaration' &&
-		node.source.value === './delivery-authorization.js' && node.specifiers.some(specifier =>
+		node.source.value === source && node.specifiers.some(specifier =>
 			specifier.type === 'ImportSpecifier' && specifier.imported.name === name &&
 			specifier.local.name === name));
 	if (!imported) return false;
@@ -3028,7 +2993,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('rejects discarded copies in send, default frame I/O, and parsing', () => {
-		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache, audience = io.topic) {\n';
 		const sendMutant = atMarker(FANOUT_SOURCE, sendMarker,
 			sendMarker + '\tif (value instanceof Uint8Array) structuredClone(value);\n');
 		expect(sendMutant).not.toBe(FANOUT_SOURCE);
@@ -3078,7 +3043,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\nfunction dormantScalarWork() { const scalar = 1; return structuredClone(scalar); }\n';
 		expect(() => assertModuleBindings(unrelatedWireClean, 'wire')).not.toThrow();
 
-		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache) {\n';
+		const sendMarker = 'function send(io, ws, value, binary, cache = io.cache, audience = io.topic) {\n';
 		const sendClean = atMarker(FANOUT_SOURCE, sendMarker, sendMarker +
 			'\t{ const scalar = 1; structuredClone(scalar); }\n' +
 			'\tconst outboundView = value instanceof Uint8Array ? value.subarray(0).subarray(0) : value; void outboundView;\n');
@@ -3151,7 +3116,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// The frame is followed through renames, not by its name.
 		const entryLine = '\t\t\tconst entry = queue[backlog.head];\n';
-		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {\n' +
+		const sendHead = 'send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null, audience = null) {\n' +
 			'\t\t\tcheckSize(payload, topic);\n' +
 			'\t\t\tif (authorize === null) return ws.send(payload, binary, compressFrame(compress, payload, binary));';
 		expect(GATE_SOURCE).toContain(entryLine);
@@ -3167,8 +3132,8 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// Every other way out of the tracker, each refused by the rule named.
 		const holdHead = '\tfunction hold(backlog, entry) {\n';
-		const admitHead = '\tfunction admit(ws, kind, payload, binary, compress, topic, cache, receipt) {\n';
-		const decideLine = '\t\t\t\tconst verdict = decideFrame(ws, payload, binary, topic, cache);\n';
+		const admitHead = '\tfunction admit(ws, kind, payload, binary, compress, topic, cache, receipt, audience = null) {\n';
+		const decideLine = '\t\t\t\tconst verdict = decideFrame(ws, payload, binary, topic, cache, audience);\n';
 		for (const [anchor, line, message] of [
 			[sendHead, 'stash(arguments[1]);', 'reads arguments'],
 			[entryLine, "stash(entry['payload']);", 'uncounted consumer'],
@@ -3242,7 +3207,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		}
 		// A parameter default binds neither a holder nor a socket to anything else.
 		for (const [from, to, message] of [
-			['topic = null, cache = null, receipt = null) {', 'topic = null, cache = globalThis, receipt = null) {', 'outside a declared holder'],
+			['topic = null, cache = null, receipt = null, audience', 'topic = null, cache = globalThis, receipt = null, audience', 'outside a declared holder'],
 			['control(ws, payload, compress = false, receipt = null, binary = false) {', 'control(ws = { send: onDrop }, payload, compress = false, receipt = null, binary = false) {',
 				'ws parameter outside its checked functions']
 		]) {
@@ -3292,8 +3257,8 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const alteredSend = FANOUT_SOURCE.replace(fanoutImport, "import { deliveryAuthorization } from './elsewhere.js';");
 		expect(() => assertSendCopyAuthority(alteredSend)).toThrow('uncounted call boundary');
 		const otherGate = PLATFORM_SOURCE.replace(
-			'deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }',
-			'deliveryAuthorization.stash(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; }');
+			'deliveryAuthorization.send(ws, frame, true, compress, topic, null, null, topic) !== 2) accepted = true; } catch { counters.closedWsAborts++; }',
+			'deliveryAuthorization.stash(ws, frame, true, compress, topic) !== 2) accepted = true; } catch { counters.closedWsAborts++; }');
 		expect(otherGate).not.toBe(PLATFORM_SOURCE);
 		expect(() => assertFanoutCopyAuthority(otherGate, 'publishWire')).toThrow('uncounted consumer');
 		expect(() => assertDeliveryGateSingleton(GATE_SINGLETON_SOURCE.replace(
@@ -3320,23 +3285,6 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			expect(sent[0]).toBe(frame);
 		}
 		expect(copies).toBe(0);
-	});
-
-	it('permits only the imported native Uint8Array brand predicate', () => {
-		expect(() => assertFanoutCopyAuthority(PLATFORM_SOURCE, 'publishWire')).not.toThrow();
-		const imported = "import { isUint8Array } from 'node:util/types';";
-		const method = '\tpublishWire(topic, event, data, wire, options, relayToken, relaySeq) {';
-		for (const mutant of [
-			PLATFORM_SOURCE.replace(imported, "import { isUint8Array } from './custom-brand.js';"),
-			PLATFORM_SOURCE.replace(imported, "import { isInt8Array as isUint8Array } from 'node:util/types';"),
-			PLATFORM_SOURCE.replace(imported, '// ' + imported),
-			PLATFORM_SOURCE.replace(method, method + '\n const isUint8Array = customPredicate;'),
-			PLATFORM_SOURCE.replace(method, method + '\n const { isUint8Array } = customPredicates;'),
-			PLATFORM_SOURCE.replace(method, method.replace('relaySeq)', 'relaySeq, isUint8Array)'))
-		]) {
-			expect(mutant).not.toBe(PLATFORM_SOURCE);
-			expect(() => assertFanoutCopyAuthority(mutant, 'publishWire')).toThrow('uncounted consumer');
-		}
 	});
 
 	const publishPayloadMarker = '\t\tconst payload = !statelessEncodes ? null : isRelay ? relayStatelessWirePayload(wire, event, data, topic) : prepared !== null && prepared.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);';
@@ -3407,7 +3355,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 
 	it('forbids backing-buffer copies while delivering a shared frame', () => {
 		expect(() => assertFanoutCopyAuthority(FANOUT_SOURCE, 'deliverStatelessWireFanout')).not.toThrow();
-		const deliveryMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
+		const deliveryMarker = '\t\tif ((status = send(io, ws, frame, true)) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; if (status !== 2) accepted = true; }';
 		for (const bypass of [
 			'let copiedPayload; copiedPayload = payload; structuredClone(copiedPayload);',
 			'const payloadBox = { value: payload }; structuredClone(payloadBox.value);',
@@ -3525,7 +3473,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 			'\t\tcloneDefault();');
 		expect(() => assertFanoutCopyAuthority(platformClean, 'publishWire')).not.toThrow();
 
-		const fanoutMarker = '\t\tif (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;';
+		const fanoutMarker = '\t\tif ((status = send(io, ws, frame, true)) !== SEND_THROWN) { delivered = true; binaryBytes += frame.length; if (status !== 2) accepted = true; }';
 		const fanoutClean = atMarker((EXTERNAL_CLONE_TAG + FANOUT_SOURCE), fanoutMarker,
 			'\t\t{ const payload = 1; const [...scalarCopy] = [payload]; void scalarCopy; }\n' +
 			'\t\tconst frameView = frame.subarray(0); void frameView;\n' +

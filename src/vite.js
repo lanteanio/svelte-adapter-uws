@@ -1,12 +1,16 @@
 import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
-import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
+import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
+import { createSkippedEvents } from './runtime/utils/skipped-events.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
+import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
+import { commitOf } from './runtime/utils/publish-commit.js';
+import { createPrepareSend, keepText } from './runtime/utils/prepared-send.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { isNativeError, isSet } from 'node:util/types';
-import { assertPublishTopic, assertSubscriptionTopic } from './runtime/utils/subscription-topics.js';
-import { guardDevSocketReceiver } from './runtime/utils/socket-receiver.js';
+import { assertPublishTopic, assertSubscriptionTopic, receivesTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
+import { guardDevSocketReceiver, topicsAfterClose } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { snapshotHandlerFiles, changedStartupSource, observeStartupChanges, observeStartupFile, startupFileKey, startupRevision, watchHandlerFiles } from './vite-handler-watch.js';
@@ -23,19 +27,19 @@ import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
-import { versionByte } from './runtime/utils/codec-version.js';
+import { validateSchemaVersion } from './runtime/wire.js';
 import { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, NO_SAMPLER_PUBLISH_RATE, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, isAuthOriginAccepted, isOriginAllowed, canonicalizeAllowedOrigins, assert, WS_SUBSCRIPTIONS, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_NO_SEQ_CAP, helloOkFrame } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch } from './runtime/replay-generation.js';
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { noticeOpenSubscribe, noticeUngrantedSubscribe } from './runtime/utils/open-subscribe-notice.js';
-import { requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -55,7 +59,7 @@ import {
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { assertStampableSeq, captureDeferredBodies, deferredBodies, snapshotPublicationEntries, prepareBatchPublications, completeSerializedEnvelope, finishGameEnvelope, envelopeData } from './runtime/utils/epoch.js';
-import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { beginMetricRegistration, createMetricMirror, detachPluginMetricMirror, readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
@@ -859,8 +863,7 @@ export default function uws(options = {}) {
 	 * `excludeWs` withholds one connection, matched as either the uWS-shaped
 	 * wrapper a handler receives or the underlying raw socket - the same pair
 	 * `deliver` matches, so an admission counts exactly the recipients the
-	 * delivery will charge. `publishWireBatch` hands its exclusion to both;
-	 * `publishWire` counts inside `deliver` itself; `publish` has none to hand.
+	 * delivery will charge.
 	 *
 	 * @param {string} topic
 	 * @param {object} [excludeWs]
@@ -910,8 +913,10 @@ export default function uws(options = {}) {
 		}
 		return true;
 	};
-	const rejectApplicationMessageV = (wrapped, rejection) =>
-		sendControlWrappedV(wrapped, messageOverloadedFrame(rejection));
+	const rejectApplicationMessageV = (wrapped, rejection) => {
+		const notice = messageAdmission.notice(wrapped, rejection);
+		if (notice !== null) sendControlWrappedV(wrapped, notice);
+	};
 	const runIngressApplicationWorkV = (wrapped, context) =>
 		dispatchIngressFrame(wrapped, wrapped.getUserData(), context.data, context.platform, sendControlWrappedV);
 	const runGameApplicationWorkV = (wrapped, context) => {
@@ -989,14 +994,18 @@ export default function uws(options = {}) {
 	const endedWithoutCode = new WeakSet();
 	let closedWsAbortsV = 0;
 	// Production's default bound and overflow rule (maxBackpressure 1 MiB, no close).
+	const deliveryObserver = createDeliveryObserver();
 	const deliveryAuthorization = createDeliveryAuthorization({
 		maxPendingBytes: DEFAULT_DELIVERY_PENDING_BYTES,
 		closeOnOverflow: false,
 		onIdle: (wrapped) => {
 			sendOwedLeaseV(wrapped);
 			flushCoalescedV(wrapped);
-		}
+			skippedEvents.resume(wrapped, wrapped.getUserData());
+		},
+		onDrop: (wrapped) => skippedEvents.lost(wrapped, wrapped.getUserData())
 	});
+	const skippedEvents = createSkippedEvents((wrapped, frame) => deliveryAuthorization.control(wrapped, frame));
 	/**
 	 * The raw socket of each connection whose last lease window was refused.
 	 * @type {WeakMap<object, import('ws').WebSocket>}
@@ -1021,6 +1030,7 @@ export default function uws(options = {}) {
 		sendOwedLeaseV(wrapped);
 		const pending = coalescedV.get(wrapped);
 		if (pending !== undefined && pending.awaitingDrain === true) flushCoalescedV(wrapped);
+		skippedEvents.resume(wrapped, wrapped.getUserData());
 	}
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
@@ -1043,8 +1053,8 @@ export default function uws(options = {}) {
 	/** @type {Map<string, number>} */
 	const gameTopicSeqs = new Map();
 
-	function sendAuthorizedV(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
-		try { return deliveryAuthorization.send(ws, payload, binary, compress, topic, cache, receipt); }
+	function sendAuthorizedV(ws, payload, binary = false, compress = false, topic = null, cache = null, audience = null) {
+		try { return deliveryAuthorization.send(ws, payload, binary, compress, topic, cache, null, audience); }
 		catch { closedWsAbortsV++; return 2; }
 	}
 
@@ -1081,7 +1091,10 @@ export default function uws(options = {}) {
 		return guardDevSocketReceiver({
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
-				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
+				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) {
+					skippedEvents.lost(this, userData);
+					return 2;
+				}
 				// As on uWS, the frame type follows isBinary (any truthy value is
 				// binary), not the payload's type.
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, () => afterWriteV(rawWs));
@@ -1109,9 +1122,15 @@ export default function uws(options = {}) {
 				assertSubscriptionTopic(topic);
 				assertOpen();
 				topics.add(topic);
+				joinedDirectly(this, userData, topic);
 				return true;
 			},
-			unsubscribe(topic) { assertOpen(); return topics.delete(topic); },
+			unsubscribe(topic) {
+				assertOpen();
+				const left = topics.delete(topic);
+				if (left && rawWs.readyState === 1) leftDirectly(this, userData, topic);
+				return left;
+			},
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
 				assertOpen();
@@ -1132,8 +1151,14 @@ export default function uws(options = {}) {
 				}
 				return sent;
 			},
-			isSubscribed(topic) { assertOpen(); return topics.has(topic); },
-			getTopics() { assertOpen(); return [...topics]; },
+			isSubscribed(topic) {
+				if (rawWs.readyState > 1) throw topicsAfterClose('isSubscribed');
+				return topics.has(topic);
+			},
+			getTopics() {
+				if (rawWs.readyState > 1) throw topicsAfterClose('getTopics');
+				return [...topics];
+			},
 			getUserData() { return userData; },
 			getBufferedAmount() {
 				assertOpen();
@@ -1195,6 +1220,8 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs, dataJson));
 			return countEgressRecipientsV(topic, excludeWs) > 0;
 		}
+		let settlement = null;
+		let accepted = false;
 		const operation = deliveryAuthorization.begin();
 		try {
 			const epoch = resolvePublishEpoch(options != null ? options.epoch : undefined);
@@ -1210,13 +1237,10 @@ export default function uws(options = {}) {
 			// mirrors delegate here). Recipients are counted before the first
 			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
 			// envelope ahead of the decision moves nothing authoritative.
+			const recipients = egressAccountV.enabled || deliveryObserver.armed ? countEgressRecipientsV(topic, excludeWs) : 0;
+			let egressTenant = null;
 			if (egressAccountV.enabled) {
-				let recipients = 0;
-				for (const [ws, topics] of subscriptions) {
-					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-					if (topics.has(topic) && ws.readyState === 1) recipients++;
-				}
-				const egressTenant = egressTenantForV(topic);
+				egressTenant = egressTenantForV(topic);
 				// The admitted marker names an event whose call already decided for the
 				// whole batch (publishBatched's slow path below). It still charges -
 				// every event is its own logical publish in the ledger - but
@@ -1227,22 +1251,28 @@ export default function uws(options = {}) {
 				// the per-event charges then cross mid-batch.
 				if (!admittedByBatch(options) &&
 					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
-				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, null, excludeWs);
+			settlement = deliveryObserver.ask(topic, event, data, recipients);
+			const local = settlement === false ? [] : subscriptions;
+			if (egressAccountV.enabled) {
+				const reached = settlement === false ? 0 : recipients;
+				egressAccountV.charge(topic, egressTenant, 1, reached, chargeableBytesV(envelope, reached));
+			}
+			if (resumeBuffersV.size > 0 && settlement !== false) captureResumeFrameV(topic, envelope, null, null, excludeWs);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
-			for (const [ws, topics] of subscriptions) {
+			for (const [ws, topics] of local) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
-			if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
+			if (onCommit !== undefined) onCommit(commitOf(false, envelope, topic, event, null, jitterMs, null));
 			return sent;
 
 		} finally {
+			if (settlement) deliveryObserver.settle(topic, settlement, accepted);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1291,6 +1321,7 @@ export default function uws(options = {}) {
 		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
 			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
 		}
+		validateSchemaVersion(wireOption?.schemaVersion);
 		const seq = resolveReceivedSeq(seqOption);
 		if (deliveryAuthorization.deciding) {
 			const capturedEpoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
@@ -1305,8 +1336,12 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => deliverReceived(topic, event, data, captured));
 			return countEgressRecipientsV(topic, null) > 0;
 		}
+		let settlement = null;
+		let accepted = false;
 		const operation = deliveryAuthorization.begin();
 		try {
+			if (deliveryObserver.armed) settlement = deliveryObserver.ask(topic, event, data, countEgressRecipientsV(topic));
+			if (settlement === false) return false;
 			const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
 			const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
 			const jitter = wireOption != null ? null : jitterOption;
@@ -1316,12 +1351,13 @@ export default function uws(options = {}) {
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);
+					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
 			return sent;
 		} finally {
+			if (settlement) deliveryObserver.settle(topic, settlement, accepted);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1333,14 +1369,16 @@ export default function uws(options = {}) {
 	 * subscriber.
 	 */
 	const batchDelivery = deliveryAuthorization.batchDelivery({
+		observer: deliveryObserver,
+		recipients: (topic) => countEgressRecipientsV(topic),
 		capture({ topic, seq, env, epoch }) {
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, seq, epoch);
 		},
 		*candidates() {
 			for (const [ws, wrapped] of wsWrappers) if (ws.readyState === 1) yield wrapped;
 		},
-		send(ws, _userData, frame, _compress, cache) {
-			return sendAuthorizedV(ws, frame, false, false, null, cache);
+		send(ws, _userData, frame, _compress, cache, _countDirect, audience) {
+			return sendAuthorizedV(ws, frame, false, false, null, cache, audience);
 		}
 	});
 	const deliverReceivedBatch = batchDelivery.receive;
@@ -1372,6 +1410,7 @@ export default function uws(options = {}) {
 			deliveryAuthorization.deferOperation(() => publishBatched(captured, deferredOpts));
 			return;
 		}
+		let events = null;
 		const operation = deliveryAuthorization.begin();
 		try {
 			const firstTopic = messages[0].topic;
@@ -1433,7 +1472,7 @@ export default function uws(options = {}) {
 				return;
 			}
 			// Fast path: build envelopes and a shared batch frame.
-			const events = new Array(messages.length);
+			events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
 				const m = prepared[i];
 				events[i] = {
@@ -1441,18 +1480,19 @@ export default function uws(options = {}) {
 					env: completeSerializedEnvelope(m.body, null, snapshots[i]?.jitterMs)
 				};
 			}
+			batchDelivery.ask(events);
 			// Memberships can change while a payload is serialized.
 			if (egressAccountV.enabled) {
 				const shared = allSameTopic ? countEgressRecipientsV(firstTopic) : null;
 				for (let i = 0; i < events.length; i++) {
-					const recipients = shared ?? countEgressRecipientsV(events[i].topic);
+					const recipients = events[i].settlement === false ? 0 : shared ?? countEgressRecipientsV(events[i].topic);
 					egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
 						chargeableBytesV(events[i].env, recipients));
 				}
 			}
 			// A caps-less resuming connection receives these as per-event JSON.
 			if (resumeBuffersV.size > 0) {
-				for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
+				for (let i = 0; i < events.length; i++) if (events[i].settlement !== false) captureResumeFrameV(events[i].topic, events[i].env);
 			}
 			batchDelivery.publish(events);
 			/** @type {unknown[] | null} */
@@ -1464,7 +1504,7 @@ export default function uws(options = {}) {
 				runBatchEntryCommits(
 					perCommit,
 					onCommit,
-					perCommit !== undefined ? { relayed: false, seq: null } : undefined,
+					perCommit !== undefined ? commitOf(false, events[i].env, events[i].topic, events[i].event, null, snapshots[i]?.jitterMs, null) : undefined,
 					onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: false, seq: null } : undefined,
 					commitErrors
 				);
@@ -1472,6 +1512,7 @@ export default function uws(options = {}) {
 			throwCommitErrors(commitErrors);
 
 		} finally {
+			if (events !== null) batchDelivery.settle(events);
 			deliveryAuthorization.finish(operation);
 		}
 	}
@@ -1484,15 +1525,15 @@ export default function uws(options = {}) {
 	 * @param {unknown} [data]
 	 * @returns {number}
 	 */
-	function send(ws, topic, event, data, options) {
+	function send(ws, topic, event, data, options, shared) {
 		const target = wsWrappers.get(ws) || ws;
 		if (!hasSendMethod(target, wsWrappers)) return 2;
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
 		const epoch = seq !== null ? (epochOption ?? readPublishEpoch(this, topic, topicEpochValue)) : null;
-		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-		const payload = completeSerializedEnvelope(body, seq, null, epoch);
-		const result = sendAuthorizedV(target, payload, false, false) ?? 1;
+		const payload = shared?.text ?? keepText(shared, completeSerializedEnvelope(preparedBatchBody(options) ??
+			('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)), seq, null, epoch), shared && deliveryAuthorization.cache());
+		const result = sendAuthorizedV(target, payload, false, false, null, shared ? shared.cache : null) ?? 1;
 		if (result !== 2) bumpOutV(target.getUserData?.(), payload);
 		return result;
 	}
@@ -1586,6 +1627,7 @@ export default function uws(options = {}) {
 				}
 				if (result !== 2) bumpOutV(wrapped.getUserData(), payload);
 				if (result !== 1) pressured = true;
+				if (result === 2 && !deliveryAuthorization.armed) skippedEvents.kept(wrapped);
 				return result;
 			};
 			yielded = callerKey !== undefined && pending.size === 1
@@ -1707,11 +1749,10 @@ export default function uws(options = {}) {
 			));
 		}
 		const ref = nextRequestRefV++;
-		const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-			}, timeoutMs);
+			}, requestTimeoutMs(options, defaultRequestTimeoutMs));
 			// Buffered frames reached the transport; dropped or policy-held frames did not.
 			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
@@ -1742,10 +1783,6 @@ export default function uws(options = {}) {
 	// silently-undefined properties become "Cannot read properties of
 	// undefined (reading 'bind')" on the first message. Missing surface in
 	// dev defeats the dev/prod parity contract.
-	// Per-dev-server LRU cache of scoped topic helpers, bound to this closure's
-	// publish on first platform.topic() call (see createTopicHelperCache).
-	/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */
-	let _topicHelperCache = null;
 	// --- Resume-cutover live-frame barrier (dev twin of handler/resume-buffer.js) ---
 	// Dev mode stamps no per-topic seq on ordinary publishes, so this holds the live
 	// frames a topic misses during an async resume await and flushes them on cutover
@@ -1760,7 +1797,7 @@ export default function uws(options = {}) {
 		for (const b of set) {
 			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
 			// A connection that holds the topic gets the live frame itself.
-			if (b.ws.__userData?.[WS_SUBSCRIPTIONS]?.has(topic)) continue;
+			if (receivesTopic(b.ws.__userData?.[WS_SUBSCRIPTIONS], topic)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
 			b.frames.push({ env, seq, epoch });
 		}
@@ -1848,6 +1885,16 @@ export default function uws(options = {}) {
 			return reg;
 		};
 		const getHandlers = () => epoch.handlers;
+		// This lane never leaves the worker, so a refused input is not stamped either.
+		function publishObservedGame(senderWs, topic, event, data, id, captured) {
+			const recipients = deliveryObserver.armed ? countEgressRecipientsV(topic, senderWs) : 0;
+			const settlement = deliveryObserver.ask(topic, event, data, recipients);
+			let sent = { seq: null, delivered: 0 };
+			if (settlement === false) return sent;
+			try { return sent = publishGameToRoom(senderWs, topic, event, data, id, captured); }
+			finally { deliveryObserver.settle(topic, settlement, sent.delivered > 0); }
+		}
+
 		// A queued game drains here after its public call captured the bytes.
 		function publishGameToRoom(senderWs, topic, event, data, id, captured) {
 			// Stamp the per-room game seq and fan the game envelope out to the
@@ -1860,10 +1907,7 @@ export default function uws(options = {}) {
 			let egressRecipients = 0;
 			let egressTenant = null;
 			if (egressAccountV.enabled) {
-				for (const [ws, topics] of subscriptions) {
-					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
-				}
+				egressRecipients = countEgressRecipientsV(topic, senderWs);
 				if (egressAccountV.tenantEnabled) {
 					let att = null;
 					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
@@ -1887,7 +1931,7 @@ export default function uws(options = {}) {
 				for (const [ws, topics] of subscriptions) {
 					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
-					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env);
+					const result = sendAuthorizedV(wsWrappers.get(ws) || ws, env, false, false, null, null, topic);
 					if (result !== 2) {
 						bumpOutV(/** @type {any} */ (ws).__userData, env);
 						delivered++;
@@ -1903,6 +1947,10 @@ export default function uws(options = {}) {
 			authorizeDelivery(callback, options) {
 				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
 				deliveryAuthorization.configure(callback, options);
+			},
+			observeDelivery(observer) {
+				if (epoch !== platformEpoch || epoch.abandoned) throw new Error('The development handler platform has retired');
+				return deliveryObserver.observe(observer);
 			},
 			// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 			// app's unsubscribe hook through this slot - the shared primitive has
@@ -1930,9 +1978,9 @@ export default function uws(options = {}) {
 			// because these lanes hand it to the delivery seam themselves - it is a
 			// wire-lane option, and `platform.publish` does not read it here any
 			// more than production's does. The codec's version is checked here as
-			// well, so one that production would shorten shows up in development.
+			// well, so one that production refuses shows up in development.
 			publishWire(topic, event, data, wire, options) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				const onCommit = readCommitHook(options, 'publishWire');
 				const wireOpts = options == null
 					? options
@@ -1940,8 +1988,9 @@ export default function uws(options = {}) {
 				const excludeWs = (options != null && options.excludeWs) || null;
 				return deliver(topic, event, data, wireOpts, excludeWs);
 			},
-			sendWire(ws, topic, event, data, wire, options) {
-				versionByte(wire?.schemaVersion);
+			prepareSend: createPrepareSend(() => ({ platform, send, sendWire: builtinSendWire })),
+			sendWire(ws, topic, event, data, wire, options, shared) {
+				validateSchemaVersion(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					const seq = resolveSendSeq(options?.seq);
 					const epochOpt = resolveSendEpoch(options?.epoch);
@@ -1950,14 +1999,14 @@ export default function uws(options = {}) {
 					deliveryAuthorization.deferOperation(() => platform.sendWire(ws, topic, event, data, wire, captured));
 					return 0;
 				}
-				return send.call(this, ws, topic, event, data, options);
+				return send.call(this, ws, topic, event, data, options, shared);
 			},
 			// The batched wire forms delegate to N per-entry JSON deliveries - the
 			// same degradation the production walk applies to a JSON-only
 			// connection, so dev observes byte-identical envelopes. Per-entry
 			// sender exclusion flows through publishWire's options.
 			publishWireBatch(topic, event, entries, wire, options) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				// Same refusal as production and the harness, checked before the
 				// entries: dev routes every entry through the delivery seam with one
 				// shared options object, so a numeric seq would stamp them all
@@ -2089,7 +2138,7 @@ export default function uws(options = {}) {
 				return ok;
 			},
 			sendWireBatch(ws, topic, event, entries, wire) {
-				versionByte(wire?.schemaVersion);
+				validateSchemaVersion(wire?.schemaVersion);
 				if (deliveryAuthorization.deciding) {
 					if (!Array.isArray(entries) || entries.length === 0) return 1;
 					const captured = entries.map((entry) => ({ data: entry.data }));
@@ -2117,7 +2166,9 @@ export default function uws(options = {}) {
 			// re-encode. Dev is single-process with no relay and delegates publishWire to
 			// JSON, so registration has nothing to drive: a no-op keeps the dev/prod
 			// surface in parity (see the contract above) without dead machinery.
-			registerWireCodec(_wireOrPrefix, _maybeWire) {},
+			registerWireCodec(wireOrPrefix, maybeWire) {
+				validateSchemaVersion((typeof wireOrPrefix === 'string' ? maybeWire : wireOrPrefix)?.schemaVersion);
+			},
 			batch(messages, options) {
 				const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsWrappers);
 				if (deliveryAuthorization.deciding) {
@@ -2187,8 +2238,8 @@ export default function uws(options = {}) {
 					coalescedV.set(ws, pending);
 				}
 				if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-					const oldest = pending.keys().next().value;
-					pending.delete(oldest);
+					pending.delete(pending.keys().next().value);
+					skippedEvents.lost(ws, ws.getUserData());
 				}
 				const entry = { topic, event, data, prefix };
 				pending.set(key, entry);
@@ -2396,7 +2447,7 @@ export default function uws(options = {}) {
 				}
 				// The socket can close during the hook await. As in production, that
 				// is a counted abort with the success-shaped null, not a rejection.
-				try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
+				try { subscribeRecorded(ws, subs, topic); } catch { closedWsAbortsV++; return null; }
 				confirmServerGrant(subs, topic);
 				addLogicalSubscription(subs, topic, true);
 				return null;
@@ -2492,8 +2543,8 @@ export default function uws(options = {}) {
 				// Cancelling an in-flight subscribe IS a removal, so it answers
 				// truthfully even when no established membership was present - the
 				// same contract production reports.
-				if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
-				try { ws.unsubscribe(topic); } catch { closedWsAbortsV++; return false; }
+				if (!(subs instanceof Set) || !subs.has(topic)) return leaveDirect(ws, subs, topic) || cancelledPendingV;
+				try { unsubscribeRecorded(ws, subs, topic); } catch { closedWsAbortsV++; return false; }
 				removeLogicalSubscription(subs, topic);
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				return true;
@@ -2502,10 +2553,10 @@ export default function uws(options = {}) {
 			// production platform. A connection is bound to exactly one topic it may
 			// publish to via a topicless `game` frame; the wire handler derives the
 			// topic from this binding, so a client can never publish to a room it was
-			// not granted. Dev's `ws.getUserData()` never throws (Node ws, not uWS),
-			// so there is no closed-socket abort path here.
+			// not granted.
 			grantPublish(ws, topic) {
 				if (!isValidWireTopic(topic, true)) return false;
+				if (reportsClosed(ws)) { closedWsAbortsV++; return false; }
 				const ud = ws.getUserData();
 				if (!ud) return false;
 				ud[WS_PUBLISH_GRANT] = topic;
@@ -2525,10 +2576,10 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					const captured = prepareGamePublish('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', event, data, id, false);
 					captured.epoch = readPublishEpoch(this, topic, topicEpochValue);
-					deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
+					deliveryAuthorization.deferOperation(() => publishObservedGame(senderWs, topic, event, data, id, captured));
 					return { seq: null, delivered: 0 };
 				}
-				return publishGameToRoom(senderWs, topic, event, data, id, null);
+				return publishObservedGame(senderWs, topic, event, data, id, null);
 			},
 			get assertions() {
 				// Dev never tracks invariant violations; production exposes a
@@ -2604,7 +2655,9 @@ export default function uws(options = {}) {
 			// cached adapter wrappers and the same user data they expose.
 			forEachSubscriber(topic, fn) {
 				for (const [ws, topics] of subscriptions) {
-					if (!topics.has(topic)) continue;
+					// One that is ending is left out. In its close hook it is closed and
+					// visited once more, as in production.
+					if (!topics.has(topic) || ws.readyState === 2) continue;
 					const wrapped = wsWrappers.get(ws);
 					if (wrapped) fn(wrapped, wrapped.getUserData());
 				}
@@ -2612,7 +2665,6 @@ export default function uws(options = {}) {
 			// Broadcast-request to every local subscriber of `topic`, mirroring
 			// production platform.requestTopic; partial success per subscriber.
 			requestTopic(topic, event, data, options) {
-				const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
 				const targets = [];
 				for (const [ws, topics] of subscriptions) {
 					if (!topics.has(topic) || ws.readyState !== 1) continue;
@@ -2623,7 +2675,7 @@ export default function uws(options = {}) {
 				const fanout = deliveryAuthorization.begin();
 				try {
 					requests = targets.map((ws) =>
-						requestSocketV(ws, event, data, { timeoutMs }, topic)
+						requestSocketV(ws, event, data, options, topic)
 							.then((reply) => ({ ok: true, reply }))
 							.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })));
 				} finally {
@@ -2644,10 +2696,7 @@ export default function uws(options = {}) {
 					return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
 				} catch { return 0; }
 			},
-			topic(name) {
-				if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);
-				return _topicHelperCache(name);
-			},
+			topic: createTopicHelperCache((topic, event, data, options) => epoch.platform.publish(topic, event, data, options)),
 			/**
 			 * Current generation of a topic's seq space, mirroring production.
 			 * Single dev process: every topic shares the one process generation,
@@ -2687,6 +2736,7 @@ export default function uws(options = {}) {
 		});
 		// Captured at platform construction so deferred replay never re-enters a
 		// caller-installed external-bus wrapper on this epoch's platform.
+		const builtinSendWire = platform.sendWire;
 		const builtinPublishWireBatch = platform.publishWireBatch;
 		const builtinBatch = platform.batch;
 
@@ -2753,6 +2803,7 @@ export default function uws(options = {}) {
 		detachPluginMetricMirror(platformEpoch.metrics, platformEpoch.mirror);
 		epoch.handlers = retiredHandlers;
 		deliveryAuthorization.reset();
+		deliveryObserver.reset();
 		resetWirePolicy();
 		platformEpoch = epoch;
 		platform = epoch.platform;
@@ -2942,7 +2993,10 @@ export default function uws(options = {}) {
 
 	/** As production's sendLeaseGrant: a refused window is sent again by sendOwedLeaseV. */
 	function sendLeaseGrantV(ws, frame = leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs)) {
-		if (sendControlV(ws, frame) === CONTROL_REFUSED_V) owedLeasesV.set(wsWrappers.get(ws), ws);
+		if (sendControlV(ws, frame) !== CONTROL_REFUSED_V) return;
+		const wrapped = wsWrappers.get(ws);
+		owedLeasesV.set(wrapped, ws);
+		if (!deliveryAuthorization.armed) skippedEvents.kept(wrapped);
 	}
 
 	function sendOwedLeaseV(wrapped) {
@@ -6832,6 +6886,7 @@ export default function uws(options = {}) {
 					}
 					if (endedWithoutCode.has(ws)) code = 0;
 					deliveryAuthorization.closed(wsWrappers.get(ws));
+					skippedEvents.closed(wsWrappers.get(ws));
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 					const ud = /** @type {any} */ (ws).__userData || {};
@@ -6876,7 +6931,7 @@ export default function uws(options = {}) {
 					// closed socket receives nothing whatever a check answers.
 					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
-					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
+					if (ud[WS_LEASE]) Reflect.set(ud, WS_LEASE, undefined);
 					connections.delete(ws);
 					subscriptions.delete(ws);
 					wsWrappers.delete(ws);

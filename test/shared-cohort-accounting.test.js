@@ -143,7 +143,7 @@ describeUWS('joinSharedCohort holds one wire-id reference per membership', () =>
 		cohort.joinSharedCohort(socket.ws, socket.ud, TOPIC, CAP);
 		expect(socket.cohorts(), 'a refused announce is served JSON').toEqual(['json']);
 		expect(table.sharedWireIdRefs(TOPIC), 'the refused announce hands its reference back').toBe(0);
-		expect(socket.ud[WS_SHARED_COHORTS]).toBeUndefined();
+		expect([...socket.ud[WS_SHARED_COHORTS]]).toEqual([]);
 
 		socket.ws.sendResult = 1;
 		cohort.joinSharedCohort(socket.ws, socket.ud, TOPIC, CAP);

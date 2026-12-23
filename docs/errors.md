@@ -26,7 +26,8 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized) | `cluster-relay.frame-oversized` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-oversized severity=error] A worker sent a relay frame larger than this process will reassemble; its relay stream was stopped.` |
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
-| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.` |
+| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A wire codec failed to encode for connections on this worker; they received that frame as JSON.` |
+| [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed) | `relay.watch.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
 | [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet) | `divergence.quiet-state` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.divergence event=divergence.quiet-state severity=warn] Workers disagree about quiet-topic history; this is expected after a worker restart and never triggers a restart.` |
@@ -60,6 +61,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
+| [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed) | `ws.delivery-observer.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook) | `subscribe.batch-hook-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-hook-failed severity=error] The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result) | `subscribe.batch-result-read-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] A subscribeBatch answer could not be read; every topic it decides was denied INTERNAL_ERROR.` |
@@ -117,7 +119,6 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
 | [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
 | [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized) | `wire.message.oversized` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.` |
-| [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version) | `wire.schema-version.truncated` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 | [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
 
@@ -139,6 +140,7 @@ Indexed events:
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
 - `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
+- `relay.watch.failed` - [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
 - `divergence.quiet-state` - [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet)
@@ -172,6 +174,7 @@ Indexed events:
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
+- `ws.delivery-observer.failed` - [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
 - `subscribe.batch-hook-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook)
 - `subscribe.batch-result-read-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result)
@@ -197,7 +200,6 @@ Indexed events:
 - `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
 - `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
 - `wire.message.oversized` - [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized)
-- `wire.schema-version.truncated` - [ADAPTER-ERR-WIRE-SCHEMA-VERSION](#adapter-err-wire-schema-version)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 - `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
 
@@ -384,13 +386,25 @@ searchable log prefix is:
 ## `ADAPTER-ERR-RELAY-CODEC-FAILED`
 
 - **Code/event:** `relay.codec.failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.`
-- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
-- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.codec.failed severity=error] A wire codec failed to encode for connections on this worker; they received that frame as JSON.`
+- **Cause:** A codec threw, returned something other than a Uint8Array, null or undefined, or left a `schemaVersion` outside 0 through 127 while it encoded for binary-capable subscribers of this worker: either a publishWire relayed from another worker, which may never have called the codec for that value itself, or a stateful codec in a local publishWire or publishWireBatch.
+- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Later subscribers and the other workers are not affected, and nothing is thrown to the publisher or into the relay. A stateless codec that fails in a local publish still throws to its caller before anything is sent, and so do sendWire and sendWireBatch.
 - **Automatic recovery:** Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.
-- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw, invalid-payload or invalid-version) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-relay-watch-failed"></a>
+## `ADAPTER-ERR-RELAY-WATCH-FAILED`
+
+- **Code/event:** `relay.watch.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.`
+- **Cause:** A library that keeps state on the server, such as svelte-realtime, watches a topic on this worker and its callback threw for an event another worker published.
+- **Consequence:** The server-side state on this worker has not taken in the event and can differ from the other workers. The connected clients got the event, and other callbacks on the topic ran.
+- **Automatic recovery:** No for this event. The next event on the topic is passed on as usual.
+- **Next action:** Read the error attribute and fix the callback in the library or in the reducer it runs.
+- **Runtime help:** `docs/errors.md#adapter-err-relay-watch-failed`
+- **Runtime sources:** [src/runtime/utils/relay-watch.js](../src/runtime/utils/relay-watch.js)
 
 <a id="adapter-err-cluster-worker-error"></a>
 ## `ADAPTER-ERR-CLUSTER-WORKER-ERROR`
@@ -787,6 +801,18 @@ searchable log prefix is:
 - **Next action:** For error, fix the callback or the dependency it reads; resolve authorization from state the worker already holds where possible and keep remote lookups for misses. For invalid-result, return a boolean. For timeout, make the decision faster or raise timeoutMs within 2147483647. For unattributed, report it: every adapter frame can be described. For reset, install the policy once and let initialization finish.
 - **Runtime help:** `docs/errors.md#adapter-err-delivery-authorization-failed`
 - **Runtime sources:** [src/runtime/utils/delivery-authorization.js](../src/runtime/utils/delivery-authorization.js)
+
+<a id="adapter-err-delivery-observer-failed"></a>
+## `ADAPTER-ERR-DELIVERY-OBSERVER-FAILED`
+
+- **Code/event:** `ws.delivery-observer.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.`
+- **Cause:** The attribute phase says where. decision: the observer threw, or returned something other than a boolean, a function or nothing, such as the promise of an async function. settlement: the function it had returned threw when it was told the outcome, or its promise rejected.
+- **Consequence:** decision: the event did not go out to the subscribers on this worker. settlement: the event is not affected, but the accounting of the application can lack it. Reported at most once in ten seconds per phase; the attribute repeated counts the failures left out since the last report.
+- **Automatic recovery:** The next event is asked about as usual.
+- **Next action:** Read the error attribute and fix the callback. It has to answer synchronously from state the worker already holds.
+- **Runtime help:** `docs/errors.md#adapter-err-delivery-observer-failed`
+- **Runtime sources:** [src/runtime/utils/delivery-observer.js](../src/runtime/utils/delivery-observer.js)
 
 <a id="adapter-err-attribution"></a>
 ## `ADAPTER-ERR-ATTRIBUTION`
@@ -1478,18 +1504,6 @@ searchable log prefix is:
 - **Next action:** Send less at once: load long lists in pages, publish the changed rows instead of the whole list, and serve exports over HTTP. The topic attribute is a hash; the browser console names the topic. The event is emitted once a minute; a later event with a repeated count above zero counts the sends in that minute that were not reported on their own, and its topic and bytes are null.
 - **Runtime help:** `docs/errors.md#adapter-err-wire-message-oversized`
 - **Runtime sources:** [src/runtime/utils/oversized-report.js](../src/runtime/utils/oversized-report.js)
-
-<a id="adapter-err-wire-schema-version"></a>
-## `ADAPTER-ERR-WIRE-SCHEMA-VERSION`
-
-- **Code/event:** `wire.schema-version.truncated`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.schema-version.truncated severity=warn] A wire codec has a schema version outside 0 to 127; its frames carry only the low seven bits.`
-- **Cause:** A codec passed to publishWire, publishWireBatch, sendWire or sendWireBatch, or the state it keeps for a connection, has a `schemaVersion` that is not an integer from 0 through 127. A binary frame has seven bits for it. The eighth bit marks a frame without a sequence number.
-- **Consequence:** The frame is delivered and the client decoder receives the remaining seven bits as its version: 128 arrives as 0, 200 as 72 and 255 as 127. A decoder that ignores the version reads the payload as before. One that compares it can refuse the frame or read it with another schema.
-- **Automatic recovery:** None. Delivery continues, and the event is emitted once per thread.
-- **Next action:** Give the codec and the state from `onAttach` a version from 0 through 127, and use the same number in the client decoder. Use a new capability name once the numbers run out.
-- **Runtime help:** `docs/errors.md#adapter-err-wire-schema-version`
-- **Runtime sources:** [src/runtime/utils/codec-version.js](../src/runtime/utils/codec-version.js)
 
 <a id="adapter-err-group-async-on-join"></a>
 ## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`

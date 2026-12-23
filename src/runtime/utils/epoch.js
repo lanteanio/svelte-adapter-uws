@@ -1,6 +1,7 @@
 import { isProxy } from 'node:util/types';
 import { hoistedBatchParts } from '../wire.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
+import { detachName } from './topic.js';
 
 /**
  * Per-process generation for the in-memory per-topic seq space.
@@ -195,10 +196,11 @@ export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platf
  * One record for every copy of this package in the process. `forward` belongs
  * to the first publish that is on its way through a publish-only wrapper: only
  * the server that receives the frame knows that it is the one. `live` lists the
- * authorities of the running servers, the newest last.
- * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[] }}
+ * authorities of the running servers, the newest last. The other three belong
+ * to the replay plugin.
+ * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[], inFlight: any, fallback: ReturnType<typeof createReplayAuthority> | null, standalone: ReturnType<typeof createReplayAuthority> | null }}
  */
-export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [] })();
+export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [], inFlight: null, fallback: null, standalone: null })();
 
 // Records without a live ring, kept when a custom platform still answers the epoch.
 const MAX_ENDED_DELIVERIES = 4096;
@@ -259,6 +261,7 @@ export function createReplayAuthority(source, borrowed = false) {
 		const { head, hasLive } = prune(topic, answered);
 		if (head === null || hasLive) return;
 		ended.delete(topic);
+		detachName(topic);
 		ended.add(topic);
 		if (ended.size <= MAX_ENDED_DELIVERIES) return;
 		const oldest = /** @type {string} */ (ended.values().next().value);
@@ -309,6 +312,7 @@ export function createReplayAuthority(source, borrowed = false) {
 			// Keep live earlier rings and whichever epoch the platform still advertises.
 			const older = deliveries.size === 0 ? null : prune(topic, answered, keepEnded).head;
 			const entry = { epoch, seq, active: true, refs: 1, older };
+			if (older === null) detachName(topic);
 			deliveries.set(topic, entry);
 			return entry;
 		},
@@ -396,6 +400,7 @@ export function reserveStartupEpoch(topic, token) {
 	// Independent buffers have distinct tokens. Only the first outstanding
 	// cursor for the topic can agree with the subscriber's acknowledgement.
 	if (pending.get(topic)?.active) return;
+	detachName(topic);
 	pending.set(topic, token);
 	if (pending.size > TOPIC_EPOCH_OVERRIDE_MAX) pending.delete(/** @type {string} */ (pending.keys().next().value));
 }
@@ -461,6 +466,7 @@ export function clearAdvertisedReplayAuthority() {
  */
 export function overrideTopicEpoch(topic, epoch) {
 	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= _spillAt) spillTopicEpochs();
+	detachName(topic);
 	_topicEpochs.set(topic, epoch);
 }
 
@@ -925,6 +931,7 @@ export function stampSeqValue(opt, seqMap, topic, bound) {
 	// backward, so held client watermarks stay valid) and then lets the bound
 	// enforce its cap; a bare-map caller keeps the historical first-call-is-1.
 	const next = (bound !== undefined ? bound.floorOf(topic) : 0) + 1;
+	detachName(topic);
 	seqMap.set(topic, next);
 	if (bound !== undefined) bound.onInsert(topic);
 	return next;

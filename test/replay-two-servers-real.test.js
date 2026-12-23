@@ -10,6 +10,7 @@ import { bootViteDev } from './helpers/vite-dev.js';
 import { variantOut } from './fixture/variants.js';
 import { createTestServer } from '../src/testing.js';
 import { createReplay } from '../src/plugins/replay/server.js';
+import { createReplay as otherCopy } from '../src/plugins/replay/server.js?copy';
 import { WS_REPLAY_AUTHORITY, replayServers } from '../src/runtime/utils/epoch.js';
 
 const wrappers = {
@@ -98,6 +99,40 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 			return outer.platform.publish(...args);
 		} }, outer.topic, 'row', 'outer');
 		for (const { topic, epoch } of [outer, inner]) expect(replay.read(topic, 0, epoch)).toMatchObject({ complete: true, seq: 1, epoch });
+	});
+
+	it('gives the row of another copy of the plugin an epoch of its own when it publishes during a publish', async () => {
+		const { topic, client, platform } = await subscriber('built server');
+		const second = otherCopy();
+		const wrapped = Object.create(platform);
+		wrapped.publish = (...args) => {
+			const result = platform.publish(...args);
+			second.publish(platform, topic, 'row', 'nested');
+			return result;
+		};
+		createReplay().publish(wrapped, topic, 'row', 'outer');
+		const rows = [];
+		for (const data of ['outer', 'nested']) rows.push((await client.waitFor((f) => f?.data === data, 5000)).parsed);
+		expect(rows.map((row) => row.seq)).toEqual([1, 1]);
+		expect(rows[1].epoch).not.toBe(rows[0].epoch);
+		// A client that has only the first row is told to load the topic again.
+		expect(second.read(topic, 1, rows[0].epoch)).toMatchObject({ complete: false, events: [] });
+		expect(second.read(topic, 1, rows[1].epoch).complete).toBe(true);
+	});
+
+	it.each(['kept', 'cleared'])('refuses the cursor of a buffer of another copy that was %s and published without a server', (mode) => {
+		const topic = 'plain-' + mode;
+		const sent = [];
+		const publisher = { publish(_topic, _event, data, { seq, epoch }) { sent.push([data, seq, epoch]); return true; } };
+		const first = createReplay();
+		const old = first.read(topic, 0).epoch;
+		first.publish(publisher, topic, 'row', 1);
+		if (mode === 'cleared') first.clear();
+		const second = otherCopy();
+		const fresh = second.read(topic, 0).epoch;
+		for (const data of [2, 3]) second.publish(publisher, topic, 'row', data);
+		expect(sent).toEqual([[1, 1, old], [2, 1, fresh], [3, 2, fresh]]);
+		expect(second.read(topic, 1, old)).toMatchObject({ complete: false, events: [] });
 	});
 
 	it('reads the epoch of the server that is left when the newer one closed, and holds none after the last', async () => {

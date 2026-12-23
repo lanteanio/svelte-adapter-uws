@@ -28,6 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { createReplayAuthority, envelopeData, explicitSeqValue, replayServers, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
@@ -49,11 +50,13 @@ const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 /** @typedef {{ epoch: number, seq: number }} Delivery */
 /** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
 
-// Custom platforms without a replay authority keep their delivery records here.
-const fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);
-// A plain publisher may use a cursor read while a worker is running.
-// Retire that number separately, without advancing the worker's epoch.
-const standaloneAuthority = /* @__PURE__ */ createReplayAuthority(null, true);
+// Shared by every copy of this module, as two of them can serve one topic.
+// Custom platforms without a replay authority keep their delivery records in
+// `fallback`. A plain publisher may use a cursor read while a worker is
+// running. `standalone` retires that number separately, without advancing the
+// worker's epoch.
+const fallbackAuthority = /* @__PURE__ */ (() => replayServers.fallback ??= createReplayAuthority(null))();
+const standaloneAuthority = /* @__PURE__ */ (() => replayServers.standalone ??= createReplayAuthority(null, true))();
 
 /** @returns {Authority | null} */
 function globalAuthority() {
@@ -122,17 +125,16 @@ const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) =
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
 /** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean, ring?: ReplayRing, event?: string, data?: unknown }} Reservation */
-/** @type {Reservation | null} */
-let inFlight = null;
+// `replayServers.inFlight` is the innermost one, whichever copy made it.
 /** @param {TopicState} state @param {any} platform @param {string} event @param {unknown} data */
 function reserveDelivery(state, platform, event, data) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
-	if (inFlight === null) {
+	if (replayServers.inFlight === null) {
 		state.platform = platform;
-		return inFlight = state;
+		return replayServers.inFlight = state;
 	}
-	return inFlight = {
+	return replayServers.inFlight = {
 		ring: state,
 		event,
 		data,
@@ -141,14 +143,14 @@ function reserveDelivery(state, platform, event, data) {
 		seq: state.seq,
 		authority: state.authority,
 		platform,
-		previous: inFlight,
+		previous: replayServers.inFlight,
 		superseded: false
 	};
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
-	inFlight = current.previous;
+	replayServers.inFlight = current.previous;
 	current.previous = null;
 	current.platform = null;
 	if (current.superseded) current.superseded = false;
@@ -252,7 +254,7 @@ function platformTopicEpoch(platform, topic) {
  * @param {Authority | null} authority
  */
 function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
-	for (let pending = inFlight; pending !== null; pending = pending.previous) {
+	for (let pending = replayServers.inFlight; pending !== null; pending = pending.previous) {
 		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
@@ -912,7 +914,7 @@ export function createReplay(options = {}) {
 						}
 						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
 					}
-					supersedePending(inFlight, topic, epoch, live.authority ?? authority, platform);
+					supersedePending(replayServers.inFlight, topic, epoch, live.authority ?? authority, platform);
 				}
 				sync.call(platform, topic, epoch);
 				return true;
@@ -1147,8 +1149,7 @@ export function createReplay(options = {}) {
 	}
 
 	function notePublished(platform, state, seq, reservation) {
-		if (reservation.superseded) return;
-		if (reservation.previous !== null) {
+		if (!reservation.superseded && reservation.previous !== null) {
 			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
 		}
 		const skipLookup = resolvingEpochs.includes(state.topic);
@@ -1161,6 +1162,10 @@ export function createReplay(options = {}) {
 			releaseStateDelivery(state, platform);
 			return;
 		}
+		// A later writer owns the platform's epoch now. This frame may have
+		// reached a reader all the same, so its record stays in case the platform
+		// could not be moved off the epoch.
+		if (reservation.superseded) return;
 		// Successful writes always have a ring. Synchronize directly without
 		// the vacant-token bookkeeping. The provider getter can still retire,
 		// replace or rotate the generation, so recheck it before calling.
@@ -1208,8 +1213,8 @@ export function createReplay(options = {}) {
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
 		if (vacant) {
+			rememberDelivery(state, state.seq, platform);
 			if (!reservation.superseded) {
-				rememberDelivery(state, state.seq, platform);
 				const nextEpoch = previous === vacantEpoch || state.authority === null
 					? nextVacantEpoch(previous) : freshEpoch(previous);
 				// A standalone retry must not pick up the same worker stamp again.
@@ -1222,7 +1227,7 @@ export function createReplay(options = {}) {
 		}
 		const oldAuthority = state.authority;
 		const oldDelivery = state.delivery;
-		if (!reservation.superseded) rememberDelivery(state, state.seq + 1, platform);
+		rememberDelivery(state, state.seq + 1, platform);
 		const capturedOld = state.delivery ?? oldDelivery;
 		const capturedAuthority = state.authority ?? oldAuthority;
 		state.epoch = freshEpoch(previous);
@@ -1266,7 +1271,7 @@ export function createReplay(options = {}) {
 					if (name !== topic || state.retired || reservation.superseded) return;
 					// The wrapper can publish to this ring again before it
 					// forwards the first row. Both stamps share one epoch.
-					const nested = inFlight?.ring === state ? inFlight : null;
+					const nested = replayServers.inFlight?.ring === state ? replayServers.inFlight : null;
 					const row = nested ?? first;
 					if (number !== row.seq || proposed !== row.epoch || kind !== row.event || !Object.is(payload, row.data)) return;
 					if (!unbound()) return state.epoch;
@@ -1350,8 +1355,10 @@ export function createReplay(options = {}) {
 			const { epoch: initialEpoch, authority } = resolveVacant(topic, platform, firstSeq);
 			state = topics.get(topic);
 			if (state === undefined) {
+				detachName(topic);
+				detachName(event);
 				buf[0] = { seq: firstSeq, topic, event, data: captured };
-				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, event, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1374,10 +1381,13 @@ export function createReplay(options = {}) {
 		let slot, overwritten, oldEvent, oldData, oldSeq;
 		const next = seq !== undefined ? seq : prevSeq + 1;
 		state.seq = next;
+		// A repeated event is stored as the string that is kept already.
+		if (event === state.event) event = state.event;
+		else detachName(state.event = event);
 		if (prevLen < maxSize) {
 			slot = prevLen;
 			state.len = prevLen + 1;
-			state.buf[slot] = { seq: next, topic, event, data: captured };
+			state.buf[slot] = { seq: next, topic: state.topic, event, data: captured };
 		} else {
 			slot = prevStart;
 			overwritten = state.buf[slot];

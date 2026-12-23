@@ -17,6 +17,7 @@
  */
 
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
 import { assertTimerCeiling, readPluginOptions } from '../_shared/options.js';
 
@@ -266,6 +267,7 @@ export function createLock(options = {}) {
 				));
 			}
 			state = { running: false, head: null, tail: null, queued: 0 };
+			detachName(key);
 			states.set(key, state);
 		}
 

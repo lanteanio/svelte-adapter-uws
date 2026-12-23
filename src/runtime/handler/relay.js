@@ -3,6 +3,9 @@ import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { envelopePrefixCache, streamTracking } from './state.js';
 import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
+import { createRelayWatch } from '../utils/relay-watch.js';
+
+export const relayWatch = createRelayWatch();
 import { appendRelayTrace, encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**
@@ -35,12 +38,8 @@ const relayStreams = createRelayOrdinalStreams();
  * dating it) on first use.
  *
  * MUST be called at the moment the frame is handed to the wire, never when it is
- * queued. The two senders here reach the wire on different schedules - batchRelay
- * defers a tick, relayBatched goes out synchronously. With queue-time numbers
- * a later batch could deliver higher ordinals before the queued single arrives,
- * temporarily leaving a hole in the receiver's view.
- * Allocating at the wire makes ordinal order and arrival order the same order by
- * construction, for every sender and every schedule.
+ * queued. Allocating at the wire makes ordinal order and arrival order the same
+ * order by construction, for every sender and every schedule.
  *
  * Returns null when nothing will read the numbering (every worker in a cluster
  * runs one config, so a receiver would discard it), which keeps both the map and
@@ -240,11 +239,15 @@ function queueRelay(message, commit) {
 	return true;
 }
 
-/** Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush. */
+/**
+ * Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush.
+ * It stays ref'd. Node sleeps past an unref'd immediate armed in a timer or
+ * immediate callback until something else wakes the loop, or exits without
+ * running it.
+ */
 function armRelayBatch() {
 	relayBatch = [];
 	relayTimer = setImmediateTimer(flushRelayBatch);
-	if (relayTimer && relayTimer.unref) relayTimer.unref();
 }
 
 /**
@@ -436,10 +439,8 @@ export function batchRelayCoalesced(topic, event, key, json, commit = false) {
  * hole. Stamped in place - the array is built fresh per call by the caller and
  * is never read again after this returns.
  *
- * This path writes SYNCHRONOUSLY while batchRelay defers a tick, which is exactly
- * why both number their frames as they reach the wire: a batch published after a
- * single publish on the same topic overtakes it, and must carry the earlier
- * ordinal to match.
+ * This path writes at once, so it sends what is still queued from earlier calls
+ * of the turn first. The other workers see all calls in their order.
  * @param {Array<RelayBatchedEntry>} events
  * @param {boolean} compress
  */
@@ -463,6 +464,10 @@ export function relayBatched(events, compress) {
 		}
 	}
 	if (relayClosed || ringWriter?.closed) return false;
+	if (relayBatch !== null) {
+		clearImmediateTimer(relayTimer);
+		flushRelayBatch();
+	}
 	const streamBatch = streamTracking.enabled && events.length > 0
 		? relayStreams.beginBatch(events.map((e) => e.topic))
 		: null;

@@ -27,6 +27,8 @@ function propertyName(property) {
 	return null;
 }
 
+const statements = (source, block) => block.body.map(({ start, end }) => source.slice(start, end));
+
 describe('exact native backpressure drop telemetry', () => {
 	it('counts every callback and payload byte, then resets the window atomically', () => {
 		const window = { droppedFramesWindow: 0, droppedBytesWindow: 0 };
@@ -60,7 +62,7 @@ describe('exact native backpressure drop telemetry', () => {
 		const dropped = behaviorObjects[0].properties.find((property) => propertyName(property) === 'dropped');
 		expect(dropped).toBeDefined();
 		expect(dropped.value.type).toBe('ArrowFunctionExpression');
-		expect(dropped.value.params.map((param) => param.name)).toEqual(['_ws', 'message']);
+		expect(dropped.value.params.map((param) => param.name)).toEqual(['ws', 'message']);
 
 		// Only a call that IS a statement of the callback counts, and only one
 		// the callback reaches: the arrow's expression body, or an expression
@@ -90,6 +92,17 @@ describe('exact native backpressure drop telemetry', () => {
 			call.arguments[0]?.type === 'Identifier' && call.arguments[0].name === 'counters' &&
 			call.arguments[1]?.type === 'Identifier' && call.arguments[1].name === 'message'
 		)).toBe(true);
+
+		// uWebSockets.js calls this in the middle of a publish. Any call on a
+		// socket or the app from here can lose or repeat what others get, so the
+		// callback has these statements and no others.
+		expect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, message);', 'skippedEvents.lost(ws, openUserData(ws));']);
+		const testing = readFileSync(new URL('../src/testing.js', import.meta.url), 'utf8');
+		const mirrored = [];
+		walk(acorn.parse(testing, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {
+			if (propertyName(node) === 'dropped' && node.value.type === 'FunctionExpression') mirrored.push(statements(testing, node.value.body));
+		});
+		expect(mirrored).toEqual([['skippedEvents.lost(ws, openUserData(ws));']]);
 
 		const sampler = readFileSync(new URL('../src/runtime/handler/pressure-metrics.js', import.meta.url), 'utf8');
 		expect(sampler).toContain('takeBackpressureDropWindow(counters)');

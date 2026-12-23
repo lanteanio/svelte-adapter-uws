@@ -26,12 +26,10 @@ const sources = () => FILES.map((file) => ({ file, source: read(file) }));
 const EXEMPT = new Map([
 	['src/runtime/handler.js:<module> -> setIdleHandler:callback',
 		'the boundary stores its idle handler and runs it once per drained socket, inside its own operation'],
-	['src/runtime/handler/platform.js:platform.topic -> createTopicHelperCache:callback',
-		'the helper cache stores publish; each scoped-topic call is one publish'],
-	['src/testing.js:platform.topic -> createTopicHelperCache:callback',
-		'the helper cache stores publish; each scoped-topic call is one publish'],
-	['src/vite.js:platform.topic -> createTopicHelperCache:callback',
-		'the helper cache stores publish; each scoped-topic call is one publish']
+	['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',
+		'the helper cache stores the callback; each scoped-topic call is one publish'],
+	['src/testing.js:createTestServer -> createTopicHelperCache:callback',
+		'the helper cache stores the callback; each scoped-topic call is one publish']
 ]);
 
 const key = (site) => site.file + ':' + site.fn + ':' + site.kind;

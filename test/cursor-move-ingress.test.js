@@ -203,7 +203,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 		const coords = { x: 156.25, y: 82.5 };
 		const jsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: coords }));
 		const payload = encodeCursorMove(coords);
-		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, payload, undefined, true);
 		const wireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, payload);
 
 		expect(jsonBytes).toBe(93);
@@ -217,7 +217,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 
 		const longerCoords = { x: 156.251234, y: 82.512345 };
 		const longerJsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: longerCoords }));
-		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, encodeCursorMove(longerCoords));
+		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, encodeCursorMove(longerCoords), undefined, true);
 		expect(longerJsonBytes).toBe(102);
 		expect(longerWireFrame.byteLength).toBe(19);
 

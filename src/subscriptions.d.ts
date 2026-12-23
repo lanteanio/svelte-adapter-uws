@@ -3,8 +3,9 @@ import type { Platform } from './index.js';
 /**
  * Accounted topic membership for code that joins or leaves a connection's
  * topics outside the wire protocol (presence, cursor, group lanes, plugins in
- * other packages). Use these instead of `ws.subscribe` / `ws.unsubscribe` or a
- * hand-written registry update, which leave the worker's subscription
+ * other packages). Use these instead of `ws.subscribe`, which receives the
+ * same messages but counts toward no cap and grants nothing, and instead of a
+ * hand-written registry update, which leaves the worker's subscription
  * accounting behind.
  */
 

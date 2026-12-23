@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Every way to publish now reaches exactly the connections that are on the
+  topic, however they joined or left it, on all three servers.
+  See [the socket methods](./docs/hooks.md).
+- Topics, events and plugin keys that an application cuts out of a text message
+  with `slice` or `split` no longer keep the whole message in memory. A client
+  that sent large messages with new names could fill the heap.
 - Concurrent visitors no longer share a render when a directive next to `public`
   is hidden by a character it may not contain, such as a no-break space in front of
   `private`, `no-store` or `s-maxage=0`, or by a missing comma. See
@@ -166,6 +172,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
+  JSON text of the published data. A bus can relay it without serializing the
+  data a second time.
+- `platform.prepareSend(topic, event, data, wire?, options?)` sends one message to
+  the connections you pick and serializes it once for all of them. See
+  [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
+- The `PortableWebSocket` type has only the connection methods that every adapter
+  of the family has. `WebSocket` stays the whole type of uWebSockets.js, and both
+  need the type argument. See
+  [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
+- `platform.observeDelivery(observer)` asks once per published event and worker,
+  with the topic, the event, the data and the number of local connections. The
+  observer can refuse the event there, and learns whether it went out.
+  See [metering application data](./docs/platform.md#platformobservedeliveryobserver).
 - `hooks.ws` can export `dispose`. It runs once every `close` hook has finished,
   asynchronous ones included, and the last requests are done, so a bus or registry
   they use can be stopped there. See
@@ -222,6 +242,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A connection that keeps sending messages over a `messageAdmission` limit gets
+  at most one `message-overloaded` notice a second for each reason and scope,
+  no longer one for every refused message. The rejection metric still counts
+  each of them.
+- `platform.sendCoalesced` keeps up to 131,072 keys for a connection that does not
+  take them, no longer 1,000,000. Past that the value queued first is dropped, and
+  the client gets a [`__realtime.gap` notice](./docs/source-gaps.md#events-skipped-for-a-slow-client).
+- `platform.requestTopic` arms one timer for a call, no longer one more for each
+  subscriber.
 - Rendered pages and JSON of up to 64 KiB are compressed with Brotli quality 2
   instead of 4, which takes less CPU for slightly more bytes. Larger ones, and
   gzip above 8 KiB, are compressed on Node's thread pool, so they no longer
@@ -562,6 +591,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client no longer misses events after a reconnect when two replay buffers of one
+  topic publish at the same time and one of them could not move the platform to a
+  new epoch, or when they come from two copies of the package in one process.
+- The docs say that `droppedFrames`, `droppedBytes` and the `ws_dropped_*` metrics
+  are lower bounds. uWebSockets.js names only the first of several small events
+  it skips for a connection in one turn.
+- A client that stopped reading for a moment and missed events is told so once it
+  reads again, with a `__realtime.gap` notice for each of its topics. Its page
+  kept the old rows until they changed again. See
+  [slow clients](./docs/source-gaps.md#events-skipped-for-a-slow-client).
+- `platform.request` and `platform.requestTopic` wait for the answers with a
+  `timeoutMs` above 2147483647 in `createTestServer` and `vite dev`. They timed
+  out at once. `Infinity` now waits on the built server as well.
+- `ws.isSubscribed()` and `ws.getTopics()` throw in the `close` hook on every
+  server and say to read `ctx.subscriptions`. In development `getTopics()`
+  answered there, and in `runSim` both answered as if the connection had left
+  every topic.
+- `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
+  when the connection has closed or is closing, as documented. It used to return
+  `true` and bind the room to nobody.
+- An `open` or `message` hook that freezes, seals or locks `ws.getUserData()`
+  gets its connection closed with 1011 and an error that names the cause. It
+  used to end the process when that connection closed. Shared topic ids are
+  released in any case. See [the socket methods](./docs/hooks.md).
+- A `shared: true` codec registered for the prefix of another one no longer
+  sends its frames to clients that asked for the earlier capability. A topic
+  with readers stays with their codec, and other capabilities get JSON there.
+- A delivery policy on the built server sees a `JSON.rawJSON()` value inside a
+  payload as the value the client reads, no longer as `{ rawJSON: '...' }`.
 - The guide to [omit the uWebSockets response header](./docs/http.md#omitting-the-uwebsockets-response-header)
   has a build script that works and a check for the WebSocket handshake.
 - With `SSL_CERT`, an endpoint that answers while a large upload still arrives, such
@@ -739,9 +797,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a topic could stop recording its offset and lose the messages of its
   next disconnect without a notice.
 - A flow-control window refused because an `authorizeDelivery` policy holds
-  frames is sent again once those frames have gone out. Without a drain event
-  the client could keep its queued sends indefinitely. The Vite dev server now
-  also sends a window again that a full socket refused.
+  frames is sent again once there is room for it, also while new frames keep
+  arriving. Without a drain event the client could keep its queued sends
+  indefinitely. The Vite dev server now also sends a window again that a full
+  socket refused.
 - A smoothed remote entity or cursor that stops now comes to rest on its last
   received position. It used to stay up to `extrapolateMs` of travel past it.
 - `stalled` and the `'stale'` freshness are for entities that were moving when
@@ -772,6 +831,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Excluding a closed socket from `publishWire`, `publishWireBatch` or
   `publishGame` no longer lets the topic pass its `egress` delivery ceiling.
   `createTestServer` did the same for a socket excluded in its own close hook.
+- The `egress` byte ceilings charge `publishWire` with a codec for the frames
+  each reader is sent, JSON or binary.
+- Clients joined with `ws.subscribe` now count against the `egress` ceilings of
+  the built server, as they did in `createTestServer` and `vite dev`.
+- `ws.end()` and `ws.close()` do nothing on a connection that has already closed.
+  They threw, and from a timer that ended the server process.
+- Events from `platform.topic(name)` go through a `platform.publish` that a
+  library replaced, so they also run effects and reach a Redis bus.
+- With several workers, `publishBatched` no longer overtakes a `publish`,
+  `batch` or `relayCoalesced` made before it. Clients on the other workers kept
+  the older value.
+- Events published from a timer or an immediate leave for the other workers at
+  once. On a quiet worker they waited up to a second for the next timer.
 - When the network drops before the server's `welcome` arrives, the client
   reconnects on `online` even while the old socket is still closing. It used to
   report `open` on that socket and never dialed again.
@@ -926,10 +998,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still return the full file for immutable assets.
 - A download of a static file resumes with the `ETag` it was served with. The
   uncompressed file now has a strong `ETag` instead of a weak one.
-- A custom codec with a `schemaVersion` above 127 no longer drops the zero
-  sequence from frames to clients that expect one. The client still receives
-  the low seven bits, and the adapter now [reports](./docs/errors.md#adapter-err-wire-schema-version)
-  such a version once. Use 0 through 127.
+- A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
+  `RangeError`. Its frames reached the client decoder as another version, 128
+  as 0. [Pick a free number](./docs/plugins.md#binary-wire-mode-1) for both sides.
+- A connection that leaves a topic gets nothing more that `authorizeDelivery`
+  was still holding for it, also from a grouped delivery. See
+  [the delivery policy](./docs/platform.md#platformauthorizedeliveryauthorize-options).
+- A stateful codec that fails to encode for one connection no longer ends
+  `publishWire` or `publishWireBatch` for the connections after it and for the
+  other workers. That connection gets JSON, as it does for a relayed message.
+- A connection that falls back to JSON for a codec now also gets JSON on the
+  `shared` topics it was already reading in binary.
 - Smooth updates preserve dates, boxed primitives and custom `toJSON`
   results even inside nested state. The serializer sees the same property
   name in single updates, groups and JSON messages.

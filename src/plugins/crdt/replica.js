@@ -57,6 +57,7 @@
 import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -4165,6 +4166,7 @@ export function createCrdtAuthority(options = {}) {
 			inflight: new Set(),
 			unloading: false
 		};
+		detachName(topic);
 		topics.set(topic, rec);
 		const hasLoad = !!(persist && typeof persist.load === 'function');
 		/** @type {CallHandle} */

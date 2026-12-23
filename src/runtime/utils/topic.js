@@ -1,3 +1,18 @@
+const named = /* @__PURE__ */ Object.create(null);
+
+/**
+ * Call this before a table keeps a name the caller chose. A name cut out of a
+ * message with `slice` or `split` shares the memory of the whole message. V8
+ * replaces a string used as a property key by its own short copy, in place, so
+ * tables that already hold this very string let go of the message as well.
+ *
+ * @param {string} name
+ */
+export function detachName(name) {
+	named[name] = true;
+	delete named[name];
+}
+
 /**
  * Safely quote a string for JSON embedding in topic / event positions.
  *
@@ -180,18 +195,19 @@ export function createScopedTopic(publish, name) {
  * @returns {(name: string) => ReturnType<typeof createScopedTopic>}
  */
 export function createTopicHelperCache(publish, cap = 256) {
-	/** @type {Map<string, ReturnType<typeof createScopedTopic>>} */
+	/** @type {Map<string, { name: string, helper: ReturnType<typeof createScopedTopic> }>} */
 	const cache = new Map();
 	return function get(name) {
 		const hit = cache.get(name);
 		if (hit !== undefined) {
 			// Move to most-recent (delete + re-set) so recency drives eviction.
-			cache.delete(name);
-			cache.set(name, hit);
-			return hit;
+			cache.delete(hit.name);
+			cache.set(hit.name, hit);
+			return hit.helper;
 		}
+		detachName(name);
 		const helper = createScopedTopic(publish, name);
-		cache.set(name, helper);
+		cache.set(name, { name, helper });
 		if (cache.size > cap) {
 			// Evict the oldest (least-recently-used) key.
 			const oldest = cache.keys().next().value;

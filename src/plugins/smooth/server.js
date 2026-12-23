@@ -71,6 +71,7 @@ import {
 	decodeSmoothCommandV2
 } from './codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
@@ -494,6 +495,7 @@ export function createSmoothAuthority(options) {
 					_update: { key, state: undefined, ws: null, commanded: false },
 					_ack: { key, ws: null, id: 0, state: undefined }
 				};
+				detachName(key);
 				entities.set(key, e);
 				linkWsKey(ws, key);
 			} else if (e.ws !== ws) {

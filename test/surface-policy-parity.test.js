@@ -826,7 +826,14 @@ const SAFE_SUBSCRIPTION_CALLEES = new Set([
 	'isSettledSubscriptionRegistry',
 	// Removal observer attaches/detaches a Symbol-keyed listener Set, never a cap.
 	'attachSubscriptionRemovalListener',
-	'deniesUngrantedObserve'
+	'deniesUngrantedObserve',
+	// Whether, or which, topics are delivered to a socket, and the marked native
+	// call. None of them reads the registry's size.
+	'receivesTopic',
+	'receivedTopics',
+	'subscribeRecorded',
+	'unsubscribeRecorded',
+	'leaveDirect'
 ]);
 
 function importedMembershipMutators(nodes, file) {
@@ -835,7 +842,8 @@ function importedMembershipMutators(nodes, file) {
 		if (node.type !== 'ImportDeclaration') continue;
 		const target = resolvedImport(file, node.source?.value);
 		if (target !== realpathSync(pathOf('src/runtime/utils.js')) &&
-			target !== realpathSync(pathOf('src/runtime/utils/ws-symbols.js'))) continue;
+			target !== realpathSync(pathOf('src/runtime/utils/ws-symbols.js')) &&
+			target !== realpathSync(pathOf('src/runtime/utils/subscription-topics.js'))) continue;
 		for (const specifier of node.specifiers) {
 			if (specifier.type === 'ImportSpecifier' && specifier.local.name === specifier.imported.name &&
 				SAFE_SUBSCRIPTION_CALLEES.has(specifier.imported.name)) allowed.add(specifier.local.name);
@@ -1296,7 +1304,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'settlePendingSubscribe', production: 12, testing: 12, dev: 10, shared: 2 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
-		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }
+		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 2 }
 	];
 	const KEY = {
 		production: 'production',

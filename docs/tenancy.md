@@ -109,15 +109,9 @@ instance or the cluster budget means nothing:
   admission decision). Bytes are the wire form the lane sends per recipient -
   UTF-8 of the JSON envelope, or the encoded binary topic frame where the lane
   produces one for capability-advertising subscribers - pre-compression.
-  Recipients are counted from each surface's own subscriber registry: the
-  production runtime reads its tracked logical membership, `createTestServer`
-  reads the native subscriber count, and the dev plugin walks the subscription
-  map it maintains itself, counting only sockets in an open ready state. The
-  three agree except for a socket subscribed behind the tracked path (a plugin
-  calling `ws.subscribe` directly), which the harness counts and production
-  does not.
-  Recipients are the origin instance's local subscribers at the instant of the
-  publish, an excluded socket that holds the topic deducted. Excluding a socket
+  Recipients are the origin instance's local sockets that receive the topic at
+  the instant of the publish, however they joined it (`ws.subscribe` as well),
+  an excluded socket that holds the topic deducted. Excluding a socket
   that is closing, or has closed, charges the readers that remain. An implementation
   may charge a cheaper approximation of the envelope's length while no BYTES
   ceiling is armed (the adapter charges the character length there, which is
