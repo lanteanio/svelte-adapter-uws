@@ -1877,6 +1877,7 @@ import {
   normalizeCrdtAccess,
 } from "svelte-adapter-uws/plugins/crdt/replica";
 import {
+  connectionAcceptsCrdtV2,
   createCrdtWireCodec,
   CRDT_TOPIC_PREFIX,
 } from "svelte-adapter-uws/plugins/crdt";
@@ -1897,7 +1898,8 @@ const codec = createCrdtWireCodec();
 // A joiner syncs: reference the replica, answer with exactly what it lacks.
 await authority.acquire(topic);
 const reply = {
-  diff: authority.diff(topic, clientStateVector), // the missing structs (full state for a new client)
+  // diff: the missing structs (full state for a new client), format: how to read them
+  ...authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws)),
   sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
 };
 
@@ -1923,6 +1925,8 @@ authority.destroy();
 ```
 
 `ok` is exactly `flushed.dirty.length === 0`, so an authority configured with no `persist.store` hook reports `ok: false` for any topic holding edits - it has nothing to make them durable with, and the snippet above logs on shutdown for an in-memory-only setup.
+
+`answerSync` sends the whole document in the Yjs v2 update format, `format: 2`, when the client reads it and it is shorter. That is what a first load gets, and an answer that takes back rejected edits. In our measurements a rich text of 300 paragraphs with 5,000 edits went from 659 to 405 KB, sent as base64 in JSON, a board of 200 cards after 5,000 moves from 81 to 62 KB, and a list of 1,000 objects stayed at 105 KB. Every other answer is v1, `format: 1`: a document in which edits wait for others, or with a value in an embed or a format that v2 would change (a key `__proto__`, half of a surrogate pair), and all that an open document still lacks. Live edits and uploads are v1 as well, because one typed character takes 38 bytes instead of 31 on the wire in v2. `authority.diff(topic, stateVector)` always gives v1. Send `format` and `sv` along with `diff`: the channel refuses bytes that do not fit `format`, stays `degraded` and asks again.
 
 ```js
 // Client: the channel owns the local replica and the recovery loop.

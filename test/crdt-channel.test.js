@@ -157,6 +157,40 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	});
 
+	it.each([
+		['v2 bytes without a format', Y.encodeStateAsUpdateV2, undefined],
+		['v2 bytes as format 1', Y.encodeStateAsUpdateV2, 1],
+		['v1 bytes as format 2', Y.encodeStateAsUpdate, 2]
+	])('refuses %s instead of showing an empty document', async (_name, encode, format) => {
+		const s = makeServer();
+		s.doc.getText('t').insert(0, 'the whole document');
+		s.doc.getMap('root').set('title', 'hello');
+		let named = format;
+		s.transport.sync = async () => ({ topic: s.name, access: s.access, format: named, diff: encode(s.doc), sv: Y.encodeStateVector(s.doc) });
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		expect(ch.synced).toBe(false);
+		expect(ch.degraded).toBe(true);
+		named = encode === Y.encodeStateAsUpdateV2 ? 2 : 1;
+		ch.resync();
+		await flush();
+		expect(ch.synced).toBe(true);
+		expect(ch.text('t').toString()).toBe('the whole document');
+		expect(s.uploads).toHaveLength(0);
+		ch.destroy();
+	});
+
+	it.each([['no diff', null], ['an empty diff', Uint8Array.of(0, 0)]])('accepts an answer with %s and a newer state vector', async (_name, diff) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('title', 'set after the diff was made');
+		s.transport.sync = async () => ({ topic: s.name, access: s.access, diff, sv: Y.encodeStateVector(s.doc) });
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		expect(ch.synced).toBe(true);
+		expect(ch.degraded).toBe(false);
+		ch.destroy();
+	});
+
 	it('uploads pre-sync local edits as one diff (the offline flush)', async () => {
 		const s = makeServer();
 		s.doc.getMap('root').set('server', 1);
@@ -659,6 +693,31 @@ describe('read-only mounts', () => {
 			map.set('later', 3);
 		});
 		expect(s.doc.getMap('root').toJSON()).toEqual({ confirmed: 1, live: 2, later: 3 });
+		ch.destroy();
+	});
+
+	it.each([1, 2])('takes back what a callback edits while an answer in format %s corrects the document', async (format) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('card', new Y.Map([['title', 'server']]));
+		s.transport.sendUpdate = () => {};
+		s.transport.sync = async (sv) => ({
+			topic: s.name, access: s.access, format,
+			diff: (format === 2 ? Y.encodeStateAsUpdateV2 : Y.encodeStateAsUpdate)(s.doc, new Uint8Array(sv)),
+			sv: Y.encodeStateVector(s.doc)
+		});
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const map = ch.map();
+		const callback = vi.fn(() => map.get('card').set('title', 'edited by the callback'));
+		s.access.write = false;
+		map.set('rejected', 1);
+		map.onChange(callback);
+		ch.resync();
+		await flush();
+		expect(callback).toHaveBeenCalled();
+		expect(ch.synced).toBe(true);
+		expect(map.has('rejected')).toBe(false);
+		expect(map.get('card').get('title')).toBe('server');
 		ch.destroy();
 	});
 

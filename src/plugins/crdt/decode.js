@@ -2,6 +2,12 @@
 export const CRDT_CAPABILITY = 'crdt.protocol:1';
 
 /**
+ * The connection reads a sync answer in the Yjs v2 update format. Frames and
+ * uploads stay v1, where a single edit is shorter.
+ */
+export const CRDT_SYNC_V2_CAPABILITY = 'crdt.protocol:2';
+
+/**
  * The reserved topic-name prefix CRDT frames ride on. One definition for both
  * sides: the client registers its sink codec on it, the server publishes its
  * document topics under it (reserved-prefix topics never ride the client's

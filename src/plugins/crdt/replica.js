@@ -100,6 +100,8 @@ const MAX_WAITING_STRUCTS = 1024;
 const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
+/** The state vector of a replica without any edit. */
+const EMPTY_STATE_VECTOR = Uint8Array.of(0);
 
 /** Detect document budget and typed admission support through a namespace import. */
 export const features = /* @__PURE__ */ Object.freeze({
@@ -192,14 +194,47 @@ function pendingBytesOf(doc) {
  * and walks all roots for it. Meanwhile each root has a document with only itself.
  * @param {Y.Doc} doc
  * @param {Uint8Array} [stateVector]
+ * @param {typeof Y.encodeStateAsUpdate} [encode]
  */
-function encodeState(doc, stateVector = undefined) {
+function encodeState(doc, stateVector = undefined, encode = Y.encodeStateAsUpdate) {
 	try {
 		for (const root of doc.share) root[1].doc = /** @type {any} */ ({ share: new Map([root]) });
-		return Y.encodeStateAsUpdate(doc, stateVector);
+		return encode(doc, stateVector);
 	} finally {
 		for (const root of doc.share) root[1].doc = doc;
 	}
+}
+
+/**
+ * Whether the value of an embed or a format reads the same from v2. It is JSON
+ * in v1 and a typed value in v2.
+ * @param {any} value
+ * @returns {boolean}
+ */
+function survivesV2(value) {
+	if (typeof value === 'string') return value.isWellFormed();
+	if (typeof value === 'number') return Number.isFinite(value);
+	if (value === null || typeof value !== 'object') return true;
+	if (Array.isArray(value)) return value.every(survivesV2);
+	return Object.keys(value).every((key) => key !== '__proto__' && key.isWellFormed() && survivesV2(value[key]));
+}
+
+/**
+ * A document in which nothing waits for others, in the Yjs v2 update format.
+ * Null when a value in it would read differently.
+ * @param {Y.Doc} doc
+ * @returns {Uint8Array | null}
+ */
+function encodeWholeV2(doc) {
+	const encoder = new Y.UpdateEncoderV2();
+	const writeJSON = encoder.writeJSON;
+	let same = true;
+	encoder.writeJSON = (value) => {
+		same &&= survivesV2(value);
+		if (same) writeJSON.call(encoder, value);
+	};
+	const bytes = encodeState(doc, EMPTY_STATE_VECTOR, (whole, vector) => Y.encodeStateAsUpdateV2(whole, vector, encoder));
+	return same ? bytes : null;
 }
 
 /**
@@ -3740,6 +3775,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   pendingBaseExact: boolean,
 	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
+	 *   v2FromBytes: number,
 	 *   knownRootTypes: Set<string>,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -4152,6 +4188,7 @@ export function createCrdtAuthority(options = {}) {
 			pendingBaseExact: false,
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
+			v2FromBytes: 0,
 			knownRootTypes: new Set(),
 			refs: 0,
 			loading: null,
@@ -4781,7 +4818,7 @@ export function createCrdtAuthority(options = {}) {
 		}
 	}
 
-	return {
+	const authority = {
 		/**
 		 * Load (once) and reference the topic's replica. Every successful
 		 * acquire must be paired with one `release`.
@@ -4902,6 +4939,30 @@ export function createCrdtAuthority(options = {}) {
 			const full = refreshExactBytes(rec).encoded;
 			if (full.byteLength > maxDocumentBytes) return null;
 			return full;
+		},
+
+		/**
+		 * The answer to a sync request, in v2 when the client reads it, asks for
+		 * the whole document and gets it in fewer bytes, else in v1. The client
+		 * needs `format` to read `diff`.
+		 * @param {string} topic
+		 * @param {Uint8Array | number[] | null | undefined} stateVector
+		 * @param {boolean} readsV2 what `connectionAcceptsCrdtV2(ws)` says
+		 * @returns {{ format: 1 | 2, diff: Uint8Array | null }}
+		 */
+		answerSync(topic, stateVector, readsV2) {
+			const rec = topics.get(topic);
+			if (readsV2 && stateVector?.length === 1 && stateVector[0] === 0 && rec?.loaded &&
+				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs) {
+				const v1Bytes = rec.docBytesExact ? rec.encodedBytes : refreshExactBytes(rec).encodedBytes;
+				if (v1Bytes >= rec.v2FromBytes) {
+					const bytes = encodeWholeV2(rec.doc);
+					if (bytes !== null && bytes.byteLength < v1Bytes) return { format: 2, diff: bytes };
+					// No joiner pays for that attempt again before the document doubled.
+					rec.v2FromBytes = v1Bytes * 2;
+				}
+			}
+			return { format: 1, diff: authority.diff(topic, stateVector) };
 		},
 
 		/**
@@ -5049,4 +5110,5 @@ export function createCrdtAuthority(options = {}) {
 			forgetLargeRepeats(null);
 		}
 	};
+	return authority;
 }
