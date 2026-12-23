@@ -645,7 +645,7 @@ An idle worker reads a few percent and the ratio approaches 1 as the worker appr
 
 ### Per-topic publish-rate detection
 
-Beyond the aggregate `publishRatePerSec` signal, the sampler also tracks **per-topic** publish rates, answers for any one topic through [`platform.pressure.publishRateFor(topic)`](./adapter-options.md#per-topic-publish-rate-pressurepublishratefor), and surfaces the top 5 each tick:
+Beyond the aggregate `publishRatePerSec` signal, the sampler also tracks **per-topic** publish rates, answers for any one topic through [`platform.pressure.publishRateFor(topic)`](./adapter-options.md#per-topic-publish-rate-pressurepublishratefor), and surfaces the top 5 each tick (`platform.pressure.topPublishRates(limit)` lists more):
 
 ```js
 platform.pressure.topPublishers;
@@ -683,7 +683,7 @@ log data. `platform.pressure.topPublishers` and the
 the callback is the explicit opt-in where your own sink, retention, and
 classification policy takes responsibility for those values.
 
-The per-topic counter mutates two integer fields in place per `platform.publish()` call and reuses the entry created on that topic's first publish. Set `topicPublishRatePerSec: false` and `topicPublishBytesPerSec: false` to disable per-topic tracking entirely if you do not want it.
+The per-topic counter mutates three integer fields in place per `platform.publish()` call and reuses the entry created on that topic's first publish. `topicPublishRatePerSec: false` and `topicPublishBytesPerSec: false` switch off the warning and the callback. The count itself always runs.
 
 ## `platform.topic(name)` - scoped helper
 

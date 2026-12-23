@@ -377,15 +377,50 @@ export function assertPublishRateTopic(topic) {
 }
 
 /**
- * `pressure.publishRateFor` on a surface that runs no pressure sampler: there
- * is never a completed window to answer from.
- * @param {unknown} topic
- * @returns {null}
+ * The `limit` busiest topics of a window and, for each figure, the highest
+ * value among the topics left out, which is zero when none was. This is what
+ * `pressure.topPublishRates` answers. The table is in message-rate order
+ * already, so a call reads it once and no publish or sample does more work.
+ *
+ * @typedef {{ messagesPerSec: number, bytesPerSec: number, deliveriesPerSec: number }} PublishFigures
+ * @param {{ rates: Map<string, Readonly<PublishFigures>> | null, fallback: Readonly<PublishFigures> | null }} window
+ * @param {unknown} limit
+ * @returns {{ topics: ({ topic: string } & PublishFigures)[], omittedMax: PublishFigures } | null} null before the first window
  */
-export function publishRateWithoutSampler(topic) {
-	assertPublishRateTopic(topic);
-	return null;
+export function topPublishRates({ rates, fallback }, limit) {
+	if (!Number.isInteger(limit) || /** @type {number} */ (limit) < 1) {
+		throw new TypeError('pressure.topPublishRates(limit) takes a positive integer');
+	}
+	if (rates === null || fallback === null) return null;
+	const topics = [];
+	let { messagesPerSec, bytesPerSec, deliveriesPerSec } = fallback;
+	for (const [topic, r] of rates) {
+		if (topics.length < /** @type {number} */ (limit)) {
+			topics.push({ topic, messagesPerSec: r.messagesPerSec, bytesPerSec: r.bytesPerSec, deliveriesPerSec: r.deliveriesPerSec });
+			continue;
+		}
+		if (r.messagesPerSec > messagesPerSec) messagesPerSec = r.messagesPerSec;
+		if (r.bytesPerSec > bytesPerSec) bytesPerSec = r.bytesPerSec;
+		if (r.deliveriesPerSec > deliveriesPerSec) deliveriesPerSec = r.deliveriesPerSec;
+	}
+	return { topics, omittedMax: { messagesPerSec, bytesPerSec, deliveriesPerSec } };
 }
 
-/** Property descriptor installing {@link publishRateWithoutSampler}, non-enumerable as production's is. */
-export const NO_SAMPLER_PUBLISH_RATE = Object.freeze({ value: publishRateWithoutSampler, enumerable: false });
+/**
+ * The per-topic lookups on a surface that runs no pressure sampler: they check
+ * their argument and answer null, as there is never a completed window.
+ * Non-enumerable, as in production.
+ */
+export const NO_SAMPLER_PUBLISH_RATES = Object.freeze({
+	publishRateFor: {
+		/** @param {unknown} topic @returns {null} */
+		value(topic) {
+			assertPublishRateTopic(topic);
+			return null;
+		}
+	},
+	topPublishRates: {
+		/** @param {unknown} limit */
+		value: (limit) => topPublishRates({ rates: null, fallback: null }, limit)
+	}
+});

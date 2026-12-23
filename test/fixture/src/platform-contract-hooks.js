@@ -159,6 +159,9 @@ export function platformContractHooks(contract) {
 			const pressure = platform.pressure;
 			let invalid = null;
 			try { pressure.publishRateFor(42); } catch (cause) { invalid = cause.name; }
+			const invalidLimits = [0, -1, 1.5, '5', undefined].filter((limit) => {
+				try { pressure.topPublishRates(limit); return true; } catch (cause) { return cause.name !== 'TypeError'; }
+			});
 			platform.send(ws, 'contract', 'rate-report', {
 				ref: request.ref,
 				initialRate,
@@ -166,7 +169,10 @@ export function platformContractHooks(contract) {
 				rates: topics.map((topic) => pressure.publishRateFor(topic)),
 				cold: pressure.publishRateFor('rate:cold'),
 				frozen: Object.isFrozen(pressure.publishRateFor(topics[0])),
-				enumerable: Object.keys(pressure).includes('publishRateFor'),
+				enumerable: ['publishRateFor', 'topPublishRates'].some((key) => Object.keys(pressure).includes(key)),
+				invalidLimits,
+				top: pressure.topPublishRates(20),
+				every: pressure.topPublishRates(1000),
 				topPublishers: pressure.topPublishers.length,
 				publishRate: pressure.publishRate,
 				invalid

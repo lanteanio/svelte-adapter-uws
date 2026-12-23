@@ -3140,6 +3140,39 @@ export interface PressureSnapshot {
 	 * ```
 	 */
 	publishRateFor(topic: string): TopicPublishRateEstimate | null;
+	/**
+	 * The `limit` busiest topics of the last completed sample window, and a
+	 * bound for all the others. Use it to rank or merge more topics than the
+	 * five of `topPublishers`, for example across instances: a topic that is
+	 * missing from `topics` published at most `omittedMax`, and nothing at all
+	 * when `omittedMax` is zero.
+	 *
+	 * Counts what `publishRateFor` counts and lists at most the 4096 topics
+	 * that one is exact for. Returns `null` before the first sample, and always
+	 * on `createTestServer` and the Vite dev plugin. Each call reads the
+	 * window's table once, so call it per sample rather than per message.
+	 * Non-enumerable.
+	 *
+	 * @throws {TypeError} when `limit` is not a positive integer.
+	 *
+	 * @example
+	 * ```js
+	 * const top = platform.pressure.topPublishRates(20);
+	 * if (top) report(top.topics, top.omittedMax.messagesPerSec);
+	 * ```
+	 */
+	topPublishRates(limit: number): TopPublishRates | null;
+}
+
+/** The answer of {@link PressureSnapshot.topPublishRates}. */
+export interface TopPublishRates {
+	/** Busiest first, by `messagesPerSec`. */
+	topics: TopicPublishRate[];
+	/**
+	 * The highest value of each figure among the topics left out of `topics`,
+	 * not necessarily all of the same topic. Zero when none was left out.
+	 */
+	omittedMax: Omit<TopicPublishRate, 'topic'>;
 }
 
 /** One topic's figures from {@link PressureSnapshot.publishRateFor}. Frozen. */
