@@ -994,9 +994,8 @@ describe('NAT64 reading coverage', () => {
 			expect(classifyAddress(nat64Embed(len, '8.8.8.8'), opts)).toBeNull();
 		}
 
-		// A declaration a deployment gets wrong must not weaken the guard: an
-		// unusable value is ignored and every length is read, which is the
-		// fail-closed direction.
+		// A declaration a deployment gets wrong must not weaken the guard: with a
+		// value that cannot be read, or an empty one, every length is read here.
 		for (const bad of ['', 'not-a-prefix', '64:ff9b::', '64:ff9b::/97', '64:ff9b::/0', 'zz::/96']) {
 			expect(classifyAddress('64:ff9b::a9fe:a9fe', { nat64Prefix: bad })).toBe('metadata');
 		}
@@ -1236,6 +1235,60 @@ describe('nat64Prefix reaches every entry point that documents it', () => {
 				'metadata'
 			);
 		}
+	});
+});
+
+describe('a nat64Prefix that cannot be read', () => {
+	// A prefix of the network's own, outside 64:ff9b::/32. Without the
+	// declaration nothing marks an address behind it as translated.
+	const metadata = 'http://[2a01:4f8:1::a9fe:a9fe]:8080/latest/meta-data/';
+	const priv = 'http://[2a01:4f8:1::c0a8:101]/';
+	const unreadable = [
+		'2a01:4f8:1::', '"2a01:4f8:1::/96"', '2a01:4f8:1::/95', '2a01:4f8:1:/96', '2a01:4f8:1:: /96',
+		'2a01:4f8:1::/096', 'not-a-prefix', { prefix: '2a01:4f8:1::', length: 96 }, 96, true
+	];
+
+	it('reads the right value in brackets, in upper case and with white space around it', () => {
+		for (const nat64Prefix of ['2a01:4f8:1::/96', '[2a01:4f8:1::]/96', '2A01:4F8:1::/96', ' 2a01:4f8:1::/96', '2a01:4f8:1::/96\n', '\t2a01:4f8:1::/96 \r\n']) {
+			expect(checkUrl(metadata, { nat64Prefix })).toEqual({ safe: false, reason: 'metadata' });
+			expect(checkUrl(priv, { nat64Prefix })).toEqual({ safe: false, reason: 'rfc1918' });
+			expect(checkUrl('https://example.com/', { nat64Prefix })).toEqual({ safe: true });
+		}
+	});
+
+	it('treats undefined, null and a blank string as not set', () => {
+		for (const nat64Prefix of [undefined, null, '', '   ', '\n']) {
+			const options = /** @type {any} */ ({ nat64Prefix });
+			expect(checkUrl('https://example.com/', options)).toEqual({ safe: true });
+			expect(checkUrl(metadata, options)).toEqual({ safe: true });
+			expect(classifyAddress('8.8.8.8', options)).toBeNull();
+		}
+	});
+
+	it('refuses every destination that would have passed, and never throws', async () => {
+		for (const value of unreadable) {
+			const options = /** @type {any} */ ({ nat64Prefix: value });
+			const refused = { safe: false, reason: 'invalid-nat64-prefix' };
+			expect(checkUrl(metadata, options)).toEqual(refused);
+			expect(checkUrl(priv, options)).toEqual(refused);
+			expect(checkUrl('https://example.com/', options)).toEqual(refused);
+			expect(isSafeUrl('https://example.com/', options)).toBe(false);
+			expect(classifyAddress('8.8.8.8', options)).toBe('invalid-nat64-prefix');
+			expect(isAddressSafe('2a01:4f8:1::a9fe:a9fe', options)).toBe(false);
+			expect(await checkUrlResolved('https://example.com/', { ...options, resolve: async () => ['93.184.216.34'] })).toEqual(refused);
+			expect(await validateRedirectHop('https://example.com/', '/next', options)).toEqual(refused);
+			expect(() => createPinnedLookup(['93.184.216.34'], options)).toThrow(/invalid-nat64-prefix/);
+		}
+	});
+
+	it('keeps the reason of what is refused anyway, and leaves mode off alone', () => {
+		const options = { nat64Prefix: '64:ff9b::96' };
+		expect(checkUrl('http://[64:ff9b::a9fe:a9fe]/', options)).toEqual({ safe: false, reason: 'metadata' });
+		expect(checkUrl('http://127.0.0.1/', options)).toEqual({ safe: false, reason: 'loopback' });
+		expect(checkUrl('ftp://example.com/', options)).toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(classifyAddress('10.0.0.1', options)).toBe('rfc1918');
+		expect(classifyAddress('example.com', options)).toBe('not-an-ip');
+		expect(checkUrl('https://example.com/', { ...options, mode: 'off' })).toEqual({ safe: true });
 	});
 });
 

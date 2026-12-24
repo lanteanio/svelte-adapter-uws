@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `nat64Prefix` that cannot be read, such as one without its length or with
+  quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
+  in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so
+  a typing error in a prefix of your own network let the metadata address and
+  private addresses behind that prefix through. White space around the value is
+  ignored, and a blank value still means that the option is not set.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

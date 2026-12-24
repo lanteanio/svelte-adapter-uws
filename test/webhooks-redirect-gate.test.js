@@ -59,6 +59,18 @@ describe('webhook redirect hops', () => {
 		expect(hop.requested).toEqual([]);
 	});
 
+	it.each(['http://[2001:db9:64::a9fe:a9fe]/', 'http://hooks.test/start'])('sends nothing to %s with a nat64Prefix that cannot be read', async (url) => {
+		const outcome = await deliverWebhook({
+			url,
+			resolve: async () => ['93.184.216.34'],
+			nat64Prefix: '2001:db9:64::',
+			timeoutMs: 500,
+			retry: { attempts: 1 }
+		}, 't', 'e', { a: 1 });
+		expect(outcome.ok === false && outcome.err.message).toContain('blocked by SSRF guard (invalid-nat64-prefix)');
+		expect(hop.requested).toEqual([]);
+	});
+
 	it('follows a redirect to another public host', async () => {
 		hop.location = 'http://other.test/next';
 		const outcome = await deliverWebhook({
