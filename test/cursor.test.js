@@ -2828,10 +2828,10 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 	});
 
 	it.each([
-		['a real move', (c, p, ws) => c.update(ws, 'board', { x: 900, y: 0 }, p), [{ x: 900, y: 0 }]],
-		['a removal', (c, p, ws) => c.remove(ws, p), []],
-		['clear()', (c) => c.clear(), []]
-	])('ends the wait of a trembling cursor on %s', (_, end, last) => {
+		['a real move', (c, p, ws) => c.update(ws, 'board', { x: 900, y: 0 }, p), [{ x: 900, y: 0 }], 1],
+		['a removal', (c, p, ws) => c.remove(ws, p), [], 0],
+		['clear()', (c) => c.clear(), [], 0]
+	])('ends the wait of a trembling cursor on %s', (_, end, last, timers) => {
 		const c = tracker(4);
 		const p = mockPlatform();
 		const ws = mockWs({ id: 'A' });
@@ -2840,6 +2840,8 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		tremble(c, p, ws, 20, 4);
 		const before = positions(p).length;
 		end(c, p, ws);
+		// A room with a cursor in it keeps the roster timer.
+		expect(vi.getTimerCount()).toBe(timers);
 		vi.advanceTimersByTime(1000);
 		expect(positions(p).slice(before)).toEqual(last);
 	});

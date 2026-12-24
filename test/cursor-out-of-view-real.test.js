@@ -202,6 +202,28 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		await expect.poll(() => viewer.at.get(second.key)).toBe(5300);
 	}, 15_000);
 
+	it('does not show a cursor again that left while the answers went out', async () => {
+		await start({ topicThrottle: 0, viewport: { enabled: true, padding: 0 } });
+		const [stays, leaves, first, second] = [await join(), await join(), await join(), await join()];
+		const { platform } = server;
+		const look = (i, x) => cursors.viewport(peers[i], room, { x, y: 0, w: 1000, h: 800, zoom: 1 });
+		look(2, 0);
+		look(3, 0);
+		for (const x of [500, 5000, 5100]) for (const i of [0, 1]) cursors.update(peers[i], room, { x: x + i, y: 400 }, platform);
+		await expect.poll(() => second.at.get(leaves.key)).toBe(5001);
+		let gone = false;
+		platform.authorizeDelivery((ws, { event }) => {
+			if (ws === peers[2] && event === 'bulk' && !gone) { gone = true; cursors.remove(peers[1], platform); }
+			return true;
+		});
+		// Both look there at once, so one run answers them.
+		look(2, 4600);
+		look(3, 4600);
+		await expect.poll(() => second.at.get(stays.key)).toBe(5100);
+		expect(gone).toBe(true);
+		expect(second.at.has(leaves.key)).toBe(false);
+	});
+
 	it('asks the visible part and the buffer limit for a move that a delivery callback makes', async () => {
 		await start({ topicThrottle: 0, viewport: { enabled: true, padding: 0 }, backpressure: { enabled: true, maxBufferedBytes: 64 } });
 		const [mover, away, slow, all] = [await join(), await join(), await join(), await join()];
