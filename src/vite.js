@@ -2514,15 +2514,14 @@ export default function uws(options = {}) {
 				if (mode !== 'legacy' && mode !== 'strict') {
 					throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 				}
-				const first = !SUBSCRIBE_AUTHZ_V;
+				const tightened = !SUBSCRIBE_AUTHZ_V || (mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_V);
 				SUBSCRIBE_AUTHZ_V = true;
 				if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
-				if (first) {
+				if (tightened) {
 					for (const raw of connections) {
 						const wrapped = wsWrappers.get(raw);
 						if (!wrapped) continue;
 						recheckWireSubscriptions(wrapped, !SUBSCRIBE_AUTHZ_STRICT_V && hasUserSubscribeHookV(subscriptionOwner(wrapped, this, getHandlers)),
-							(socket, topic) => platform.unsubscribe(socket, topic),
 							(topic, ref) => sendDenied(raw, topic, ref, 'FORBIDDEN'));
 					}
 				}
@@ -6376,7 +6375,7 @@ export default function uws(options = {}) {
 											return;
 										}
 										subscriptions.get(ws)?.add(msg.topic);
-										addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_V);
+										addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_STRICT_V);
 										if (_cap) flushResumeTopicV(_cap, msg.topic);
 									} finally {
 										if (_cap) discardResumeCaptureV(_cap);
@@ -6759,7 +6758,7 @@ export default function uws(options = {}) {
 													continue;
 												}
 												subs?.add(topic);
-												addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_V);
+												addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_STRICT_V);
 												if (_batchCap) flushResumeTopicV(_batchCap, topic);
 												if (!controlGone && sendSubscribedV(ws, topic, ref) === CONTROL_GONE_V) controlGone = true;
 											}

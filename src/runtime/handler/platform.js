@@ -3035,6 +3035,9 @@ export const platform = {
 	 * channel - and receives that topic's fan-out, because the server-side
 	 * guard ran only on the server-initiated subscribe, not the wire frame.
 	 *
+	 * The call that arms the gate, and the one that makes it strict, end every
+	 * subscription a client made here that the new policy would refuse.
+	 *
 	 * Idempotent and worker-wide (the flag lives in this worker's shared handler
 	 * state, so one call arms every connection owned by this worker). Call from
 	 * per-worker startup - e.g. a framework `init({ platform })` hook - before
@@ -3048,13 +3051,12 @@ export const platform = {
 		if (mode !== 'legacy' && mode !== 'strict') {
 			throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 		}
-		const first = !subscribeAuth.enabled;
+		const tightened = !subscribeAuth.enabled || (mode === 'strict' && !subscribeAuth.strict);
 		subscribeAuth.enabled = true;
 		if (mode === 'strict') subscribeAuth.strict = true;
-		if (first) {
+		if (tightened) {
 			for (const raw of wsConnections) {
 				recheckWireSubscriptions(raw, !subscribeAuth.strict && hasUserSubscribeHook(),
-					(socket, topic) => platform.unsubscribe(socket, topic),
 					(topic, ref) => sendSubscribeDenied(raw, topic, ref, 'FORBIDDEN'));
 			}
 		}

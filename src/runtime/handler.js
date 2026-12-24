@@ -3186,7 +3186,7 @@ if (WS_ENABLED) {
 							}
 							try { subscribeRecorded(ws, subs, msg.topic); }
 							catch { counters.closedWsAborts++; return; }
-							addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
+							addWireSubscription(subs, msg.topic, ref, subscribeAuth.strict);
 							// Live membership is installed: flush any frames held during the resume
 							// window to this connection, in order, skipping what the resume already
 							// covered, before the ack.
@@ -3686,7 +3686,7 @@ if (WS_ENABLED) {
 									}
 									try { subscribeRecorded(ws, subs, topic); }
 									catch { counters.closedWsAborts++; controlGone = true; continue; }
-									addWireSubscription(subs, topic, ref, subscribeAuth.enabled);
+									addWireSubscription(subs, topic, ref, subscribeAuth.strict);
 									subscribed++;
 									// Flush frames held for this topic during the resume window, in
 									// order, before it starts receiving live frames.

@@ -3549,13 +3549,12 @@ export async function createTestServer(input = {}) {
 			if (mode !== 'legacy' && mode !== 'strict') {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 			}
-			const first = !SUBSCRIBE_AUTHZ_T;
+			const tightened = !SUBSCRIBE_AUTHZ_T || (mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_T);
 			SUBSCRIBE_AUTHZ_T = true;
 			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_T = true;
-			if (first) {
+			if (tightened) {
 				for (const raw of wsConnections) {
 					recheckWireSubscriptions(raw, !SUBSCRIBE_AUTHZ_STRICT_T && hasUserSubscribeHookT(),
-						(socket, topic) => platform.unsubscribe(socket, topic),
 						(topic, ref) => sendDeniedT(raw, topic, ref, 'FORBIDDEN'));
 				}
 			}
@@ -4866,7 +4865,7 @@ export async function createTestServer(input = {}) {
 									}
 									try { subscribeRecorded(ws, subs, msg.topic); }
 									catch { closedWsAbortsT++; return; }
-									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_T);
+									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_STRICT_T);
 									if (_cap && flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic))) return;
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) return;
 								} finally {
@@ -5280,7 +5279,7 @@ export async function createTestServer(input = {}) {
 											}
 											try { subscribeRecorded(ws, udSubs, topic); }
 											catch { closedWsAbortsT++; controlGone = true; continue; }
-											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_T);
+											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_STRICT_T);
 											if (_batchCap && flushResumeTopicT(_batchCap, topic, coveredSeqForT(_batchCovered, topic))) break;
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic)) {

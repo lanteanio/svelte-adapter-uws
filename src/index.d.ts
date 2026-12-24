@@ -4698,6 +4698,9 @@ export interface Platform {
 	 * observer-lane mode - requires confirmed membership whenever armed, a prefix
 	 * gate matches, or the exported hooks lack the observer-check opt-in.
 	 *
+	 * Arming, and a later change to strict, end the subscriptions clients already
+	 * made that the new policy refuses. The client gets `subscribe-denied`.
+	 *
 	 * For a framework that owns subscription authorization and routes every
 	 * legitimate subscribe through `platform.subscribe` (e.g. svelte-realtime,
 	 * which gates each subscription in its stream RPC): call once at startup,

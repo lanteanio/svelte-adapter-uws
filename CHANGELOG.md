@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [rechecks subscriptions](./docs/hooks.md#wire-subscribe-authorization)
   accepted while `init` was pending. A client can receive `subscribe-denied`
   with its original reference after `subscribed`. Server grants stay in place.
+- `platform.authorizeWireSubscribe('strict')` after the legacy mode now
+  [ends subscriptions](./docs/hooks.md#wire-subscribe-authorization) that only
+  the application hook had allowed. They used to stay and to count as granted.
 - A crafted Yjs update could leave the CRDT authority, its live viewers and a
   document loaded again with different content. Yjs places an item whose
   anchors are out of order differently live and from stored state, and

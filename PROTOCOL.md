@@ -326,7 +326,7 @@ set.
   trades away hearing the outcome; it cannot trade away history the client asked
   to be sent, because a client that never learns the gap-fill did not happen
   resumes over a hole in its own stream.
-- A worker that first enables subscription authorization during startup can
+- A worker that enables subscription authorization, or makes it stricter, can
   withdraw a subscription it accepted earlier. For a request with a number
   or string `ref`, it sends `subscribe-denied` with reason `FORBIDDEN` and the
   `ref` that installed the subscription, even after `subscribed`. A withdrawal
@@ -425,7 +425,7 @@ mints exactly these:
 | `INVALID_TOPIC` | The topic failed section 3.2.1, or a default-reserved `__` topic. |
 | `RATE_LIMITED` | The connection's subscription cap was reached. |
 | `BATCH_OVERFLOW` | The topic sat past the 256-topic `subscribe-batch` cap (section 3.2) and was never subscribed. |
-| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including on the startup recheck. |
+| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including when a worker rechecks after its policy changed. |
 | `INTERNAL_ERROR` | An application authorization gate threw or rejected (fail-closed). |
 
 `UNAUTHENTICATED` is a recognized convention for an application gate to return,

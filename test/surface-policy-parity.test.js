@@ -1292,6 +1292,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// holds the tap meanwhile got it from another attempt.
 	// A page that leaves a topic the server keeps cancels a pending tap itself,
 	// because the tap then stays joined and trackedUnsubscribe does not run.
+	// A stricter policy cancels what is in flight for each topic it ends.
 	// Each single wire lane also settles three held/recover refusals: the
 	// held authority check, cancelled recovery, and the post-resume recheck.
 	// The test server final gate now settles without granting, as production
@@ -1313,7 +1314,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
 		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
-		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 3 },
+		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 4 },
 		{ fn: 'askHookAlone', production: 1, testing: 1, dev: 1, shared: 0 },
 		{ fn: 'runUserSubscribeGate', production: 3, testing: 0, dev: 0, shared: 0 },
 		{ fn: 'runUserSubscribeGateT', production: 0, testing: 3, dev: 0, shared: 0 },

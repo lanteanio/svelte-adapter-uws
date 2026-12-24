@@ -1,7 +1,7 @@
 // An application hook can join the topic it decides about with ws.subscribe().
-// That join is the page's: it goes when the page leaves, also when the page left
-// while the hook ran. A join from any other time is the server's, and the page
-// cannot end it.
+// That join is the page's: it goes when the page leaves, when the page left while
+// the hook ran, and when the policy becomes strict. A join
+// from any other time is the server's, and the page cannot end it.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as hooks from './fixture/src/hooks.ws.hook-join.js';
@@ -112,5 +112,17 @@ describe.each(setups)('on %s a topic joined by %s', (_surface, _hook, boot, hand
 		client.send({ type: 'unsubscribe-batch', topics: ['message', 'first'] });
 		await settled();
 		expect(members('message', 'first')).toEqual([1, 1]);
+	});
+
+	it('ends when the policy becomes strict, also while the hook still runs', async () => {
+		platform.authorizeWireSubscribe('legacy');
+		expect(await ask({ type: 'subscribe', topic: 'held' })).toBe('subscribed');
+		client.send({ type: 'subscribe', topic: 'late-strict', ref: ++ref });
+		const asked = ref;
+		await settled();
+		platform.authorizeWireSubscribe('strict');
+		client.send({ go: true });
+		expect(await answer(asked)).toBe('subscribe-denied');
+		expect(members('held', 'late-strict', 'message', 'first')).toEqual([0, 0, 1, 1]);
 	});
 });
