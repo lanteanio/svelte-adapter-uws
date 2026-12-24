@@ -209,14 +209,13 @@ move a topic to a different allocator, partition or store, call
 `platform.bumpTopicEpoch(topic)` on every affected worker. The new
 generation forces clients with previous offsets to fetch a fresh snapshot.
 Confirmed relay losses use the same mechanism. The in-memory replay
-plugin handles eviction and clear automatically. See
+plugin does so on clear. See
 [sequence generations](./plugins.md#sequence-generations).
 
 Each worker retains 4096 exact epochs. For evicted entries a 65536-bucket
 counter table derives an epoch distinct from the original process epoch.
 A further bump makes about 1/65536 of other topics request fresh state
 on their next resume, about 1.5% after 1000 bumps or 14% after 10000.
-Size replay `maxTopics` above the working set to limit eviction.
 
 ```js
 export function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {

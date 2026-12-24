@@ -123,6 +123,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized) | `wire.message.oversized` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 | [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
+| [ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE](#adapter-err-replay-dropped-topics-in-use) | `replay.dropped-topics-in-use` | `[lantean/diagnostic source=svelte-adapter-uws component=plugins.replay event=replay.dropped-topics-in-use severity=warn] Topics that the replay buffer dropped past maxTopics keep getting events.` |
 
 ## Emitted diagnostic event coverage
 
@@ -206,6 +207,7 @@ Indexed events:
 - `wire.message.oversized` - [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized)
 - `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 - `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
+- `replay.dropped-topics-in-use` - [ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE](#adapter-err-replay-dropped-topics-in-use)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -1556,3 +1558,15 @@ searchable log prefix is:
 - **Next action** Check the publisher for the indicated path. `vite dev` prints the thrown error, a sink registered with `setOperationalEventSink` gets its name, code and message. For `eviction`, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.
 - **Runtime help** `docs/errors.md#adapter-err-throttle-publish`
 - **Runtime sources** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)
+
+<a id="adapter-err-replay-dropped-topics-in-use"></a>
+## `ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE`
+
+- **Code/event:** `replay.dropped-topics-in-use`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=plugins.replay event=replay.dropped-topics-in-use severity=warn] Topics that the replay buffer dropped past maxTopics keep getting events.`
+- **Cause:** More topics are in use than `maxTopics` allows. The buffer drops the one idle longest whenever another gets an event, and the dropped ones get events again: as many as `maxTopics`, but at least 10 and at most 100, within an hour. The `maxTopics` attribute is the configured limit.
+- **Consequence:** A dropped topic has lost its events, so a client that missed one loads the full data instead of a replay. Live delivery goes on under the same numbers. Reported once per process.
+- **Automatic recovery:** None; this is configuration.
+- **Next action:** Set `maxTopics` of `createReplay()` above the number of topics in use at the same time. See [More topics than `maxTopics`](./plugins.md#more-topics-than-maxtopics).
+- **Runtime help:** `docs/errors.md#adapter-err-replay-dropped-topics-in-use`
+- **Runtime sources:** [src/plugins/replay/server.js](../src/plugins/replay/server.js)

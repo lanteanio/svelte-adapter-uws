@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished } from 'vitest';
 import { createReplay } from '../src/plugins/replay/server.js';
 
 describe('replay plugin - server', () => {
@@ -438,7 +438,7 @@ describe('replay plugin - server', () => {
 			// Adding a 4th should evict topic-a (least recently used)
 			small.publish(mockPlatform, 'topic-d', 'x', 4);
 
-			expect(small.seq('topic-a')).toBe(0); // evicted
+			expect(small.since('topic-a', 0)).toEqual([]); // evicted
 			expect(small.seq('topic-b')).toBe(1);
 			expect(small.seq('topic-c')).toBe(1);
 			expect(small.seq('topic-d')).toBe(1);
@@ -458,7 +458,7 @@ describe('replay plugin - server', () => {
 			small.publish(mockPlatform, 'topic-d', 'x', 4);
 
 			expect(small.seq('topic-a')).toBe(1); // still alive (was touched)
-			expect(small.seq('topic-b')).toBe(0); // evicted (was cold)
+			expect(small.since('topic-b', 0)).toEqual([]); // evicted (was cold)
 			expect(small.seq('topic-c')).toBe(1);
 			expect(small.seq('topic-d')).toBe(1);
 		});
@@ -477,19 +477,23 @@ describe('replay plugin - server', () => {
 			small.publish(mockPlatform, 'topic-d', 'x', 4);
 
 			expect(small.seq('topic-a')).toBe(2); // still alive, seq incremented
-			expect(small.seq('topic-b')).toBe(0); // evicted
+			expect(small.since('topic-b', 0)).toEqual([]); // evicted
 			expect(small.seq('topic-c')).toBe(1);
 			expect(small.seq('topic-d')).toBe(1);
 		});
 
-		it('keeps the active eviction order when an epoch bump clears and reuses topics', () => {
+		it('keeps the active eviction order when an epoch bump clears and reuses topics', async () => {
+			const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/runtime/runtime.js');
+			onTestFinished(resetRuntimeEnv);
+			let now = 0;
+			setRuntimeEnv({ clock: { monotonic: () => now } });
 			const small = createReplay({ size: 2, maxTopics: 2 });
-			const evictions = [];
+			const forgotten = [];
 			let replaced = false;
 			const platform = {
 				publish() { return true; },
 				bumpTopicEpoch(topic) {
-					evictions.push(topic);
+					forgotten.push(topic);
 					if (replaced) return;
 					replaced = true;
 					small.clear();
@@ -500,13 +504,15 @@ describe('replay plugin - server', () => {
 
 			small.publish(platform, 'a', 'x', 1);
 			small.publish(platform, 'b', 'x', 2);
-			small.publish(platform, 'c', 'x', 3);
-			expect(evictions[0]).toBe('a');
+			small.publish(platform, 'c', 'x', 3); // drops a
+			now += 86_400_000;
+			small.publish(platform, 'd', 'x', 3); // drops b and forgets a
+			expect(forgotten[0]).toBe('a');
 			expect(small.seq('c')).toBe(0);
 
 			// Reading a live topic here changes recency and can hide a stale head.
 			small.publish(platform, 'd', 'x', 4);
-			expect(small.seq('a')).toBe(0);
+			expect(small.since('a', 0)).toEqual([]);
 			expect(small.seq('b')).toBe(1);
 			expect(small.seq('d')).toBe(1);
 		});
@@ -517,7 +523,7 @@ describe('replay plugin - server', () => {
 			for (const topic of ['a', 'b']) small.publish(platform, topic, 'x', 1);
 			small.clear();
 			for (const topic of ['x', 'y', 'z']) small.publish(platform, topic, 'x', 1);
-			expect(small.seq('x')).toBe(0);
+			expect(small.since('x', 0)).toEqual([]);
 			expect(small.seq('y')).toBe(1);
 			expect(small.seq('z')).toBe(1);
 		});
@@ -644,16 +650,29 @@ describe('replay plugin - server', () => {
 			expect(replay.currentEpoch('b')).not.toBe(b);
 		});
 
-		it('changes when LRU eviction restarts a topic', () => {
+		it('since() answers null once the buffer dropped messages after the cursor, also after the next ones', () => {
 			const small = createReplay({ size: 5, maxTopics: 1 });
 			small.publish(mockPlatform, 'a', 'e', 1);
 			small.publish(mockPlatform, 'a', 'e', 2);
 			const cursor = { seq: 1, epoch: small.currentEpoch('a') };
-			small.publish(mockPlatform, 'b', 'e', 1); // evicts a
-			small.publish(mockPlatform, 'a', 'e', 'new-1'); // evicts b, restarts a
+			small.publish(mockPlatform, 'b', 'e', 1); // drops a
+			small.publish(mockPlatform, 'a', 'e', 'new-1');
 			small.publish(mockPlatform, 'a', 'e', 'new-2');
-			expect(small.since('a', cursor.seq).map((m) => m.data)).toEqual(['new-2']);
+			expect(small.since('a', cursor.seq).map((m) => m.data)).toEqual(['new-1', 'new-2']);
 			expect(small.since('a', cursor.seq, cursor.epoch)).toBeNull();
+			// A client that has message 2 missed nothing that is gone.
+			expect(small.since('a', 2, cursor.epoch).map((m) => m.data)).toEqual(['new-1', 'new-2']);
+		});
+
+		it.each([['a counter', (i) => i, 2], ['numbers of the caller', (i) => i * 10, 20]])('since() answers null when the ring overflowed past the cursor, with %s', (_name, seqOf, edge) => {
+			const small = createReplay({ size: 3 });
+			const own = seqOf(1) !== 1;
+			for (let i = 1; i <= 5; i++) small.publish(mockPlatform, 'a', 'e', i, own ? { seq: seqOf(i) } : undefined);
+			const epoch = small.currentEpoch('a');
+			expect(small.since('a', edge, epoch).map((m) => m.data)).toEqual([3, 4, 5]);
+			expect(small.since('a', edge - 1, epoch)).toBeNull();
+			expect(small.since('a', edge - 1).map((m) => m.data)).toEqual([3, 4, 5]);
+			expect(small.since('a', seqOf(5), epoch)).toEqual([]);
 		});
 
 		it('does not move for a clearTopic of a topic that holds nothing', () => {
@@ -676,7 +695,6 @@ describe('replay plugin - server', () => {
 			small.publish(mockPlatform, 'room', 'e', 'first'); // evicts x
 			expect(small.since('room', cursor.seq, cursor.epoch)?.map((m) => m.data)).toEqual(['first']);
 			expect(small.read('room', cursor.seq, cursor.epoch).complete).toBe(true);
-			expect(small.currentEpoch('x'), 'the evicted topic itself did restart').not.toBe(cursor.epoch);
 		});
 
 		it('never repeats a generation within a buffer, across many restarts', () => {
@@ -740,15 +758,17 @@ describe('replay plugin - server', () => {
 			const platform = epochPlatform();
 			const small = createReplay({ size: 5, maxTopics: 1 });
 			small.publish(platform, 'a', 'e', 1);
+			small.publish(platform, 'b', 'e', 1); // evicts a, whose sequence goes on
 			expect(platform.bumped).toEqual([]);
-			small.publish(platform, 'b', 'e', 1); // evicts a
-			expect(platform.bumped).toEqual(['a']);
 			small.clearTopic('b');
 			small.clearTopic('b'); // already empty: nothing restarted
-			expect(platform.bumped).toEqual(['a', 'b']);
+			expect(platform.bumped).toEqual(['b']);
+			small.clearTopic('a');
+			expect(platform.bumped).toEqual(['b', 'a']);
 			small.publish(platform, 'c', 'e', 1);
+			small.publish(platform, 'd', 'e', 1);
 			small.clear();
-			expect(platform.bumped).toEqual(['a', 'b', 'c']);
+			expect(platform.bumped).toEqual(['b', 'a', 'c', 'd']);
 		});
 
 		it('replay() answers a stale epoch with rehydrate and no messages, and a current one as before', () => {

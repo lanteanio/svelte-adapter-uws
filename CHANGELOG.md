@@ -702,6 +702,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the in-memory session store is over `maxEntries`, it evicts the session that went
   unused longest. It evicted the oldest one, also while its user was active. `drain()`
   of the queue plugin works without its object, as in `const { drain } = queue`.
+- A message on a topic that the replay buffer had dropped past `maxTopics` no longer makes
+  every page showing the topic load its whole list again. The topic
+  [keeps its number and epoch](./docs/plugins.md#more-topics-than-maxtopics) for 24 hours and
+  goes on from there. Only a client that missed a message loads again. A topic numbered with
+  `{ seq }` refuses lower numbers during that time. The buffer warns once when dropped topics
+  keep getting messages, because `maxTopics` is then too small.
+- `replay.since(topic, seq, epoch)` answers `null` when the buffer has lost a message after
+  `seq`, also because the topic had more than `size` messages. It returned the rest without
+  a sign. Without an epoch it answers as before.
 - With `createTestServer`, replay recovery works on every server of a test file. From
   the second one on, a client lost its first recovery when a server before it had
   used the topic with another buffer.

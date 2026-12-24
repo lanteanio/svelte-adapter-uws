@@ -280,7 +280,7 @@ import { createReplay, authorizeReplay } from "svelte-adapter-uws/plugins/replay
 
 const replay = createReplay({
   size: 1000, // max messages per topic (default: 1000)
-  maxTopics: 100, // max tracked topics, LRU evicted (default: 100)
+  maxTopics: 100, // max topics that keep their messages (default: 100)
 });
 
 const result = replay.publish(platform, topic, event, data); // one storage and delivery outcome
@@ -289,7 +289,7 @@ replay.seq(topic); // current sequence number
 replay.currentEpoch(topic); // generation of the topic's sequence
 replay.cachedEpoch(topic); // the same, synchronous on every backend
 replay.since(topic, seq); // buffered messages after seq
-replay.since(topic, seq, epoch); // the same, or null when epoch is stale
+replay.since(topic, seq, epoch); // the same, or null when epoch is stale or messages are lost
 replay.read(topic, seq, epoch); // { events, seq, epoch, complete } in one read
 replay.replay(ws, topic, sinceSeq, platform, reqId, epoch, event); // trusted send of missed messages to one client
 await replay.handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event); // authorize (waiting for in-flight subscribe) + replay or send denied
@@ -299,12 +299,23 @@ replay.clear(); // reset everything
 replay.clearTopic(topic); // reset one topic
 ```
 
+#### More topics than `maxTopics`
+
+When one more topic than `maxTopics` gets its first message, the topic that was idle longest is dropped: it loses its messages and keeps its number and epoch. Its next message takes the next number in the same epoch.
+
+- A client that has seen the last message goes on with live messages, also after a reconnect. It does not load again.
+- A client that missed a message gets `truncated`. `read()` answers `complete: false`, and `since()` with an epoch answers `null`.
+- `seq()` and `currentEpoch()` go on answering. Such a read does not bring the topic back, the next message does.
+- A dropped topic without a message for 24 hours is forgotten: it starts again at 1 in a new epoch. The buffer remembers up to 10,000 dropped topics and forgets the ones dropped first.
+
+Dropped topics do not count towards `maxTopics`. Set it above the number of topics in use at the same time, or clients that miss a message load everything again. The buffer warns once per process when as many dropped topics as `maxTopics`, but at least 10 and at most 100, get a message again within an hour ([`replay.dropped-topics-in-use`](./errors.md#adapter-err-replay-dropped-topics-in-use)). Finished topics that stay quiet give no warning.
+
 #### Sequence generations
 
-Sequence numbers alone cannot tell a restarted sequence from the old one. When a topic is evicted (`maxTopics`), cleared, or the process restarts, its sequence starts again at 1, and once it catches up past a client's cursor a plain `since(topic, cursor)` returns a contiguous run from a different history. `currentEpoch(topic)` names the generation: an opaque integer, compared only for equality, that changes whenever the topic's sequence restarts. A cursor is the pair `(seq, epoch)`, read together in the same `load()`:
+Sequence numbers alone cannot tell a restarted sequence from the old one. When a topic is cleared or [forgotten](#more-topics-than-maxtopics), or the process restarts, its sequence starts again at 1, and once it catches up past a client's cursor a plain `since(topic, cursor)` returns a contiguous run from a different history. `currentEpoch(topic)` names the generation: an opaque integer, compared only for equality, that changes whenever the topic's sequence restarts. A cursor is the pair `(seq, epoch)`, read together in the same `load()`:
 
 - `onReplay(topic, { since, epoch })` sends the epoch with every replay request, and `replay.replay(..., reqId, epoch)` answers a stale one with a terminal `rehydrate` marker carrying the current epoch. The store surfaces this as a `truncated` event so applications can reload. A trimmed history in the same generation still ends with `truncated: true`.
-- `since(topic, seq, epoch)` returns `null` for a stale epoch, so a caller that gap-fills its own protocol from it falls back to a full reload.
+- `since(topic, seq, epoch)` returns `null` for a stale epoch, and when the buffer has lost a message after `seq` (the topic had more than `size` messages, or was [dropped](#more-topics-than-maxtopics)). A caller that gap-fills its own protocol from it falls back to a full reload.
 - Without an epoch, both behave exactly as before.
 
 You can read an empty topic before the server starts. The worker adopts
@@ -343,27 +354,26 @@ A restart also mints a fresh `platform.topicEpoch(topic)`. A `resume` hook
 that compares the client's `lastSeenEpochs` can request a new snapshot when
 the epoch changes (see [Detecting a reset seq space](./hooks.md#detecting-a-reset-seq-space-per-topic-epoch)).
 
-The epoch authority tracks delivered sequences for as long as their rings
-remain live. When a ring ends through `clear()`, `clearTopic()` or LRU
-eviction, the platform moves the topic to a new epoch and the record is
-dropped. If a buffer is garbage-collected without calling `clear()`, the
-epochs of its remaining rings are retired from the platform so a later buffer
+The epoch authority tracks delivered sequences for as long as a buffer holds
+or remembers their topic. When that ends through `clear()`, `clearTopic()`
+or because a dropped topic is forgotten, the platform moves the topic to a
+new epoch and the record is dropped. If a buffer is garbage-collected
+without calling `clear()`, the epochs of its remaining topics are retired from the platform so a later buffer
 cannot reuse them.
 
 A worker keeps up to 4,096 per-topic epoch overrides, then spills the oldest
-1,024 into 65,536 shared bucket counters. A topic with a live ring or a
-subscriber on the worker keeps its epoch, with an override of its own beyond
-that limit where it needs one. A single buffer can read any
+1,024 into 65,536 shared bucket counters. A topic that a buffer holds or
+remembers, or that has a subscriber on the worker, keeps its epoch, with an
+override of its own beyond that limit where it needs one. A single buffer can read any
 number of topics on a fresh worker before startup without using override
 slots. If several buffers read topics before startup, the worker remembers
 up to 4,096 distinct topics and uses overrides for those whose generation
 differs from the worker's. When an override spills, other topics in the same
 bucket that nobody on the worker holds can need a fresh snapshot on reconnect.
-Size `maxTopics` above your working set to avoid unnecessary evictions.
 
 When a buffer runs without a coordinating platform (for example in a
 standalone unit test), empty topics share a per-instance token generated from
-a keyed permutation of a restart counter, and clearing or evicting a topic
+a keyed permutation of a restart counter, and clearing or forgetting a topic
 advances that token. Generations never repeat within an instance, two of them
 do not reveal how many topics restarted in between, and a restarted process
 matches a cursor from the previous one only by a 2^-32 chance.
@@ -374,11 +384,11 @@ When the events already carry a sequence from your own source (a database change
 
 - The seq is a positive safe integer (a bigint in that range is accepted) and must increase strictly per topic; gaps are fine. On a topic you number, a seq at or below its current one throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`; a value that is not a positive safe integer, and options other than a plain object with no own key but `seq`, throw a `TypeError`. Omitted options, `null`, `{}` and `{ seq: undefined }` number the topic from the counter. A `TypeError` comes before the mode check below, and the mode check before the increase check. The error classes and codes are the contract; messages name seqs, never the topic or a refused string. Cursors passed to `read()`, `since()` and `replay()` stay numbers, as every seq the buffer reports is.
 - Malformed options, sequence refusals, failure to copy the data and failure to resolve the platform method throw before the buffer writes. After the call to `platform.publish()` begins, check the [outcome](#publish-outcomes-and-failure-policy) before deciding whether to reuse a sequence.
-- Your numbering is the persistent order of the topic name, like a change-log offset: every seq is above every seq already issued for that name, including after `clearTopic()`, `clear()`, an eviction or a process restart. The buffer starts each generation empty and cannot tell a restarted numbering from a continued one, so a cursor from an old numbering would read as complete against a new one. To start a numbering over, publish under a new topic name; `clearTopic()` only drops what the buffer holds.
-- The first publish of a topic's generation decides how it is numbered. Publishing without `{ seq }` to a topic you numbered, or with one to a topic the counter numbers, throws an `Error` with `code: 'REPLAY_SEQ_MODE'`. The buffer forgets that decision when the generation ends, so keep each topic name on one numbering for good: a name the counter numbered earlier, numbered by you now (or the reverse), would hand an old cursor a different history with matching numbers.
-- `read(topic, seq, epoch)` on such a topic ignores `epoch`, because the numbers are yours and stay meaningful across buffer generations. `complete` is true when the buffer has lost nothing above the cursor: the cursor is not past `seq`, and is at or above the floor, which is one below the seq of the generation's first message, raised to each seq the ring overwrites after that. A topic with no messages has no numbering yet and answers like any other: incomplete for a cursor without an epoch.
-- `replay.replay()` and `since()` keep honouring an epoch you pass, so a client that sends a stale one cold-rehydrates after a generation change, as above. Otherwise `replay.replay()` on a topic that holds messages marks its end `truncated` for a cursor below the floor or past `seq`, so gaps in your numbering are never reported as lost messages. A topic that holds none (after a clear, an eviction or a restart) cannot tell and sends a plain end marker, as before, so pass the epoch to have a restart reported.
-- Generations and the transport epoch work exactly as above: an eviction, a clear or a process restart still starts a new generation and mints a fresh `platform.topicEpoch(topic)`, so a plain `onReplay()` client that kept an older cursor cold-rehydrates.
+- Your numbering is the persistent order of the topic name, like a change-log offset: every seq is above every seq already issued for that name, including after `clearTopic()`, `clear()`, a drop or a process restart. The buffer starts each generation empty and cannot tell a restarted numbering from a continued one, so a cursor from an old numbering would read as complete against a new one. To start a numbering over, publish under a new topic name; `clearTopic()` only drops what the buffer holds.
+- The first publish of a topic's generation decides how it is numbered. Publishing without `{ seq }` to a topic you numbered, or with one to a topic the counter numbers, throws an `Error` with `code: 'REPLAY_SEQ_MODE'`. A dropped topic keeps its numbering and its last seq while the buffer remembers it. The buffer forgets that decision when the generation ends, so keep each topic name on one numbering for good: a name the counter numbered earlier, numbered by you now (or the reverse), would hand an old cursor a different history with matching numbers.
+- `read(topic, seq, epoch)` on such a topic ignores `epoch`, because the numbers are yours and stay meaningful across buffer generations. `complete` is true when the buffer has lost nothing above the cursor: the cursor is not past `seq`, and is at or above the floor, which is one below the seq of the generation's first message, raised to each seq the ring overwrites after that, and to the last seq when the topic is dropped. A topic with no messages has no numbering yet and answers like any other: incomplete for a cursor without an epoch.
+- `replay.replay()` and `since()` keep honouring an epoch you pass, so a client that sends a stale one cold-rehydrates after a generation change, as above. Otherwise `replay.replay()` on a topic the buffer knows marks its end `truncated` for a cursor below the floor or past `seq`, so gaps in your numbering are never reported as lost messages. After a clear or a restart, or once a dropped topic is forgotten, the buffer cannot tell and sends a plain end marker, as before, so pass the epoch to have a restart reported.
+- Generations and the transport epoch work exactly as above: a clear, a process restart or a forgotten topic starts a new generation and mints a fresh `platform.topicEpoch(topic)`, so a plain `onReplay()` client that kept an older cursor cold-rehydrates.
 
 Check the installed buffer before passing a source sequence. An older provider can silently ignore the fifth argument. If the flag is absent or false, keep buffer offsets and application offsets separate.
 

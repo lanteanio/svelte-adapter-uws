@@ -406,7 +406,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(replacement.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
 	});
 
-	it.each(['clearTopic', 'clear', 'evict'])('retires a forwarded caller sequence on %s before the next publish', async (reset) => {
+	it.each(['clearTopic', 'clear', 'evict and clearTopic'])('retires a forwarded caller sequence on %s before the next publish', async (reset) => {
 		const topic = topicName('forwarded-' + reset);
 		const buffer = createReplay({ maxTopics: 1 });
 		buffer.read(topic, 0);
@@ -415,8 +415,11 @@ describe('a replacement replay buffer on createTestServer', () => {
 		const wrapper = { publish: platform.publish.bind(platform) };
 		buffer.publish(wrapper, topic, 'row', 1, { seq: 1 });
 		const old = buffer.currentEpoch(topic);
-		if (reset === 'evict') publish(buffer, wrapper, topic + '-other', 1);
-		else buffer[reset](topic);
+		if (reset.startsWith('evict')) {
+			publish(buffer, wrapper, topic + '-other', 1);
+			expect(buffer.currentEpoch(topic)).toBe(old);
+		}
+		buffer[reset === 'clear' ? 'clear' : 'clearTopic'](topic);
 		const fresh = buffer.currentEpoch(topic);
 		expect(fresh).not.toBe(old);
 		const peer = await connect(server.wsUrl, topic);
@@ -487,7 +490,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = await createTestServer({});
 		const { platform } = server;
 		const ws = { send() { return 1; }, getUserData() { return {}; } };
-		for (const reset of ['new', 'earlier publisher', 'clear', 'clearTopic', 'evict']) {
+		for (const reset of ['new', 'earlier publisher', 'clear', 'clearTopic']) {
 			for (const nested of [false, true]) {
 				const topic = topicName(observe + '-' + reset);
 				const observer = createReplay({ maxTopics: 1 });
@@ -495,8 +498,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 				if (reset === 'earlier publisher') publish(createReplay(), platform, topic, 1);
 				else if (reset !== 'new') {
 					publish(observer, platform, topic, 1);
-					if (reset === 'evict') publish(observer, platform, topic + '-other', 1);
-					else observer[reset](topic);
+					observer[reset](topic);
 				}
 				observer[observe](topic, 0);
 				if (reset === 'new' || reset === 'earlier publisher') observer.replay(ws, topic, 0, platform);
@@ -750,16 +752,17 @@ describe('a replacement replay buffer on createTestServer', () => {
 		const churn = createReplay({ size: 1, maxTopics: 100 });
 		const names = Array.from({ length: 150 }, (_, i) => topic + '-busy-' + i);
 		const local = Object.create(platform);
-		// Avoid two million socket fan-outs. Evictions, numbering and the
+		// Avoid two million socket fan-outs. Generations, numbering and the
 		// platform epoch authority all use the real implementation.
 		local.publish = () => true;
 		const beforeChurn = platform[WS_REPLAY_AUTHORITY].deliveries.size;
 		let sent = 0;
 		for (let i = 0; i < 2_000_300; i++) {
+			churn.clearTopic(names[i % names.length]);
 			if (churn.publish(local, names[i % names.length], 'row', i).seq === 1) sent++;
 		}
 		expect(sent).toBe(2_000_300);
-		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size - beforeChurn).toBeLessThanOrEqual(105);
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size - beforeChurn).toBeLessThanOrEqual(names.length + 5);
 
 		const fresh = topic + '-fresh';
 		const client = await connect(server.wsUrl, fresh);

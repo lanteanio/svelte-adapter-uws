@@ -115,7 +115,7 @@ async function waitFor(predicate, label, ms = 5000) {
 			await waitFor(() => seen.includes('truncated'), 'truncated');
 			await pause(50);
 			stop();
-			expect(seen).toEqual(['truncated']);
+			expect(seen).toEqual(['x', 'y', 'z', 'truncated']);
 		} finally {
 			replay.replay = original;
 		}
