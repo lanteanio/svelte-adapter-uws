@@ -249,7 +249,7 @@ address it sees.
 ## Several servers
 
 With two servers behind the proxy, the site stays up while you restart one server after the
-other. Behind nginx a form can still get lost now and then. Three things have to hold:
+other. Behind nginx a form can still get lost in rare cases. Three things have to hold:
 
 1. The proxy asks each server for `/readyz`, not for `/healthz`. A server that is about
    to stop answers `/readyz` with 503 at once, and `/healthz` with 200 until the end.
@@ -304,10 +304,10 @@ other machines, add `proxy_connect_timeout 2s;` to both locations. Otherwise eac
 reach a machine that is gone takes 60 seconds.
 
 Without a health check nginx uses a server until it stops. A form that arrives in that very
-moment gets a 502, because nginx must not send it twice. With 200 forms a second that was
-about one form in four restarts. For the copies of the [Compose example](./deployment.md) take
-Caddy, HAProxy or Traefik instead: Docker opens the port of a new container before the app
-listens, and nginx lost about five forms in each restart there.
+moment can get a 502, because nginx must not send it twice. That is rare: with 200 forms a
+second none was lost in 28 restarts. For the copies of the [Compose example](./deployment.md)
+take Caddy, HAProxy or Traefik instead: Docker opens the port of a new container before the
+app listens, and nginx lost about five forms in each restart there.
 
 **HAProxy.** Replace the `backend`:
 

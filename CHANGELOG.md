@@ -710,6 +710,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page request no longer writes a second, empty `adapter.http.prerendered` span. The
   [OpenTelemetry recipe](./docs/platform.md#distributed-tracing-with-platformtrace)
   links messages to their connection.
+- A shutdown answers nearly all requests that arrive while the server stops listening.
+  Those connections were reset, and a proxy without a health check, such as the free
+  nginx, turned a form into a 502. A stop takes 20 ms longer, on an overloaded
+  server up to 2 seconds, but at most a quarter of `SHUTDOWN_TIMEOUT`.
 - A client learns at once that `ws.end()` inside a `ws.cork()` ended its connection,
   also from a timer or after an `await`. It could take 16 seconds. The `close` hook
   then runs when the cork is over.

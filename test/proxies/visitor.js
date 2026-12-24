@@ -99,7 +99,7 @@ const checksOfTwo = {
 		return during('roll', 6, () => answered('form', request('/ssr-echo', {
 			method: 'POST', body: 'name=value',
 			headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', 'content-length': 10 }
-		})), process.argv[2].startsWith('two-nginx') ? 10 : 0);
+		})), process.argv[2].startsWith('two-nginx') ? 2 : 0);
 	},
 	async 'every visitor gets a working page while a new build is deployed'() {
 		const builds = new Set();

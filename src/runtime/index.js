@@ -22,6 +22,7 @@ import { createPostureAggregator } from './posture-collector.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { whenAborted } from './utils/closing-hook.js';
 import { shareStaticFiles } from './handler/static-files.js';
+import { takeWaitingConnections } from './utils/accept-queue.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/operational-diagnostic.js';
@@ -1509,8 +1510,12 @@ if (is_primary) {
 
 		// Step 3: Stop accepting new connections (acceptor mode only)
 		if (cluster_mode === 'acceptor' && listen_socket) {
-			uWS.us_listen_socket_close(listen_socket);
-			listen_socket = null;
+			await takeWaitingConnections();
+			// A second signal may have closed it meanwhile.
+			if (listen_socket) {
+				uWS.us_listen_socket_close(listen_socket);
+				listen_socket = null;
+			}
 		}
 
 		// Tell workers to drain and exit (workers handle their own drain timeout)
