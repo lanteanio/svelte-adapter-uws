@@ -1231,10 +1231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric fields use literals while all stream slots are occupied.
 - Smooth applies large cell groups delivered as JSON when they exceed
   the binary limit of 65,536 entries.
-- Replay buffers track delivered generations on the epoch authority while
-  their rings are live and retire them on clear, eviction or collection,
-  keeping live topics and cold subscribers aligned with the platform epoch
-  across sustained topic churn while rejecting old cursors after replacement.
+- Replay buffers track delivered generations on the epoch authority until a
+  topic is cleared, forgotten or collected, keeping live topics and cold
+  subscribers aligned with the platform epoch across sustained topic churn
+  while rejecting old cursors after replacement.
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
