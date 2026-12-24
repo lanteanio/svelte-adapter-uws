@@ -1,6 +1,6 @@
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
 import { runClosingHook, whenAborted } from './runtime/utils/closing-hook.js';
-import { reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
@@ -4400,7 +4400,11 @@ export async function createTestServer(input = {}) {
 							releaseInFlight();
 						});
 					}
-					if (result === false) {
+					const wrapped = isUpgradeResponse(result);
+					let userData = wrapped ? result.userData : result;
+					// Only an object accepts, as in production; see handler.js.
+					if (!userData) {
+						if (userData !== false) reportEmptyUpgradeAnswer(upgrade, userData);
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
 						responseStarted = true;
 						res.cork(() => {
@@ -4411,10 +4415,8 @@ export async function createTestServer(input = {}) {
 						releaseInFlight();
 						return;
 					}
-					let userData;
 					let responseHeaders = null;
-					if (isUpgradeResponse(result)) {
-						userData = result.userData || {};
+					if (wrapped) {
 						responseHeaders = result.headers;
 						// The app can edit a helper result after constructing it.
 						// Validate the snapshot that admission will write. A failure
@@ -4423,8 +4425,6 @@ export async function createTestServer(input = {}) {
 						// Same one-shot Cloudflare advisory production gives, so an app
 						// developing against this server is not told a different story.
 						if (responseHeaders) warnSetCookieOnUpgradeOnce(responseHeaders);
-					} else {
-						userData = result || {};
 					}
 					userData = copyUpgradeUserData(userData);
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;

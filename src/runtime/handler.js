@@ -1,5 +1,5 @@
 import { reportRecoverHookError } from './utils/recover-hook-diagnostic.js';
-import { reportResumeHookError, reportSubscribeHookError } from './utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeHookError } from './utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './utils/subscribe-hook-runner.js';
 import 'SHIMS';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from './utils/response-headers.js';
@@ -2585,7 +2585,17 @@ if (WS_ENABLED) {
 						});
 					}
 					clearTimer(timer);
-					if (result === false) {
+					// Unpack upgradeResponse() wrapper if present
+					let responseHeaders = null;
+					let userData = result;
+					if (isUpgradeResponse(result)) {
+						userData = result.userData;
+						responseHeaders = result.headers;
+					}
+					// Only an object accepts. `false` refuses, and so does the answer of a
+					// lookup that found nobody: null, undefined, 0, NaN or ''.
+					if (!userData) {
+						if (userData !== false) reportEmptyUpgradeAnswer(wsModule.upgrade, userData);
 						mUpgradeRejected?.inc({ reason: 'auth_rejected' });
 						traceUpgradeRejection(req, headers, 'auth_rejected', directPeerTrusted);
 						if (wsDebug) debugUpgradeRefused(wsRequestId, debugClientScope(clientIp), 401, 'auth_rejected');
@@ -2597,15 +2607,6 @@ if (WS_ENABLED) {
 						});
 						releaseInFlight();
 						return;
-					}
-					// Unpack upgradeResponse() wrapper if present
-					let responseHeaders = null;
-					let userData;
-					if (isUpgradeResponse(result)) {
-						userData = result.userData || {};
-						responseHeaders = result.headers;
-					} else {
-						userData = result || {};
 					}
 					// Warn once per unique key name about potentially sensitive data in userData.
 					// userData is readable by every server-side handler via ws.getUserData().

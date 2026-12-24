@@ -717,12 +717,12 @@ searchable log prefix is:
 
 - **Code/event:** `runtime.websocket-upgrade.failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.`
-- **Cause:** The application upgrade hook threw while a client was being upgraded.
-- **Consequence:** That upgrade does not complete and the client cannot open its WebSocket.
+- **Cause:** The application upgrade hook threw while a client was being upgraded, or it answered null, undefined, 0, NaN or an empty string, bare or as the user data of upgradeResponse(). Those are the answers of a lookup that found nobody.
+- **Consequence:** That upgrade does not complete and the client cannot open its WebSocket. A throw answers 500, an empty answer 401 as false does.
 - **Automatic recovery:** None. The client retries by reconnecting, which runs the hook again.
-- **Next action:** Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work.
+- **Next action:** Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work. If the message names the type of an answer instead, return an object to accept, {} for a visitor without user data, and false to refuse; it is printed at most once a minute for each hook.
 - **Runtime help:** `docs/errors.md#adapter-err-upgrade-hook`
-- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js), [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js)
 
 <a id="adapter-err-connection-setup"></a>
 ## `ADAPTER-ERR-CONNECTION-SETUP`

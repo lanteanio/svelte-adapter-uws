@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or set `authorizeWireSubscribe: false` for public topics. The server names
   these choices once, at the first refusal. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-client-subscriptions-behind-a-websocket-upgrade-hook).
+- **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
+  `''`, or returns nothing, now refuses the connection with `401`, also when the
+  value is the user data of `upgradeResponse()`. These are the answers of a
+  session lookup that found nobody, and they used to open the connection. Return
+  `{}` to accept a visitor without user data. The server logs the type of such
+  an answer, at most once a minute. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#check-what-your-upgrade-hook-returns).
 - **BREAKING** A `subscribe` hook that answers with anything but `true`, `null`,
   `undefined`, `false` or a string, such as `403` or `{ allowed: false }`, now
   refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that

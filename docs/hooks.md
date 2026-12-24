@@ -16,8 +16,11 @@ Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discove
 
 ```js
 // Called during the HTTP -> WebSocket upgrade handshake.
-// Return an object to accept (becomes ws.getUserData()).
+// Return an object to accept (becomes ws.getUserData()), {} for a visitor
+// without user data.
 // Return false to reject with 401, or a Response to reject with that answer.
+// null, undefined, 0 and '' reject with 401 too: a lookup that found nobody
+// must not open the connection.
 // Omit this export to accept all connections.
 export async function upgrade({ headers, cookies, url, remoteAddress }) {
   const sessionId = cookies.session_id;
