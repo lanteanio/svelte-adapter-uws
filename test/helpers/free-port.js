@@ -4,12 +4,13 @@ import { createServer } from 'node:net';
 // listen(0) can be gone by then, because the system hands it to the next program
 // that asks for any port. This range lies below the default dynamic range of
 // Linux, Windows and macOS, and every Vitest worker counts through a part of its
-// own.
+// own. The pool ids start at 1 in every Vitest process, so its process id, the
+// parent of the worker, keeps suites that run side by side apart.
 const FIRST = 20000;
 const PARTS = 64;
 const PART_SIZE = Math.floor((32768 - FIRST) / PARTS);
 
-const start = FIRST + (Number(process.env.VITEST_POOL_ID ?? process.pid) % PARTS) * PART_SIZE;
+const start = FIRST + ((Number(process.env.VITEST_POOL_ID ?? process.pid) + process.ppid) % PARTS) * PART_SIZE;
 let next = Math.floor(Math.random() * PART_SIZE);
 
 const bindable = (port) => new Promise((resolve, reject) => {
