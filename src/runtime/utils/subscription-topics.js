@@ -85,7 +85,7 @@ export function receivesTopic(subscriptions, topic) {
 
 /** Every topic a socket receives. @param {any} subscriptions @returns {Iterable<string>} */
 export function receivedTopics(subscriptions) {
-	return subscriptions.direct ? [...subscriptions, ...subscriptions.direct] : subscriptions;
+	return subscriptions.direct ? new Set([...subscriptions, ...subscriptions.direct.keys()]) : subscriptions;
 }
 
 /**
@@ -113,14 +113,18 @@ export function unsubscribeRecorded(ws, subscriptions, topic) {
 
 /** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
 export class LogicalSubscriptionSet extends Set {
-	/** @type {Set<string> | undefined} */
+	/** @type {Map<string, boolean> | undefined} */
 	#direct;
 	/** @type {string | undefined} */
 	#recording;
+	/** @type {Map<string, number> | undefined} */
+	#asked;
 
 	/**
-	 * Topics joined with `ws.subscribe()` alone. They are delivered, but they
-	 * grant nothing, count toward no cap and stay out of the close hook.
+	 * Topics server code joined with `ws.subscribe()`, also while the socket has
+	 * a subscription for them. They are delivered, but they grant nothing, count
+	 * toward no cap and stay out of the close hook. A page can end only those of
+	 * its own hook, see {@link joinedByServerCode}; the value says which are.
 	 * Undefined while there are none, which keeps the other joins cheap.
 	 * `Set` fills itself from an iterable before the field exists.
 	 */
@@ -130,31 +134,61 @@ export class LogicalSubscriptionSet extends Set {
 	get recording() { return this.#recording; }
 	set recording(topic) { this.#recording = topic; }
 
-	/** @param {string} topic @returns {boolean} whether the socket did not receive the topic before */
-	addDirect(topic) {
-		if (receivesTopic(this, topic)) return false;
-		(this.#direct ??= new Set()).add(topic);
-		return true;
+	/**
+	 * @param {string} topic
+	 * @param {boolean} [byHook] made while the subscribe hook decides the topic
+	 * @returns {boolean} whether the socket did not receive the topic before
+	 */
+	addDirect(topic, byHook = false) {
+		const received = receivesTopic(this, topic);
+		(this.#direct ??= new Map()).set(topic, byHook);
+		return !received;
 	}
+
+	/** @param {string} topic @returns {boolean} whether there was a direct join */
+	deleteDirect(topic) { return this.#direct !== undefined && this.#direct.delete(topic); }
+
+	/** A hook runs for the topic without a waiting subscribe. @param {string} topic */
+	startHook(topic) { (this.#asked ??= new Map()).set(topic, (this.#asked.get(topic) ?? 0) + 1); }
+
+	/** @param {string} topic */
+	endHook(topic) {
+		const runs = this.#asked?.get(topic) ?? 0;
+		if (runs > 1) this.#asked.set(topic, runs - 1);
+		else this.#asked?.delete(topic);
+	}
+
+	/** @param {string} topic @returns {boolean} whether {@link startHook} still holds for the topic */
+	hookAsked(topic) { return this.#asked !== undefined && this.#asked.has(topic); }
+
+	/**
+	 * Whether server code joined the topic by itself. A join from the time the
+	 * subscribe hook was deciding the topic is taken for one of that hook: it goes
+	 * with the subscription.
+	 * @param {string} topic
+	 * @returns {boolean}
+	 */
+	joinedByServerCode(topic) { return this.#direct !== undefined && this.#direct.get(topic) === false; }
 
 	add(topic) {
 		assertSubscriptionTopic(topic);
-		this.direct?.delete(topic);
 		return super.add(topic);
 	}
 
 	[ADD_VALIDATED_TOPIC](topic) {
 		const size = this.size;
-		this.direct?.delete(topic);
 		super.add(topic);
 		return this.size !== size;
 	}
 
 	/** @returns {boolean} whether a logical membership went; a direct one goes as well */
 	delete(topic) {
-		this.direct?.delete(topic);
+		this.deleteDirect(topic);
 		return super.delete(topic);
 	}
+
+	/** Remove the logical membership and keep a direct one. @param {string} topic @returns {boolean} */
+	deleteLogical(topic) { return super.delete(topic); }
 }
 
 // Capture each transport's raw subscribe method once (on the native prototype

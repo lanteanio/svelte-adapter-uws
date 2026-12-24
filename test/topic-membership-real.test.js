@@ -175,6 +175,40 @@ describe.each(serverSurfaces)('topic membership on %s', (surface, boot) => {
 		await check(4, [null, 'binary', null]);
 	});
 
+	it.each(['page', 'server'])('a page that leaves keeps the joins of the server, joined first by the %s', async (first) => {
+		const topics = ['own', 'own-batch', 'own-shared'].map((topic) => topic + '-' + first);
+		const [tap, alone] = ['__cursor:' + topics[0], 'theirs-' + first];
+		const client = await connect('page', true);
+		const ws = client.socket;
+		const joins = [() => { for (const topic of [...topics, tap]) ws.subscribe(topic); }, async () => { for (const topic of [...topics, alone]) await join(client, topic); }];
+		// A derived topic without its topic ends with the page.
+		ws.subscribe('__cursor:' + alone);
+		for (const step of first === 'page' ? joins.reverse() : joins) await step();
+		async function check(n) {
+			const form = surface === 'Vite dev' ? 'json' : 'binary';
+			for (const topic of [topics[0], topics[1], tap]) platform.publish(topic, 'news', n);
+			platform.publishWire(topics[2], 'delta', n, shared);
+			expect.soft(await received(client)).toEqual([[topics[0], 'news', n, 'json'], [topics[1], 'news', n, 'json'], [tap, 'news', n, 'json'], [topics[2], 'delta', n, form]]);
+			expect.soft([...topics, tap].map((topic) => platform.subscribers(topic))).toEqual([1, 1, 1, 1]);
+		}
+		await check(1);
+		client.send({ type: 'unsubscribe', topic: topics[0] });
+		client.send({ type: 'unsubscribe-batch', topics: [...topics.slice(1), alone] });
+		await expect.poll(() => ws.getUserData()[WS_SUBSCRIPTIONS].size).toBe(0);
+		await check(2);
+		if (surface !== 'built production') expect(released).toEqual([...topics, alone]);
+		expect(platform.subscribers('__cursor:' + alone)).toBe(0);
+		// Page and server can both join again, and the server can end all of it.
+		await join(client, topics[0]);
+		ws.subscribe(topics[0]);
+		await check(3);
+		expect([platform.unsubscribe(ws, topics[0]), platform.unsubscribe(ws, topics[0]), ws.unsubscribe(topics[1])]).toEqual([true, false, true]);
+		expect(topics.map((topic) => platform.subscribers(topic))).toEqual([0, 0, 1]);
+		client.close();
+		await expect.poll(() => sockets.size).toBe(0);
+		if (surface !== 'built production') expect(closed).toEqual([[]]);
+	});
+
 	it('a page joined with ws.subscribe alone shows the cursors of the others', async () => {
 		const tracker = createCursor({ throttle: 0, topicThrottle: 0 });
 		const mover = await connect('mover');

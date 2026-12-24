@@ -342,7 +342,8 @@ set.
   8000 bytes and 200 topics, to respect the control-frame ceiling of section
   1.2.)
 - `unsubscribe` carries no `ref` and is not acked; the server drops the
-  subscription silently.
+  subscription silently. A topic that server code joined for the connection by
+  itself keeps being delivered.
 - `unsubscribe-batch` caps at **256 topics per frame**, carries no `ref`, and is
   not acked; the server drops each string entry in order with the same semantics
   as `unsubscribe` (including pending-subscribe cancellation, shared-cohort

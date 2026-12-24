@@ -40,7 +40,7 @@ import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolve
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, askHookAlone, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -2495,7 +2495,7 @@ export default function uws(options = {}) {
 						return 'FORBIDDEN';
 					}
 				}
-				const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
+				const denial = await askHookAlone(ws, topic, () => runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check'));
 				if (denial !== null) return denial;
 				if (requireGrant) {
 					// Re-read after the async hook: a grant revoked inside that await must
@@ -6405,11 +6405,11 @@ export default function uws(options = {}) {
 										// that server code joined.
 										if (joinedByServer(uudV, topic)) continue;
 										if (uudV) tombstonePendingSubscribe(uudV, topic);
-										wsSubs?.delete(topic);
-										if (wireSubs) removeLogicalSubscription(wireSubs, topic);
+										if (!wireSubs?.joinedByServerCode(topic)) wsSubs?.delete(topic);
+										if (wireSubs) removeLogicalSubscription(wireSubs, topic, true);
 										// Read access gone means write access gone, as production does.
 										if (uudV && uudV[WS_PUBLISH_GRANT] === topic) uudV[WS_PUBLISH_GRANT] = undefined;
-										releaseDerivedSubscriptions(wrapped, topic);
+										releaseDerivedSubscriptions(wrapped, topic, true);
 										runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
 									}
 									return;

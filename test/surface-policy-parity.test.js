@@ -833,7 +833,8 @@ const SAFE_SUBSCRIPTION_CALLEES = new Set([
 	'receivedTopics',
 	'subscribeRecorded',
 	'unsubscribeRecorded',
-	'leaveDirect'
+	'leaveDirect',
+	'leaveAsPage'
 ]);
 
 function importedMembershipMutators(nodes, file) {
@@ -1289,10 +1290,16 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// where it lives. The derived lane also records the tap it is asked for, so
 	// an unsubscribe of the tap cancels it. That one settles plainly: whoever
 	// holds the tap meanwhile got it from another attempt.
+	// A page that leaves a topic the server keeps cancels a pending tap itself,
+	// because the tap then stays joined and trackedUnsubscribe does not run.
 	// Each single wire lane also settles three held/recover refusals: the
 	// held authority check, cancelled recovery, and the post-resume recheck.
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
+	// platform.checkSubscribe runs the application's hooks without a token, so it
+	// goes through askHookAlone. Every other run of a hook or gate holds a token; a
+	// new one shows in the counts of the last rows. The gate of production has a
+	// file of its own, those of the other two count here as well.
 	const ENROLMENT = [
 		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
 		// Each surface also settles a denial when strict policy arms during awaited resume,
@@ -1306,7 +1313,14 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
 		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
-		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 2 }
+		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 3 },
+		{ fn: 'askHookAlone', production: 1, testing: 1, dev: 1, shared: 0 },
+		{ fn: 'runUserSubscribeGate', production: 3, testing: 0, dev: 0, shared: 0 },
+		{ fn: 'runUserSubscribeGateT', production: 0, testing: 3, dev: 0, shared: 0 },
+		{ fn: 'runUserSubscribeGateV', production: 0, testing: 0, dev: 3, shared: 0 },
+		{ fn: 'runSubscribeHook', production: 1, testing: 2, dev: 2, shared: 0 },
+		{ fn: 'runSubscribeBatchHook', production: 1, testing: 2, dev: 2, shared: 0 },
+		{ fn: 'runPrefixSubscribeGate', production: 1, testing: 2, dev: 2, shared: 0 }
 	];
 	const KEY = {
 		production: 'production',

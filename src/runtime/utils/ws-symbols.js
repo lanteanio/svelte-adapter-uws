@@ -480,8 +480,23 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 export function landPendingSubscribe(ws, ud, topic, token, allowed = true) {
 	const revoked = isPendingSubscribeCancelled(ud, topic, token);
 	if (allowed && !revoked) return settlePendingSubscribe(ud, topic, token, true);
-	if (settleDeniedSubscribe(ud, topic, token, revoked) === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	const verdict = settleDeniedSubscribe(ud, topic, token, revoked);
+	endHookJoin(ws, ud, topic);
+	if (verdict === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
 	return false;
+}
+
+/**
+ * The page left the topic or the policy changed while the hook ran: a
+ * `ws.subscribe()` of that hook ends with it. The last subscribe in flight
+ * decides. When the hook itself refuses, its join stays, as it chose.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+function endHookJoin(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs?.direct?.has(topic) && !subs.has(topic) && !subs.joinedByServerCode(topic) && !ud[WS_PENDING_SUBSCRIBES]?.has(topic)) trackedUnsubscribe(ws, topic);
 }
 
 /**
@@ -508,7 +523,8 @@ export function landPendingSubscribe(ws, ud, topic, token, allowed = true) {
 export function unwindRevokedMembership(ws, topic) {
 	// Only hook state was left behind. The connection's observer taps and its
 	// publish grant for the topic, if any, do not come from the refused attempt.
-	if (!ws.getUserData()[WS_SUBSCRIPTIONS]?.has(topic)) return;
+	const ud = ws.getUserData();
+	if (!ud[WS_SUBSCRIPTIONS]?.has(topic)) return endHookJoin(ws, ud, topic);
 	releaseDerivedSubscriptions(ws, topic);
 	trackedUnsubscribe(ws, topic);
 }
@@ -1169,10 +1185,12 @@ export function addLogicalSubscription(subscriptions, topic, validated = false) 
  * see {@link accountClosedLogicalSubscriptions}.
  * @param {Set<string>} subscriptions
  * @param {string} topic
+ * @param {boolean} [page] keep a join that server code made by itself with `ws.subscribe()`
  * @returns {boolean} true only when the Set shrank
  */
-export function removeLogicalSubscription(subscriptions, topic) {
-	if (!subscriptions.delete(topic)) return false;
+export function removeLogicalSubscription(subscriptions, topic, page = false) {
+	const kept = page && /** @type {any} */ (subscriptions).joinedByServerCode?.(topic);
+	if (!(kept ? /** @type {any} */ (subscriptions).deleteLogical(topic) : subscriptions.delete(topic))) return false;
 	subscriptions[SERVER_JOINS]?.delete(topic);
 	forgetEarlyWire(subscriptions, topic);
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
@@ -1254,6 +1272,41 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 }
 
 /**
+ * Whether the subscribe hook is deciding the topic right now, for a waiting
+ * subscribe or for {@link askHookAlone}. A join made meanwhile is the hook's,
+ * which decides for the page.
+ * @param {any} ud
+ * @param {string} topic
+ * @returns {boolean}
+ */
+function hookDecides(ud, topic) {
+	return ud[WS_PENDING_SUBSCRIBES]?.has(topic) === true || ud[WS_SUBSCRIPTIONS]?.hookAsked?.(topic) === true;
+}
+
+/**
+ * Run the subscribe hook for a topic no subscribe of the connection waits for.
+ * Every other run of the hook stands between beginPendingSubscribe and its settle.
+ * When the page leaves the topic while the hook runs, a join of the hook ends too.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {() => Promise<string | null>} ask
+ * @returns {Promise<string | null>}
+ */
+export async function askHookAlone(ws, topic, ask) {
+	let ud;
+	try { ud = ws.getUserData(); } catch { /* closed: the hook answers without a connection */ }
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (!subs?.startHook) return ask();
+	const held = subs.has(topic);
+	subs.startHook(topic);
+	try { return await ask(); }
+	finally {
+		subs.endHook(topic);
+		if (held) endHookJoin(ws, ud, topic);
+	}
+}
+
+/**
  * A socket joined a topic with `ws.subscribe()`. Every publish has to reach it,
  * and a codec publish cannot read who is on a native topic, so note the join.
  * @param {any} ws
@@ -1262,8 +1315,12 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  */
 export function joinedDirectly(ws, ud, topic) {
 	const subs = ud?.[WS_SUBSCRIPTIONS];
-	if (!subs || subs.recording === topic || !subs.addDirect(topic)) return;
+	if (!subs || subs.recording === topic) return;
+	const byHook = hookDecides(ud, topic);
+	// The page has the topic already, or server code does: a hook adds nothing.
+	if (byHook ? receivesTopic(subs, topic) : subs.direct !== undefined && subs.joinedByServerCode(topic)) return;
 	detachName(topic);
+	if (!subs.addDirect(topic, byHook)) return;
 	ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 }
 
@@ -1296,6 +1353,21 @@ export function leftDirectly(ws, ud, topic) {
 export function leaveDirect(ws, subs, topic) {
 	if (!subs?.direct?.has(topic)) return false;
 	try { return ws.unsubscribe(topic) !== false; } catch { return false; }
+}
+
+/**
+ * End what a page holds of a topic. A join that server code made by itself with
+ * `ws.subscribe()` is not the page's to end, so the socket stays on the topic.
+ * @param {any} ws
+ * @param {any} subs
+ * @param {string} topic
+ * @returns {boolean} whether the socket left the topic, which its cohorts follow
+ */
+export function leaveAsPage(ws, subs, topic) {
+	const left = subs?.direct === undefined || !subs.joinedByServerCode(topic);
+	if (left) unsubscribeRecorded(ws, subs, topic);
+	if (subs) removeLogicalSubscription(subs, topic, !left);
+	return left;
 }
 
 /**
@@ -1358,9 +1430,9 @@ export function attemptTrackedSubscribe(ws, topic, platform) {
 	}
 	try {
 		if (subs instanceof Set) {
-			// Without a platform the join is the page's only while a subscribe for
-			// the topic waits for its hook: no other time can that hook have made it.
-			if (platform === undefined ? ud[WS_PENDING_SUBSCRIBES]?.has(topic) : joinsForPage(ws, platform, topic)) forgetEarlyWire(subs, topic);
+			// Without a platform the join is the page's only while the hook decides
+			// the topic: no other time can that hook have made it.
+			if (platform === undefined ? hookDecides(ud, topic) : joinsForPage(ws, platform, topic)) forgetEarlyWire(subs, topic);
 			else confirmServerGrant(subs, topic);
 			addLogicalSubscription(subs, topic);
 		}
@@ -1998,15 +2070,24 @@ export function registerDerivedTopicPrefix(prefix) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {boolean} [page] the page leaves. While server code keeps the topic with `ws.subscribe()`,
+ *   the derived topics it joined that way stay as well
  * @returns {void}
  */
-export function releaseDerivedSubscriptions(ws, topic) {
+export function releaseDerivedSubscriptions(ws, topic, page = false) {
 	if (_derivedTopicPrefixes.size === 0) return;
+	const ud = page ? ws.getUserData() : undefined;
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	const kept = subs?.joinedByServerCode(topic) ? subs : undefined;
 	for (const prefix of _derivedTopicPrefixes) {
 		// Skip a topic that IS the derived one, so revoking `__cursor:room`
 		// directly cannot recurse into `__cursor:__cursor:room`.
 		if (topic.startsWith(prefix)) continue;
-		trackedUnsubscribe(ws, prefix + topic);
+		const tap = prefix + topic;
+		if (kept?.joinedByServerCode(tap)) {
+			tombstonePendingSubscribe(ud, tap);
+			removeLogicalSubscription(kept, tap, true);
+		} else trackedUnsubscribe(ws, tap);
 	}
 }
 

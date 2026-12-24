@@ -85,7 +85,7 @@ export function createSubscriberIndex(connections) {
 			if (!alone) return;
 			subscriptions.#alone = null;
 			for (const topic of Set.prototype.values.call(subscriptions)) leave(topic, alone);
-			if (subscriptions.direct) for (const topic of subscriptions.direct) leave(topic, alone);
+			if (subscriptions.direct) for (const topic of subscriptions.direct.keys()) leave(topic, alone);
 		}
 
 		static detach(ws) {
@@ -93,8 +93,8 @@ export function createSubscriberIndex(connections) {
 			if (registries.delete(ws)) attached--;
 		}
 
-		addDirect(topic) {
-			if (!super.addDirect(topic)) return false;
+		addDirect(topic, byHook) {
+			if (!super.addDirect(topic, byHook)) return false;
 			if (this.#alone !== null) join(topic, this.#alone);
 			return true;
 		}
@@ -109,7 +109,6 @@ export function createSubscriberIndex(connections) {
 
 		[ADD_VALIDATED_TOPIC](topic) {
 			const size = this.size;
-			this.direct?.delete(topic);
 			setAdd.call(this, topic);
 			if (this.size === size) return false;
 			const alone = this.#alone;
@@ -118,7 +117,7 @@ export function createSubscriberIndex(connections) {
 		}
 
 		delete(topic) {
-			const direct = this.direct?.delete(topic) === true;
+			const direct = this.deleteDirect(topic);
 			const removed = setDelete.call(this, topic);
 			const alone = this.#alone;
 			if ((removed || direct) && alone !== null) leave(topic, alone);
@@ -128,7 +127,7 @@ export function createSubscriberIndex(connections) {
 		clear() {
 			const alone = this.#alone;
 			if (alone !== null) {
-				for (const topic of this) leave(topic, alone);
+				for (const topic of this) if (!this.direct?.has(topic)) leave(topic, alone);
 			}
 			super.clear();
 		}
