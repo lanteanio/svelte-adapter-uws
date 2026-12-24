@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a typing error in a prefix of your own network let the metadata address and
   private addresses behind that prefix through. White space around the value is
   ignored, and a blank value still means that the option is not set.
+- The [Docker command](./docs/docker.md) for an app behind a proxy publishes the
+  port on `127.0.0.1` only. With `-p 3000:3000` and the bridge gateway in
+  `TRUSTED_PROXIES`, as printed before, the app believed the `X-Forwarded-For`
+  header of visitors who came over IPv6 past the proxy. If you copied that
+  command, put `127.0.0.1:` in front of the port.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
