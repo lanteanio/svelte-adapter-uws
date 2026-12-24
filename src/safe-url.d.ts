@@ -346,6 +346,9 @@ export function checkUrlResolved(
  * `(hostname, options, cb)` with both `{ all: true }` and single-address
  * responses. Throws `TypeError` eagerly on empty arrays, non-IP entries, or
  * (unless `options.allowPrivate` is `true`) blocked SSRF ranges.
+ *
+ * Like `dns.lookup`, the returned function never calls back before it has
+ * returned.
  */
 export function createPinnedLookup(
 	addresses: readonly ResolvedAddressInput[],

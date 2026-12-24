@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the native runtime and `createTestServer`.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
+- A webhook delivery to an address the host has no route to, or to a name with
+  only IPv6 addresses on a host without IPv6, fails like any other connection
+  error. On Node 22 and 24 it ended the server process, and so did a request
+  of the application made with `createPinnedLookup`. The lookup now calls back
+  after it has returned, as `dns.lookup` does, so code that calls it directly
+  has to wait for the callback.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any

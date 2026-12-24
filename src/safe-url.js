@@ -1328,6 +1328,8 @@ export async function checkUrlResolved(url, options) {
  * `(hostname, cb)`, `(hostname, family, cb)`, and `(hostname, options, cb)`
  * with both single-address returns and `{ all: true }` (used by Node's
  * Happy Eyeballs `autoSelectFamily`).
+ * Like `dns.lookup`, it never calls back before it has returned, neither with
+ * an address nor with a refusal.
  *
  * Throws `TypeError` eagerly if `addresses` is empty, contains a non-IP entry,
  * or (unless `options.allowPrivate` is `true`) contains any address in a
@@ -1407,6 +1409,15 @@ export function createPinnedLookup(addresses, options) {
 		if (typeof cb !== 'function') {
 			throw new TypeError('createPinnedLookup: callback must be a function');
 		}
+		// `dns.lookup` never calls back before it has returned, and node:net
+		// counts on that. A connect that the kernel refuses at once (no route, no
+		// address of that family) would otherwise destroy the socket inside its
+		// constructor, before node:tls and node:http listen to it: its 'error'
+		// event then has no listener and ends the process.
+		const answer = cb;
+		cb = (err, address, family) => {
+			queueMicrotask(() => answer(err, address, family)); // determinism-allow: a microtask has the same order in every run
+		};
 
 		if (boundHostname !== null) {
 			const requested = normalizeLookupHostname(hostname);
