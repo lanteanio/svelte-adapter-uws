@@ -858,6 +858,7 @@ callback, pass the result's `addresses` and `hostname` to
 `{ lookup, agent: false }`, so the socket reaches only a checked address while
 `Host`, SNI and certificate verification keep the original name.
 `createPinnedLookup` throws for a blocked address unless `allowPrivate: true`.
+Like `dns.lookup`, the lookup never calls back before it has returned.
 Turn off automatic redirects and check each `Location` with
 `validateRedirectHop(fromUrl, location, options)`, which refuses an `https:` to
 `http:` downgrade unless `allowDowngrade: true` and returns the next hop's
