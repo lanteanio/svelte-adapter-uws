@@ -673,6 +673,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With no reconnect attempt left, `failure` keeps the reason of a server that has just
   closed the connection, for example code 4401. When the network or the tab came back
   before the close event, it said `EXHAUSTED` without a code.
+- `decodeBinary` of a smooth channel with cells is no longer called for the last entity of a
+  frame that has bytes left over. Such a frame was already dropped afterwards.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
