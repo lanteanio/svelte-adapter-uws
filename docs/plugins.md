@@ -1891,7 +1891,7 @@ rng.reseed(42); // the next draw is spawnX again
 
 ### CRDT documents (replicas, sync, persistence)
 
-The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported); Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
+The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported). Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
 
 ```js
 // Server: the per-topic authoritative replica set + the persistence schedule.
